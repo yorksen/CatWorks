@@ -1,0 +1,234 @@
+"""webui.assets — 会话资产目录：读取、安全路径解析、文件树、索引状态。"""
+
+import shutil
+from pathlib import Path
+
+import app_core
+import build_index_db
+import doc_deleter
+import doc_rebuilder
+
+from .sessions import ASSETS_DIR, get_session
+
+# ============================== 文件资产目录 ==============================
+
+def _assets_root(sid: str) -> Path | None:
+    """返回会话的资产目录根路径，不存在则返回 None。"""
+    sess = get_session(sid)
+    if not sess:
+        return None
+    dir_name = sess.get("assets_dir", "")
+    if not dir_name:
+        return None
+    root = ASSETS_DIR / dir_name
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _safe_assets_path(root: Path, rel: str) -> Path | None:
+    """将相对路径解析为根目录内的安全绝对路径，越界返回 None。"""
+    rel = (rel or "").strip().strip('/')
+    if not rel:
+        return root
+    target = (root / rel).resolve()
+    try:
+        target.relative_to(root.resolve())
+    except ValueError:
+        return None
+    return target
+
+
+def _build_tree(path: Path) -> list:
+    """递归构建文件树（目录优先、按名排序、跳过隐藏文件）。"""
+    result = []
+    try:
+        for entry in sorted(path.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower())):
+            if entry.name.startswith('.'):
+                continue
+            if entry.is_dir():
+                result.append({"name": entry.name, "type": "dir", "children": _build_tree(entry)})
+            else:
+                result.append({"name": entry.name, "type": "file"})
+    except (PermissionError, OSError):
+        pass
+    return result
+
+
+# ============================== 资产复制（Option/Ctrl+拖拽） ==============================
+
+_COPY_SUFFIX = " 副本"
+
+
+def _copy_unique_dest(dest_dir: Path, name: str, is_dir: bool) -> Path:
+    """在 dest_dir 下为 name 生成「原名 副本」形式且不冲突的目标路径。
+
+    - 文件：副本标识插在扩展名前（a.md → a 副本.md）；无扩展名文件直接追加；
+    - 目录：名字整体追加（目录名里的点不视为扩展名，v1.2 → v1.2 副本）；
+    - 已存在时递增：a 副本 2.md、a 副本 3.md……
+    """
+    if is_dir:
+        first = dest_dir / f"{name}{_COPY_SUFFIX}"
+        if not first.exists():
+            return first
+        i = 2
+        while True:
+            cand = dest_dir / f"{name}{_COPY_SUFFIX} {i}"
+            if not cand.exists():
+                return cand
+            i += 1
+    p = Path(name)
+    first = dest_dir / f"{p.stem}{_COPY_SUFFIX}{p.suffix}"
+    if not first.exists():
+        return first
+    i = 2
+    while True:
+        cand = dest_dir / f"{p.stem}{_COPY_SUFFIX} {i}{p.suffix}"
+        if not cand.exists():
+            return cand
+        i += 1
+
+
+def copy_asset_paths(root: Path, rel_paths, target_rel: str):
+    """把一组资产文件/目录复制到 target_rel 目录（空串=资产根）。
+
+    命名规则（对齐 Finder/资源管理器的拖拽复制）：
+      - 释放到源所在的同一目录：每个副本在扩展名前加「 副本」；
+      - 释放到不同目录：保留原名直接复制；目标已存在同名项时退化为「 副本」
+        命名，绝不覆盖已有文件；
+      - 目录复制为递归深拷贝，禁止复制到自身子目录。
+
+    返回 (created_rel_posix_list, errors_list)。
+    """
+    created, errors = [], []
+    root = root.resolve()
+    dest_dir = _safe_assets_path(root, target_rel or "")
+    if dest_dir is None or not dest_dir.exists() or not dest_dir.is_dir():
+        return created, ["目标目录不存在"]
+    for raw in rel_paths:
+        rel = raw.strip().strip('/') if isinstance(raw, str) else ""
+        src = _safe_assets_path(root, rel)
+        if src is None or not src.exists():
+            errors.append(f"{raw}: 不存在")
+            continue
+        if src == root:
+            errors.append("不能复制根目录")
+            continue
+        is_dir = src.is_dir()
+        same_dir = src.parent.resolve() == dest_dir.resolve()
+        # 跨目录时禁止把目录复制进自身子目录（同目录复制生成的是同级「副本」目录，不受影响）
+        if not same_dir and is_dir:
+            try:
+                dest_dir.resolve().relative_to(src.resolve())
+                errors.append(f"{rel}: 不能复制到自身子目录")
+                continue
+            except ValueError:
+                pass
+        if same_dir:
+            dest = _copy_unique_dest(dest_dir, src.name, is_dir)
+        else:
+            dest = dest_dir / src.name
+            if dest.exists():
+                dest = _copy_unique_dest(dest_dir, src.name, is_dir)
+        try:
+            if is_dir:
+                shutil.copytree(src, dest)
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dest)
+            created.append(dest.relative_to(root).as_posix())
+        except Exception as e:  # 单项失败不中断整批
+            errors.append(f"{src.name}: {e}")
+    return created, errors
+
+
+def move_asset_paths(root: Path, rel_paths, target_rel: str):
+    """把一组资产文件/目录移动到 target_rel 目录（空串=资产根）。
+
+    与复制不同，移动**不做自动改名**：
+      - 目标已存在同名项 → 跳过并报错（绝不覆盖、不静默合并）；
+      - 源本来就在目标目录中（同目录"移动"）→ 跳过并报错；
+      - 目录移入自身或自身子目录 → 拒绝；
+      - 单项失败收集进 errors，不中断整批。
+
+    返回 (moved_rel_posix_list, errors_list)。
+    """
+    moved, errors = [], []
+    root = root.resolve()
+    dest_dir = _safe_assets_path(root, target_rel or "")
+    if dest_dir is None or not dest_dir.exists() or not dest_dir.is_dir():
+        return moved, ["目标目录不存在"]
+    for raw in rel_paths:
+        rel = raw.strip().strip('/') if isinstance(raw, str) else ""
+        src = _safe_assets_path(root, rel)
+        if src is None or not src.exists():
+            errors.append(f"{raw}: 不存在")
+            continue
+        if src == root:
+            errors.append("不能移动根目录")
+            continue
+        if src.resolve() == dest_dir.resolve():
+            continue  # 源目录与目标目录是同一个，无意义，静默跳过
+        if src.parent.resolve() == dest_dir.resolve():
+            errors.append(f"{src.name}: 已在目标目录中")
+            continue
+        if src.is_dir():
+            try:
+                dest_dir.resolve().relative_to(src.resolve())
+                errors.append(f"{rel}: 不能移入自身子目录")
+                continue
+            except ValueError:
+                pass
+        dest = dest_dir / src.name
+        if dest.exists():
+            errors.append(f"{src.name}: 目标已存在同名项")
+            continue
+        try:
+            shutil.move(str(src), str(dest))
+            moved.append(dest.relative_to(root).as_posix())
+        except Exception as e:
+            errors.append(f"{src.name}: {e}")
+    return moved, errors
+
+
+def _index_status_map(files):
+    """判断每个 Raw 文件的索引是否已完整建立。
+
+    完整 = 全部派生源文档存在，且都在 SQLite documents 表中，且都在向量库
+    中有切片；源文档均为空文本（无可切片内容）时也视为完整。
+    任何一步查不到（如向量库缺失）都按"未完全建索引"处理。
+    返回 {文件名: bool}。
+    """
+    # SQLite 已登记的源文档名
+    doc_names = set()
+    try:
+        conn = build_index_db.connect_db()
+        build_index_db.init_db(conn)
+        doc_names = {r[0] for r in conn.execute("SELECT name FROM documents")}
+        conn.close()
+    except Exception:
+        pass
+    # 向量库中已有切片的 source 名（用运行时缓存；删除/重建后会失效重载）
+    vec_sources = set()
+    try:
+        store = app_core.get_vector_store()
+        vec_sources = {d.metadata.get("source", "") for d in store.docstore._dict.values()}
+    except Exception:
+        pass
+
+    source_dir = doc_rebuilder.SOURCE_DIR
+    result = {}
+    for name in files:
+        try:
+            derived = [p.name for p in doc_deleter._derive_source_files(name, source_dir)]
+        except Exception:
+            derived = []
+        ok = bool(derived) and all(s in doc_names for s in derived)
+        if ok and not all(s in vec_sources for s in derived):
+            # 无向量切片：仅当源文档全是空文本（无可切片内容）才算完整
+            try:
+                ok = all(not (source_dir / s).read_text(encoding="utf-8").strip()
+                         for s in derived)
+            except OSError:
+                ok = False
+        result[name] = ok
+    return result

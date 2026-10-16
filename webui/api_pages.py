@@ -1,0 +1,113 @@
+"""webui.api_pages — 页面 / 静态资源 / 会话资产文件直出 / wiki 图片路由。"""
+
+import mimetypes
+import os
+
+from urllib.parse import unquote
+
+import doc_rebuilder
+from paths import STATIC_DIR
+
+from .assets import _assets_root, _safe_assets_path
+from .page import _render_index_html
+
+
+class PageApiMixin:
+    def _route_get_pages(self, path):
+        """根页面 / 静态资源 / 会话资产文件直出（原 do_GET 前 3 段）"""
+        if path in ("/", "/index.html"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self.end_headers()
+            self.wfile.write(_render_index_html().encode("utf-8"))
+        elif path.startswith("/static/"):
+            # 本地静态资源（如 mermaid.min.js）
+            fname = path[len("/static/"):]
+            safe_fname = os.path.basename(fname)  # 防路径穿越，只允许文件名
+            # 从包内只读资源目录读取（STATIC_DIR=sys._MEIPASS/static），
+            # 不能用 BASE/static：.app 拷到独立目录时旁边没有 static/。
+            fpath = os.path.join(str(STATIC_DIR), safe_fname)
+            if os.path.isfile(fpath):
+                ctype = mimetypes.guess_type(safe_fname)[0] or "application/octet-stream"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(os.path.getsize(fpath)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                with open(fpath, "rb") as f:
+                    self.wfile.write(f.read())
+            else:
+                self.send_response(404)
+                self.end_headers()
+        elif path.startswith("/assets/") and path.endswith("/content") == False and "/assets/" in path:
+            # 会话资产目录静态文件直出：/assets/{sid}/{relpath}
+            # 不匹配 /content /tree /checksum /download 这些 API 路径
+            after = path[len("/assets/"):]
+            sid_end = after.find("/")
+            if sid_end > 0:
+                sid = unquote(after[:sid_end])
+                rel = unquote(after[sid_end + 1:]).strip().strip("/")
+                root = _assets_root(sid)
+                if root is None or not rel:
+                    self.send_response(404); self.end_headers()
+                else:
+                    target = _safe_assets_path(root, rel)
+                    if target is None or not target.is_file():
+                        self.send_response(404); self.end_headers()
+                    else:
+                        # mimetypes 在 macOS 上不认识 .md 等常见后缀，补一个小映射表
+                        _EXTRA_CT = {
+                            ".md": "text/markdown; charset=utf-8",
+                            ".markdown": "text/markdown; charset=utf-8",
+                            ".txt": "text/plain; charset=utf-8",
+                            ".json": "application/json",
+                            ".yaml": "text/yaml; charset=utf-8",
+                            ".yml": "text/yaml; charset=utf-8",
+                            ".csv": "text/csv; charset=utf-8",
+                            ".xml": "application/xml",
+                            ".html": "text/html; charset=utf-8",
+                            ".htm": "text/html; charset=utf-8",
+                            ".css": "text/css; charset=utf-8",
+                            ".js": "application/javascript",
+                            ".svg": "image/svg+xml",
+                            ".webp": "image/webp",
+                        }
+                        ctype = _EXTRA_CT.get(target.suffix.lower()) or (mimetypes.guess_type(target.name)[0] or "application/octet-stream")
+                        self.send_response(200)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Content-Length", str(target.stat().st_size))
+                        self.send_header("Cache-Control", "public, max-age=3600")
+                        self.end_headers()
+                        with open(target, "rb") as f:
+                            self.wfile.write(f.read())
+            else:
+                self.send_response(404); self.end_headers()
+        else:
+            return False
+        return True
+    def _route_get_wiki(self, path):
+        """转换文档图片静态服务 /wiki_images/<rel>（防路径穿越）"""
+        if path.startswith("/wiki_images/"):
+            # 转换文档图片静态服务（防路径穿越）
+            rel = unquote(path[len("/wiki_images/"):])
+            base = (doc_rebuilder.SOURCE_DIR.parent / "images").resolve()
+            target = (base / rel).resolve()
+            if base != target and base not in target.parents:
+                self.send_response(403)
+                self.end_headers()
+                return True
+            if not target.is_file():
+                self.send_response(404)
+                self.end_headers()
+                return True
+            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(target.stat().st_size))
+            self.end_headers()
+            with open(target, "rb") as f:
+                self.wfile.write(f.read())
+        else:
+            return False
+        return True

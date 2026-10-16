@@ -1,0 +1,288 @@
+#!/usr/bin/env python
+"""prompt_enhancers.py — LLM 提示词增强资源库
+
+当前职责：托管 Mermaid 语法知识库，供 react_agent 中的 @tool `mermaid_syntax`
+按需查询。相比把全部语法塞进系统提示词（每次请求都耗费 token），工具化让
+LLM 仅在真正画图时才获取对应图型的语法参考与正误示例。
+
+扩展方式（新增其他特殊任务的参考资源）：
+  1. 在本模块新增一组常量 + 查询函数（如 get_xxx_reference(topic)）
+  2. 在 react_agent.py 增加对应的 @tool 并在 LLM 可见的提示词中说明用法
+"""
+
+# ---------------------------------------------------------------------------
+# Mermaid 语法知识库（与当前打包的 Mermaid 10.9.1 对齐）
+# ---------------------------------------------------------------------------
+
+# 通用规则：任何图型都适用，随每次工具查询一并提供
+_MERMAID_GENERAL = """【通用规则（适用所有图型）】
+1. 代码块用 ```mermaid 围栏，首行必须是图型声明（如 classDiagram），每张图只用一种图型
+2. 注释只能用 %% 且必须独占一行；文本中严禁 <!-- -->、//、# 等注释写法
+3. 节点/成员/边文本含 ( ) [ ] { } : | , " 等特殊字符时必须整体用双引号包裹；需显示双引号时写成 &quot;
+4. 文本换行：flowchart 用 <br/>；类图/时序图不支持换行，不要用 \\n
+5. 中文文本可直接使用；箭头符号各图型专属，严禁跨图型混用"""
+
+# 输出前自查清单：随每次工具查询一并提供
+_MERMAID_CHECKLIST = """【输出前自查】
+1. 声明行正确：类图=classDiagram、时序=sequenceDiagram、状态=stateDiagram-v2、流程=flowchart、ER=erDiagram
+2. 全篇无 <!-- --> 注释、无跨图型混用的箭头
+3. 特殊字符文本已加双引号；flowchart 边标签 |文字| 内无括号
+4. 类图成员每行一个；时序图 alt/loop/par 片段都有 end"""
+
+# 各图型语法分节。键为标准图型名，值为该图型的完整参考文本
+_MERMAID_SECTIONS = {
+    "类图": """【类图 classDiagram】
+声明：首行写 classDiagram。绝对禁止用 graph/flowchart 画类图（它们没有类成员、接口概念）
+
+成员写法（类块内每个成员独占一行，类型在前）：
+- 属性：可见性+类型+名称，如 -String name、+int age
+- 方法：+create()；带返回类型：+getInstance() Singleton（返回类型写在括号后空格分隔）
+- 构造函数：-Singleton()（可与类同名）
+- 接口：类块内第一行写 <<interface>>
+- 泛型：List~int~（必须用波浪号，严禁 List<int>）
+
+关系箭头只允许（父类/接口在左）：
+- A <|-- B 继承（实线三角）
+- A <|.. B 实现（虚线三角；也可写 B ..|> A）
+- A *-- B 组合（实心菱形）
+- A o-- B 聚合（空心菱形）
+- A --> B 关联（实线箭头）
+- A ..> B 依赖（虚线箭头）
+- A -- B 普通连线
+
+基数只能用引号写在线两端：Student "1" -- "*" Course : 选修
+基数取值："1" 一个、"*" 多个、"1..*" 一到多个、"0..1" 零或一个
+
+正确示例：
+```mermaid
+classDiagram
+    class Animal {
+        <<interface>>
+        +String name
+        +makeSound() String
+    }
+    class Dog {
+        +String breed
+        +bark() void
+    }
+    Animal <|-- Dog
+    Dog "1" --> "*" Bone : 拥有
+    note for Dog "宠物类"
+```
+
+常见错误：
+- 用 graph TB/flowchart 画类图（最常见的致命错误）
+- 编造箭头：<|!--、|-->、--|>（方向相反）等均不存在
+- 在类名/文本后写 HTML 注释 <!-- -->
+- 类成员写成一行；或把类型写在名称后面（如 age: int 的写法属于其他图风格）
+- 在类图里用鸦脚符 ||--o{（那是 erDiagram 语法）""",
+    "时序图": """【时序图 sequenceDiagram】
+声明：首行写 sequenceDiagram
+参与者：participant U as 用户（别名用 as，后接名字，不用方括号）
+消息格式：A->>B: 文本（冒号必需）
+消息箭头只允许：
+- A->>B 实线同步（带箭头）
+- A-->>B 虚线返回
+- A-)B 异步消息
+- A--)B 异步返回
+- A->B 实线无箭头
+组合片段：alt/else/end、opt/end、loop/end、par/and/end（都必须有 end）
+说明：Note over A,B: 文本 或 Note right of A: 文本
+
+正确示例：
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant S as 系统
+    U->>S: 请求(id=1)
+    S-->>U: 返回结果
+    alt 命中缓存
+        S-->>U: 缓存数据
+    else 未命中
+        S->>DB: 查询
+    end
+    Note over U,S: 全流程说明
+```
+
+常见错误：
+- 使用 -->、->|> 等不存在的箭头
+- 消息缺冒号；participant[用户] 方括号写法
+- alt/loop/par 忘写 end""",
+    "状态图": """【状态图 stateDiagram-v2】
+声明：首行写 stateDiagram-v2（必须带 -v2 后缀）
+转移：A --> B: 事件（冒号后写触发事件/条件）
+起点终点：[*]
+说明：note right of A: 文本
+
+正确示例：
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Running: start()
+    Running --> Paused: pause
+    Paused --> Running: resume
+    Running --> [*]
+    note right of Running: 运行中
+```
+
+常见错误：
+- 漏掉 -v2 后缀（会按旧语法渲染，特性缺失）
+- 用 graph/flowchart 画状态图；转移标签缺冒号""",
+    "流程图": """【流程图 flowchart】
+适用：流程图、架构图、活动图、组件图、用例图、通讯图（协作图）、部署图、对象图
+——Mermaid 10.9.1 没有活动图/组件图/用例图/通讯图的原生语法，这些图一律用 flowchart 表达
+声明：首行写 flowchart TB（纵向）或 flowchart LR（横向）
+节点形状：[矩形] (圆角) {菱形判断} [(数据库)] [[子流程]] ((圆形))
+箭头只允许：--> 实线箭头、--- 实线、-.-> 虚线箭头、==> 加粗箭头
+边标签两种写法：A -- 文本 --> B 或 A -->|文本| B
+ 边标签 |文字| 内禁止出现括号：写 A -->|create| B，不要写 A -->|create()| B（括号会导致整图解析失败）
+
+正确示例：
+```mermaid
+flowchart TB
+    A[开始] --> B{是否登录?}
+    B -- 是 --> C["显示主页(欢迎)"]
+    B -->|否| D[登录页]
+    C --> E[(数据库)]
+    D -.-> A
+```
+
+常见错误：
+- 节点文本含括号/冒号/逗号却不加双引号 → 必须写 C["显示主页(欢迎)"]
+- 把 classDiagram 的 <|-- 用进 flowchart
+- 通讯图里用 sequenceDiagram 的 ->> 箭头
+- 泳道（swimlane）用 subgraph 表达：subgraph 模块名 ... end""",
+    "ER图": """【ER图 erDiagram】
+声明：首行写 erDiagram
+实体关系：CUSTOMER ||--o{ ORDER : places（关系标签前必须有冒号）
+基数符号由 |o、||、}o、}|、o| 等组合而成
+实体属性块：实体名 { 类型 名称 } 每行一个属性
+
+正确示例：
+```mermaid
+erDiagram
+    CUSTOMER ||--o{ ORDER : places
+    ORDER ||--|{ LINE-ITEM : contains
+    ORDER {
+        int id
+        string status
+    }
+```
+
+常见错误：
+- 在 classDiagram 里用 ||--o{（类图不支持鸦脚符）
+- 关系标签缺冒号；属性写成 name: int 形式（应为 int name）""",
+    "其他图型": """【其他图型】
+思维导图 mindmap（层级缩进表达，无箭头）：
+```mermaid
+mindmap
+  root((主题))
+    分支一
+      子项
+    分支二
+```
+甘特图 gantt：
+```mermaid
+gantt
+    title 项目计划
+    dateFormat YYYY-MM-DD
+    section 阶段一
+    任务A :a1, 2026-01-01, 10d
+    任务B :after a1, 5d
+```
+时间线 timeline：
+```mermaid
+timeline
+    title 发展历程
+    2024 : 事件一
+    2025 : 事件二
+```
+饼图 pie：
+```mermaid
+pie
+    title 占比
+    "甲" : 40
+    "乙" : 60
+```""",
+}
+
+# 查询别名 → 标准图型名（小写、去空格后匹配）
+_MERMAID_ALIAS = {
+    "类图": "类图", "classdiagram": "类图", "class": "类图", "uml类图": "类图",
+    "时序图": "时序图", "序列图": "时序图", "顺序图": "时序图",
+    "sequencediagram": "时序图", "sequence": "时序图",
+    "状态图": "状态图", "状态机": "状态图", "statediagram": "状态图",
+    "statediagram-v2": "状态图", "state": "状态图",
+    "流程图": "流程图", "flowchart": "流程图", "流程": "流程图", "graph": "流程图",
+    "活动图": "流程图", "组件图": "流程图", "用例图": "流程图",
+    "通讯图": "流程图", "通信图": "流程图", "协作图": "流程图",
+    "架构图": "流程图", "部署图": "流程图", "对象图": "流程图", "泳道图": "流程图",
+    "泳道": "流程图",
+    "er图": "ER图", "erdiagram": "ER图", "er": "ER图", "e-r": "ER图", "实体关系": "ER图",
+    "其他": "其他图型", "其他图型": "其他图型", "思维导图": "其他图型", "mindmap": "其他图型",
+    "脑图": "其他图型", "甘特图": "其他图型", "gantt": "其他图型",
+    "时间线": "其他图型", "timeline": "其他图型", "饼图": "其他图型", "pie": "其他图型",
+}
+
+
+def get_mermaid_syntax(topic: str = "all") -> str:
+    """查询 Mermaid 语法参考。topic 为图型名（如"类图"）或 all。
+
+    返回：通用规则 + 指定图型语法/正误示例 + 自查清单；
+    topic 无法识别时返回可用图型列表提示；all 返回全部分节。
+    """
+    t = (topic or "").strip().lower().replace(" ", "")
+    if t in ("", "all", "全部", "所有", "*"):
+        body = "\n\n".join(_MERMAID_SECTIONS[k] for k in
+                           ("类图", "时序图", "状态图", "流程图", "ER图", "其他图型"))
+        return _MERMAID_GENERAL + "\n\n" + body + "\n\n" + _MERMAID_CHECKLIST
+    key = _MERMAID_ALIAS.get(t)
+    if key is None:
+        return ("未识别的图型「" + topic + "」。可用图型：类图、时序图、状态图、流程图（含活动图/"
+                "组件图/用例图/通讯图等替代画法）、ER图、其他图型（思维导图/甘特图/时间线/饼图）；"
+                "或传 all 获取全部。")
+    return _MERMAID_GENERAL + "\n\n" + _MERMAID_SECTIONS[key] + "\n\n" + _MERMAID_CHECKLIST
+
+
+# ---------------------------------------------------------------------------
+# 文件操作指南（供 react_agent 中的 @tool `file_ops_guide` 按需查询）
+# ---------------------------------------------------------------------------
+
+_FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
+
+ 重要：本指南返回后，你必须**立即调用下方对应的文件操作工具**真正执行用户请求，
+严禁只查询本指南就直接输出最终回答——查询指南本身不改变任何文件。
+
+- 工具一览
+- 目录类：create_directory(path)｜delete_directory(path)｜rename_directory(path,new_name)｜copy_directory(path,target_dir="")｜move_directory(path,target_dir="")｜list_directory(path="")
+- 文件类：create_file(path,content)（新建，已存在则报错）｜write_file_content(path,content)（按路径覆盖，不存在则创建；**若目标是当前打开的编辑态文件则只写内存**）｜read_file(path)｜rename_file(path,new_name)｜copy_file(path,target_dir="")｜move_file(path,target_dir="")｜delete_file(path)
+- 协同编辑/当前文件：get_current_asset_file()（返回 path/filename/editing/dirty，**不含内容**）｜list_unsaved_files()（列出当前会话所有已编辑未保存文件的相对路径）｜save_asset_file(path)（存档**指定文件**：该文件有未保存内容才写盘，否则什么都不做；可存档任意文件）
+
+- 复制 / 移动规则（copy_*、move_*）
+1. 两个参数都是**完整相对路径**：path 是源文件/文件夹；target_dir 是**已存在的目标目录**（留空=资产根目录；不存在先 create_directory，不能把目标写成带文件名的路径）。
+2. 复制到**同一目录**（target_dir 等于源所在目录）：自动生成「原名 副本.ext」，重复执行递增「 副本 2」；复制到**其他目录**保留原名，目标已有同名时退化为「 副本」，绝不覆盖。
+3. **移动不改名、不覆盖**：目标目录已存在同名项会报错；目标不能与源所在目录相同；文件夹不能移入自身或自身子目录。
+4. copy/move 支持任意类型文件与整个文件夹（递归），这是它们与 read+create 变通方案的区别——移动/复制 .docx、图片等非 Markdown 文件只能用这四个工具。
+5. 移动正在编辑或有未保存内容的文件/文件夹时，编辑状态自动迁移，不会丢失内容。
+
+- 选用规则
+1. 路径一律用**完整相对路径**（如 "docs/a.md"）；不确定就先 list_directory("") 查看结构。
+2. 改「当前打开的文件」：先 get_current_asset_file 取 **path**，再 write_file_content(path, content=完整内容)；切勿传 filename。是否落盘由系统按该文件是否处于编辑态自动决定，你无需关心。
+3. 改「其他指定文件」同样用 write_file_content(path,content)；新建文件用 create_file(path,content)。
+4. 重命名/删除文件用 rename_file / delete_file；目录操作同理。复制/移动到其他目录用 copy_file/copy_directory/move_file/move_directory（见上方规则，不要用 read+create 变通处理文件夹或非 Markdown 文件）。
+5. 用户要求「保存/存档当前文件」时：先 get_current_asset_file 取 **path**，再 save_asset_file(path)。
+6. 用户要求「保存所有文件」时：先 list_unsaved_files() 取全部未保存路径，再**逐个**调用 save_asset_file(path)（逐个调用，勿与 list_unsaved_files 同批并发发出）。
+
+- 高频错误
+× 只调 get_current_asset_file 或 file_ops_guide 就回复"已完成"——实际没写任何内容
+× 只传文件名而非完整路径
+× 改已有文件却用 create_file（报错）
+× 编辑态写完忘记 save_asset_file（内容只在内存，关闭即丢失）
+
+- 完成后自查：是否真的调用了写入类工具？路径是否完整？用户要保存是否已 save？
+"""
+
+
+def get_file_ops_guide() -> str:
+    """返回精简版文件操作工具指南。"""
+    return _FILE_OPS_GUIDE

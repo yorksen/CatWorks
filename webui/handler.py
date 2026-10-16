@@ -1,0 +1,112 @@
+"""webui.handler — HTTP 请求处理器（各功能域 Mixin 组装 + 路由调度）。
+
+do_GET/do_POST 按功能域分发到各 Mixin 的 _route_* 方法；
+各路由前缀互斥，分发顺序不影响语义（与拆分前的 elif 链等价）。
+"""
+
+import json
+import re
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import quote, unquote, urlparse
+
+from .api_ask import AskApiMixin
+from .api_assets import AssetsApiMixin
+from .api_config import ConfigApiMixin
+from .api_editor import EditorApiMixin
+from .api_files import FilesApiMixin
+from .api_misc import MiscApiMixin
+from .api_pages import PageApiMixin
+from .api_sessions import SessionsApiMixin
+
+
+class Handler(
+    PageApiMixin,
+    SessionsApiMixin,
+    ConfigApiMixin,
+    AssetsApiMixin,
+    EditorApiMixin,
+    AskApiMixin,
+    FilesApiMixin,
+    MiscApiMixin,
+    BaseHTTPRequestHandler,
+):
+    def log_message(self, format, *args):
+        pass  # 静默日志
+
+    def _send_json(self, data, code=200):
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+    def _send_download(self, data, filename,
+                       content_type="application/octet-stream"):
+        """以附件形式返回二进制内容，触发浏览器下载（适配远程部署）。
+
+        中文文件名同时给出 ASCII 回退名与 RFC 5987 编码名（filename*）。
+        """
+        ascii_name = filename.encode("ascii", "ignore").decode("ascii").strip()
+        # 纯中文名去掉非 ASCII 后只剩扩展名（如 ".md"），回退为通用英文名；
+        # 现代浏览器均优先使用下方 filename* 的 UTF-8 中文名。
+        m_ext = re.search(r"\.([A-Za-z0-9]+)$", ascii_name)
+        stem_part = ascii_name[:m_ext.start()] if m_ext else ascii_name
+        if not re.search(r"[A-Za-z0-9]", stem_part):
+            ascii_name = {".md": "download.md", ".docx": "download.docx",
+                          ".zip": "download.zip"}.get(
+                m_ext.group(0).lower() if m_ext else "", "download")
+        disposition = (
+            f"attachment; filename=\"{ascii_name}\"; "
+            f"filename*=UTF-8''{quote(filename, safe='')}"
+        )
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", disposition)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if self._route_get_pages(path):
+            return
+        if self._route_get_sessions(path):
+            return
+        if self._route_get_config(path):
+            return
+        if self._route_get_assets(path):
+            return
+        if self._route_get_editor(path):
+            return
+        if self._route_get_files(path):
+            return
+        if self._route_get_wiki(path):
+            return
+        self._route_get_misc(path)
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length) if length else b""
+        if self._route_post_sessions(path, body):
+            return
+        if self._route_post_config(path, body):
+            return
+        if self._route_post_assets(path, body):
+            return
+        if self._route_post_editor(path, body):
+            return
+        if self._route_post_ask(path, body):
+            return
+        if self._route_post_files(path, body):
+            return
+        self._route_post_misc(path, body)
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        if self._route_delete_files(path):
+            return
+        if self._route_delete_history(path):
+            return
+        self.send_response(404)
+        self.end_headers()

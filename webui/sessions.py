@@ -1,0 +1,340 @@
+"""webui.sessions — 会话持久化、交互日志与会话资产目录分配。
+
+所有会话以 JSON 形式存放在 Workspace/sessions.json，结构：
+{ "sessions": [ {id, name, created_at, updated_at, messages:[...]} ] }
+"""
+
+import json
+import re
+import shutil
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from paths import BASE
+import app_core
+
+# ============================== 会话持久化 ==============================
+
+# ---------- 会话持久化 ----------
+# 所有会话以 JSON 形式存放在 Workspace/sessions.json，结构：
+# { "sessions": [ {id, name, created_at, updated_at, messages:[{mid,role,content}]} ] }
+_SESSIONS_FILE = BASE / "Workspace" / "sessions.json"
+_sessions_lock = __import__('threading').RLock()  # RLock：允许 _load_sessions 内部调用 _save_sessions（迁移补建 assets_dir）
+
+# ===== 会话交互日志 =====
+# 每个会话单独维护一份日志：Workspace/session_logs/{sid}.jsonl（每行一个 JSON 对象，
+# 按时间顺序追加），记录用户输入 / 大模型回答 / 工具选择 / 工具执行结果。
+# 会话删除时，对应的日志文件一并删除。
+SESSION_LOGS_DIR = BASE / "Workspace" / "session_logs"
+_session_logs_lock = __import__('threading').RLock()
+
+# ===== 文件资产目录 =====
+ASSETS_DIR = BASE / "Workspace" / "Wiki" / "assets"
+# 目录名中不允许出现的字符（跨平台安全）
+_BAD_DIR_CHARS = re.compile(r'[\\/:*?"<>|]')
+
+
+def _sanitize_dir_name(name: str) -> str:
+    """将会话名清洗为合法目录名。"""
+    safe = _BAD_DIR_CHARS.sub('_', name or "未命名").strip().strip('.')
+    return (safe or "未命名")[:80]
+
+
+def _unique_assets_dir(name: str, current: str = "") -> Path:
+    """为会话名生成唯一的资产目录路径（重名时追加数字后缀）。
+    current: 该会话当前的目录名（重命名时排除自身，避免误判冲突）。"""
+    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+    safe = _sanitize_dir_name(name)
+    candidate = ASSETS_DIR / safe
+    if not candidate.exists() or safe == current:
+        return candidate
+    i = 2
+    while True:
+        candidate = ASSETS_DIR / f"{safe} ({i})"
+        if not candidate.exists() or candidate.name == current:
+            return candidate
+        i += 1
+def _load_sessions() -> dict:
+    """从磁盘加载全部会话（带锁）。"""
+    with _sessions_lock:
+        if not _SESSIONS_FILE.exists():
+            return {"sessions": []}
+        try:
+            data = json.loads(_SESSIONS_FILE.read_text(encoding="utf-8"))
+        except Exception as e:
+            print(f"[会话] 读取 sessions.json 失败：{e}")
+            return {"sessions": []}
+        # 迁移：为没有 assets_dir 的旧会话补建资产目录
+        changed = False
+        for s in data.get("sessions", []):
+            if not s.get("assets_dir"):
+                d = _unique_assets_dir(s.get("name", "未命名"))
+                d.mkdir(parents=True, exist_ok=True)
+                s["assets_dir"] = d.name
+                changed = True
+        if changed:
+            _save_sessions(data)
+        return data
+
+
+def _save_sessions(data: dict):
+    """原子写回会话数据（带锁）。"""
+    with _sessions_lock:
+        _SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _SESSIONS_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(_SESSIONS_FILE)
+
+
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+
+
+def list_sessions() -> list:
+    """返回会话摘要列表（不含消息正文），按 updated_at 倒序。"""
+    data = _load_sessions()
+    items = [
+        {"id": s["id"], "name": s.get("name", "新会话"),
+         "created_at": s.get("created_at", ""),
+         "updated_at": s.get("updated_at", ""),
+         "msg_count": len(s.get("messages", []))}
+        for s in data.get("sessions", [])
+    ]
+    items.sort(key=lambda x: x.get("updated_at", ""), reverse=True)
+    return items
+
+
+def get_session(sid: str) -> dict | None:
+    data = _load_sessions()
+    for s in data.get("sessions", []):
+        if s["id"] == sid:
+            return s
+    return None
+
+
+EMPTY_SESSION_NAME = "空会话"
+
+
+def create_session(name: str = "新会话") -> dict:
+    data = _load_sessions()
+    sid = uuid.uuid4().hex
+    now = _now_iso()
+    sess = {"id": sid, "name": name, "created_at": now, "updated_at": now, "messages": []}
+    # 创建与会话名对应的资产目录
+    assets_dir = _unique_assets_dir(name)
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    sess["assets_dir"] = assets_dir.name
+    # 创建会话外部临时文件子目录（Workspace/SessionFiles/<sid>/，拖入的外部
+    # 文件解析文本存放处；Workspace 不存在时随 parents 一并创建）
+    try:
+        from .uploads import session_ext_dir
+        session_ext_dir(sid)
+    except Exception:
+        pass
+    data.setdefault("sessions", []).append(sess)
+    _save_sessions(data)
+    return sess
+
+
+def rename_session(sid: str, name: str) -> bool:
+    data = _load_sessions()
+    for s in data.get("sessions", []):
+        if s["id"] == sid:
+            s["name"] = (name or "新会话").strip()[:60] or "新会话"
+            s["updated_at"] = _now_iso()
+            # 同步重命名资产目录
+            old_dir = s.get("assets_dir", "")
+            if old_dir:
+                old_path = ASSETS_DIR / old_dir
+                if old_path.exists():
+                    new_path = _unique_assets_dir(s["name"], current=old_dir)
+                    if new_path != old_path:
+                        try:
+                            old_path.rename(new_path)
+                        except OSError:
+                            pass
+                    s["assets_dir"] = new_path.name
+                else:
+                    # 目录不存在（可能被手动删除），重新创建
+                    new_path = _unique_assets_dir(s["name"])
+                    new_path.mkdir(parents=True, exist_ok=True)
+                    s["assets_dir"] = new_path.name
+            _save_sessions(data)
+            return True
+    return False
+
+
+def delete_session(sid: str) -> dict:
+    """删除指定会话；删完后若一个会话都不剩，则自动补建一个「空会话」。
+    返回 {"ok": bool, "new_session": dict|None}。"""
+    data = _load_sessions()
+    target = None
+    remaining = []
+    for s in data.get("sessions", []):
+        if s["id"] == sid:
+            target = s
+        else:
+            remaining.append(s)
+    data["sessions"] = remaining
+    new_session = None
+    if target is not None:
+        # 删除对应的资产目录
+        assets_dir_name = target.get("assets_dir", "")
+        if assets_dir_name:
+            assets_path = ASSETS_DIR / assets_dir_name
+            if assets_path.exists():
+                shutil.rmtree(assets_path, ignore_errors=True)
+        # 删除该会话单独维护的交互日志
+        delete_session_log(sid)
+        # 清理该会话的引用解析缓存与外部文件子目录（SessionFiles/<sid>/）
+        try:
+            from .uploads import drop_session_docs, drop_session_ext_dir
+            drop_session_docs(sid)
+            drop_session_ext_dir(sid)
+        except Exception:
+            pass
+        if not data["sessions"]:
+            now = _now_iso()
+            ns = {"id": uuid.uuid4().hex, "name": EMPTY_SESSION_NAME,
+                  "created_at": now, "updated_at": now, "messages": []}
+            ns_dir = _unique_assets_dir(EMPTY_SESSION_NAME)
+            ns_dir.mkdir(parents=True, exist_ok=True)
+            ns["assets_dir"] = ns_dir.name
+            data["sessions"].append(ns)
+            new_session = ns
+        _save_sessions(data)
+        return {"ok": True, "new_session": ({"id": new_session["id"], "name": new_session["name"]}
+                                            if new_session else None)}
+    return {"ok": False, "new_session": None}
+# ---------- 会话交互日志 ----------
+def _log_ts() -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+
+
+def _session_log_path(sid: str) -> Path:
+    return SESSION_LOGS_DIR / f"{sid}.jsonl"
+
+
+def append_session_log(sid: str, entry_type: str, **fields) -> None:
+    """向指定会话的日志追加一条记录（自动补时间戳），按时间顺序逐行写入 JSONL。"""
+    if not sid or not entry_type:
+        return
+    entry = {"ts": _log_ts(), "type": entry_type}
+    for k, v in fields.items():
+        entry[k] = v
+    line = json.dumps(entry, ensure_ascii=False)
+    with _session_logs_lock:
+        SESSION_LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        with open(_session_log_path(sid), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+
+def read_session_log(sid: str) -> list:
+    """读取指定会话的全部日志条目（按写入先后顺序）；文件不存在或坏行则跳过。"""
+    path = _session_log_path(sid)
+    if not path.exists():
+        return []
+    entries = []
+    with _session_logs_lock:
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                obj = json.loads(raw)
+            except Exception:
+                continue
+            if isinstance(obj, dict) and obj.get("type"):
+                entries.append(obj)
+    return entries
+
+
+def delete_session_log(sid: str) -> None:
+    """删除指定会话的日志文件（在删除会话时一并调用）。"""
+    with _session_logs_lock:
+        path = _session_log_path(sid)
+        if path.exists():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def append_session_messages(sid: str, messages: list) -> bool:
+    """向指定会话追加若干条消息（{role, content, events}），并更新 updated_at。"""
+    if not messages:
+        return False
+    data = _load_sessions()
+    for s in data.get("sessions", []):
+        if s["id"] == sid:
+            msgs = s.setdefault("messages", [])
+            next_mid = max((m.get("mid", 0) for m in msgs), default=0)
+            for m in messages:
+                next_mid += 1
+                entry = {"mid": next_mid, "role": m["role"], "content": m.get("content", "")}
+                if m.get("events"):
+                    entry["events"] = m["events"]
+                if m.get("attachments"):
+                    entry["attachments"] = m["attachments"]
+                msgs.append(entry)
+            s["updated_at"] = _now_iso()
+            _save_sessions(data)
+            return True
+    return False
+
+
+def is_session_ext_key_referenced(sid: str, key: str) -> bool:
+    """该 SessionFiles key 是否被会话中任一已持久化消息的附件引用。
+
+    输入框外部附件点 x 移除时据此决定能否删盘：只要历史气泡（含同名同内容
+    被重复拖入发送）还引用该 key，文件必须保留，否则历史气泡双击无法回读。
+    内存中的未发送芯片不参与判定——点 x 时前端已先行移除该芯片。
+    """
+    if not sid or not key:
+        return False
+    data = _load_sessions()
+    for s in data.get("sessions", []):
+        if s.get("id") != sid:
+            continue
+        for m in s.get("messages", []):
+            for a in (m.get("attachments") or []):
+                if isinstance(a, dict) and a.get("key") == key:
+                    return True
+        return False
+    return False
+
+
+def generate_session_name(user_text: str, ai_text: str) -> str:
+    """调用 LLM 根据首条对话生成简洁的会话标题（不超过 20 字）。失败时用用户问题截断。"""
+    try:
+        messages = [
+            {"role": "system", "content": "你是一个对话标题生成助手，根据用户与助手的首条对话生成一个不超过12个字的中文标题，只输出标题文字，不要加引号或解释。"},
+            {"role": "user", "content": f"用户：{user_text[:200]}\n助手：{ai_text[:200]}"},
+        ]
+        name = (app_core.call_llm(messages, max_tokens=64) or "").strip()
+        name = name.strip('"\'《》「』').splitlines()[0].strip()
+        return (name[:20]) if name else (user_text[:20] or "新会话")
+    except Exception as e:
+        print(f"[会话] 自动命名失败：{e}")
+        return (user_text[:20] or "新会话")
+
+
+def _persist_session_messages(session_id, query, answer_text, events=None, attachments=None):
+    """把一轮问答持久化到会话；若是首条对话则用 LLM 自动命名。"""
+    if not session_id or not query.strip() or not answer_text:
+        return
+    sess = get_session(session_id)
+    was_empty = (sess is not None) and (len(sess.get("messages", [])) == 0)
+    user_msg = {"role": "user", "content": query}
+    if attachments:
+        user_msg["attachments"] = attachments
+    append_session_messages(session_id, [
+        user_msg,
+        {"role": "assistant", "content": answer_text, "events": events or []},
+    ])
+    if was_empty:
+        new_name = generate_session_name(query, answer_text)
+        rename_session(session_id, new_name)
+        print(f"[会话] 自动命名：{new_name}")

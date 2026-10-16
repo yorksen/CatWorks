@@ -1,0 +1,377 @@
+// ===== 历史记录 =====
+async function loadHistory() {
+  try {
+    const resp = await fetch('/api/history');
+    const data = await resp.json();
+    renderHistory(data.history || []);
+  } catch (e) { console.error(e); }
+}
+
+function renderHistory(history) {
+  const el = document.getElementById('history');
+  if (!el) return;  // 聊天界面无历史面板，静默忽略
+  if (!history.length) {
+    el.innerHTML = '<div class="history-empty">暂无历史提问</div>';
+    return;
+  }
+  el.innerHTML = history.map((q, i) =>
+    `<div class="history-item" onclick="pickHistory(${i})">
+       <span class="q-text">${escapeHtml(q)}</span>
+       <button class="del-btn" onclick="event.stopPropagation(); delHistory(${i})" title="删除">×</button>
+     </div>`
+  ).join('');
+}
+
+function escapeHtml(s) {
+  const div = document.createElement('div');
+  div.textContent = s;
+  return div.innerHTML;
+}
+
+async function pickHistory(index) {
+  const resp = await fetch('/api/history');
+  const data = await resp.json();
+  const history = data.history || [];
+  if (history[index]) {
+    document.getElementById('query').value = history[index];
+    ask();
+  }
+}
+
+async function delHistory(index) {
+  const resp = await fetch(`/api/history/${index}`, {method: 'DELETE'});
+  const data = await resp.json();
+  renderHistory(data.history || []);
+}
+
+// ===== 原始文件侧边栏（选择 / 全选 / 删除 / 重建 / 停止）=====
+let rawFiles = [];
+let rawFileSizes = {};         // 文件名 -> 字节大小（附件卡片元信息用）
+let indexedMap = {};           // 文件名 -> 索引是否完整建立（false 显示灰色）
+let selectMode = false;        // 选择模式：文件名左侧显示圆框
+const selected = new Set();    // 已选中文件名
+let fileFilter = '';           // 文件搜索关键词（小写，空=显示全部）
+let activeDocName = '';        // 当前在文档查看页浏览的知识库文件名（列表高亮用）
+let rebuilding = false;        // 重建任务进行中
+let rebuildFiles = {};         // 重建任务的逐文件状态（name -> {status}）
+let pollTimer = null;
+let toastTimer = null;
+
+function showToast(msg, isError) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (isError ? ' error' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = 'toast'; }, 6000);
+}
+
+// 自定义 prompt 模态框——替代 window.prompt()。
+// pywebview 的 WKWebView 未实现 runJavaScriptTextInputPanelWithPrompt 委托，
+// 且补委托时 pyobjc 无法正确调用 NSString 参数的 completion handler，会导致
+// CompletionHandlerCallChecker 断言崩溃。这里用纯 HTML 模态框绕开。
+function appPrompt(message, defaultValue) {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.innerHTML =
+      '<div class="modal-box">' +
+        '<div class="modal-msg">' + escapeHtml(message) + '</div>' +
+        '<input type="text" class="modal-input" />' +
+        '<div class="modal-btns">' +
+          '<button class="modal-btn cancel" type="button">取消</button>' +
+          '<button class="modal-btn ok" type="button">确定</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(overlay);
+    const input = overlay.querySelector('.modal-input');
+    input.value = defaultValue || '';
+    const close = (val) => { overlay.remove(); resolve(val); };
+    overlay.querySelector('.ok').onclick = () => close(input.value);
+    overlay.querySelector('.cancel').onclick = () => close(null);
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter') close(input.value);
+      else if (e.key === 'Escape') close(null);
+    });
+    setTimeout(() => input.focus(), 10);
+  });
+}
+
+async function loadRawFiles() {
+  try {
+    const resp = await fetch('/api/raw_files');
+    const data = await resp.json();
+    rawFiles = data.files || [];
+    rawFileSizes = data.sizes || {};
+    indexedMap = data.indexed || {};
+    // 清理已不存在文件的选中态
+    for (const n of [...selected]) if (!rawFiles.includes(n)) selected.delete(n);
+    renderRawFiles();
+  } catch (e) { console.error(e); }
+}
+
+// 最近一次知识库列表的渲染签名（文件清单/索引态/重建态/勾选/选中高亮/筛选词）。
+// renderRawFiles 为 innerHTML 全量重建：重建索引期间 pollRebuildStatus 每 1.5s
+// 调用一次，而多数轮询周期里列表项状态并未变化（仅进度计数变化，显示在状态栏）；
+// 重复重建会销毁正被 :hover 的条目节点，导致 hover 灰底规律性闪烁。签名一致时跳过。
+let _rawListRenderSig = '';
+
+function renderRawFiles() {
+  // 先无条件同步编辑按钮文字与工具条显隐：空列表 / 无匹配时下方会提前结束，
+  // 若放在末尾会因提前 return 而不执行，导致切换编辑模式后按钮与工具条不更新
+  updateToolbar();
+  const el = document.getElementById('sbList');
+  const cnt = document.getElementById('sbCount');
+  if (cnt) cnt.textContent = rawFiles.length;
+  // 按搜索关键词筛选（大小写不敏感的子串匹配）；空关键词显示全部
+  const filtered = fileFilter
+    ? rawFiles.filter(n => n.toLowerCase().includes(fileFilter))
+    : rawFiles;
+  // 渲染输入签名：覆盖所有影响条目 HTML 的状态
+  const sig = JSON.stringify({
+    filter: fileFilter || '',
+    mode: selectMode ? 1 : 0,
+    rebuilding: rebuilding ? 1 : 0,
+    active: activeDocName || '',
+    picked: [...selected].sort(),
+    files: rawFiles,
+    indexed: rawFiles.map(n => (indexedMap[n] === false ? 0 : 1)),
+    visible: filtered,
+    statuses: filtered.map(n => ((rebuildFiles[n] || {}).status) || ''),
+  });
+  // 签名一致且现有条目数吻合：保留节点（含 :hover 态），不重建
+  if (sig === _rawListRenderSig) {
+    const expectItems = filtered.length;
+    if (el.querySelectorAll('.sb-item').length === expectItems) return;
+    if (!expectItems && el.querySelector('.sb-empty')) return;
+  }
+  _rawListRenderSig = sig;
+  if (!rawFiles.length) {
+    el.innerHTML = '<div class="sb-empty">Raw 目录暂无文件</div>';
+    return;
+  }
+  if (!filtered.length) {
+    el.innerHTML = `<div class="sb-empty">没有匹配“${escapeHtml(fileFilter)}”的文件</div>`;
+    return;
+  }
+  el.innerHTML = filtered.map((name) => {
+    const i = rawFiles.indexOf(name);  // 取原始索引，保证点击/拖拽仍指向正确项
+    const cls = ['sb-item'];
+    if (selectMode) cls.push('selectable');
+    if (selected.has(name)) cls.push('selected');
+    if (name === activeDocName) cls.push('active');
+    const st = rebuildFiles[name] && rebuildFiles[name].status;
+    if (st && st !== 'pending') cls.push('st-' + st);
+    // 重建批次内尚未完成（排队/处理中/失败）的文件索引视为未就绪 → 灰色；
+    // done 后恢复黑色（阶段B落盘前旧索引仍可查询），skipped 按实际状态显示
+    const inFlight = rebuilding && st &&
+      (st === 'pending' || st === 'running' || st === 'failed');
+    const unindexed = indexedMap[name] === false || inFlight;
+    // 悬停提示：失败原因（重建后仍保留红色标记时可见）> 未索引说明
+    let nameTitle = escapeHtml(name);
+    if (st === 'failed') {
+      const d = (rebuildFiles[name].detail || '').trim();
+      nameTitle += '&#10;解析失败' + (d ? '：' + escapeHtml(d) : '') +
+        '&#10;可重新勾选该文件重建';
+    } else if (unindexed) {
+      nameTitle += '&#10;索引未建立，重建后可恢复';
+    }
+    return `<div class="${cls.join(' ')}" data-i="${i}" draggable="true" title="${selectMode ? '' : '双击打开，或拖到下方聊天框作为问答上下文'}">
+       <span class="sb-check">${selected.has(name) ? '✓' : ''}</span>
+       <span class="sb-name${unindexed ? ' unindexed' : ''}" title="${nameTitle}">${escapeHtml(name)}</span>
+       ${st === 'running' ? '<span class="sb-spinner" title="重建中"></span>' : ''}
+       <button class="sb-menu-btn" data-name="${escapeHtml(name)}" title="更多操作">⋯</button>
+     </div>`;
+  }).join('');
+}
+
+// 设置「当前浏览文档」高亮：精确匹配列表文件名；召回打开的是分页 source md
+// （<文档名>_page_N.md）时按去分页后缀、去扩展名的 stem 匹配到原始文件。空名清除高亮
+function setActiveDocHighlight(name) {
+  activeDocName = '';
+  if (name) {
+    if (rawFiles.includes(name)) {
+      activeDocName = name;
+    } else {
+      const stem = name.replace(/_page_\d+\.md$/i, '').replace(/\.[^.]+$/, '').toLowerCase();
+      activeDocName = rawFiles.find(f =>
+        f.replace(/\.[^.]+$/, '').toLowerCase() === stem) || '';
+    }
+  }
+  renderRawFiles();
+}
+
+function setStatus(text) {
+  document.getElementById('sbStatusText').innerHTML = text;
+}
+
+function baseStatus() {
+  // 非编辑模式提示「双击打开」；编辑模式为勾选操作，改显示已选数量
+  const suffix = selectMode
+    ? (selected.size ? ` · 已选 ${selected.size} 个` : '')
+    : '(双击打开)';
+  setStatus(`共 <span id="sbCount">${rawFiles.length}</span> 个文件${suffix}`);
+}
+
+// 文件搜索框：输入即时筛选，清空恢复全部
+(function setupFileSearch() {
+  const input = document.getElementById('sbSearchInput');
+  const box = document.getElementById('sbSearch');
+  const clearBtn = document.getElementById('sbSearchClear');
+  input.addEventListener('input', () => {
+    fileFilter = input.value.trim().toLowerCase();
+    box.classList.toggle('has-text', input.value.length > 0);
+    renderRawFiles();
+    baseStatus();
+  });
+  clearBtn.addEventListener('click', () => {
+    input.value = '';
+    fileFilter = '';
+    box.classList.remove('has-text');
+    input.focus();
+    renderRawFiles();
+    baseStatus();
+  });
+  // Esc 清空搜索
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && input.value) {
+      input.value = '';
+      fileFilter = '';
+      box.classList.remove('has-text');
+      renderRawFiles();
+      baseStatus();
+    }
+  });
+})();
+
+// 界面状态统一收口：
+// - 全选/反选链接、底部操作条 仅在编辑模式或重建中显示
+// - 编辑按钮文字在 编辑/取消 间切换；全选链接文字在 全选/反选 间切换
+// - 删除/重建 在未选中任何文件时禁用；重建中禁用除停止外的所有按钮
+function updateToolbar() {
+  const on = selectMode || rebuilding;
+  document.getElementById('sidebar').classList.toggle('editing', on);
+  const btnEdit = document.getElementById('btnEdit');
+  btnEdit.textContent = selectMode ? '完成' : '编辑';
+  btnEdit.classList.toggle('active', selectMode);
+  btnEdit.disabled = rebuilding;
+  const btnAll = document.getElementById('btnSelectAll');
+  const visible = fileFilter
+    ? rawFiles.filter(n => n.toLowerCase().includes(fileFilter))
+    : rawFiles;
+  btnAll.textContent = (visible.length > 0 && visible.every(n => selected.has(n))) ? '反选' : '全选';
+  btnAll.classList.toggle('disabled', rebuilding);
+  document.getElementById('btnAdd').disabled = rebuilding;
+  document.getElementById('btnDelete').disabled = rebuilding || selected.size === 0;
+  document.getElementById('btnRebuild').disabled = rebuilding || selected.size === 0;
+  document.getElementById('btnStop').disabled = !rebuilding;
+}
+
+// 文件行点击：编辑模式下单击切换选中；非编辑模式下不响应（双击才打开文档）
+// 菜单按钮点击单独处理，不触发选中逻辑
+document.getElementById('sbList').addEventListener('click', e => {
+  if (e.target.closest('.sb-menu-btn')) {
+    const btn = e.target.closest('.sb-menu-btn');
+    e.stopPropagation();
+    const name = btn.dataset.name;
+    if (!name) return;
+    const rect = btn.getBoundingClientRect();
+    showSbMenu(name, rect.left, rect.bottom + 4);
+    return;
+  }
+  const item = e.target.closest('.sb-item');
+  if (!item) return;
+  const name = rawFiles[Number(item.dataset.i)];
+  if (!name) return;
+  if (selectMode) {
+    if (selected.has(name)) selected.delete(name); else selected.add(name);
+    renderRawFiles();
+    baseStatus();
+  }
+});
+
+// 非编辑模式下双击文件行打开文档内容查看页
+document.getElementById('sbList').addEventListener('dblclick', e => {
+  if (selectMode) return;  // 编辑模式下双击仅用于选中，不打开文档
+  if (e.target.closest('.sb-menu-btn')) return;  // 菜单按钮双击不打开文档
+  const item = e.target.closest('.sb-item');
+  if (!item) return;
+  const name = rawFiles[Number(item.dataset.i)];
+  if (name) openDocView(name);
+});
+
+// ===== 知识库列表行内菜单按钮（打开 / 删除 / 重建 / 停止）=====
+let _sbMenuName = null;
+const sbCtxMenu = document.getElementById('sbCtxMenu');
+function showSbMenu(name, x, y) {
+  _sbMenuName = name;
+  // 重建/停止互斥：重建进行中显示「停止」，否则显示「重建」
+  const showStop = rebuilding;
+  sbCtxMenu.querySelector('[data-action="rebuild"]').style.display = showStop ? 'none' : '';
+  sbCtxMenu.querySelector('[data-action="stop"]').style.display = showStop ? '' : 'none';
+  // 文档在构建过程中时禁用删除按钮（灰色）
+  const st = rebuildFiles[name] && rebuildFiles[name].status;
+  const inFlight = rebuilding && st &&
+    (st === 'pending' || st === 'running' || st === 'failed');
+  const delBtn = sbCtxMenu.querySelector('[data-action="delete"]');
+  delBtn.disabled = !!inFlight;
+  const mp = window.menuPosFromRect ? window.menuPosFromRect(x, y) : { x: x, y: y };
+  sbCtxMenu.style.left = mp.x + 'px';
+  sbCtxMenu.style.top = mp.y + 'px';
+  sbCtxMenu.classList.add('show');
+}
+function hideSbMenu() { sbCtxMenu.classList.remove('show'); _sbMenuName = null; }
+document.addEventListener('click', e => {
+  if (!sbCtxMenu.contains(e.target) && !e.target.closest('.sb-menu-btn')) hideSbMenu();
+});
+sbCtxMenu.querySelectorAll('button').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const action = btn.dataset.action;
+    const name = _sbMenuName;
+    hideSbMenu();
+    if (!name) return;
+    if (action === 'open') {
+      openDocView(name);
+    } else if (action === 'delete') {
+      const ok = await appConfirm(
+        `确认删除文件「${name}」？\n\n将级联删除 pipeline 为其建立的全部数据，该操作不可恢复。`,
+        { okText: '删除', danger: true }
+      );
+      if (!ok) return;
+      try {
+        const resp = await fetch('/api/raw_files/delete_batch', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({files: [name]}),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (data.succeeded) showToast(`删除完成`); else showToast('删除失败', true);
+        selected.delete(name);
+        loadRawFiles();
+        baseStatus();
+      } catch (err) { showToast('删除失败：' + err.message, true); }
+    } else if (action === 'rebuild') {
+      if (rebuilding) { showToast('重建任务正在进行中', true); return; }
+      const ok = await appConfirm(
+        `将为文件「${name}」重建数据（解析 → 提取实体/概念 → 链接 → 索引库 → 向量库）。\n\n确认开始？`,
+        { okText: '开始重建' }
+      );
+      if (!ok) return;
+      try {
+        const resp = await fetch('/api/rebuild', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({files: [name]}),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) { showToast('无法启动重建：' + (data.message || resp.status), true); return; }
+        showToast(data.message || '重建已开始');
+        startPolling();
+      } catch (err) { showToast('无法启动重建：' + err.message, true); }
+    } else if (action === 'stop') {
+      try {
+        const resp = await fetch('/api/rebuild/stop', {method: 'POST'});
+        const data = await resp.json().catch(() => ({}));
+        showToast(data.ok ? '已请求停止：当前文件处理完后停止' : '当前没有进行中的重建任务');
+      } catch (err) { showToast('停止请求失败：' + err.message, true); }
+    }
+  });
+});
+

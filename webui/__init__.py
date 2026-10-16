@@ -1,0 +1,26 @@
+"""webui — 阅师傅 Web 界面包（由原 gui_main.py 按功能拆分而来）。
+
+模块布局：
+  handler.py      HTTP Handler（Mixin 组装 + 路由调度）
+  api_pages.py    页面 / 静态资源 / 资产文件直出 / wiki 图片
+  api_sessions.py 会话 / 历史 / 布局 / UI 偏好
+  api_config.py   配置读取与保存（监听地址热切换）
+  api_assets.py   会话文件资产 CRUD
+  api_editor.py   资产文件可视化编辑模式接口（状态/轮询/存档）
+  api_ask.py      同步/流式问答与临时上下文解析
+  api_files.py    Raw 原始文件管理
+  api_misc.py     重建 / 清空知识库
+  sessions.py     会话持久化与交互日志
+  assets.py       会话资产目录
+  uploads.py      上传解析（multipart / zip / doc 转换）
+  uiprefs.py      UI 偏好持久化
+  page.py         根页面渲染
+  network.py      监听地址热切换
+  app.py          启动入口
+"""
+
+from .version import APP_VERSION
+from .handler import Handler
+from .app import main
+
+__all__ = ["APP_VERSION", "Handler", "main"]

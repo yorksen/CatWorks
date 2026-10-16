@@ -1,0 +1,265 @@
+"""webui.api_ask — 问答路由：临时上下文解析、同步/流式问答。"""
+
+import asyncio
+import json
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import app_core
+import react_agent
+
+from .assets import _assets_root
+from .sessions import _persist_session_messages, append_session_log
+from .uploads import (
+    CONTEXT_EXTENSIONS, CONTEXT_MAX_DOCS, CONTEXT_MAX_TEXT_CHARS,
+    CONTEXT_MAX_UPLOAD_BYTES, _extract_context_file_text,
+    _parse_external_docs, _parse_multipart, _parse_pinned_files,
+    resolve_ref_docs, save_session_ext_file, store_session_docs,
+)
+
+# 流式问答共用的长期事件循环（懒启动、守护线程，随进程退出）
+_stream_loop = None
+_stream_loop_lock = threading.Lock()
+
+
+def _get_stream_loop():
+    """返回进程内长期运行的 asyncio 事件循环。
+
+    流式问答底层用 langchain 的 ChatOpenAI，其内部 httpx.AsyncClient 会绑定到
+    首次使用的事件循环；若每个请求都 new_event_loop() 再 close()，第二个请求
+    复用已绑定到已关闭循环的客户端就会报 RuntimeError: Event loop is closed
+    （Windows 上必现）。改为所有请求共用同一长期事件循环即可根治，且与平台无关。
+    """
+    global _stream_loop
+    if _stream_loop is None:
+        with _stream_loop_lock:
+            if _stream_loop is None:
+                loop = asyncio.new_event_loop()
+                threading.Thread(target=loop.run_forever, daemon=True,
+                                 name="ask-stream-loop").start()
+                _stream_loop = loop
+    return _stream_loop
+
+
+class AskApiMixin:
+    def _route_post_ask(self, path, body):
+        """POST /api/context/parse | /api/ask | /api/ask/stream"""
+        if path == "/api/context/parse":
+            # 临时上下文文件：仅解析为文本回传给前端作为问答上下文，
+            # 不落 Raw、不建索引，转换产物全部放在临时目录并用完即删
+            ctype = self.headers.get("Content-Type", "")
+            if not ctype.startswith("multipart/form-data"):
+                self._send_json({"ok": False, "error": "需要 multipart/form-data"}, 400)
+                return True
+            docs, skipped = [], []
+            seen = set()
+            # session_id 由前端随 FormData 附带：解析文本落盘到会话临时目录
+            pairs, mfields = _parse_multipart(body, ctype)
+            session_id = (mfields.get("session_id") or "").strip() or None
+            work_root = tempfile.mkdtemp(prefix="wiki_ctx_")
+            try:
+                for idx, (fname, payload) in enumerate(pairs):
+                    safe = Path(fname).name
+                    if not safe or safe.startswith(("~$", ".")):
+                        skipped.append({"file": fname, "reason": "不合法的文件名"})
+                        continue
+                    ext = Path(safe).suffix.lower()
+                    if ext not in CONTEXT_EXTENSIONS:
+                        skipped.append({"file": safe,
+                                        "reason": "不支持的扩展名（仅 .md/.doc/.docx）"})
+                        continue
+                    if not payload:
+                        skipped.append({"file": safe, "reason": "空文件"})
+                        continue
+                    if len(payload) > CONTEXT_MAX_UPLOAD_BYTES:
+                        skipped.append({"file": safe, "reason": "超过 20MB 大小限制"})
+                        continue
+                    if len(docs) >= CONTEXT_MAX_DOCS:
+                        skipped.append({"file": safe, "reason": f"最多 {CONTEXT_MAX_DOCS} 个"})
+                        continue
+                    sub = Path(work_root) / f"f{idx}"
+                    sub.mkdir(parents=True, exist_ok=True)
+                    try:
+                        text = _extract_context_file_text(safe, payload, sub)
+                    except Exception as e:
+                        skipped.append({"file": safe,
+                                        "reason": f"解析失败：{type(e).__name__}: {e}"})
+                        continue
+                    if not text.strip():
+                        skipped.append({"file": safe, "reason": "未解析出文本内容"})
+                        continue
+                    # 解析文本落盘到会话临时目录（SessionFiles，哈希去重），
+                    # 返回 key 供双击预览/引用解析跨启动回读；无会话上下文时跳过
+                    key = None
+                    if session_id:
+                        key = save_session_ext_file(session_id, safe, text)
+                    # 同名不同内容共存（按内容哈希区分）；同内容重复则跳过，
+                    # 无落盘副本时退回按文件名去重
+                    ident = key or safe
+                    if ident in seen:
+                        skipped.append({"file": safe,
+                                        "reason": "与已添加的附件内容相同" if key
+                                                  else "同名文件重复"})
+                        continue
+                    seen.add(ident)
+                    docs.append({"name": safe,
+                                 "text": text[:CONTEXT_MAX_TEXT_CHARS],
+                                 **({"key": key} if key else {})})
+                    print(f"[临时上下文] {safe}（{len(payload)} 字节 → {len(text)} 字符）")
+            finally:
+                shutil.rmtree(work_root, ignore_errors=True)
+            self._send_json({"ok": True, "docs": docs, "skipped": skipped})
+        elif path == "/api/ask":
+            try:
+                data = json.loads(body.decode("utf-8"))
+                query = data.get("query", "")
+                mode = data.get("mode", "auto")
+                history = data.get("history", [])
+                if not isinstance(history, list):
+                    history = []
+            except Exception:
+                data, query, mode, history = {}, "", "auto", []
+            pinned_files = _parse_pinned_files(data)
+            external_docs = _parse_external_docs(data)
+            web_search = bool(data.get("web_search", False))
+            if mode not in ("entity", "vector", "hybrid", "auto", "none"):
+                mode = "auto"
+            # 引用型附件：无会话上下文，外部临时引用无法按名取回内容（占位说明）
+            external_docs = resolve_ref_docs(None, external_docs, None)
+            print(f"\n[提问] ({mode}) {query}" + (f" 附文件: {pinned_files}" if pinned_files else "")
+                  + (f" 外部文档: {[d['name'] for d in external_docs]}" if external_docs else "")
+                  + (f" 联网搜索: 开" if web_search else ""))
+            t0 = time.time()
+            try:
+                result = react_agent.run_query(query, mode=mode, history=history,
+                                               files=pinned_files, external_docs=external_docs,
+                                               web_search=web_search)
+            except Exception as e:
+                result = {"answer": f"问答失败：{type(e).__name__}: {e}", "tool_calls": []}
+            print(f"[完成] 耗时 {time.time()-t0:.1f}s，调用工具 {result['tool_calls']}")
+            # 存入历史
+            if query.strip():
+                app_core.add_history(query)
+            self._send_json(result)
+        elif path == "/api/ask/stream":
+            # SSE 流式问答：逐 token 推送推理/回答 + 工具调用事件
+            try:
+                data = json.loads(body.decode("utf-8"))
+                query = data.get("query", "")
+                mode = data.get("mode", "auto")
+                history = data.get("history", [])
+                if not isinstance(history, list):
+                    history = []
+            except Exception:
+                data, query, mode, history = {}, "", "auto", []
+            pinned_files = _parse_pinned_files(data)
+            external_docs = _parse_external_docs(data)
+            web_search = bool(data.get("web_search", False))
+            session_id = (data.get("session_id") or "").strip() or None
+            # 引用型附件解析：先缓存本次携带全文的文档，再把 ref 条目按名解析为文本
+            #（ext→会话缓存；asset/asset-folder→资产目录现读；知识库引用在前端已并入 files）
+            store_session_docs(session_id, [d for d in external_docs if not d.get("ref")])
+            external_docs = resolve_ref_docs(session_id, external_docs,
+                                             _assets_root(session_id) if session_id else None)
+            # 附件元信息（名称+类型，引用条目含原始来源 orig），用于会话恢复时重建附件胶囊
+            raw_att = data.get("msg_attachments", []) if isinstance(data, dict) else []
+            msg_attachments = []
+            if isinstance(raw_att, list):
+                for a in raw_att:
+                    if isinstance(a, dict):
+                        name = str(a.get("name", "")).strip()
+                        kind = str(a.get("kind", "in")).strip()
+                        orig = str(a.get("orig", "")).strip()
+                        if name:
+                            entry = {"name": name, "kind": kind}
+                            if orig:
+                                entry["orig"] = orig
+                            # key：外部附件落盘文件名（SessionFiles），气泡恢复后
+                            # 双击可跨启动回读；随 attachments 持久化到会话
+                            akey = str(a.get("key", "")).strip()
+                            if akey:
+                                entry["key"] = akey
+                            msg_attachments.append(entry)
+            if mode not in ("entity", "vector", "hybrid", "auto", "none"):
+                mode = "auto"
+            if query.strip():
+                app_core.add_history(query)
+            print(f"\n[提问·流式] ({mode}) {query}" + (f" 附文件: {pinned_files}" if pinned_files else "")
+                  + (f" 外部文档: {[d['name'] for d in external_docs]}" if external_docs else "")
+                  + (f" 联网搜索: 开" if web_search else "")
+                  + (f" 会话: {session_id}" if session_id else ""))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+
+            answer_parts = []  # 收集最终回答文本，用于持久化到会话
+            stream_meta = []
+            turn_events = []  # 捕获本轮所有事件，用于会话恢复时重建工具调用块
+
+            async def _emit():
+                nonlocal stream_meta
+                # 1) 先记录本轮用户输入（日志时间顺序的起点）；附件名一并记录
+                if session_id and query.strip():
+                    _user_fields = {"text": query}
+                    _att_names = [a.get("name", "") for a in msg_attachments if a.get("name")]
+                    if _att_names:
+                        _user_fields["attachments"] = _att_names
+                    append_session_log(session_id, "user", **_user_fields)
+                try:
+                    async for ev in react_agent.stream_query(query, mode=mode, history=history,
+                                                             files=pinned_files, external_docs=external_docs,
+                                                             web_search=web_search,
+                                                             assets_root=_assets_root(session_id) if session_id else None,
+                                                             session_id=session_id):
+                        turn_events.append(ev)
+                        etype = ev.get("type")
+                        if etype == "finalize_answer":
+                            answer_parts.append(ev.get("text", ""))
+                        elif etype == "tool_call" and session_id:
+                            # 2) 记录工具的选择（名称 + 输入摘要）
+                            append_session_log(session_id, "tool_call",
+                                               tool=ev.get("tool", ""),
+                                               input=ev.get("input", ""))
+                        elif etype == "tool_result" and session_id:
+                            # 3) 记录工具的执行结果（真实返回文本）
+                            append_session_log(session_id, "tool_result",
+                                               tool=ev.get("tool", ""),
+                                               result=ev.get("output", ""))
+                        if etype == "done":
+                            stream_meta = ev.get("metadata", [])
+                            # 4) 记录大模型最终回答（排在工具调用/结果之后，符合时间顺序）
+                            _final_answer = "".join(answer_parts).strip()
+                            if session_id and _final_answer:
+                                append_session_log(session_id, "answer", text=_final_answer)
+                            # 拦截 done：先完成会话持久化（保存消息 + 事件 + 附件 + 首条自动命名），再发给前端
+                            _persist_session_messages(session_id, query, _final_answer, turn_events, msg_attachments)
+                        line = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
+                        self.wfile.write(line.encode("utf-8"))
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            try:
+                # 提交到共享的长期事件循环执行，避免跨循环复用 httpx 异步客户端
+                # 导致的 "Event loop is closed"；本线程阻塞等待流结束以保持连接
+                fut = asyncio.run_coroutine_threadsafe(_emit(), _get_stream_loop())
+                fut.result()
+            except Exception as e:
+                err = "data: " + json.dumps(
+                    {"type": "error", "message": f"{type(e).__name__}: {e}"},
+                    ensure_ascii=False) + "\n\n"
+                try:
+                    self.wfile.write(err.encode("utf-8"))
+                    self.wfile.flush()
+                except Exception:
+                    pass
+            print(f"[完成·流式] {query}")
+        else:
+            return False
+        return True

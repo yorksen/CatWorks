@@ -1,0 +1,651 @@
+"""webui.uploads — 问答附件解析、multipart 解析、zip 解压与 doc→md 转换。"""
+
+import hashlib
+import os
+import re
+import sys
+import tempfile
+import zipfile
+from io import BytesIO
+from pathlib import Path
+from urllib.parse import unquote
+
+from paths import BASE
+
+import doc_rebuilder
+import doc_to_md
+import word_to_md
+
+# ============================== 上传允许的扩展名与临时上下文限制 ==============================
+
+# 上传允许的扩展名（与 Raw 支持的文件类型一致）
+UPLOAD_EXTENSIONS = {".md", ".doc", ".docx"}
+
+
+def _parse_pinned_files(data):
+    """从问答请求体中提取用户拖拽指定的文件名白名单。
+
+    仅保留 Raw 目录中真实存在的基名（防路径穿越），去重并限制数量。
+    """
+    raw = data.get("files", []) if isinstance(data, dict) else []
+    if not isinstance(raw, list):
+        return []
+    existing = {p.name for p in doc_rebuilder.RAW_DIR.glob("*") if p.is_file()}
+    out, seen = [], set()
+    for f in raw[:10]:
+        if not isinstance(f, str) or f in seen:
+            continue
+        if f in existing:
+            out.append(f)
+            seen.add(f)
+    return out
+
+
+# 临时上下文文件（外部拖入/选择，不入库不建索引）的限制
+CONTEXT_EXTENSIONS = {".md", ".doc", ".docx"}
+CONTEXT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024   # 单文件上传大小上限 20MB
+CONTEXT_MAX_TEXT_CHARS = 20000                # 单篇解析文本回传上限
+CONTEXT_MAX_DOCS = 10
+
+
+def _parse_external_docs(data):
+    """校验问答请求体中的外部文档，返回清洗后的列表。
+
+    两类条目：
+      普通附件  {name, text}          —— 前端已解析的全文；
+      引用条目  {name, ref: True, kind} —— 只按名引用此前发送过的文件，
+      内容由 resolve_ref_docs 按会话缓存/资产目录解析，不重复传输全文。
+    name 保留资产相对路径（含子目录，如 "报告/notes.md"），供 LLM 调用
+    read_file 时准确定位；但禁止路径穿越（..）和绝对路径。
+    """
+    raw = data.get("external_docs", []) if isinstance(data, dict) else []
+    if not isinstance(raw, list):
+        return []
+    out, seen = [], set()
+    for d in raw[:CONTEXT_MAX_DOCS]:
+        if not isinstance(d, dict):
+            continue
+        name = d.get("name", "")
+        text = d.get("text", "")
+        if not isinstance(name, str) or not isinstance(text, str):
+            continue
+        name = name.strip().strip('/')
+        # 安全：禁止路径穿越与绝对路径
+        if not name or '..' in name.split('/') \
+                or name.startswith('/') or name.startswith('\\'):
+            continue
+        if d.get("ref"):
+            # 引用条目：仅携带名字与来源类型（ext/asset/asset-folder），
+            # 无需后缀校验（资产文件夹没有扩展名），文本由后端解析；
+            # key 为落盘文件名（见 save_session_ext_file），跨启动按 key 回读
+            kind = d.get("kind", "ext")
+            if kind not in ("ext", "asset", "asset-folder"):
+                kind = "ext"
+            entry = {"name": name, "text": "", "ref": True, "kind": kind}
+            key = d.get("key", "")
+            if isinstance(key, str) and _EXT_KEY_RE.match(key) and '..' not in key:
+                entry["key"] = key
+            ident = ("asset-folder" if kind == "asset-folder" else kind, key or name)
+            if ident in seen:
+                continue
+            seen.add(ident)
+            out.append(entry)
+            continue
+        if Path(name).suffix.lower() not in CONTEXT_EXTENSIONS:
+            continue
+        entry = {"name": name, "text": text[:CONTEXT_MAX_TEXT_CHARS]}
+        # 会话资产目录中的真实文件：保留 kind 供 build_pinned_context 给出
+        # read_file/write_file_content 引导；外部临时附件（ext/缺省）不带 kind，
+        # 内容已随消息给出，禁止 LLM 再去文件系统查找
+        kind = "asset" if d.get("kind") == "asset" else "ext"
+        if kind == "asset":
+            entry["kind"] = "asset"
+        key = d.get("key", "")
+        if isinstance(key, str) and _EXT_KEY_RE.match(key) and '..' not in key:
+            entry["key"] = key
+        # 去重按「来源 + 身份」：资产相对路径与外部 key‖名 同名也不互相吞
+        ident = (kind, key or name)
+        if ident in seen:
+            continue
+        seen.add(ident)
+        out.append(entry)
+    return out
+
+
+# ============================== 会话级外部文档缓存（引用解析） ==============================
+
+# sid -> {key: 解析文本}。引用型附件发送时只带名字/key，内容从这里取回，
+# 避免同一文件的内容在请求中重复传输。仅存内存，随进程退出销毁；
+# 跨启动的持久化由 SessionFiles 落盘（见下方 save/load_session_ext_file）。
+_SESSION_DOC_CACHE = {}
+_SESSION_DOC_MAX = 20   # 每会话缓存的文档数上限（超出淘汰最早存入的）
+
+
+def store_session_docs(sid, docs):
+    """把本次请求携带全文的外部文档存入会话缓存（引用条目按名/key取回用）。
+
+    缓存键优先用落盘 key（同名不同内容的文件各自独立），无 key 时退回文件名
+    （兼容旧版前端/旧会话恢复的数据）。
+    """
+    if not sid:
+        return
+    bucket = _SESSION_DOC_CACHE.setdefault(sid, {})
+    for d in docs:
+        name, text = d.get("name"), d.get("text")
+        if name and isinstance(text, str) and text:
+            k = d.get("key") if isinstance(d.get("key"), str) and d.get("key") else name
+            bucket.pop(k, None)      # 重新存入即移到末尾（近似 LRU）
+            bucket[k] = text
+    while len(bucket) > _SESSION_DOC_MAX:
+        bucket.pop(next(iter(bucket)))
+
+
+def drop_session_docs(sid):
+    """会话删除时清理其缓存。"""
+    _SESSION_DOC_CACHE.pop(sid, None)
+
+
+# ============================== 会话外部文件落盘（SessionFiles） ==============================
+
+# 每个会话在 Workspace/SessionFiles/<sid>/ 下保存拖入的外部文件解析文本：
+# - 文件名 = 原名去扩展名 + 内容 md5 前 8 位 + ".md"，同名同内容自动去重复用，
+#   同名不同内容因哈希不同而共存（芯片显示原名，内部按 key 定位）；
+# - 会话删除时整目录清除；应用重启后仍可按 key 回读（双击预览/引用解析）。
+SESSION_FILES_DIR = BASE / "Workspace" / "SessionFiles"
+
+# key 合法字符：Unicode 词字符（含中文）+ 点/连字符，防路径分隔符；".." 另行排除
+_EXT_KEY_RE = re.compile(r'^[\w.-]{1,160}$', re.UNICODE)
+_SID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+_BAD_STEM_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f\s]')
+
+# ============================== 跨平台上传名净化与控制台安全打印 ==============================
+
+# Windows（NTFS）文件名非法字符：< > : " / \ | ? * 及 0x00-0x1f 控制符。
+# macOS（APFS）允许这些字符，故以下净化仅在 sys.platform == "win32" 时生效，
+# 保证 mac 侧上传命名行为与修复前完全一致。
+_WIN_ILLEGAL_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+# Windows 保留设备名（不区分大小写，带扩展名亦然），不能作为文件 stem
+_WIN_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def sanitize_upload_name_for_os(name):
+    """按目标操作系统净化上传文件名（保留扩展名）。
+
+    Windows 下 NTFS 不允许 < > : " / \\ | ? * 与控制符，且文件名不得以点/空格
+    结尾、不得为裸保留设备名；直接写盘会抛 OSError(Errno 22)，进而令上传 handler
+    线程崩溃、前端报 "Failed to fetch"。此处把非法字符替换为 "_"、去尾部点/空格、
+    给保留名加前缀，净化后继续入库（不丢弃用户文件）。
+    macOS 下原样返回，不影响既有实现。
+    """
+    if sys.platform != "win32":
+        return name
+    stem, dot, ext = name.rpartition(".")
+    if not dot:                      # 无扩展名（上传路径已校验扩展名，此行仅兜底）
+        stem, ext = name, ""
+    stem = _WIN_ILLEGAL_CHARS.sub("_", stem).rstrip(" .")
+    if stem.upper() in _WIN_RESERVED_NAMES:
+        stem = "_" + stem
+    if not stem:
+        stem = "file"
+    return f"{stem}.{ext}" if ext else stem
+
+
+def safe_print(*args, **kwargs):
+    """print 的编码安全包装。
+
+    Windows 打包（windowed）应用中 stdout 编码可能非 UTF-8（如 cp936），此时打印
+    emoji/生僻字符会抛 UnicodeEncodeError，反噬业务流程（曾致上传 handler 崩溃 →
+    "Failed to fetch"）。这里降级为「按控制台编码替换不可编码字符」，并吞掉打印
+    本身的一切异常，确保日志永不阻断主流程。mac 侧 stdout 为 UTF-8，行为不变。
+    """
+    try:
+        print(*args, **kwargs)
+    except UnicodeEncodeError:
+        try:
+            enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+            print(*(str(a).encode(enc, "replace").decode(enc, "replace")
+                    for a in args), **kwargs)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def session_ext_dir(sid):
+    """会话外部文件子目录（不存在则连同 Workspace 一起懒创建）。"""
+    if not isinstance(sid, str) or not _SID_RE.match(sid) or '..' in sid:
+        raise ValueError("非法会话 ID")
+    d = SESSION_FILES_DIR / sid
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def save_session_ext_file(sid, name, text):
+    """把外部文件解析文本落盘到会话临时目录，返回定位 key（文件名）。
+
+    同名同内容 → 哈希相同 → 复用已有文件；同名不同内容 → 哈希不同 → 共存。
+    失败返回 None（落盘属增强能力，不阻塞解析主流程）。
+    """
+    try:
+        stem = _session_ext_stem(name)
+        h8 = hashlib.md5(text.encode('utf-8')).hexdigest()[:8]
+        key = f"{stem}.{h8}.md"
+        d = session_ext_dir(sid)
+        p = d / key
+        if not p.exists():
+            p.write_text(text, encoding='utf-8')
+        return key
+    except Exception:
+        return None
+
+
+def load_session_ext_file(sid, key):
+    """按 key 读取会话外部文件文本；不存在/非法返回 None。"""
+    if not isinstance(sid, str) or not isinstance(key, str):
+        return None
+    if not _EXT_KEY_RE.match(key) or '..' in key or not _SID_RE.match(sid) or '..' in sid:
+        return None
+    try:
+        d = SESSION_FILES_DIR / sid
+        p = (d / key).resolve()
+        p.relative_to(SESSION_FILES_DIR.resolve())   # 防路径穿越
+    except (ValueError, OSError):
+        return None
+    try:
+        if not p.is_file():
+            return None
+        return p.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+
+
+def _session_ext_stem(name):
+    """外部文件名 → 落盘 key 使用的清洗 stem（与 save_session_ext_file 保持一致）。"""
+    stem = _BAD_STEM_CHARS.sub('_', Path(name).stem).replace('..', '_').strip('._ ') or 'file'
+    return stem[:80]
+
+
+def find_session_ext_by_name(sid, name):
+    """无 key 历史附件的兜底：按原文件名的 stem 扫描会话目录下「stem.<8位hash>.md」。
+
+    返回匹配的 key 列表（0/1/多个；按文件修改时间**新→旧**排序，最新的在首位）。
+    修复前拖入引用丢失 key 的历史消息可用本函数补救：恰好 1 个时可唯一回读；
+    多个时调用方取第 0 项即是最新版本（最常见场景是用户多次拖入同一份文件）。
+    非法 sid 返回空列表。
+    """
+    if not isinstance(sid, str) or not _SID_RE.match(sid) or '..' in sid:
+        return []
+    stem = _session_ext_stem(name)
+    d = SESSION_FILES_DIR / sid
+    if not d.is_dir():
+        return []
+    pat = re.compile(r'^' + re.escape(stem) + r'\.[0-9a-f]{8}\.md$')
+    out = []
+    try:
+        for p in d.iterdir():
+            if p.is_file() and pat.match(p.name):
+                try:
+                    mtime = p.stat().st_mtime
+                except OSError:
+                    mtime = 0
+                out.append((mtime, p.name))
+    except OSError:
+        return []
+    # 新 → 旧：mtime 大的排前面
+    out.sort(key=lambda x: x[0], reverse=True)
+    return [name for _, name in out]
+
+
+def load_session_ext_by_name(sid, name):
+    """按原文件名兜底回读：返回 (text, key, ambiguous)。
+
+    - 唯一匹配：(文本, key, False)
+    - 多个同名不同内容：**返回最新修改的那一份**（最稳妥启发式——
+      用户重复拖入同一份文件时最新版本即最终版）；同时 ambiguous=True
+      让上层知道存在多份，可选做额外提示。不再像旧版那样硬失败让用户手动删。
+    - 无匹配/非法：(None, None, False)
+    """
+    candidates = find_session_ext_by_name(sid, name)
+    if not candidates:
+        return None, None, False
+    # 永远取第 0 项（find_session_ext_by_name 已按 mtime 新→旧排好）
+    key = candidates[0]
+    ambiguous = len(candidates) > 1
+    return load_session_ext_file(sid, key), key, ambiguous
+
+
+def delete_session_ext_file(sid, key):
+    """删除会话外部文件的落盘副本（输入框附件点 x 移除、且无历史消息引用时）。
+
+    调用方必须先用 sessions.is_session_ext_key_referenced 确认无历史气泡引用，
+    否则历史消息双击将无法回读。文件不存在视为删除成功（幂等）；
+    sid/key 非法或删除失败返回 False。
+    """
+    if not isinstance(sid, str) or not isinstance(key, str):
+        return False
+    if (not _SID_RE.match(sid) or '..' in sid
+            or not _EXT_KEY_RE.match(key) or '..' in key):
+        return False
+    try:
+        p = (SESSION_FILES_DIR / sid / key).resolve()
+        p.relative_to(SESSION_FILES_DIR.resolve())   # 防路径穿越
+    except (ValueError, OSError):
+        return False
+    try:
+        p.unlink()
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def drop_session_ext_dir(sid):
+    """会话删除时清除其外部文件子目录。"""
+    if not isinstance(sid, str) or not _SID_RE.match(sid) or '..' in sid:
+        return
+    import shutil
+    shutil.rmtree(SESSION_FILES_DIR / sid, ignore_errors=True)
+
+
+def _read_asset_text(assets_root, rel, kind):
+    """读取资产文件/目录文本（引用解析用）；目录拼接全部文件内容。"""
+    try:
+        root = Path(assets_root).resolve()
+        target = (root / rel).resolve()
+        target.relative_to(root)   # 防路径穿越
+    except (ValueError, OSError):
+        return None
+    try:
+        if not target.exists():
+            return None
+        if target.is_file():
+            return target.read_text(encoding="utf-8", errors="replace")
+        parts = []
+        for p in sorted(target.rglob("*")):
+            if p.is_file():
+                try:
+                    parts.append(p.read_text(encoding="utf-8", errors="replace"))
+                except Exception:
+                    pass
+        return "\n\n".join(parts)
+    except Exception:
+        return None
+
+
+def resolve_ref_docs(sid, docs, assets_root=None):
+    """把 ref 引用条目解析为真实文本：
+
+    - ext           → 会话缓存（该文件首次发送时由 store_session_docs 存入），
+      未命中且带 key 时回退到 SessionFiles 落盘文件（跨启动仍可解析）；
+    - asset/asset-folder → 资产目录现读（内容以磁盘当前状态为准，无需缓存）。
+    解析失败的条目替换为占位说明，让模型告知用户重新添加。
+    解析后的条目保留 ref 标记，供 build_pinned_context 标注「引用」。
+    """
+    out = []
+    for d in docs:
+        if not d.get("ref"):
+            out.append(d)
+            continue
+        name, kind = d["name"], d.get("kind", "ext")
+        key = d.get("key", "")
+        text = None
+        if kind == "ext":
+            cache_key = key if (isinstance(key, str) and key) else name
+            text = _SESSION_DOC_CACHE.get(sid or "", {}).get(cache_key)
+            if text is None and sid:
+                if key:
+                    # 带 key：按 key 精确回读（同名不同内容各自独立）
+                    text = load_session_ext_file(sid, key)
+                else:
+                    # 无 key（修复前产生的历史引用）：按文件名兜底。
+                    # 新版本 load_session_ext_by_name 在同名多份时返回最新修改的那一份，
+                    # 不再因为语义歧义硬失败；仍会把 ambiguous 标志回来，
+                    # 但调用方直接用返回文本即可（用户场景大多是重复拖入同一份文件）。
+                    text, _, _ = load_session_ext_by_name(sid, name)
+        elif kind in ("asset", "asset-folder") and assets_root:
+            text = _read_asset_text(assets_root, name, kind)
+        if text is None:
+            out.append({"name": name, "ref": True,
+                        "text": f"（引用的文件「{name}」内容暂不可用："
+                                f"临时附件内容未随本会话缓存，请提示用户重新添加该文件后引用）"})
+        else:
+            # key 必须继续透传：两个同名不同内容的 ext 引用要靠 key 在
+            # build_pinned_context 中保持各自身份，否则会再次被按名去重吞掉一份；
+            # asset 类保留 kind 以保留 read_file/write_file_content 引导
+            entry = {"name": name, "text": text, "ref": True}
+            if isinstance(key, str) and key:
+                entry["key"] = key
+            if kind in ("asset", "asset-folder"):
+                entry["kind"] = kind
+            out.append(entry)
+    return out
+
+
+def _extract_context_file_text(name, payload, work_dir):
+    """把单个外部文件解析为纯文本（Markdown 形式）。
+
+    - .md：直接按 UTF-8 读取；
+    - .doc/.docx：复用 word_to_md 的解析逻辑（doc→docx→块→分页 md），
+      但输出到临时目录、enhance=False（跳过图片 LLM 描述/翻译），再拼回文本。
+    解析产物全部落在 work_dir，调用方负责整体删除。
+    """
+    suffix = Path(name).suffix.lower()
+    if suffix == ".md":
+        return payload.decode("utf-8", errors="replace")
+
+    if suffix not in (".doc", ".docx"):
+        raise ValueError("不支持的扩展名")
+
+    raw_path = work_dir / Path(name).name
+    raw_path.write_bytes(payload)
+    md_dir = work_dir / "md"
+    convert_dir = work_dir / "convert"
+    md_files = word_to_md.convert_word_to_md(
+        raw_path,
+        out_dir=md_dir,
+        images_root=work_dir / "images",
+        convert_dir=convert_dir,
+        enhance=False,
+    )
+
+    def _page_no(p):
+        m = re.search(r"page_(\d+)", p.name)
+        return int(m.group(1)) if m else 0
+
+    parts = [p.read_text(encoding="utf-8", errors="replace")
+             for p in sorted(md_files, key=_page_no)]
+    return "\n\n".join(parts)
+
+
+def _parse_multipart(body, content_type):
+    """解析 multipart/form-data，返回 (files, fields)。
+
+    files  : [(filename, bytes), ...]   带 filename 的文件 part
+    fields : {name: value}              普通表单字段（取第一个值）
+
+    文件名优先取 RFC5987 filename*（URL 编码），否则取 filename=。
+    """
+    m = re.search(r'boundary="?([^";]+)"?', content_type)
+    if not m:
+        return [], {}
+    delim = b"--" + m.group(1).encode("latin-1")
+    files, fields = [], {}
+    for part in body.split(delim)[1:]:
+        if part.startswith(b"--"):
+            break
+        if part.startswith(b"\r\n"):
+            part = part[2:]
+        if part.endswith(b"\r\n"):
+            part = part[:-2]
+        sep = part.find(b"\r\n\r\n")
+        if sep == -1:
+            continue
+        headers = part[:sep].decode("utf-8", "replace")
+        payload = part[sep + 4:]
+        # 提取字段名
+        name = None
+        for line in headers.split("\r\n"):
+            if line.lower().startswith("content-disposition"):
+                nm = re.search(r'name="([^"]*)"', line)
+                if nm:
+                    name = nm.group(1)
+                break
+        fname = None
+        for line in headers.split("\r\n"):
+            if not line.lower().startswith("content-disposition"):
+                continue
+            star = re.search(r"filename\*=(?:utf-8|UTF-8)''([^;\r\n]+)", line)
+            if star:
+                fname = unquote(star.group(1)).strip('"')
+            else:
+                fm = re.search(r'filename="([^"]*)"', line)
+                if fm is None:
+                    fm = re.search(r"filename=([^;\r\n]+)", line)
+                if fm:
+                    fname = fm.group(1).strip('"')
+        if fname is not None:
+            if fname:  # 有文件名的 part 视为文件
+                files.append((fname, payload))
+        elif name is not None and name not in fields:
+            fields[name] = payload.decode("utf-8", "replace")
+    return files, fields
+
+
+def _parse_multipart_files(body, content_type):
+    """解析 multipart/form-data 请求体，返回 [(filename, bytes), ...]。
+
+    仅取带 filename 的 part（浏览器 <input type=file> 上传字段）；
+    文件名优先取 RFC5987 filename*（URL 编码，跨网络客户端通用），
+    否则取 filename= 的原始 UTF-8 值。纯标准库实现，无额外依赖。
+    """
+    files, _ = _parse_multipart(body, content_type)
+    return files
+
+
+def _unique_path(dest_dir, name):
+    """在 dest_dir 下为 name 生成不冲突的路径（重名追加 (1)(2)）。"""
+    dest_dir = Path(dest_dir)
+    base = dest_dir / name
+    if not base.exists():
+        return base
+    stem, suffix = Path(name).stem, Path(name).suffix
+    i = 1
+    while True:
+        cand = dest_dir / f"{stem} ({i}){suffix}"
+        if not cand.exists():
+            return cand
+        i += 1
+
+
+def _safe_upload_rel_path(fname, target_dir):
+    """把上传文件名安全解析到 target_dir 内，保留其中的相对目录结构。
+
+    拖拽上传时文件名可能是形如「目录A/子目录/b.md」的相对路径；文件选择框
+    上传时通常只是「b.md」。本函数统一处理两种情况：
+      - 统一斜杠，丢弃空段与「.」段；
+      - 出现「..」段一律拒绝（防目录穿越）；
+      - 最终解析后的绝对路径必须仍在 target_dir 内。
+
+    返回 (target_path, rel_posix)；不合法或越界时返回 (None, None)。
+    """
+    parts = []
+    for seg in str(fname).replace("\\", "/").split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            return None, None
+        parts.append(seg)
+    if not parts:
+        return None, None
+    target_dir = Path(target_dir)
+    target = (target_dir.joinpath(*parts)).resolve()
+    try:
+        target.relative_to(target_dir.resolve())
+    except ValueError:
+        return None, None
+    return target, "/".join(parts)
+
+
+def _safe_zip_member_path(member_name, dest_dir):
+    """安全解析 zip 成员路径到 dest_dir，防 Zip Slip。返回 None 表示越界。"""
+    member_name = member_name.replace("\\", "/")
+    # 去掉开头的 / 或 ./
+    while member_name.startswith("/"):
+        member_name = member_name[1:]
+    member_name = member_name.lstrip("./")
+    if not member_name:
+        return None
+    target = (Path(dest_dir) / member_name).resolve()
+    dest_resolved = Path(dest_dir).resolve()
+    try:
+        target.relative_to(dest_resolved)
+    except ValueError:
+        return None
+    return target
+
+
+def _process_zip_upload(zip_data, dest_dir, skipped):
+    """递归解压 zip 到 dest_dir，转换 doc/docx 为 md，嵌套 zip 继续解压。
+
+    - .md       直接写入
+    - .doc/.docx 转换为 .md 写入
+    - .zip      递归解压到同名子目录
+    - 其他文件   加入 skipped 列表，不写入
+
+    skipped 为 list[dict]，会就地追加 {"name": 原相对路径, "reason": 原因}。
+    """
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        zf = zipfile.ZipFile(BytesIO(zip_data))
+    except zipfile.BadZipFile:
+        skipped.append({"name": "(zip文件损坏)", "reason": "不是有效的 ZIP 文件"})
+        return
+    with zf:
+        for member in zf.namelist():
+            if member.endswith("/"):
+                continue  # 目录条目
+            target = _safe_zip_member_path(member, dest_dir)
+            if target is None:
+                skipped.append({"name": member, "reason": "路径越界，已忽略"})
+                continue
+            suffix = target.suffix.lower()
+            data = zf.read(member)
+            if suffix == ".md":
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            elif suffix in (".doc", ".docx"):
+                # 转换为 .md，用唯一路径避免与已有 .md 重名覆盖
+                md_target = _unique_path(target.parent, target.stem + ".md")
+                try:
+                    with tempfile.NamedTemporaryFile(
+                            suffix=suffix, delete=False) as tmp:
+                        tmp.write(data)
+                        tmp_path = tmp.name
+                    md_text = doc_to_md.convert_docx_to_md(tmp_path) \
+                        if suffix == ".docx" \
+                        else doc_to_md.convert_doc_to_md(tmp_path, md_target)
+                    # convert_doc_to_md 会写文件；convert_docx_to_md 返回文本
+                    if suffix == ".docx":
+                        md_target.parent.mkdir(parents=True, exist_ok=True)
+                        md_target.write_text(md_text, encoding="utf-8")
+                except Exception as e:
+                    skipped.append({"name": member,
+                                    "reason": f"转换失败：{type(e).__name__}: {e}"})
+                finally:
+                    try:
+                        os.unlink(tmp_path)
+                    except Exception:
+                        pass
+            elif suffix == ".zip":
+                # 嵌套 zip：解压到同名子目录（去掉 .zip 后缀）
+                sub_dest = target.with_suffix("")
+                sub_dest.mkdir(parents=True, exist_ok=True)
+                _process_zip_upload(data, sub_dest, skipped)
+            else:
+                skipped.append({"name": member, "reason": "不支持的文件类型"})

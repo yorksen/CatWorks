@@ -1,0 +1,39 @@
+"""webui.app — 服务启动入口（gui_main.main()）。"""
+
+import argparse
+
+from http.server import ThreadingHTTPServer
+
+import app_config
+import app_core
+
+from .handler import Handler
+from .network import _lan_ip, _server_serve_loop
+from .version import APP_VERSION
+
+def main():
+    if not app_core.dashscope.api_key:
+        raise SystemExit("未检测到 DASHSCOPE_API_KEY 环境变量，请先设置。")
+    if not app_core.DB_PATH.exists():
+        raise SystemExit(f"未找到索引数据库: {app_core.DB_PATH}\n请先运行 pipeline.py 构建索引。")
+
+    parser = argparse.ArgumentParser(description="阅师傅")
+    parser.add_argument("--port", type=int, default=8765, help="服务端口")
+    args = parser.parse_args()
+
+    # 初始监听地址由配置 expose_network 决定（默认仅本机）
+    expose = bool(app_config.get("expose_network"))
+    host = "0.0.0.0" if expose else "127.0.0.1"
+    server = ThreadingHTTPServer((host, args.port), Handler)
+    print(f"阅师傅 {APP_VERSION} 已启动: http://localhost:{args.port}")
+    if expose:
+        print(f"已暴露到网络，局域网访问: http://{_lan_ip()}:{args.port}")
+    print(f"监听地址: {host}:{args.port}")
+    print(f"数据库: {app_core.DB_PATH}")
+    print("按 Ctrl+C 停止")
+    # 首次启动（无模型列表缓存）时后台自动从 DashScope 获取一次，供设置页下拉初始化
+    app_core.auto_refresh_model_lists_on_startup()
+    try:
+        _server_serve_loop(server, args.port, Handler)
+    except KeyboardInterrupt:
+        print("\n服务已停止")

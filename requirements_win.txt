@@ -1,0 +1,31 @@
+# 阅师傅 — Windows 依赖清单（封装 / 运行环境）
+# 运行环境：Python 3.11.9（x64 / AMD64），在 Windows 上打包与运行。
+#
+# 用法：
+#   venv-win\Scripts\python.exe -m pip install -r requirements_win.txt
+#
+# 与 requirements.txt 的关系：
+#   requirements.txt 记录的是「业务一阶依赖」，macOS / Windows 通用；
+#   Windows 比 macOS 多出的只有平台专有的图形界面后端与打包工具链
+#   （macOS 侧对应的是 pyobjc-*，见 requirements.txt 备注）。
+#   业务依赖通过 -r 引用 requirements.txt（单一真源），避免两处维护漂移。
+
+# --- 业务依赖（与 macOS 共用，单一真源） ---
+-r requirements.txt
+
+# --- Windows 图形界面后端 ---
+# pywebview 在 Windows 上使用 WinForms + Edge WebView2（.NET），
+# 与 macOS 的 pyobjc/WKWebView 后端不同，故额外引入：
+pywebview==6.2.1
+pythonnet==3.2.1
+
+# --- Windows 打包工具链 ---
+# PyInstaller 在 Windows 上依赖 pywin32-ctypes 读写 PE 资源（图标等）。
+pyinstaller==6.22.3
+pywin32-ctypes==0.2.3
+
+# 备注：
+# - clr_loader==0.3.1、cffi==2.1.1 由 pythonnet 自动引入（传递依赖，勿手动固定）；
+# - pyinstaller-hooks-contrib / altgraph / pefile / setuptools 由 PyInstaller 自动引入；
+# - macOS 专有的 pyobjc-* 系列不会出现在 Windows 环境；反之 pythonnet /
+#   clr_loader / pywin32-ctypes 也不会出现在 macOS 环境。

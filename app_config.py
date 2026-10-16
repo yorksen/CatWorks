@@ -1,0 +1,237 @@
+#!/usr/bin/env python
+"""app_config.py — 应用统一配置（单一配置源）
+
+配置文件：Workspace/config.json
+优先级：配置文件 > 环境变量 > 代码默认值
+
+首次加载时若配置文件不存在，会用环境变量（DASHSCOPE_API_KEY / TAVILY_API_KEY）
+和内置默认值播种一份配置文件，保证从旧版本平滑迁移。
+
+当前管理的配置项：
+  - dashscope_api_key    DashScope（灵积）API Key
+  - tavily_api_key       Tavily 联网搜索 API Key
+  - chunk_size           向量化切片大小（字符数）
+  - chunk_overlap_ratio  切片 overlap 占切片大小的比例（0.1 / 0.2 / 0.3）
+  - llm_model            大模型名称（DashScope 或本地部署的模型名，可自定义）
+  - embedding_model      向量化模型名称（DashScope 或本地部署的模型名，可自定义）
+  - rebuild_max_workers  重建文档时的并行文件数（1~100，默认 4）
+  - agent_max_rounds     单次问答允许的最大 Agent 轮数（25~100 步进 5，默认 30）
+  - llm_provider / embedding_provider  提供方：dashscope | local（各自独立）
+  - *_local_base_url / *_local_api_key 本地部署模型的 OpenAI 兼容接口地址与密钥
+  - expose_network      是否暴露到局域网（true 监听 0.0.0.0，false 仅监听 127.0.0.1）
+"""
+
+import json
+import os
+import sys
+import threading
+from pathlib import Path
+
+from paths import BASE
+CONFIG_FILE = BASE / "Workspace" / "config.json"
+
+# 内置默认值
+DEFAULTS = {
+    "dashscope_api_key": "",
+    "tavily_api_key": "",
+    "chunk_size": 500,
+    "chunk_overlap_ratio": 0.1,
+    "llm_model": "qwen-max",
+    "embedding_model": "text-embedding-v1",
+    "rebuild_max_workers": 4,
+    # 单次问答中 Agent（模型 与 工具）循环允许的最大轮数，作为 LangGraph 的
+    # recursion_limit 传入；越高越能处理需多次检索的复杂问题，但更慢、更耗 token
+    "agent_max_rounds": 30,
+    # 模型提供方：dashscope（云端）| local（本地部署，OpenAI 兼容接口）
+    # LLM 与 Embedding 各自独立，可自由组合（如本地 LLM + 云端 Embedding）
+    "llm_provider": "dashscope",
+    "llm_local_base_url": "",
+    "llm_local_api_key": "",
+    "embedding_provider": "dashscope",
+    "embedding_local_base_url": "",
+    "embedding_local_api_key": "",
+    # 视觉模型：Word/Markdown 导入时识别图片（生成描述或转 Mermaid 图表）
+    "vision_provider": "dashscope",
+    "vision_model": "qwen3-vl-plus",
+    "vision_local_base_url": "",
+    "vision_local_api_key": "",
+    # 自定义系统提示词：空字符串表示使用内置默认提示词
+    "system_prompt": "",
+    # 是否暴露到网络：false=仅监听 127.0.0.1（本机访问）；true=监听 0.0.0.0（局域网可访问）
+    "expose_network": False,
+    # 检索相似度阈值（0~1）：向量检索 / BM25向量检索中，最终相似度低于该值的文档不会被选用；
+    # 若全部候选文档均低于阈值，则不选用任何文档。两种检索方式共用同一个阈值（最终相似度均归一化到 0~1）。
+    "retrieval_threshold": 0.3,
+    # BM25向量检索的融合权重（0~1）：融合分 = (1-w)*向量余弦 + w*BM25 归一化分。
+    # 值越大越偏 BM25 词面匹配，越小越偏向量语义检索。
+    "hybrid_bm25_weight": 0.5,
+}
+
+# 模型提供方取值
+PROVIDER_CHOICES = ("dashscope", "local")
+
+# 允许的切片大小 / overlap 比例（与设置页下拉项保持一致）
+CHUNK_SIZE_CHOICES = (250, 500, 1000, 2000)
+CHUNK_OVERLAP_RATIO_CHOICES = (0.1, 0.2, 0.3)
+
+# 重建文档并发数：下拉候选（允许自定义 1~100 的整数）
+REBUILD_WORKER_CHOICES = (1, 2, 4, 8, 16, 32)
+REBUILD_WORKERS_MIN, REBUILD_WORKERS_MAX = 1, 100
+
+# 问答最大轮数：固定档位 25、30、…、100（步进 5），与设置页下拉一致
+AGENT_MAX_ROUNDS_CHOICES = tuple(range(25, 101, 5))
+
+# 设置页下拉推荐的模型（仅作候选提示，允许用户输入任意自定义模型名）
+LLM_MODEL_CHOICES = (
+    "qwen-max",
+    "qwen3.8-max",
+    "qwen3.7-plus",
+    "qwen3.8-flash",
+    "deepseek-v4-pro-0813",
+)
+EMBEDDING_MODEL_CHOICES = (
+    "text-embedding-v1",
+    "text-embedding-v4",
+    "qwen3.7-text-embedding",
+)
+# 设置页下拉推荐的视觉模型（仅作候选提示，允许自定义模型名）
+# 注意：DashScope 各账号可用视觉模型不同（可用 GET /compatible-mode/v1/models 查询），
+# 此处列出主流账号可用的模型，不在此列的模型可通过"自定义…"输入
+VISION_MODEL_CHOICES = (
+    "qwen3-vl-plus",
+    "qwen-vl-ocr",
+)
+
+# 使用可重入锁：save_config 持锁后会调用 load_config（同样请求该锁）
+_lock = threading.RLock()
+_config = None
+
+
+def _seed_values() -> dict:
+    """配置文件不存在时的初始值：默认值 + 环境变量回填。"""
+    return {
+        **DEFAULTS,
+        "dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
+        "tavily_api_key": os.getenv("TAVILY_API_KEY", "").strip(),
+    }
+
+
+def _coerce(values: dict) -> dict:
+    """类型校正与白名单约束，保证写入/读取的配置合法。"""
+    out = dict(DEFAULTS)
+    out["dashscope_api_key"] = str(values.get("dashscope_api_key", "") or "").strip()
+    out["tavily_api_key"] = str(values.get("tavily_api_key", "") or "").strip()
+    try:
+        cs = int(values.get("chunk_size", DEFAULTS["chunk_size"]))
+        out["chunk_size"] = cs if cs in CHUNK_SIZE_CHOICES else DEFAULTS["chunk_size"]
+    except (TypeError, ValueError):
+        out["chunk_size"] = DEFAULTS["chunk_size"]
+    try:
+        ratio = float(values.get("chunk_overlap_ratio", DEFAULTS["chunk_overlap_ratio"]))
+        # 容忍前端传 10 / 0.1 两种形式
+        if ratio > 1:
+            ratio = ratio / 100.0
+        out["chunk_overlap_ratio"] = (
+            ratio if ratio in CHUNK_OVERLAP_RATIO_CHOICES else DEFAULTS["chunk_overlap_ratio"]
+        )
+    except (TypeError, ValueError):
+        out["chunk_overlap_ratio"] = DEFAULTS["chunk_overlap_ratio"]
+    # 模型名允许自定义，只做空值/空白兜底
+    llm = str(values.get("llm_model", "") or "").strip()
+    out["llm_model"] = llm or DEFAULTS["llm_model"]
+    emb = str(values.get("embedding_model", "") or "").strip()
+    out["embedding_model"] = emb or DEFAULTS["embedding_model"]
+    # 提供方与本地连接信息
+    for k in ("llm_provider", "embedding_provider"):
+        p = str(values.get(k, "") or "").strip()
+        out[k] = p if p in PROVIDER_CHOICES else DEFAULTS[k]
+    for k in ("llm_local_base_url", "llm_local_api_key",
+              "embedding_local_base_url", "embedding_local_api_key",
+              "vision_local_base_url", "vision_local_api_key"):
+        out[k] = str(values.get(k, "") or "").strip()
+    # 视觉模型：提供方白名单 + 模型名允许自定义，只做空值/空白兜底
+    vp = str(values.get("vision_provider", "") or "").strip()
+    out["vision_provider"] = vp if vp in PROVIDER_CHOICES else DEFAULTS["vision_provider"]
+    vm = str(values.get("vision_model", "") or "").strip()
+    out["vision_model"] = vm or DEFAULTS["vision_model"]
+    # 自定义系统提示词：原样保存（允许空字符串表示使用默认）
+    out["system_prompt"] = str(values.get("system_prompt", "") or "")
+    # 是否暴露到网络：仅接受布尔真值
+    out["expose_network"] = bool(values.get("expose_network", False))
+    # 重建并发数：1~100 的整数，非法值回退默认
+    try:
+        w = int(float(values.get("rebuild_max_workers", DEFAULTS["rebuild_max_workers"])))
+        out["rebuild_max_workers"] = (
+            w if REBUILD_WORKERS_MIN <= w <= REBUILD_WORKERS_MAX
+            else DEFAULTS["rebuild_max_workers"]
+        )
+    except (TypeError, ValueError):
+        out["rebuild_max_workers"] = DEFAULTS["rebuild_max_workers"]
+    # 问答最大轮数：仅接受下拉固定档位（25~100 步进 5），非法值回退默认
+    try:
+        r = int(float(values.get("agent_max_rounds", DEFAULTS["agent_max_rounds"])))
+        out["agent_max_rounds"] = (
+            r if r in AGENT_MAX_ROUNDS_CHOICES else DEFAULTS["agent_max_rounds"]
+        )
+    except (TypeError, ValueError):
+        out["agent_max_rounds"] = DEFAULTS["agent_max_rounds"]
+    # 检索相似度阈值：0~1 的浮点数，非法值回退默认
+    try:
+        thr = float(values.get("retrieval_threshold", DEFAULTS["retrieval_threshold"]))
+        thr = max(0.0, min(1.0, thr))
+        out["retrieval_threshold"] = thr
+    except (TypeError, ValueError):
+        out["retrieval_threshold"] = DEFAULTS["retrieval_threshold"]
+    # BM25 融合权重：0~1 的浮点数，非法值回退默认
+    try:
+        w = float(values.get("hybrid_bm25_weight", DEFAULTS["hybrid_bm25_weight"]))
+        w = max(0.0, min(1.0, w))
+        out["hybrid_bm25_weight"] = w
+    except (TypeError, ValueError):
+        out["hybrid_bm25_weight"] = DEFAULTS["hybrid_bm25_weight"]
+    return out
+
+
+def load_config(force: bool = False) -> dict:
+    """加载生效配置（带缓存）。force=True 时强制重读文件。"""
+    global _config
+    with _lock:
+        if _config is not None and not force:
+            return _config
+        if CONFIG_FILE.exists():
+            try:
+                data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    data = {}
+            except Exception:
+                data = {}
+            merged = {**_seed_values(), **data}
+        else:
+            merged = _seed_values()
+        _config = _coerce(merged)
+        return _config
+
+
+def get(key: str):
+    """读取单个配置项。"""
+    return load_config().get(key, DEFAULTS.get(key))
+
+
+def chunk_overlap() -> int:
+    """根据当前切片大小与比例计算实际 overlap 字符数。"""
+    return int(round(get("chunk_size") * get("chunk_overlap_ratio")))
+
+
+def save_config(partial: dict) -> dict:
+    """合并保存配置到文件，并刷新内存缓存。返回保存后的生效配置。"""
+    global _config
+    with _lock:
+        current = load_config()
+        merged = {**current, **(partial or {})}
+        coerced = _coerce(merged)
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CONFIG_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(coerced, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(CONFIG_FILE)
+        _config = coerced
+        return coerced

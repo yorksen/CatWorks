@@ -1,0 +1,143 @@
+"""webui.api_sessions — 会话 / 历史 / 布局 / UI 偏好路由。"""
+
+import json
+
+from urllib.parse import unquote
+
+import app_core
+import editor_state
+from paths import BASE
+
+from .sessions import (
+    create_session, delete_session, get_session, list_sessions,
+    read_session_log, rename_session,
+)
+from .uiprefs import save_ui_prefs
+
+
+class SessionsApiMixin:
+    def _route_get_sessions(self, path):
+        """GET /api/history | /api/layout | /api/sessions[/<sid>[/log]]"""
+        if path == "/api/history":
+            self._send_json({"history": app_core.load_history()})
+        elif path == "/api/layout":
+            # 布局持久化（边栏宽度、聊天输入框高度）
+            layout_file = BASE / "Workspace" / "layout.json"
+            if not layout_file.exists():
+                self._send_json({})
+            else:
+                try:
+                    self._send_json(json.loads(layout_file.read_text("utf-8")))
+                except Exception:
+                    self._send_json({})
+        elif path == "/api/sessions":
+            self._send_json({"sessions": list_sessions()})
+        elif path.startswith("/api/sessions/"):
+            _rest = path[len("/api/sessions/"):]
+            _parts = _rest.split("/", 1)
+            sid = unquote(_parts[0])
+            _sub = _parts[1] if len(_parts) > 1 else ""
+            if _sub == "log":
+                # 读取该会话单独维护的交互日志（用户输入/模型回答/工具调用/工具结果）
+                if get_session(sid) is None:
+                    self._send_json({"ok": False, "error": "会话不存在"}, 404)
+                else:
+                    _sess = get_session(sid)
+                    self._send_json({"ok": True, "name": _sess.get("name", ""),
+                                     "entries": read_session_log(sid)})
+            else:
+                sess = get_session(sid)
+                if sess:
+                    self._send_json({"ok": True, "session": sess})
+                else:
+                    self._send_json({"ok": False, "error": "会话不存在"}, 404)
+        else:
+            return False
+        return True
+    def _route_post_sessions(self, path, body):
+        """POST /api/ui_prefs | /api/sessions（新建）| /api/sessions/<sid>/{rename,delete}"""
+        if path == "/api/ui_prefs":
+            # 保存检索模式 / 联网搜索开关偏好
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            prefs = save_ui_prefs(
+                mode=payload.get("mode"),
+                web_search=payload.get("webSearch") if "webSearch" in payload
+                else payload.get("web_search"),
+                session_id=payload.get("sessionId"),
+            )
+            self._send_json({"ok": True, "prefs": prefs})
+        elif path == "/api/sessions":
+            # 新建会话（可选 body {"name": "..."}，默认「新会话」）
+            init_name = "新会话"
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+                if isinstance(payload, dict) and str(payload.get("name", "")).strip():
+                    init_name = str(payload["name"]).strip()[:60]
+            except Exception:
+                pass
+            sess = create_session(init_name)
+            self._send_json({"ok": True, "session": {
+                "id": sess["id"], "name": sess["name"],
+                "created_at": sess["created_at"], "updated_at": sess["updated_at"],
+            }})
+        elif path.startswith("/api/sessions/"):
+            rest = path[len("/api/sessions/"):]
+            parts = rest.split("/", 1)
+            sid = unquote(parts[0])
+            sub = parts[1] if len(parts) > 1 else ""
+            if sub == "rename":
+                try:
+                    data = json.loads(body.decode("utf-8"))
+                except Exception:
+                    data = {}
+                name = (data.get("name") or "").strip()
+                ok = rename_session(sid, name)
+                self._send_json({"ok": ok})
+            elif sub == "delete":
+                res = delete_session(sid)
+                if res.get("ok"):
+                    # 资产目录随会话删除：兜底清理该会话的全部编辑器内存状态，
+                    # 防止残留的「当前打开文件」/未保存内容成为孤儿并干扰工具
+                    editor_state.purge_session(sid)
+                self._send_json(res)
+            else:
+                self._send_json({"ok": False, "error": "不支持的操作"}, 404)
+        elif path == "/api/layout":
+            # 布局持久化（边栏宽度、聊天输入框高度）
+            try:
+                data = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                data = {}
+            layout_file = BASE / "Workspace" / "layout.json"
+            try:
+                layout_file.parent.mkdir(parents=True, exist_ok=True)
+                layout_file.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+            except Exception:
+                pass
+            self._send_json({"ok": True})
+        elif path == "/api/history":
+            try:
+                data = json.loads(body.decode("utf-8"))
+                query = data.get("query", "")
+            except Exception:
+                query = ""
+            self._send_json({"history": app_core.add_history(query)})
+        else:
+            return False
+        return True
+    def _route_delete_history(self, path):
+        """DELETE /api/history/<index>：删除单条历史"""
+        if path.startswith("/api/history/"):
+            try:
+                index = int(path.rsplit("/", 1)[-1])
+            except ValueError:
+                index = -1
+            self._send_json({"history": app_core.delete_history(index)})
+        else:
+            return False
+        return True

@@ -1,0 +1,1016 @@
+// ===== 右侧文件资产边栏 =====
+let _assetsTree = [];
+let _assetsRootName = '';  // 当前会话的资产目录名（根节点标题）
+let _assetsRootExpanded = true;  // 根节点是否展开
+let _assetsExpanded = new Set();  // 展开的目录路径集合
+let _assetsSelected = new Set();  // 选中的文件/目录路径集合
+let _assetsCtxPath = '';   // 右键菜单操作的路径
+let _assetsCtxType = '';   // 右键菜单操作的类型（file/dir）
+let _assetsCtxParent = ''; // 右键菜单操作的父目录路径
+
+let _assetsChecksum = null;  // 当前资产目录 checksum，用于变更检测
+let _assetsChecksumTimer = null;
+
+async function loadAssetsTree() {
+  if (!currentSessionId) {
+    document.getElementById('assetsTree').innerHTML = '';
+    document.getElementById('assetsEmpty').style.display = '';
+    _assetsChecksum = null;
+    return;
+  }
+  try {
+    const r = await fetch(`/api/assets/${encodeURIComponent(currentSessionId)}/tree`);
+    const j = await r.json();
+    if (j.ok) {
+      _assetsTree = j.tree || [];
+      _assetsRootName = j.root || '文件资产';
+      // 树刷新后校正本地未保存状态：已被删除（用户或 LLM 触发）的文件不再标红
+      if (typeof pruneDeletedDirty === 'function') pruneDeletedDirty(currentSessionId, _assetsTree);
+      renderAssetsTree();
+      // 刷新时同步更新 checksum，避免刷新一次又触发一次
+      pollAssetsChecksum(true);
+    } else {
+      document.getElementById('assetsTree').innerHTML = '';
+      document.getElementById('assetsEmpty').style.display = '';
+    }
+  } catch (e) { console.error('加载资产失败', e); }
+}
+
+// 每 2 秒检查一次资产目录是否有变化，变了就自动刷新
+async function pollAssetsChecksum(sync = false) {
+  if (_assetsChecksumTimer) clearTimeout(_assetsChecksumTimer);
+  if (!currentSessionId) {
+    _assetsChecksumTimer = setTimeout(pollAssetsChecksum, 2000);
+    return;
+  }
+  try {
+    const r = await fetch(`/api/assets/${encodeURIComponent(currentSessionId)}/checksum`);
+    const j = await r.json();
+    if (j.ok) {
+      if (sync) {
+        _assetsChecksum = j.checksum;
+      } else if (_assetsChecksum !== null && j.checksum !== _assetsChecksum) {
+        // 有变化，刷新资产树（会重新拉 tree 接口，并更新 checksum）
+        loadAssetsTree();
+        return;
+      } else if (_assetsChecksum === null) {
+        _assetsChecksum = j.checksum;
+      }
+    }
+  } catch (e) { /* 网络错误就跳过，等下一轮 */ }
+  _assetsChecksumTimer = setTimeout(pollAssetsChecksum, 2000);
+}
+
+pollAssetsChecksum();
+
+// 计算包含未保存文件的目录路径集合（用于将未保存文件的上层目录标红，spec §3.11）
+// 对每个未保存文件路径，收集其所有祖先目录（含根目录，以空串表示）。
+function dirtyDirsOfSession(sid) {
+  const dirs = new Set();
+  if (typeof dirtyPathsOfSession !== 'function') return dirs;
+  for (const filePath of dirtyPathsOfSession(sid)) {
+    let p = filePath;
+    while (true) {
+      const idx = p.lastIndexOf('/');
+      if (idx <= 0) { dirs.add(''); break; }  // 根目录
+      p = p.slice(0, idx);
+      dirs.add(p);
+    }
+  }
+  return dirs;
+}
+
+function renderAssetsTree() {
+  const container = document.getElementById('assetsTree');
+  const empty = document.getElementById('assetsEmpty');
+  container.innerHTML = '';
+  // 未保存文件的祖先目录集合（含根），用于目录标红
+  const dirtyDirs = dirtyDirsOfSession(currentSessionId);
+  // 根节点：当前会话的资产目录，始终展开，可作为放置目标
+  const rootRow = document.createElement('div');
+  rootRow.className = 'tree-row tree-root' + (_assetsSelected.has('') ? ' selected' : '');
+  rootRow.dataset.path = '';
+  rootRow.dataset.type = 'dir';
+  // 根节点不可拖拽
+  rootRow.draggable = false;
+
+  const rootToggle = document.createElement('span');
+  rootToggle.className = 'tree-toggle';
+  rootToggle.textContent = _assetsRootExpanded ? '▼' : '▶';
+  rootToggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    _assetsRootExpanded = !_assetsRootExpanded;
+    renderAssetsTree();
+  });
+  rootRow.appendChild(rootToggle);
+
+  const rootIcon = document.createElement('span');
+  rootIcon.className = 'tree-icon';
+  rootIcon.textContent = _assetsRootExpanded ? '📂' : '📁';
+  rootRow.appendChild(rootIcon);
+
+  const rootLabel = document.createElement('span');
+  rootLabel.className = 'tree-label' + (dirtyDirs.has('') ? ' dirty-dir' : '');
+  rootLabel.textContent = _assetsRootName || '文件资产';
+  rootLabel.title = _assetsRootName || '文件资产';
+  rootRow.appendChild(rootLabel);
+
+  // 根节点点击：仅负责选中；展开/折叠由三角独立处理
+  rootRow.addEventListener('click', (e) => {
+    if (e.shiftKey) {
+      if (_assetsSelected.has('')) _assetsSelected.delete('');
+      else _assetsSelected.add('');
+    } else {
+      _assetsSelected.clear();
+      _assetsSelected.add('');
+    }
+    renderAssetsTree();
+  });
+
+  // 根节点右键：在根目录操作
+  rootRow.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    _assetsCtxPath = '';
+    _assetsCtxType = 'dir';
+    _assetsCtxParent = '';
+    showAssetsCtxMenu(e.clientX, e.clientY);
+  });
+
+  // 根节点作为放置目标：移动/复制到根目录（Option/Ctrl 按下时为复制）
+  rootRow.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    if (_isExternalFileDrop(e)) {
+      e.dataTransfer.dropEffect = 'copy';
+    } else {
+      e.dataTransfer.dropEffect = _isCopyDrag(e) ? 'copy' : 'move';
+    }
+    rootRow.classList.add('drag-over');
+  });
+  rootRow.addEventListener('dragleave', () => {
+    rootRow.classList.remove('drag-over');
+  });
+  rootRow.addEventListener('drop', async (e) => {
+    // 外部文件拖拽上传：不做移动，交给面板级上传处理（不要 stopPropagation）
+    if (_isExternalFileDrop(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    rootRow.classList.remove('drag-over');
+    let paths;
+    try {
+      paths = JSON.parse(e.dataTransfer.getData('text/plain'));
+    } catch (_) { return; }
+    if (!Array.isArray(paths) || !paths.length) return;
+    if (!currentSessionId) return;
+    const copyMode = _isCopyDrag(e);
+    // 复制到根目录：根级文件原地建「 副本」，子目录项复制到根；
+    // 移动到根目录：根级同名项由后端按「目标已存在同名项」跳过并提示
+    await _submitAssetTreeOp(paths, '', copyMode ? 'copy' : 'move');
+  });
+
+  container.appendChild(rootRow);
+
+  if (!_assetsRootExpanded) {
+    // 根目录折叠：不渲染子节点
+    empty.style.display = 'none';
+    return;
+  }
+
+  if (!_assetsTree.length) {
+    // 根目录为空时显示空提示
+    empty.style.display = '';
+    const childWrap = document.createElement('div');
+    childWrap.className = 'tree-children';
+    const hint = document.createElement('div');
+    hint.style.cssText = 'padding:6px 8px;color:#9ca3af;font-size:11px;font-style:italic;';
+    hint.textContent = '（空目录，右键新建文件/目录）';
+    childWrap.appendChild(hint);
+    container.appendChild(childWrap);
+  } else {
+    empty.style.display = 'none';
+    const childWrap = document.createElement('div');
+    childWrap.className = 'tree-children';
+    childWrap.appendChild(_renderTreeNodes(_assetsTree, '', dirtyDirs));
+    container.appendChild(childWrap);
+  }
+}
+
+function _renderTreeNodes(nodes, parentPath, dirtyDirs) {
+  const frag = document.createDocumentFragment();
+  for (const node of nodes) {
+    const path = parentPath ? `${parentPath}/${node.name}` : node.name;
+    const isDir = node.type === 'dir';
+    const expanded = _assetsExpanded.has(path);
+    const selected = _assetsSelected.has(path);
+    const row = document.createElement('div');
+    row.className = 'tree-row' + (selected ? ' selected' : '');
+    row.dataset.path = path;
+    row.dataset.type = node.type;
+    row.draggable = true;  // 允许拖拽
+
+    const toggle = document.createElement('span');
+    toggle.className = 'tree-toggle';
+    toggle.textContent = isDir ? (expanded ? '▼' : '▶') : '';
+    // 三角独立处理折叠，stopPropagation 避免触发 row 的选中逻辑
+    if (isDir) {
+      toggle.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (_assetsExpanded.has(path)) _assetsExpanded.delete(path);
+        else _assetsExpanded.add(path);
+        renderAssetsTree();
+      });
+    }
+    row.appendChild(toggle);
+
+    const icon = document.createElement('span');
+    icon.className = 'tree-icon';
+    icon.textContent = isDir ? (expanded ? '📂' : '📁') : '📄';
+    row.appendChild(icon);
+
+    const label = document.createElement('span');
+    label.className = 'tree-label';
+    label.textContent = node.name;
+    label.title = node.name;
+    // 未保存标记：编辑状态下的未存档改动，文件名后追加 *（红色，spec §1.8）
+    if (!isDir && typeof dirtyPathsOfSession === 'function' &&
+        dirtyPathsOfSession(currentSessionId).has(path)) {
+      label.classList.add('unsaved');
+      label.textContent = node.name + ' *';
+    }
+    // 目录标红：若该目录下（含子目录）存在未保存文件，则目录名称标红（不加 *）
+    if (isDir && dirtyDirs && dirtyDirs.has(path)) {
+      label.classList.add('dirty-dir');
+    }
+    row.appendChild(label);
+
+    // 点击：普通点击=单选；Shift+点击=多选切换；目录展开/折叠由三角独立处理
+    row.addEventListener('click', (e) => {
+      if (e.shiftKey) {
+        if (_assetsSelected.has(path)) _assetsSelected.delete(path);
+        else _assetsSelected.add(path);
+      } else {
+        _assetsSelected.clear();
+        _assetsSelected.add(path);
+      }
+      renderAssetsTree();
+    });
+
+    // 双击文件 → 打开内容查看页
+    if (!isDir) {
+      row.addEventListener('dblclick', () => openAssetDocView(path));
+    }
+
+    // 拖拽：记录被拖拽的路径集合（text/plain 用于资产树内移动；application/x-asset-file 用于拖到聊天）
+    row.addEventListener('dragstart', (e) => {
+      // 如果当前行未被选中，则只拖这一项
+      if (!_assetsSelected.has(path)) {
+        _assetsSelected.clear();
+        _assetsSelected.add(path);
+        renderAssetsTree();
+      }
+      const payload = JSON.stringify([..._assetsSelected]);
+      e.dataTransfer.effectAllowed = 'copyMove';
+      e.dataTransfer.setData('text/plain', payload);
+      e.dataTransfer.setData('application/x-asset-file', payload);
+    });
+
+    // 拖拽悬停在目录上：高亮 + 允许放置；Option/Ctrl 按下时显示复制光标
+    if (isDir) {
+      row.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        if (_isExternalFileDrop(e)) {
+          e.dataTransfer.dropEffect = 'copy';
+        } else {
+          e.dataTransfer.dropEffect = _isCopyDrag(e) ? 'copy' : 'move';
+        }
+        row.classList.add('drag-over');
+      });
+      row.addEventListener('dragleave', () => {
+        row.classList.remove('drag-over');
+      });
+      row.addEventListener('drop', async (e) => {
+        // 外部文件拖拽上传：交给面板级上传处理（不要 stopPropagation）
+        if (_isExternalFileDrop(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        row.classList.remove('drag-over');
+        let paths;
+        try {
+          paths = JSON.parse(e.dataTransfer.getData('text/plain'));
+        } catch (_) { return; }
+        if (!Array.isArray(paths) || !paths.length) return;
+        if (!currentSessionId) return;
+        const copyMode = _isCopyDrag(e);
+        // 移动到自身无意义；复制时放行（拖到自身所在目录=原地建副本，由后端按
+        // 「 副本」命名处理；目录拖到自身上则由后端拒绝「不能复制到自身子目录」）
+        if (!copyMode && paths.includes(path)) { showToast('不能移入自身', true); return; }
+        await _submitAssetTreeOp(paths, path, copyMode ? 'copy' : 'move');
+      });
+    }
+
+    // 右键菜单
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      _assetsCtxPath = path;
+      _assetsCtxType = node.type;
+      _assetsCtxParent = parentPath;
+      showAssetsCtxMenu(e.clientX, e.clientY);
+    });
+
+    frag.appendChild(row);
+
+    if (isDir && expanded && node.children) {
+      const childWrap = document.createElement('div');
+      childWrap.className = 'tree-children';
+      childWrap.appendChild(_renderTreeNodes(node.children, path, dirtyDirs));
+      frag.appendChild(childWrap);
+    }
+  }
+  return frag;
+}
+
+const assetsCtxMenu = document.getElementById('assetsCtxMenu');
+// 下载目标：右键项在多选集合中→下载整个选中集合；否则仅下载右键项。
+// 根目录（空路径）也可下载（下载全部资产）。
+function _downloadTargetPaths() {
+  let targets = [];
+  if (_assetsCtxPath !== undefined && _assetsCtxPath !== null) {
+    if (_assetsSelected.has(_assetsCtxPath) && _assetsSelected.size > 0) {
+      targets = [..._assetsSelected];
+    } else {
+      targets = [_assetsCtxPath];
+    }
+  }
+  return targets;
+}
+// 判断某个相对路径在资产树中是否为目录（用于决定是否弹出压缩包命名）
+// 空字符串代表根目录，视为目录。
+function _isDirPath(rel) {
+  if (!rel) return true;
+  const parts = rel.split('/');
+  let nodes = _assetsTree;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const found = (nodes || []).find(n => n.type === 'dir' && n.name === parts[i]);
+    if (!found) return false;
+    nodes = found.children || [];
+  }
+  const node = (nodes || []).find(n => n.name === parts[parts.length - 1]);
+  return node ? node.type === 'dir' : false;
+}
+// 菜单项可见性控制：
+// - 新建文件/目录：多选且跨目录时隐藏（创建位置不明确）
+// - 重命名/复制名称/复制路径：多选时隐藏（操作目标不明确）
+// - 上传：仅右键目录（含根）时显示；多选跨目录时也隐藏
+// - 下载：有选中项时显示
+// - 多余分割线（上方无可见菜单项时）自动隐藏
+function _syncDownloadMenuVisibility() {
+  const targets = _downloadTargetPaths();
+  const canDownload = targets.length > 0;
+  const isMulti = _assetsSelected.size > 1;
+  // 多选时检查是否来自同一父目录
+  let sameParent = true;
+  if (isMulti && _assetsSelected.has(_assetsCtxPath)) {
+    const parents = new Set();
+    for (const p of _assetsSelected) {
+      parents.add(p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+    }
+    sameParent = parents.size === 1;
+  }
+  const showNew = !isMulti || sameParent;
+  const isCtxRoot = _assetsCtxPath === '';
+  const showRename = !isMulti && !isCtxRoot;
+  const isCtxDir = isCtxRoot || _isDirPath(_assetsCtxPath);
+  const showUpload = isCtxDir && (!isMulti || sameParent);
+
+  const items = {
+    ctxNewFile: showNew,
+    ctxNewDir: showNew,
+    ctxSepRename: showRename,
+    ctxRename: showRename,
+    ctxCopyName: showRename,
+    ctxCopyPath: showRename,
+    ctxSepDownload: canDownload,
+    ctxDownloadMd: canDownload,
+    ctxDownloadDocx: canDownload,
+    ctxUpload: showUpload,
+    ctxSepDelete: !isCtxRoot,   // 根目录不显示删除
+    ctxDelete: !isCtxRoot,
+  };
+  // 先设置各项可见性
+  for (const [id, show] of Object.entries(items)) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = show ? '' : 'none';
+  }
+  // 清理多余分割线：从可见项序列中去掉连续分割线、首尾分割线
+  const menu = document.getElementById('assetsCtxMenu');
+  const children = [...menu.children];
+  // 收集可见项索引
+  const visibleIdx = children
+    .map((c, i) => c.style.display !== 'none' ? i : -1)
+    .filter(i => i >= 0);
+  // 标记需要隐藏的分割线：首项/末项是分割线，或连续两项都是分割线
+  const toHide = new Set();
+  for (let k = 0; k < visibleIdx.length; k++) {
+    const child = children[visibleIdx[k]];
+    if (!child.classList.contains('ctx-sep')) continue;
+    // 首项或末项是分割线 → 隐藏
+    if (k === 0 || k === visibleIdx.length - 1) { toHide.add(visibleIdx[k]); continue; }
+    // 前一项也是分割线 → 隐藏当前
+    const prev = children[visibleIdx[k - 1]];
+    if (prev.classList.contains('ctx-sep')) toHide.add(visibleIdx[k]);
+  }
+  toHide.forEach(i => { children[i].style.display = 'none'; });
+}
+function showAssetsCtxMenu(x, y) {
+  _syncDownloadMenuVisibility();
+  const mp = window.menuPosFromMouse ? window.menuPosFromMouse(x, y) : { x: x, y: y };
+  const z = parseFloat(document.body.style.zoom) || 1;
+  // 视口边界钳制值（视觉坐标）同步除以 zoom，换算到菜单的定位坐标系
+  assetsCtxMenu.style.left = Math.min(mp.x, (window.innerWidth - 160) / z) + 'px';
+  assetsCtxMenu.style.top = Math.min(mp.y, (window.innerHeight - 280) / z) + 'px';
+  assetsCtxMenu.classList.add('show');
+}
+function hideAssetsCtxMenu() {
+  assetsCtxMenu.classList.remove('show');
+}
+document.addEventListener('click', (e) => {
+  if (!assetsCtxMenu.contains(e.target)) hideAssetsCtxMenu();
+});
+// 空白区域右键 → 在根目录新建
+document.getElementById('assetsTree').addEventListener('contextmenu', (e) => {
+  if (e.target.closest('.tree-row')) return;
+  e.preventDefault();
+  _assetsCtxPath = '';
+  _assetsCtxType = 'dir';
+  _assetsCtxParent = '';
+  showAssetsCtxMenu(e.clientX, e.clientY);
+});
+
+// 复制文本到剪贴板：优先 Clipboard API，失败则降级为 textarea + execCommand
+async function _copyText(text, okLabel) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(`${okLabel}：${text}`);
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); showToast(`${okLabel}：${text}`); }
+    catch (e2) { showToast('复制失败，请手动复制', true); }
+    document.body.removeChild(ta);
+  }
+}
+
+assetsCtxMenu.querySelectorAll('button').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const action = btn.dataset.action;
+    hideAssetsCtxMenu();
+    if (!currentSessionId) return;
+    const sid = encodeURIComponent(currentSessionId);
+    // 确定操作的目标目录：右键点目录→在其内部创建；右键点文件→在其同级创建
+    let dirPath = '';
+    if (_assetsCtxPath) {
+      dirPath = _assetsCtxType === 'dir' ? _assetsCtxPath : _assetsCtxParent;
+    }
+
+    if (action === 'new-file') {
+      const name = await appPrompt('新建文件名称：', '新文件.md');
+      if (!name || !name.trim()) return;
+      const path = dirPath ? `${dirPath}/${name.trim()}` : name.trim();
+      const r = await fetch(`/api/assets/${sid}/create`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({path, is_dir: false})
+      });
+      const j = await r.json();
+      if (j.ok) { _assetsTree = j.tree; renderAssetsTree(); }
+      else showToast(j.error || '创建失败', true);
+    } else if (action === 'new-dir') {
+      const name = await appPrompt('新建目录名称：', '新目录');
+      if (!name || !name.trim()) return;
+      const path = dirPath ? `${dirPath}/${name.trim()}` : name.trim();
+      const r = await fetch(`/api/assets/${sid}/create`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({path, is_dir: true})
+      });
+      const j = await r.json();
+      if (j.ok) {
+        _assetsExpanded.add(path);
+        _assetsTree = j.tree; renderAssetsTree();
+      } else showToast(j.error || '创建失败', true);
+    } else if (action === 'rename') {
+      if (!_assetsCtxPath) return;  // 根目录不允许重命名
+      const cur = _assetsCtxPath.split('/').pop();
+      const name = await appPrompt('重命名为：', cur);
+      if (!name || !name.trim() || name.trim() === cur) return;
+      const r = await fetch(`/api/assets/${sid}/rename`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({path: _assetsCtxPath, new_name: name.trim()})
+      });
+      const j = await r.json();
+      if (j.ok) { _assetsTree = j.tree; renderAssetsTree(); }
+      else showToast(j.error || '重命名失败', true);
+    } else if (action === 'copy-name') {
+      if (!_assetsCtxPath) return;
+      await _copyText(_assetsCtxPath.split('/').pop(), '已复制');
+    } else if (action === 'copy-path') {
+      if (!_assetsCtxPath) return;
+      await _copyText(_assetsCtxPath, '已复制路径');
+    } else if (action === 'download-md' || action === 'download-docx') {
+      const targets = _downloadTargetPaths();
+      if (!targets.length) { showToast('请先选择要下载的文件或目录', true); return; }
+      const fmt = action === 'download-docx' ? 'docx' : 'md';
+      // 下载目录时，压缩包名由后端自动生成（目录名或"资产文件"），
+      // 不再弹 appPrompt 让用户输入——系统「另存为」对话框已可修改文件名。
+      await downloadAssets(targets, fmt, '');
+    } else if (action === 'upload') {
+      // 上传：仅目录（含根）可见；点击后打开文件选择器
+      const targetDir = _assetsCtxPath || '';
+      const input = document.getElementById('assetsUploadInput');
+      input.value = '';
+      input.dataset.targetDir = targetDir;
+      input.click();
+    } else if (action === 'delete') {
+      // 根目录不允许删除
+      if (!_assetsCtxPath) return;
+      // 批量删除：右键项在多选集合中→删除整个选中集合；否则仅删除右键项
+      let targets;
+      if (_assetsSelected.has(_assetsCtxPath) && _assetsSelected.size > 1) {
+        targets = [..._assetsSelected];
+      } else {
+        targets = _assetsCtxPath ? [_assetsCtxPath] : [];
+      }
+      if (!targets.length) return;
+      const names = targets.map(t => t.split('/').pop());
+      const desc = names.length === 1
+        ? `「${names[0]}」`
+        : ` ${names.length} 项（${names.slice(0, 3).join('、')}${names.length > 3 ? '…' : ''} ）`;
+      const hasDir = targets.some(t => !t || _isDirPath(t));
+      if (!confirm(`确定删除${desc}？${hasDir ? '目录内所有文件将被删除。' : ''}`)) return;
+      let okCount = 0, failCount = 0;
+      for (const p of targets) {
+        const isDir = _isDirPath(p);
+        try {
+          const r = await fetch(`/api/assets/${sid}/delete`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({path: p})
+          });
+          const j = await r.json();
+          if (j.ok) {
+            _assetsTree = j.tree; okCount++;
+            // 被删文件/目录若存在未保存内容：清除其未保存状态与缓存，
+            // 避免目录/会话标题残留红色星号（spec §1.9）
+            if (typeof purgeDeletedDirty === 'function') purgeDeletedDirty(currentSessionId, p, isDir);
+          } else failCount++;
+        } catch (e) { failCount++; }
+      }
+      _assetsSelected.clear();
+      renderAssetsTree();
+      if (failCount === 0) showToast(`已删除 ${okCount} 项`);
+      else showToast(`删除完成：${okCount} 成功，${failCount} 失败`, true);
+    }
+  });
+});
+
+// 资产上传统一提交入口（右键菜单文件选择 & 外部拖拽共用）：
+// entries: [{file: File, name: 上传用文件名（拖拽时可能含相对目录）}]
+// POST 到 /api/assets/{sid}/upload，成功后刷新资产树；有失败/跳过项则弹框告知。
+async function _submitAssetsUpload(targetDir, entries) {
+  if (!entries.length) { showToast('没有可上传的文件', true); return; }
+  if (!currentSessionId) { showToast('请先选择会话', true); return; }
+  const sid = encodeURIComponent(currentSessionId);
+  showToast(`正在上传 ${entries.length} 个文件…`);
+  const fd = new FormData();
+  fd.append('target_dir', targetDir);
+  entries.forEach(({file, name}) => fd.append('files', file, name));
+  try {
+    const resp = await fetch(`/api/assets/${sid}/upload`, { method: 'POST', body: fd });
+    const j = await resp.json();
+    if (!j.ok) { showToast(j.error || '上传失败', true); return; }
+    _assetsTree = j.tree;
+    renderAssetsTree();
+    const nUp = j.uploaded.length;
+    let msg = `已上传 ${nUp} 个文件`;
+    if (targetDir) msg += ` 到「${targetDir.split('/').pop()}」`;
+    showToast(msg);
+    // 有上传失败 / 不支持的文件时弹框逐一告知
+    if (j.skipped && j.skipped.length) {
+      const lines = j.skipped.map(s => `• ${s.name}：${s.reason}`).join('\n');
+      setTimeout(() => {
+        alert(`以下文件上传失败/不支持，已跳过：\n\n${lines}`);
+      }, 300);
+    }
+  } catch (err) {
+    showToast('上传失败：网络错误', true);
+  }
+}
+
+// 资产上传：文件选择后走统一提交入口（文件名取原始 name，不含目录）
+document.getElementById('assetsUploadInput').addEventListener('change', async (e) => {
+  const input = e.target;
+  const files = [...input.files];
+  if (!files.length) return;
+  const targetDir = input.dataset.targetDir || '';
+  await _submitAssetsUpload(targetDir, files.map(f => ({file: f, name: f.name})));
+  input.value = '';
+});
+
+// 判断是否为「来自操作系统的外部文件拖拽」（而非资产树内部的移动）：
+// 内部拖拽会携带 application/x-asset-file；外部拖拽带 Files 但无该标记。
+function _isExternalFileDrop(e) {
+  const dt = e.dataTransfer;
+  if (!dt || !dt.types) return false;
+  if (dt.types.includes('application/x-asset-file')) return false;
+  return dt.types.includes('Files');
+}
+
+// 资产树内部拖拽是否为「复制」手势（对齐各平台文件管理器）：
+//   macOS / WebKit(Safari)：按住 Option（Alt）；
+//   Windows（含 Web 部署在 Windows 浏览器）：按住 Ctrl；
+//   其他平台：Alt 或 Ctrl 任一均可。
+function _isMacPlatform() {
+  const p = ((navigator.userAgentData && navigator.userAgentData.platform)
+    || navigator.platform || '').toLowerCase();
+  return p.includes('mac') || p.includes('darwin');
+}
+function _isCopyDrag(e) {
+  if (!e || !e.dataTransfer) return false;
+  return _isMacPlatform() ? !!e.altKey : (!!e.ctrlKey || !!e.altKey);
+}
+
+// 提交资产树内部「移动 / 复制」操作；op='copy' 走复制接口，其余走移动接口。
+// 成功后刷新树：复制时选中新副本并展开目标目录；移动保持原行为（清空选择+展开目标）。
+async function _submitAssetTreeOp(paths, targetDir, op) {
+  if (!currentSessionId || !Array.isArray(paths) || !paths.length) return;
+  const sid = encodeURIComponent(currentSessionId);
+  const isCopy = op === 'copy';
+  const r = await fetch(`/api/assets/${sid}/${isCopy ? 'copy' : 'move'}`, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({paths, target_dir: targetDir})
+  });
+  const j = await r.json();
+  if (!j.ok) { showToast(j.error || (isCopy ? '复制失败' : '移动失败'), true); return; }
+  _assetsTree = j.tree;
+  _assetsExpanded.add(targetDir);  // 展开目标目录以显示结果
+  if (isCopy) {
+    _assetsSelected = new Set(j.created || []);  // 选中刚复制出的副本
+  } else {
+    _assetsSelected.clear();
+  }
+  renderAssetsTree();
+  if (j.errors && j.errors.length) {
+    showToast(`部分失败：${j.errors.join('; ')}`, true);
+  } else {
+    const n = isCopy ? j.copied : j.moved;
+    showToast(isCopy ? `已复制 ${n} 项` : `已移动 ${n} 项`);
+  }
+}
+
+// 解析拖拽放置的目标目录（相对资产根，空串=根目录）：
+//  - 落在目录行上        → 该目录；
+//  - 落在文件行上        → 该文件所在目录；
+//  - 落在面板空白区域    → 当前唯一选中的目录（否则根目录）。
+function _assetDropTargetDir(e) {
+  const row = e.target && e.target.closest ? e.target.closest('.tree-row') : null;
+  if (row) {
+    const p = row.dataset.path || '';
+    if ((row.dataset.type || '') === 'dir') return p;
+    const i = p.lastIndexOf('/');
+    return i > 0 ? p.slice(0, i) : '';
+  }
+  const selDirs = [..._assetsSelected].filter(p => _isDirPath(p));
+  return selDirs.length === 1 ? selDirs[0] : '';
+}
+
+// 递归读取拖拽进来的文件/目录，返回 [{file, relPath}]。
+// 使用 webkitGetAsEntry 遍历目录，relPath 保留顶层条目名（拖入目录时含目录名）。
+async function _collectDroppedFiles(dataTransfer) {
+  const out = [];
+  const items = [...dataTransfer.items].filter(it => it.kind === 'file');
+  // 先在事件处理中同步取出 entry（items 列表可能在事件结束后失效）
+  const topEntries = [];
+  for (const it of items) {
+    let entry = null;
+    try { entry = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null; } catch (_) { entry = null; }
+    if (entry) topEntries.push(entry);
+    else {
+      const f = it.getAsFile ? it.getAsFile() : null;
+      if (f) out.push({file: f, relPath: f.name});
+    }
+  }
+  const readEntry = async (entry, path) => {
+    const here = path ? path + '/' + entry.name : entry.name;
+    if (entry.isFile) {
+      const file = await new Promise((res, rej) => entry.file(res, rej));
+      out.push({file, relPath: here});
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const children = [];
+      let batch;
+      // readEntries 可能分批返回，循环读到空数组为止
+      do {
+        batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+        children.push(...batch);
+      } while (batch.length);
+      for (const c of children) await readEntry(c, here);
+    }
+  };
+  for (const entry of topEntries) await readEntry(entry, '');
+  return out;
+}
+
+// 资产面板级拖拽：外部文件可放到任意目录行（行内放行）或空白区域（此处兜底）。
+(function _bindExternalAssetDrop() {
+  const panel = document.getElementById('assetsPanel');
+  let depth = 0;
+  panel.addEventListener('dragenter', (e) => {
+    if (!_isExternalFileDrop(e)) return;
+    depth++;
+    panel.classList.add('ext-over');
+  });
+  panel.addEventListener('dragover', (e) => {
+    if (_isExternalFileDrop(e)) {
+      e.preventDefault();  // 允许放置
+      e.dataTransfer.dropEffect = 'copy';
+    } else if (e.dataTransfer && e.dataTransfer.types
+               && e.dataTransfer.types.includes('application/x-asset-file')) {
+      // 树内部拖拽到文件行/空白区域：允许放置，按修饰键显示移动/复制光标
+      e.preventDefault();
+      e.dataTransfer.dropEffect = _isCopyDrag(e) ? 'copy' : 'move';
+    }
+  });
+  panel.addEventListener('dragleave', (e) => {
+    if (!_isExternalFileDrop(e)) return;
+    depth = Math.max(0, depth - 1);
+    if (depth === 0) panel.classList.remove('ext-over');
+  });
+  panel.addEventListener('drop', async (e) => {
+    // 资产树内部移动/复制（目录行上的释放已在行内处理并 stopPropagation）
+    if (!_isExternalFileDrop(e) && e.dataTransfer
+        && e.dataTransfer.types.includes('application/x-asset-file')) {
+      e.preventDefault();
+      e.stopPropagation();
+      let paths;
+      try { paths = JSON.parse(e.dataTransfer.getData('text/plain')); } catch (_) { return; }
+      if (!Array.isArray(paths) || !paths.length || !currentSessionId) return;
+      const targetDir = _internalDropDir(e, paths);
+      await _submitAssetTreeOp(paths, targetDir, _isCopyDrag(e) ? 'copy' : 'move');
+      return;
+    }
+    if (!_isExternalFileDrop(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    depth = 0;
+    panel.classList.remove('ext-over');
+    const targetDir = _assetDropTargetDir(e);
+    let collected;
+    try {
+      collected = await _collectDroppedFiles(e.dataTransfer);
+    } catch (err) {
+      showToast('读取拖拽文件失败：' + err.message, true);
+      return;
+    }
+    await _submitAssetsUpload(targetDir,
+      collected.map(({file, relPath}) => ({file, name: relPath})));
+  });
+})();
+
+// 内部拖拽落到文件行/面板空白处时的目标目录解析：
+//  - 文件行 → 该文件所在目录（拖到同目录兄弟文件上=原地建「 副本」）；
+//  - 空白区 → 所有拖拽项来自同一父目录时视为该目录（Finder 式原地副本手势），
+//    来自不同目录则回退根目录。
+function _internalDropDir(e, paths) {
+  const row = e.target && e.target.closest ? e.target.closest('.tree-row') : null;
+  if (row) {
+    const p = row.dataset.path || '';
+    if ((row.dataset.type || '') === 'dir') return p;
+    const i = p.lastIndexOf('/');
+    return i > 0 ? p.slice(0, i) : '';
+  }
+  const parents = paths.map(p => {
+    const i = p.lastIndexOf('/');
+    return i > 0 ? p.slice(0, i) : '';
+  });
+  return parents.length && parents.every(p => p === parents[0]) ? parents[0] : '';
+}
+
+// 资产下载：POST 拿到二进制响应后保存到用户选择的位置。
+// 服务端可能远程部署，全程走 HTTP 传输，不依赖服务器本地路径。
+// - 支持 showSaveFilePicker 的浏览器（Chrome/Edge）：弹出系统「另存为」对话框，
+//   由用户自主选择保存位置与文件名（建议名预填为本次下载文件名）。
+// - 不支持的浏览器（Firefox/Safari）或用户取消：回退为标准 <a download>，
+//   文件进入浏览器默认下载目录（是否弹对话框取决于浏览器设置）。
+// - 单个文件：直接下载（.md 原文件 / .md 转 .docx）
+// - 多个文件或目录：服务端打包 ZIP 下载
+// - outputDir 非空时，ZIP 内所有内容放入该目录下
+async function downloadAssets(paths, fmt, outputDir) {
+  if (!currentSessionId || !paths.length) return;
+  const sid = encodeURIComponent(currentSessionId);
+  const nDirs = paths.filter(p => _isDirPath(p)).length;
+  const nFiles = paths.length - nDirs;
+  const parts = [];
+  if (nFiles) parts.push(`${nFiles} 个文件`);
+  if (nDirs) parts.push(`${nDirs} 个目录`);
+  showToast((fmt === 'docx' ? '正在转换并下载 ' : '正在下载 ') + parts.join('、') + '…');
+  // docx 导出：先在前端把 mermaid 图渲染成 PNG（A1 方案），随请求传给后端
+  // 嵌入 Word；失败/未覆盖的文件由后端降级为普通代码块
+  let mdTexts = {};
+  if (fmt === 'docx' && typeof buildMermaidExportOverrides === 'function') {
+    try {
+      mdTexts = await buildMermaidExportOverrides(paths);
+      const nKeys = Object.keys(mdTexts).length;
+      if (nKeys) showToast(`已预渲染 ${nKeys} 个文件的 Mermaid 图`);
+    } catch (e) { console.warn('[assets] mermaid override failed:', e); mdTexts = {}; }
+  }
+  let resp;
+  try {
+    resp = await fetch(`/api/assets/${sid}/download`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({paths, format: fmt, output_dir: outputDir || '', md_texts: mdTexts})
+    });
+  } catch (e) {
+    showToast('下载失败：网络错误', true);
+    return;
+  }
+  // 出错时服务端返回 JSON；成功时返回二进制流
+  const ctype = resp.headers.get('Content-Type') || '';
+  if (ctype.includes('application/json') || !resp.ok) {
+    let j = {};
+    try { j = await resp.json(); } catch (_) {}
+    showToast(j.error || `下载失败（HTTP ${resp.status}）`, true);
+    return;
+  }
+  const blob = await resp.blob();
+  // 文件名优先取 RFC 5987 filename*（UTF-8，支持中文），回退普通 filename
+  const cd = resp.headers.get('Content-Disposition') || '';
+  let filename = '';
+  let m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+  if (m) {
+    try { filename = decodeURIComponent(m[1]); } catch (_) { filename = ''; }
+  }
+  if (!filename) {
+    m = /filename="?([^";]+)"?/i.exec(cd);
+    if (m) filename = m[1].trim();
+  }
+  if (!filename) filename = fmt === 'docx' ? '下载.docx' : '下载.md';
+
+  let savedPath = '';
+  let savedByPicker = false;
+  // 优先用 File System Access API 弹出系统「另存为」让用户自选位置
+  if (typeof window.showSaveFilePicker === 'function') {
+    try {
+      const ext = '.' + (filename.split('.').pop() || '');
+      const handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{
+          description: filename,
+          accept: { 'application/octet-stream': [ext] }
+        }]
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      savedPath = handle.name;
+      savedByPicker = true;
+    } catch (e) {
+      // AbortError = 用户在「另存为」对话框里取消；其余错误走回退下载
+      if (e && e.name === 'AbortError') {
+        showToast('已取消下载');
+        return;
+      }
+    }
+  }
+
+  // 不支持 showSaveFilePicker → 尝试 pywebview 原生保存对话框（.app 打包后可用）
+  if (!savedByPicker && window.pywebview && window.pywebview.api) {
+    try {
+      const r = await window.pywebview.api.save_download(
+        sid, JSON.stringify(paths), fmt, outputDir || '', filename, JSON.stringify(mdTexts)
+      );
+      if (r && r.ok) {
+        savedByPicker = true;
+        savedPath = r.path;
+      } else if (r && r.cancelled) {
+        showToast('已取消下载');
+        return;
+      } else if (r && r.error) {
+        showToast('下载失败：' + r.error, true);
+        return;
+      }
+    } catch (e) { /* pywebview 桥不可用，继续回退 */ }
+  }
+
+  // 不支持 showSaveFilePicker 且无 pywebview 桥 → 回退标准下载
+  if (!savedByPicker) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // 单文件直传无 ZIP；其余为 ZIP 压缩包
+  const zipped = !(paths.length === 1 && nFiles === 1 && !outputDir);
+  showToast((fmt === 'docx' ? '已下载 ' : '已下载 ') + parts.join('、')
+    + (zipped ? '（ZIP 压缩包）' : '')
+    + (savedByPicker ? ` → ${savedPath}` : '（已下载至默认下载目录）'));
+}
+
+// 资产边栏宽度拖拽（把手样式与聊天输入框把手一致，方向为竖向 col-resize）
+(function initAssetsResize() {
+  const MIN_W = 100;
+  const MAX_RATIO = 0.6;
+  const DEFAULT_W = 320;   // 折叠后双击还原的兜底宽度
+  const root = document.documentElement;
+  const resizer = document.getElementById('assetsResizer');
+  if (!resizer) return;
+
+  function applyWidth(w) {
+    const maxW = Math.floor(window.innerWidth * MAX_RATIO);
+    w = Math.max(0, Math.min(w, maxW));
+    const prev = parseFloat(root.style.getPropertyValue('--assets-width')) || 0;
+    root.style.setProperty('--assets-width', w + 'px');
+    // 面板从折叠→展开时自动刷新文件树（拾取外部新增的文件）
+    if (prev === 0 && w > 0) {
+      setTimeout(loadAssetsTree, 100);
+    }
+    return w;
+  }
+
+  function currentWidth() {
+    return parseFloat(getComputedStyle(root).getPropertyValue('--assets-width')) || 0;
+  }
+  // 上一次非 0 宽度：优先持久化值（折叠状态下重启 App 也能还原），否则兜底默认值
+  function lastNonZeroWidth() {
+    const saved = parseInt(_layoutData && _layoutData.assets_last_width, 10);
+    return (!isNaN(saved) && saved > 0) ? saved : DEFAULT_W;
+  }
+
+  // 恢复由 applyLayout() 统一处理
+
+  let startX = 0, startW = 0;
+  let dragMoved = false;
+  let dragMovedAt = 0;
+  function onDown(e) {
+    if (e.type === 'mousedown' && e.button !== 0) return;
+    startX = (e.touches ? e.touches[0].clientX : e.clientX);
+    startW = currentWidth();
+    dragMoved = false;
+    resizer.classList.add('dragging');
+    document.body.classList.add('assets-resizing');
+    e.preventDefault();
+  }
+  function onMove(e) {
+    if (!resizer.classList.contains('dragging')) return;
+    const clientX = (e.touches ? e.touches[0].clientX : e.clientX);
+    if (Math.abs(clientX - startX) > 4) dragMoved = true;
+    const w = applyWidth(startW - (clientX - startX));  // 向左拖增宽
+    _layoutData.assets_width = w; saveLayout();
+  }
+  function onUp() {
+    if (!resizer.classList.contains('dragging')) return;
+    resizer.classList.remove('dragging');
+    document.body.classList.remove('assets-resizing');
+    if (dragMoved) {
+      dragMovedAt = Date.now();
+      // 拖拽结束时宽度 > 0：记住，供下次双击折叠后还原
+      const w = currentWidth();
+      if (w > 0) _layoutData.assets_last_width = Math.round(w);
+    }
+    saveLayoutNow();
+  }
+  // 双击把手：当前宽度 > 0 → 折叠为 0（并记住当前宽度）；已折叠 → 还原为上一次宽度。
+  // 拖拽结束后的短时间内忽略浏览器补发的 dblclick，避免"拖完自动折叠"
+  resizer.addEventListener('dblclick', (e) => {
+    if (Date.now() - dragMovedAt < 400) return;
+    const cur = currentWidth();
+    let target;
+    if (cur > 0) {
+      _layoutData.assets_last_width = Math.round(cur);
+      target = 0;
+    } else {
+      target = lastNonZeroWidth();
+    }
+    const w = applyWidth(target);
+    _layoutData.assets_width = w;
+    saveLayoutNow();
+    e.preventDefault();
+  });
+  resizer.addEventListener('mousedown', onDown);
+  document.addEventListener('mousemove', onMove);
+  document.addEventListener('mouseup', onUp);
+  resizer.addEventListener('touchstart', onDown, { passive: false });
+  document.addEventListener('touchmove', onMove, { passive: true });
+  document.addEventListener('touchend', onUp);
+  window.addEventListener('resize', () => {
+    applyWidth(currentWidth());
+  });
+})();
+

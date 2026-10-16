@@ -1,0 +1,158 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller spec — 阅师傅 Windows 打包配置（免安装目录 dist/阅师傅/）
+
+与 macOS 的 launcher.spec 采用同一套技术栈（PyInstaller + pywebview，onedir），
+本文件只承载 **Windows 平台差异**，macOS 打包仍使用 launcher.spec，互不影响：
+
+- Windows 的原生 WebView 后端是 WinForms + EdgeChromium（WebView2），运行时依赖
+  pythonnet（`clr` / `clr_loader`）与 webview 包内的 WebView2 交互 DLL；
+  macOS 专用的 pyobjc / Framework 收集项在此不适用。
+- 退出确认弹窗、文件保存对话框等系统弹窗由 pywebview 在 Windows 上走 WinForms
+  系统控件（由 launcher.py 内的平台隔离代码驱动），无需在此单列。
+- Windows 产物是免安装目录 `dist/阅师傅/`（内含 `阅师傅.exe`），不需要 .app BUNDLE。
+"""
+
+import os
+
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_dynamic_libs,
+    collect_submodules,
+)
+
+block_cipher = None
+
+# 需要完整收集（数据文件 + 动态库 + 子模块）的第三方包。
+COLLECT_PACKAGES = [
+    # ── 应用依赖（与 mac 版保持一致）──────────────────────────────────
+    "faiss",
+    "jieba",
+    "langchain",
+    "langchain_core",
+    "langchain_community",
+    "langchain_openai",
+    "langchain_text_splitters",
+    "langchain_classic",
+    "langchain_protocol",
+    "langchain_tavily",
+    "dashscope",
+    "numpy",
+    "rank_bm25",
+    "docx",
+    "openai",
+    # ── Windows 原生 WebView 后端 ─────────────────────────────────────
+    # webview：含 webview/lib 下的 WebView2 交互 DLL 与 js 资源
+    "webview",
+    # pythonnet：pywebview 在 Windows 上的必需后端（随 pywebview 自动安装）。
+    # 必须收集其包内的 runtime/Python.Runtime.dll，pythonnet.load() 会按
+    # ``Path(pythonnet.__file__).parent / "runtime" / "Python.Runtime.dll"`` 定位它。
+    "pythonnet",
+    "clr_loader",
+]
+
+datas = []
+binaries = []
+hiddenimports = []
+
+# 逐项收集并各自容错：collect_submodules 对 `clr` 这类"动态模块"会抛错，
+# 不能让它的失败连带丢掉同包的数据文件/动态库。
+for pkg in COLLECT_PACKAGES:
+    for collector, bucket in (
+        (collect_data_files, datas),
+        (collect_dynamic_libs, binaries),
+        (collect_submodules, hiddenimports),
+    ):
+        try:
+            bucket += collector(pkg)
+        except Exception:
+            pass
+
+# pythonnet 的加载入口（`clr` 即 clr.pyd，由 Analysis 作为扩展模块收集），
+# 显式列出以防动态导入被漏掉
+hiddenimports += ["clr", "clr_loader", "pythonnet"]
+
+# 把 pythonnet / clr_loader 的源码以 .py 形式铺到产物目录（而非仅存于 PYZ），
+# 保证运行时 `pythonnet.__file__` 指向真实文件，其包内 runtime 目录可被定位。
+module_collection_mode = {
+    "pythonnet": "py",
+    "clr_loader": "py",
+}
+
+# 项目自身的 Python 模块（随主入口一起分析，但显式列出以防遗漏）
+project_modules = [
+    "gui_main", "app_core", "react_agent", "doc_rebuilder", "doc_deleter",
+    "build_vector_db", "gen_index", "extract_terms", "entity_retrieval",
+    "vector_retrieval", "hybrid_retrieval", "auto_retrieval", "word_to_md",
+    "md_to_word", "md_parser", "pipeline", "build_index_db", "link_terms",
+    "simple_agent", "ingest_raw", "parallel_utils", "doc_to_md",
+    "app_config",
+    "paths",
+    # Web 界面包（gui_main 已拆分至此）
+    "webui", "webui.version", "webui.network", "webui.sessions",
+    "webui.assets", "webui.uploads", "webui.uiprefs", "webui.page",
+    "webui.api_pages", "webui.api_sessions", "webui.api_config",
+    "webui.api_assets", "webui.api_ask", "webui.api_files", "webui.api_misc",
+    "webui.handler", "webui.app",
+]
+hiddenimports += project_modules
+
+# 旧版二进制 .doc 纯文本兜底解析（doc_to_md 中惰性 import，显式列出以防漏收；
+# 纯 Python 包，无数据文件/动态库）。仅影响 Windows 打包，mac 走 launcher.spec 不动。
+hiddenimports += ["olefile"]
+
+# Workspace 目录不打包（用户首次运行时在 ~/YueShiFu 下自动创建）
+# static 目录打包（含 mermaid.min.js 等前端静态资源）
+# 注：mac 版的 zh_CN.lproj 用于 NSSavePanel/NSOpenPanel 跟随系统语言，
+#     Windows 上系统对话框由系统自身本地化，故不打包。
+datas += [
+    ("static", "static"),
+]
+
+a = Analysis(
+    ["launcher.py"],
+    pathex=[os.getcwd()],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    module_collection_mode=module_collection_mode,
+    excludes=[
+        "matplotlib", "tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6",
+        "IPython", "notebook", "jupyter", "pytest",
+        # macOS 专用（Windows 上不存在，显式排除避免误收集）
+        "objc", "Foundation", "AppKit", "pyobjc",
+    ],
+    cipher=block_cipher,
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="阅师傅",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,  # 无终端窗口（GUI 子系统）
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    icon="app_icon.ico",
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="阅师傅",
+)

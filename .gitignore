@@ -1,0 +1,37 @@
+# === Python ===
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+.eggs/
+
+# === 虚拟环境（venv-win 是 Windows x64 版 Python，venv 留给 macOS） ===
+venv/
+venv-win/
+env/
+.env/
+
+# === PyInstaller 打包产物 ===
+build/
+dist/
+*.spec.bak
+
+# === 运行时 Workspace（含用户数据、API Key、会话记录，绝对不入库） ===
+Workspace/
+
+# === 临时文件 ===
+*.tmp
+*.log
+*.bak
+*.swp
+.DS_Store
+Thumbs.db
+
+# === 编辑器 ===
+.vscode/
+.idea/
+*.code-workspace
+
+# === 本地参考资料 ===
+docs/
+notes/

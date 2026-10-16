@@ -1,0 +1,887 @@
+// ===== 资产 .md 文件就地编辑（仅资产列表中的 .md 支持） =====
+// 面板上下文：main = 普通模式主面板（#docView）；editor = 可视化编辑模式的独立编辑面板（#editorPanel）。
+// 同一时刻只有一个资产文件处于打开/编辑态，故 docEditor/docEditorHl/mdToolbar/docPreviewPane
+// 仍保持唯一 ID，通过 DOC_VIEWS[ctx] 解析各自的面板容器与按钮。
+const DOC_VIEWS = {
+  main:   { view: 'docView',      content: 'docContent',     title: 'docTitle',
+            editBtn: 'btnDocEdit',    previewBtn: 'btnDocPreview' },
+  editor: { view: 'editorView',   content: 'editorContent',  title: 'editorTitle',
+            editBtn: 'btnEditorEdit', previewBtn: 'btnEditorPreview' },
+};
+function _dvEl(ctx, key) { const v = DOC_VIEWS[ctx]; return v ? document.getElementById(v[key]) : null; }
+
+// _docEdit 非空表示当前打开的资产 md 可编辑：
+// {ctx, sid, relPath, rawMd, baseMd, editing}
+//   rawMd：编辑框的当前内容（进入编辑态时的初始文本）
+//   baseMd：已提交基线（磁盘内容）。用于判断编辑框是否产生「未保存改动」，与 rawMd 分开——
+//           重开一个含未保存内容的文件时 rawMd=未保存内容、baseMd=磁盘内容，
+//           这样即使不再次改动、直接「返回」，仍会被判定为未保存，不会误清除（见 §3.3/§3.8）
+let _docEdit = null;
+// 当前面板显示的资产文件（不限 .md，用于面板迁移与外部变更刷新）：{ctx, sid, relPath}
+let _assetView = null;
+
+// 进入编辑模式时把编辑框内容（含 LLM 写入的 pending）上报后端
+let _dirtyReportTimer = null;
+function _scheduleDirtyReport() {
+  if (!_docEdit || !_docEdit.editing) return;
+  if (_dirtyReportTimer) return;
+  _dirtyReportTimer = setTimeout(() => {
+    _dirtyReportTimer = null;
+    if (!_docEdit || !_docEdit.editing) return;
+    const ta = document.getElementById('docEditor');
+    if (!ta) return;
+    // 输入后又改回原样：不标记未保存（与进入编辑态时的快照一致）
+    if (ta.value === _docEdit.baseMd) return;
+    reportDirty(_docEdit.sid, _docEdit.relPath, ta.value);
+  }, 400);
+}
+function _flushDirtyReport() {
+  if (_dirtyReportTimer) { clearTimeout(_dirtyReportTimer); _dirtyReportTimer = null; }
+  if (!_docEdit || !_docEdit.editing) return null;
+  const ta = document.getElementById('docEditor');
+  const val = ta ? ta.value : null;
+  // 仅当编辑框内容与进入编辑态时的快照不同才上报：避免"进编辑态后未改动就返回"
+  // 被误标为未保存（红色星号）。与磁盘一致的判断由后端 save 兜底（spec §3.8）。
+  if (val !== null && val !== _docEdit.baseMd) {
+    reportDirty(_docEdit.sid, _docEdit.relPath, val);
+  } else {
+    // 内容未变（含"改了又改回原样"）：清除本地与后端的未保存标记
+    clearDirty(_docEdit.sid, _docEdit.relPath);
+    fetch('/api/editor/discard', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: _docEdit.sid, path: _docEdit.relPath })
+    }).catch(() => {});
+  }
+  return val;
+}
+
+// 清空某面板的内容与编辑态（不触碰另一个面板）
+function _clearDocViewCtx(ctx) {
+  const btn = _dvEl(ctx, 'editBtn');
+  if (btn) {
+    btn.style.display = 'none';
+    btn.textContent = '编辑';
+    btn.classList.remove('primary');
+    btn.disabled = false;
+  }
+  _resetDocPreview(ctx);
+  const view = _dvEl(ctx, 'view');
+  if (view) view.classList.remove('doc-editing');
+  const dc = _dvEl(ctx, 'content');
+  if (dc) { dc.className = 'doc-content'; dc.innerHTML = ''; }
+}
+
+// 关闭主面板中的资产文档（回到聊天页；知识库文件由各自流程处理）
+function _resetMainDocView(skipFlush) {
+  if (!skipFlush) _flushDirtyReport();   // 关闭前把编辑框最新内容上报后端（未保存内容不丢失）
+  if (_docEdit && _docEdit.ctx === 'main') _docEdit = null;
+  if (_assetView && _assetView.ctx === 'main') _assetView = null;
+  _clearDocViewCtx('main');
+  onAssetClosed('main');
+}
+
+// 关闭独立编辑面板
+function _resetEditorDocView(skipFlush) {
+  if (!skipFlush) _flushDirtyReport();
+  if (_docEdit && _docEdit.ctx === 'editor') _docEdit = null;
+  if (_assetView && _assetView.ctx === 'editor') _assetView = null;
+  _clearDocViewCtx('editor');
+  onAssetClosed('editor');
+}
+
+// 轻量 Markdown 语法高亮（在已 HTML 转义的文本上套 span，围栏代码块整体保护）
+function _highlightMdSource(src) {
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = String(src).replace(/\r\n?/g, '\n').split('\n');
+  let inFence = false, out = '';
+  for (const raw of lines) {
+    const line = esc(raw);
+    if (/^\s*(`{3,}|~{3,})/.test(line)) {
+      inFence = !inFence;
+      out += '<div class="mh-fence">' + line + '</div>';
+      continue;
+    }
+    if (inFence) { out += '<div class="mh-code">' + (line || '&#8203;') + '</div>'; continue; }
+    if (!line.trim()) { out += '<div>&#8203;</div>'; continue; }
+    // 先保护行内代码与链接，避免其内部符号被后续规则二次着色
+    const stash = [];
+    let h = line
+      .replace(/`[^`\n]*`/g, m => {
+        const i = stash.length; stash.push('<span class="mh-codeinline">' + m + '</span>');
+        return '\u0000' + i + '\u0000';
+      })
+      .replace(/!?\[[^\]\n]*\]\([^)\n]*\)/g, m => {
+        const i = stash.length; stash.push('<span class="mh-link">' + m + '</span>');
+        return '\u0000' + i + '\u0000';
+      });
+    if (/^#{1,6}\s/.test(h)) {
+      h = h.replace(/^(#{1,6})(\s.*)$/, '<span class="mh-hash">$1</span><span class="mh-heading">$2</span>');
+    } else if (/^\s*&gt;\s?/.test(h)) {
+      h = h.replace(/^(\s*&gt;)/, '<span class="mh-quote">$1</span>');
+    } else if (/^\s*([-*+]|\d+\.)\s+/.test(h)) {
+      h = h.replace(/^(\s*)([-*+]|\d+\.)(\s+)/, '$1<span class="mh-list">$2</span>$3');
+    } else if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(h)) {
+      h = '<span class="mh-hr">' + h + '</span>';
+    } else {
+      h = h.replace(/\*\*([^*\n]+)\*\*/g, '<span class="mh-strong">$&</span>')
+           .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<span class="mh-em">*$2*</span>');
+    }
+    h = h.replace(/\u0000(\d+)\u0000/g, (_, i) => stash[Number(i)]);
+    out += '<div>' + h + '</div>';
+  }
+  return out;
+}
+
+// ===== md 编辑工具条（Word 风格）与撤销/重做 =====
+function _syncDocEditorHl() {
+  const ta = document.getElementById('docEditor');
+  const hl = document.getElementById('docEditorHl');
+  if (!ta || !hl) return;
+  hl.innerHTML = _highlightMdSource(ta.value);
+  hl.parentElement.scrollTop = ta.scrollTop;
+  hl.parentElement.scrollLeft = ta.scrollLeft;
+}
+
+function _mdSvg(inner) {
+  return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + '</svg>';
+}
+const _MD_SVG = {
+  undo: _mdSvg('<polyline points="5.8 3.6 2.8 6.6 5.8 9.6"/><path d="M2.8 6.6h7a3.7 3.7 0 0 1 0 7.4H7.6"/>'),
+  redo: _mdSvg('<polyline points="10.2 3.6 13.2 6.6 10.2 9.6"/><path d="M13.2 6.6h-7a3.7 3.7 0 0 0 0 7.4h2.2"/>'),
+  table: _mdSvg('<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.3"/><line x1="1.75" y1="8" x2="14.25" y2="8"/><line x1="6.1" y1="2.75" x2="6.1" y2="13.25"/><line x1="10.5" y1="2.75" x2="10.5" y2="13.25"/>'),
+  ul: _mdSvg('<circle cx="2.8" cy="3.6" r="1.1" fill="currentColor" stroke="none"/><circle cx="2.8" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="2.8" cy="12.4" r="1.1" fill="currentColor" stroke="none"/><line x1="6.4" y1="3.6" x2="13.8" y2="3.6"/><line x1="6.4" y1="8" x2="13.8" y2="8"/><line x1="6.4" y1="12.4" x2="13.8" y2="12.4"/>'),
+  ol: _mdSvg('<text x="2.8" y="5.3" text-anchor="middle" font-size="5.4" font-weight="700" font-family="sans-serif" fill="currentColor" stroke="none">1</text><text x="2.8" y="9.7" text-anchor="middle" font-size="5.4" font-weight="700" font-family="sans-serif" fill="currentColor" stroke="none">2</text><text x="2.8" y="14.1" text-anchor="middle" font-size="5.4" font-weight="700" font-family="sans-serif" fill="currentColor" stroke="none">3</text><line x1="6.4" y1="3.6" x2="13.8" y2="3.6"/><line x1="6.4" y1="8" x2="13.8" y2="8"/><line x1="6.4" y1="12.4" x2="13.8" y2="12.4"/>'),
+  task: _mdSvg('<rect x="1.8" y="2.2" width="3.6" height="3.6" rx="0.9"/><polyline points="2.7 3.9 3.5 4.8 4.8 3.2"/><rect x="1.8" y="9.4" width="3.6" height="3.6" rx="0.9"/><line x1="7.2" y1="4" x2="13.8" y2="4"/><line x1="7.2" y1="11.2" x2="13.8" y2="11.2"/>'),
+  hr: _mdSvg('<line x1="2.2" y1="8" x2="13.8" y2="8"/><line x1="4.5" y1="3.4" x2="11.5" y2="3.4" stroke-dasharray="1.6 2.2" opacity="0.55"/><line x1="4.5" y1="12.6" x2="11.5" y2="12.6" stroke-dasharray="1.6 2.2" opacity="0.55"/>')
+};
+function _mdTbBtn(cmd, title, icon) {
+  return '<button type="button" class="md-tb-btn" data-cmd="' + cmd + '" title="' + title + '" onmousedown="event.preventDefault()">' + icon + '</button>';
+}
+function _mdTbLetter(cmd, title, letter, extra) {
+  return '<button type="button" class="md-tb-btn ' + (extra || '') + '" data-cmd="' + cmd + '" title="' + title + '" onmousedown="event.preventDefault()"><span class="md-tb-letter">' + letter + '</span></button>';
+}
+function _mdTbText(cmd, title, text) {
+  return '<button type="button" class="md-tb-btn" data-cmd="' + cmd + '" title="' + title + '" onmousedown="event.preventDefault()"><span class="md-tb-text">' + text + '</span></button>';
+}
+function _mdTbSep() { return '<span class="md-tb-sep"></span>'; }
+const _MD_TOOLBAR_HTML =
+  '<div class="md-toolbar" id="mdToolbar">' +
+  _mdTbBtn('undo', '撤销 (⌘Z)', _MD_SVG.undo) +
+  _mdTbBtn('redo', '重做 (⇧⌘Z)', _MD_SVG.redo) +
+  _mdTbSep() +
+  _mdTbLetter('bold', '加粗 (⌘B)', 'B') +
+  _mdTbLetter('italic', '斜体 (⌘I)', 'I', 'md-it') +
+  _mdTbLetter('underline', '下划线 (⌘U)', 'U', 'md-un') +
+  _mdTbLetter('strike', '删除线 (⇧⌘E)', 'S', 'md-st') +
+  _mdTbSep() +
+  _mdTbBtn('table', '表格 (⌘T)', _MD_SVG.table) +
+  _mdTbSep() +
+  _mdTbBtn('ul', '无序列表 (Ctrl+U)', _MD_SVG.ul) +
+  _mdTbBtn('ol', '有序列表 (Ctrl+Shift+U)', _MD_SVG.ol) +
+  _mdTbBtn('task', '任务列表 (⇧⌘T)', _MD_SVG.task) +
+  _mdTbSep() +
+  _mdTbText('h1', '标题 1 (Ctrl+1)', 'H1') +
+  _mdTbText('h2', '标题 2 (Ctrl+2)', 'H2') +
+  _mdTbText('h3', '标题 3 (Ctrl+3)', 'H3') +
+  _mdTbText('h4', '标题 4 (Ctrl+4)', 'H4') +
+  _mdTbText('h5', '标题 5 (Ctrl+5)', 'H5') +
+  _mdTbText('h6', '标题 6 (Ctrl+6)', 'H6') +
+  _mdTbText('para', '段落 (Ctrl+0)', '¶') +
+  _mdTbSep() +
+  _mdTbBtn('hr', '行分隔符 (⌥⌘S)', _MD_SVG.hr) +
+  '</div>';
+
+// 撤销/重做历史栈：textarea 的 value 被程序化改写后原生 undo 会失效，故自行维护
+const _docHist = { undo: [], redo: [], lastVal: '', lastCoalescable: false, lastTime: 0, max: 300 };
+
+function _histPush(val) {
+  _docHist.undo.push(val);
+  if (_docHist.undo.length > _docHist.max) _docHist.undo.shift();
+  _docHist.redo.length = 0;
+}
+
+// 打字输入：连续打字合并为一步（600ms 内），删除/粘贴/停顿后各成一步
+function _histOnInput(coalescable) {
+  const ta = document.getElementById('docEditor');
+  if (!ta) return;
+  const now = Date.now();
+  if (!(coalescable && _docHist.lastCoalescable && now - _docHist.lastTime < 600)) _histPush(_docHist.lastVal);
+  _docHist.lastCoalescable = coalescable;
+  _docHist.lastTime = now;
+  _docHist.lastVal = ta.value;
+  _updateHistButtons();
+}
+
+// 工具条/快捷键/Tab 等程序化修改前调用：把当前内容压入撤销栈
+function _histManualSnapshot() {
+  const ta = document.getElementById('docEditor');
+  if (!ta) return;
+  _histPush(ta.value);
+  _docHist.lastCoalescable = false;
+  _docHist.lastTime = Date.now();
+}
+
+// 程序化修改完成后调用
+function _afterManualEdit(ta) {
+  _docHist.lastVal = ta.value;
+  _docHist.lastTime = Date.now();
+  _syncDocEditorHl();
+  _updateHistButtons();
+  ta.focus();
+}
+
+function _updateHistButtons() {
+  const tb = document.getElementById('mdToolbar');
+  if (!tb) return;
+  const u = tb.querySelector('[data-cmd="undo"]');
+  const r = tb.querySelector('[data-cmd="redo"]');
+  if (u) u.disabled = !_docHist.undo.length;
+  if (r) r.disabled = !_docHist.redo.length;
+}
+
+function _docUndo() {
+  const ta = document.getElementById('docEditor');
+  if (!ta || !_docHist.undo.length) return;
+  _docHist.redo.push(ta.value);
+  const val = _docHist.undo.pop();
+  ta.value = val;
+  const pos = Math.min(ta.selectionStart, val.length);
+  ta.selectionStart = ta.selectionEnd = pos;
+  _docHist.lastVal = val;
+  _docHist.lastCoalescable = false;
+  _syncDocEditorHl();
+  _updateHistButtons();
+  ta.focus();
+}
+
+function _docRedo() {
+  const ta = document.getElementById('docEditor');
+  if (!ta || !_docHist.redo.length) return;
+  _docHist.undo.push(ta.value);
+  const val = _docHist.redo.pop();
+  ta.value = val;
+  const pos = Math.min(ta.selectionStart, val.length);
+  ta.selectionStart = ta.selectionEnd = pos;
+  _docHist.lastVal = val;
+  _docHist.lastCoalescable = false;
+  _syncDocEditorHl();
+  _updateHistButtons();
+  ta.focus();
+}
+
+// 包裹选区：选区已完整包裹、或包裹符紧贴选区外侧时再点一次取消；无选区时插入空对并置于中间
+function _mdWrapSelection(before, after) {
+  const ta = document.getElementById('docEditor');
+  if (!ta) return;
+  _histManualSnapshot();
+  const s = ta.selectionStart, e = ta.selectionEnd;
+  const v = ta.value;
+  const sel = v.slice(s, e);
+  if (sel.length >= before.length + after.length && sel.startsWith(before) && sel.endsWith(after)) {
+    const inner = sel.slice(before.length, sel.length - after.length);
+    ta.value = v.slice(0, s) + inner + v.slice(e);
+    ta.selectionStart = s;
+    ta.selectionEnd = s + inner.length;
+  } else if (v.slice(0, s).endsWith(before) && v.slice(e).startsWith(after)) {
+    ta.value = v.slice(0, s - before.length) + sel + v.slice(e + after.length);
+    ta.selectionStart = s - before.length;
+    ta.selectionEnd = ta.selectionStart + sel.length;
+  } else {
+    ta.value = v.slice(0, s) + before + sel + after + v.slice(e);
+    if (sel) { ta.selectionStart = s + before.length; ta.selectionEnd = s + before.length + sel.length; }
+    else ta.selectionStart = ta.selectionEnd = s + before.length;
+  }
+  _afterManualEdit(ta);
+}
+
+// 对选区覆盖的所有行执行 fn(line) → newLine，选区扩展为整个行块
+function _mdEditSelectedLines(fn) {
+  const ta = document.getElementById('docEditor');
+  if (!ta) return;
+  _histManualSnapshot();
+  const v = ta.value, s = ta.selectionStart, e = ta.selectionEnd;
+  const ls = v.lastIndexOf('\n', Math.max(0, s - 1)) + 1;
+  let le = v.indexOf('\n', e); if (le === -1) le = v.length;
+  const out = v.slice(ls, le).split('\n').map(fn).join('\n');
+  ta.value = v.slice(0, ls) + out + v.slice(le);
+  ta.selectionStart = ls;
+  ta.selectionEnd = ls + out.length;
+  _afterManualEdit(ta);
+}
+
+// 标题：已是目标级别则取消，否则设置为该级别
+function _mdToggleHeading(level) {
+  _mdEditSelectedLines(line => {
+    const bare = line.replace(/^#{1,6}\s+/, '');
+    const cur = line.match(/^(#{1,6})\s+/);
+    return (cur && cur[1].length === level) ? bare : '#'.repeat(level) + ' ' + bare;
+  });
+}
+
+function _mdListKind(marker) {
+  if (/\[[ xX]\]\s*$/.test(marker)) return 'task';
+  return /^\d+\./.test(marker) ? 'ol' : 'ul';
+}
+
+// 列表：所有行已是同一类列表则取消，否则统一转为目标列表（有序列表自动编号）
+function _mdToggleList(kind) {
+  const ta = document.getElementById('docEditor');
+  if (!ta) return;
+  const v = ta.value, s = ta.selectionStart, e = ta.selectionEnd;
+  const ls = v.lastIndexOf('\n', Math.max(0, s - 1)) + 1;
+  let le = v.indexOf('\n', e); if (le === -1) le = v.length;
+  const parsed = v.slice(ls, le).split('\n').map(line => {
+    const ind = line.match(/^\s*/)[0];
+    const m = line.match(/^(\s*)((?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?)(.*)$/);
+    return m ? { indent: m[1], marker: m[2], body: m[3] } : { indent: ind, marker: '', body: line.slice(ind.length) };
+  });
+  const allSame = parsed.length > 0 && parsed.every(p => p.marker && _mdListKind(p.marker) === kind);
+  let seq = 0;
+  _mdEditSelectedLines(() => {
+    const p = parsed[seq++];
+    if (allSame) return p.indent + p.body;
+    const marker = kind === 'ul' ? '- ' : kind === 'task' ? '- [ ] ' : seq + '. ';
+    return p.indent + marker + p.body;
+  });
+}
+
+// 在光标处插入独立块（表格/分隔线），自动保证与上下文之间有空行
+function _mdInsertBlock(text) {
+  const ta = document.getElementById('docEditor');
+  if (!ta) return;
+  _histManualSnapshot();
+  const v = ta.value, s = ta.selectionStart, e = ta.selectionEnd;
+  const before = v.slice(0, s), after = v.slice(e);
+  const curBefore = before.slice(before.lastIndexOf('\n') + 1);
+  const nl = after.indexOf('\n');
+  const curAfter = nl === -1 ? after : after.slice(0, nl);
+  let out = before;
+  if (curBefore.trim()) out += '\n\n';
+  out += text;
+  const endPos = out.length;
+  if (curAfter.trim()) out += '\n\n';
+  ta.value = out + after;
+  ta.selectionStart = ta.selectionEnd = endPos;
+  _afterManualEdit(ta);
+}
+
+// 工具条命令分发
+function _mdApplyCmd(cmd) {
+  if (!_docEdit || !_docEdit.editing) return;
+  const ta = document.getElementById('docEditor');
+  if (!ta) return;
+  if (cmd === 'undo') return _docUndo();
+  if (cmd === 'redo') return _docRedo();
+  if (/^h[1-6]$/.test(cmd)) return _mdToggleHeading(Number(cmd.slice(1)));
+  if (cmd === 'para') return _mdEditSelectedLines(line => line.replace(/^#{1,6}\s+/, ''));
+  if (cmd === 'bold') return _mdWrapSelection('**', '**');
+  if (cmd === 'italic') return _mdWrapSelection('*', '*');
+  if (cmd === 'underline') return _mdWrapSelection('<u>', '</u>');
+  if (cmd === 'strike') return _mdWrapSelection('~~', '~~');
+  if (cmd === 'table') return _mdInsertBlock('| 列1 | 列2 | 列3 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |');
+  if (cmd === 'hr') return _mdInsertBlock('---');
+  if (cmd === 'ul' || cmd === 'ol' || cmd === 'task') return _mdToggleList(cmd);
+}
+
+// 编辑区快捷键：撤销/重做 + 与工具条一致的格式化快捷键
+function _docEditorKeydown(e) {
+  const ta = e.currentTarget;
+  const k = (e.key || '').toLowerCase();
+  const mac = e.metaKey && !e.ctrlKey;
+  const ctrl = e.ctrlKey && !e.metaKey;
+  if ((mac || ctrl) && k === 'z' && !e.altKey) {
+    e.preventDefault();
+    if (e.shiftKey) _docRedo(); else _docUndo();
+    return;
+  }
+  if ((mac || ctrl) && k === 'y' && !e.shiftKey && !e.altKey) { e.preventDefault(); _docRedo(); return; }
+  if (mac && !e.altKey && !e.shiftKey && k === 'b') { e.preventDefault(); _mdApplyCmd('bold'); return; }
+  if (mac && !e.altKey && !e.shiftKey && k === 'i') { e.preventDefault(); _mdApplyCmd('italic'); return; }
+  if (mac && !e.altKey && !e.shiftKey && k === 'u') { e.preventDefault(); _mdApplyCmd('underline'); return; }
+  if (mac && e.shiftKey && !e.altKey && k === 'e') { e.preventDefault(); _mdApplyCmd('strike'); return; }
+  if (mac && !e.altKey && !e.shiftKey && k === 't') { e.preventDefault(); _mdApplyCmd('table'); return; }
+  if (mac && e.shiftKey && !e.altKey && k === 't') { e.preventDefault(); _mdApplyCmd('task'); return; }
+  if (ctrl && !e.altKey && !e.shiftKey && k === 'u') { e.preventDefault(); _mdApplyCmd('ul'); return; }
+  if (ctrl && !e.altKey && e.shiftKey && k === 'u') { e.preventDefault(); _mdApplyCmd('ol'); return; }
+  if (ctrl && !e.altKey && k >= '1' && k <= '6') { e.preventDefault(); _mdApplyCmd('h' + k); return; }
+  if (ctrl && !e.altKey && !e.shiftKey && k === '0') { e.preventDefault(); _mdApplyCmd('para'); return; }
+  if (mac && e.altKey && !e.shiftKey && k === 's') { e.preventDefault(); _mdApplyCmd('hr'); return; }
+  // Tab 键插入 4 空格而非移焦
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    _histManualSnapshot();
+    const s = ta.selectionStart, en = ta.selectionEnd;
+    ta.value = ta.value.slice(0, s) + '    ' + ta.value.slice(en);
+    ta.selectionStart = ta.selectionEnd = s + 4;
+    _afterManualEdit(ta);
+  }
+}
+
+// 进入编辑态：工具条 + 透明 textarea 叠加高亮层，展示带语法着色的 md 源码
+function _enterDocEdit() {
+  if (!_docEdit) return;
+  const ctx = _docEdit.ctx;
+  const content = _dvEl(ctx, 'content');
+  if (!content) return;
+  const editBtn = _dvEl(ctx, 'editBtn');
+  const previewBtn = _dvEl(ctx, 'previewBtn');
+  content.className = 'doc-editor-wrap';
+  content.innerHTML =
+    _MD_TOOLBAR_HTML +
+    '<div class="hl-box"><pre class="hl-backdrop" aria-hidden="true"><code id="docEditorHl"></code></pre>' +
+    '<textarea id="docEditor" class="doc-editor hl-input" spellcheck="false"></textarea></div>';
+  const ta = document.getElementById('docEditor');
+  const hl = document.getElementById('docEditorHl');
+  _docHist.undo.length = 0;
+  _docHist.redo.length = 0;
+  _docHist.lastVal = _docEdit.rawMd;
+  _docHist.lastCoalescable = false;
+  _docHist.lastTime = 0;
+  ta.value = _docEdit.rawMd;
+  _syncDocEditorHl();
+  ta.addEventListener('input', (e) => {
+    _syncDocEditorHl();
+    _histOnInput(String(e.inputType || '').startsWith('insert'));
+    _scheduleDirtyReport();   // 编辑框改动上报后端（内存未保存）
+  });
+  ta.addEventListener('scroll', () => {
+    const pre = hl.parentElement;
+    pre.scrollTop = ta.scrollTop;
+    pre.scrollLeft = ta.scrollLeft;
+  });
+  ta.addEventListener('keydown', _docEditorKeydown);
+  document.getElementById('mdToolbar').addEventListener('click', (ev) => {
+    ev.preventDefault();
+    const btn = ev.target.closest('button[data-cmd]');
+    if (btn && !btn.disabled) _mdApplyCmd(btn.dataset.cmd);
+  });
+  _updateHistButtons();
+  _docEdit.editing = true;
+  editBtn.textContent = '完成';
+  editBtn.classList.add('primary');
+  _dvEl(ctx, 'view').classList.add('doc-editing');
+  previewBtn.style.display = 'inline-flex';
+  previewBtn.classList.remove('pressed');
+  previewBtn.setAttribute('aria-pressed', 'false');
+  // 通知后端进入编辑态（外部变更按编辑态规则处理）
+  fetch('/api/editor/editing', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: _docEdit.sid, editing: true })
+  }).catch(() => {});
+  ta.focus();
+  window.scrollTo(0, 0);
+}
+
+// 用指定 md 源码渲染某面板的内容区（退出编辑态 / 外部变更刷新共用）
+function _renderAssetContent(ctx, md) {
+  const content = _dvEl(ctx, 'content');
+  if (!content) return;
+  content.className = 'doc-content';
+  content.innerHTML = renderMarkdown(md || '');
+  _renderMermaid(content);
+  _resetDocPreview(ctx);
+  const v = _dvEl(ctx, 'view');
+  if (v) v.classList.remove('doc-editing');
+}
+
+// 退出编辑态：用指定 md 源码重新渲染当前面板
+function _renderDocMd(md) {
+  const ctx = (_docEdit && _docEdit.ctx) || (_assetView && _assetView.ctx) || 'main';
+  _renderAssetContent(ctx, md);
+}
+
+// 点击"完成"：存档到原文件（后端一并清除未保存标记），成功后重新渲染
+async function _finishDocEdit() {
+  if (!_docEdit || !_docEdit.editing) return;
+  const ctx = _docEdit.ctx;
+  const sid = _docEdit.sid;
+  const relPath = _docEdit.relPath;
+  const editBtn = _dvEl(ctx, 'editBtn');
+  const ta = document.getElementById('docEditor');
+  const text = ta ? ta.value : _docEdit.rawMd;
+  // 不在前端按 text === rawMd 短路：编辑过程中的每次改动都已上报后端，
+  // 「改了又改回原样」「LLM 写回与磁盘一致的内容」时后端仍残留未保存标记，
+  // 前端短路会导致不请求后端、红星无法清除。统一提交，由后端比对磁盘裁决
+  // （内容一致则不写盘但清标记，返回 saved=false/unchanged=true）。
+  editBtn.disabled = true;
+  editBtn.textContent = '保存中…';
+  try {
+    const resp = await fetch('/api/editor/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sid, path: relPath, content: text })
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || '保存失败');
+    _docEdit.rawMd = text;
+    _docEdit.baseMd = text;
+    _docEdit.editing = false;
+    clearDirty(sid, relPath);          // 清除未保存标记（星号还原）
+    editBtn.textContent = '编辑';
+    editBtn.classList.remove('primary');
+    _renderDocMd(text);
+    _notifyEditingState(sid, false);
+    window.scrollTo(0, 0);
+    if (data.saved) showToast('已保存');   // 内容与磁盘一致时不弹保存提示
+  } catch (e) {
+    showToast('保存失败：' + e.message, true);
+    editBtn.textContent = '完成';
+  } finally {
+    editBtn.disabled = false;
+  }
+}
+
+// 通知后端编辑态变化
+function _notifyEditingState(sid, editing) {
+  fetch('/api/editor/editing', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sid, editing })
+  }).catch(() => {});
+}
+
+// 编辑/完成按钮：主面板与编辑面板各一个，内部按面板上下文分发
+function _bindDocEditBtn(ctx) {
+  const btn = _dvEl(ctx, 'editBtn');
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    if (!_docEdit || _docEdit.ctx !== ctx) return;
+    if (_docEdit.editing) _finishDocEdit();
+    else _enterDocEdit();
+  });
+}
+_bindDocEditBtn('main');
+_bindDocEditBtn('editor');
+
+// ===== 预览切换：编辑框 ↔ 渲染后的 markdown =====
+function _setDocPreview(on) {
+  const ctx = _docEdit ? _docEdit.ctx : 'main';
+  const wrap = _dvEl(ctx, 'content');
+  const previewBtn = _dvEl(ctx, 'previewBtn');
+  if (on) {
+    const ta = document.getElementById('docEditor');
+    // 预览展示编辑框中的当前内容（含未保存改动）
+    const md = ta ? ta.value : (_docEdit ? _docEdit.rawMd : '');
+    wrap.classList.add('previewing');
+    let pv = document.getElementById('docPreviewPane');
+    if (!pv) {
+      pv = document.createElement('div');
+      pv.id = 'docPreviewPane';
+      pv.className = 'doc-content doc-preview-pane';
+      wrap.appendChild(pv);
+    }
+    pv.innerHTML = renderMarkdown(md);
+    _renderMermaid(pv);
+    previewBtn.classList.add('pressed');
+    previewBtn.setAttribute('aria-pressed', 'true');
+  } else {
+    wrap.classList.remove('previewing');
+    previewBtn.classList.remove('pressed');
+    previewBtn.setAttribute('aria-pressed', 'false');
+  }
+}
+
+// 退出编辑/关闭文档时清理预览状态并隐藏按钮
+function _resetDocPreview(ctx) {
+  const wrap = _dvEl(ctx, 'content');
+  const previewBtn = _dvEl(ctx, 'previewBtn');
+  if (wrap) wrap.classList.remove('previewing');
+  if (previewBtn) {
+    previewBtn.classList.remove('pressed');
+    previewBtn.setAttribute('aria-pressed', 'false');
+    previewBtn.style.display = 'none';
+  }
+  const pv = document.getElementById('docPreviewPane');
+  if (pv) pv.remove();
+}
+
+function _bindDocPreviewBtn(ctx) {
+  const btn = _dvEl(ctx, 'previewBtn');
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    if (!_docEdit || _docEdit.ctx !== ctx || !_docEdit.editing) return;
+    _setDocPreview(!btn.classList.contains('pressed'));
+  });
+}
+_bindDocPreviewBtn('main');
+_bindDocPreviewBtn('editor');
+
+// 打开文档查看页：.md 显示原文；.doc/.docx 显示转换后的分页内容（知识库文件，固定在主面板）
+async function openDocView(name, fromSource) {
+  if (!name) return;
+  // 主面板正显示资产文件时，知识库文件将其替换：通知后端清除「当前打开文件」
+  // （未保存内容保留），避免 LLM 工具仍拿到已被知识库页替换掉的资产文件。
+  const replacedSid = (_assetView && _assetView.ctx === 'main') ? _assetView.sid : null;
+  _resetMainDocView();   // 关掉主面板中已打开的资产文件（编辑面板不受影响）
+  if (replacedSid) {
+    try {
+      await fetch('/api/editor/close', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: replacedSid })
+      });
+    } catch (e) { /* 关闭通知失败不阻塞显示 */ }
+  }
+  const qa = document.getElementById('qaView');
+  const dv = document.getElementById('docView');
+  const content = document.getElementById('docContent');
+  document.getElementById('docTitle').textContent = name + ' - 知识库';
+  if (typeof setActiveDocHighlight === 'function') setActiveDocHighlight(name);
+  content.innerHTML = '<div class="doc-loading">正在加载…</div>';
+  qa.hidden = true;
+  dv.hidden = false;
+  window.scrollTo(0, 0);
+  try {
+    // fromSource：召回文档名是 .doc/.docx 转换分页后入向量库的 source md，
+    // 直接到 SOURCE_DIR 查找；列表双击的原始文件仍走 Raw
+    const resp = await fetch('/api/raw_file/content?name=' + encodeURIComponent(name) +
+                             (fromSource ? '&src=1' : ''));
+    const data = await resp.json();
+    if (!resp.ok || data.error) {
+      content.innerHTML = '<div class="doc-error">' +
+        escapeHtml(data.error || '加载失败') + '</div>';
+      return;
+    }
+    if (data.empty) {
+      content.innerHTML = '<div class="doc-error">该文件尚未建立索引（无转换内容），' +
+        '请在编辑模式下选中后点击「重建」。</div>';
+      return;
+    }
+    content.innerHTML = renderMarkdown(data.md);
+    _renderMermaid(content);
+  } catch (e) {
+    content.innerHTML = '<div class="doc-error">加载失败：' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+// 在主面板打开临时文本内容（外部附件/引用卡片的预览）：替换聊天页，返回按钮复用 btnDocBack。
+// 与 openDocView 的差别：内容来自前端内存（无后端接口），也不做左侧列表高亮。
+function openTextDocView(name, md) {
+  if (!name) return;
+  const replacedSid = (_assetView && _assetView.ctx === 'main') ? _assetView.sid : null;
+  _resetMainDocView();   // 主面板正显示资产文件时直接替换（未保存内容保留）
+  if (replacedSid) {
+    try {
+      fetch('/api/editor/close', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: replacedSid })
+      }).catch(() => {});
+    } catch (e) { /* 忽略 */ }
+  }
+  document.getElementById('docTitle').textContent = name + ' - 外部';
+  if (typeof setActiveDocHighlight === 'function') setActiveDocHighlight('');
+  const content = document.getElementById('docContent');
+  content.className = 'doc-content';
+  content.innerHTML = renderMarkdown(md || '');
+  _renderMermaid(content);
+  document.getElementById('qaView').hidden = true;
+  document.getElementById('docView').hidden = false;
+  window.scrollTo(0, 0);
+}
+
+// 关闭资产文档面板：未保存内容保留在内存/后端（spec §3.4），不询问放弃
+// skipFlush：文件已被删除/会话将被删除时置位——不再回报编辑框内容（后端已清或会话将销毁）。
+// 同时通知后端清除该会话的「当前打开文件」记录（未保存内容保留）：面板关闭后
+// LLM 的 get_current_asset_file 不应再拿到该文件（尤其是切换会话场景）。
+async function _closeAssetPanel(ctx, skipFlush) {
+  const sid = (_assetView && _assetView.ctx === ctx && _assetView.sid)
+    || (ctx === 'main' ? (_mainPanelFile && _mainPanelFile.sid)
+                       : (_editorPanelFile && _editorPanelFile.sid));
+  if (!skipFlush) _flushDirtyReport();   // 关闭前上报编辑框最新内容
+  if (sid) {
+    try {
+      await fetch('/api/editor/close', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid })
+      });
+    } catch (e) { /* 关闭通知失败不阻塞界面 */ }
+  }
+  if (ctx === 'editor') {
+    _resetEditorDocView(skipFlush);
+  } else {
+    _resetMainDocView(skipFlush);
+    document.getElementById('docView').hidden = true;
+    document.getElementById('qaView').hidden = false;
+    if (typeof setActiveDocHighlight === 'function') setActiveDocHighlight('');
+  }
+  window.scrollTo(0, 0);
+}
+
+// 会话切换/新建/删除前调用：关闭全部已打开的资产文件面板（主面板 + 独立编辑面板），
+// 并通知后端清除旧会话的「当前打开文件」。跳过 flush 仅用于会话将被删除的场景
+//（资产目录随会话删除，编辑框内容无需再回报）。
+async function closeOpenAssetPanels(skipFlush) {
+  if (typeof _editorPanelFile !== 'undefined' && _editorPanelFile
+      && typeof _closeAssetPanel === 'function') {
+    await _closeAssetPanel('editor', skipFlush);
+  }
+  if (typeof _mainPanelFile !== 'undefined' && _mainPanelFile
+      && typeof _closeAssetPanel === 'function') {
+    await _closeAssetPanel('main', skipFlush);
+  }
+}
+
+// 双击资产文件 → 打开内容：按模式（或显式 ctx）选择主面板 / 独立编辑面板
+async function openAssetDocView(relPath, opts = {}) {
+  if (!relPath) return;
+  const sid = opts.sid || currentSessionId;
+  if (!sid) return;
+  const ctx = opts.ctx || (_visualEditMode ? 'editor' : 'main');
+  if (ctx === 'editor') { _resetEditorDocView(); showEditorPanel(); }
+  else _resetMainDocView();
+  const view = _dvEl(ctx, 'view');
+  const content = _dvEl(ctx, 'content');
+  if (!view || !content) return;
+  const title = _dvEl(ctx, 'title');
+  if (title) title.textContent = relPath;
+  if (ctx === 'main') {
+    if (typeof setActiveDocHighlight === 'function') setActiveDocHighlight('');
+    document.getElementById('qaView').hidden = true;
+  }
+  content.className = 'doc-content';
+  content.innerHTML = '<div class="doc-loading">正在加载…</div>';
+  view.hidden = false;
+  window.scrollTo(0, 0);
+  try {
+    const resp = await fetch(`/api/assets/${encodeURIComponent(sid)}/content?path=${encodeURIComponent(relPath)}`);
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      content.innerHTML = '<div class="doc-error">' + escapeHtml(data.error || '加载失败') + '</div>';
+      return;
+    }
+    // 资产文件夹（附件卡片双击打开）：只读拼接展示全部文件内容，
+    // 不注册编辑态、无编辑按钮，也不登记为后端「当前打开文件」
+    if (data.type === 'dir') {
+      const list = data.files || [];
+      const md = list.length
+        ? list.map(f => '#### ' + f.name + '\n\n' + (f.md || '')).join('\n\n---\n\n')
+        : '（空文件夹）';
+      _renderAssetContent(ctx, md);
+      return;
+    }
+    // 注册为后端“当前打开文件”（按会话隔离），并取回内存中的未保存内容
+    let dirty = null;
+    try {
+      const or = await fetch('/api/editor/open', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid, path: relPath, editing: false })
+      });
+      const oj = await or.json();
+      if (oj && oj.ok && oj.dirty) dirty = oj.content;
+    } catch (e) { /* 注册失败不阻塞显示 */ }
+    // 未保存内容优先显示（关闭/切换/迁移后内容不丢失）
+    const md = (dirty !== null && dirty !== undefined) ? dirty : (data.md || '');
+    _renderAssetContent(ctx, md);
+    _assetView = { ctx, sid, relPath };
+    // 仅资产中的 .md 文件提供就地编辑
+    if (relPath.toLowerCase().endsWith('.md')) {
+      const hasUnsaved = (dirty !== null && dirty !== undefined);
+      // baseMd 取磁盘内容（已提交基线），rawMd 取实际显示内容（有未保存内容时为未保存内容）。
+      // 二者分开，保证重开含未保存内容的文件后「直接返回」仍被判定为未保存，不被误清除。
+      _docEdit = { ctx, sid, relPath, rawMd: md, baseMd: (data.md || ''), editing: false };
+      const eb = _dvEl(ctx, 'editBtn');
+      if (eb) { eb.style.display = ''; eb.textContent = '编辑'; eb.classList.remove('primary'); eb.disabled = false; }
+      if (hasUnsaved) {
+        markDirty(sid, relPath, md);
+        // 该文件有未保存内容：直接进入编辑态，省去用户手动点"编辑"按钮
+        _enterDocEdit();
+      }
+    }
+    onAssetOpened(sid, ctx, relPath);
+  } catch (e) {
+    content.innerHTML = '<div class="doc-error">加载失败：' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+// 非编辑态下文件被外部/LLM 修改 → 重新拉取磁盘内容刷新显示
+async function _reloadAssetContent(sid, relPath) {
+  if (!_assetView || _assetView.sid !== sid || _assetView.relPath !== relPath) return;
+  try {
+    const r = await fetch(`/api/assets/${encodeURIComponent(sid)}/content?path=${encodeURIComponent(relPath)}`);
+    const j = await r.json();
+    if (!r.ok || !j.ok) return;
+    const md = j.md || '';
+    if (_docEdit && _docEdit.sid === sid && _docEdit.relPath === relPath) { _docEdit.rawMd = md; _docEdit.baseMd = md; }
+    _renderAssetContent(_assetView.ctx, md);
+  } catch (e) { /* 忽略 */ }
+}
+
+// 处理一次轮询结果：被删除关闭 / LLM 编辑态写入待刷新（pending）与外部变更（spec §1.7 / §2.5）
+function applyEditorPoll(p, sid) {
+  // 当前打开的文件（或其所在目录）被删除（用户菜单删除或 LLM 删除）：关闭对应面板
+  const cl = p.closed;
+  if (cl && cl.path && _assetView && _assetView.sid === sid) {
+    const rp = _assetView.relPath || '';
+    const dir = String(cl.path).replace(/\/+$/, '');
+    const hit = (rp === cl.path) || (cl.is_dir && (rp === dir || rp.startsWith(dir + '/')));
+    if (hit) {
+      // 清除该文件（或目录下所有文件）的本地未保存镜像，避免残留星号/内存泄漏
+      if (typeof purgeDeletedDirty === 'function') purgeDeletedDirty(sid, cl.path, !!cl.is_dir);
+      _closeAssetPanel(_assetView.ctx, true);
+      return;
+    }
+  }
+  // 当前打开文件被 LLM 重命名：同步更新面板标题与内存中的路径引用
+  if (p.current && p.current.path && _assetView && _assetView.sid === sid
+      && _assetView.relPath !== p.current.path) {
+    const newPath = p.current.path;
+    _assetView.relPath = newPath;
+    if (_docEdit && _docEdit.sid === sid) _docEdit.relPath = newPath;
+    const title = _dvEl(_assetView.ctx, 'title');
+    if (title) title.textContent = newPath;
+  }
+  const pend = p.pending;
+  if (pend && typeof pend.content === 'string' && pend.path) {
+    markDirty(sid, pend.path, pend.content);
+    if (_docEdit && _docEdit.sid === sid && _docEdit.relPath === pend.path) {
+      _docEdit.rawMd = pend.content;
+      // 非编辑态：LLM 的写入已落盘，基线同步更新（不产生未保存）；
+      // 编辑态：仅写内存未落盘，基线保持磁盘内容不变，从而正确标记未保存。
+      if (!_docEdit.editing) _docEdit.baseMd = pend.content;
+      if (_docEdit.editing) {
+        const ta = document.getElementById('docEditor');
+        if (ta) {
+          ta.value = pend.content;
+          _docHist.undo.length = 0; _docHist.redo.length = 0;
+          _docHist.lastVal = pend.content; _docHist.lastCoalescable = false; _docHist.lastTime = 0;
+          _syncDocEditorHl();
+          _updateHistButtons();
+        }
+        const pv = document.getElementById('docPreviewPane');
+        if (pv) { pv.innerHTML = renderMarkdown(pend.content); _renderMermaid(pv); }
+      }
+    }
+    // 非编辑态下同步渲染（编辑态保持编辑框，不重渲染）
+    const editing = !!(_docEdit && _docEdit.editing);
+    if (!editing && _assetView && _assetView.sid === sid && _assetView.relPath === pend.path) {
+      _renderAssetContent(_assetView.ctx, pend.content);
+    }
+  }
+  const ext = p.external;
+  if (ext && ext.changed && !ext.editing) {
+    _reloadAssetContent(sid, ext.path);
+  }
+}
+
+// 主面板返回（知识库文件 / 普通模式下的资产文件）
+document.getElementById('btnDocBack').addEventListener('click', () => _closeAssetPanel('main'));
+// 编辑面板返回（可视化编辑模式下的资产文件）
+document.getElementById('btnEditorBack').addEventListener('click', () => _closeAssetPanel('editor'));
+// 日志页返回：把日志列表窗口重新还原为聊天窗口
+document.getElementById('btnLogBack').addEventListener('click', () => {
+  document.getElementById('logView').hidden = true;
+  document.getElementById('qaView').hidden = false;
+  window.scrollTo(0, 0);
+});
+// 设置页返回：回到聊天页面
+document.getElementById('btnSettingsBack').addEventListener('click', () => {
+  hideSettingsView();
+});
+
+// 双击检索结果中的召回文档名 → 打开文档内容查看页
+document.getElementById('chatList').addEventListener('dblclick', (e) => {
+  const item = e.target.closest('.doc-item[data-doc-name]');
+  if (!item) return;
+  const name = item.dataset.docName;
+  // 召回文档名是转换分页后的 source md，直接在 SOURCE_DIR 查找
+  if (name) openDocView(name, true);
+});
+

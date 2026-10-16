@@ -1,0 +1,97 @@
+"""paths.py — 项目路径统一管理
+
+所有项目模块从此处导入 BASE，避免路径逻辑散落多处。
+- 源码运行：BASE = 脚本所在目录
+- PyInstaller 打包：从可执行文件向上查找 Workspace 目录
+
+首次运行（Workspace 目录不存在）时，会按既定结构一次性创建全部子目录，
+避免后续上传 / 建库时因父目录缺失而写入失败。
+"""
+
+import sys
+from pathlib import Path
+
+# Workspace 目录骨架（相对 Workspace 根的 POSIX 相对路径）。
+# 仅包含应用运行时会写入的目录；.obsidian 等第三方工具配置不在此列。
+WORKSPACE_SUBDIRS = (
+    "Raw",
+    "SessionFiles",
+    "session_logs",
+    "Wiki/source",
+    "Wiki/entity",
+    "Wiki/concept",
+    "Wiki/vector_db",
+    "Wiki/assets",
+    "Wiki/images",
+    "Wiki/.doc_converted",
+)
+
+
+def scaffold_workspace(workspace: Path) -> None:
+    """按既定结构创建 Workspace 下的全部子目录（已存在则跳过）。"""
+    for rel in WORKSPACE_SUBDIRS:
+        (workspace / rel).mkdir(parents=True, exist_ok=True)
+
+
+def _resolve_base() -> Path:
+    """解析项目根目录；若 Workspace 不存在（首次运行）则初始化目录骨架。
+
+    Workspace 位置：
+    - 若源码/打包目录旁存在 Workspace（开发场景），沿用之；
+    - 否则在用户主目录下创建 ~/YueShiFu，Workspace 为其子目录。
+    - 兼容升级：若存在旧目录 ~/DocSmith 而 ~/YueShiFu 不存在，
+      首次运行时自动整体重命名迁移（含 config.json 与全部知识库数据）。
+    """
+    # 1) 优先使用项目/app 同级目录下的 Workspace（开发调试场景）
+    if getattr(sys, "frozen", False):
+        app_root = Path(sys.executable).resolve().parent.parent.parent.parent
+    else:
+        app_root = Path(__file__).resolve().parent
+    if (app_root / "Workspace").is_dir():
+        return app_root
+
+    # 2) 否则使用用户主目录下的 ~/YueShiFu
+    home = Path.home()
+    new_dir = home / "YueShiFu"
+    old_dir = home / "DocSmith"
+    if not new_dir.exists() and old_dir.is_dir():
+        # 旧版本目录自动迁移（整体重命名，保留配置与知识库）
+        try:
+            old_dir.rename(new_dir)
+            print(f"[paths] 已将旧数据目录 {old_dir} 迁移至 {new_dir}")
+        except OSError as e:
+            print(f"[paths] 警告：旧目录 {old_dir} 迁移失败：{e}，改为新建目录")
+            new_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        new_dir.mkdir(parents=True, exist_ok=True)
+
+    # 首次运行：Workspace 不存在时，创建完整目录骨架
+    workspace = new_dir / "Workspace"
+    if not workspace.is_dir():
+        scaffold_workspace(workspace)
+    return new_dir
+
+
+BASE = _resolve_base()
+
+
+def _resolve_resource_dir() -> Path:
+    """只读资源根（static 等随包分发、不被用户修改的数据文件）。
+
+    - 源码运行：即项目根目录（__file__ 所在目录）
+    - PyInstaller 打包：sys._MEIPASS（.app 内部，onedir 下为
+      Contents/Frameworks，其内 static 为指向 Contents/Resources/static
+      的符号链接）。必须从包内读取，不能用 BASE/static——
+      否则把 .app 拷到独立目录（旁边没有 static/）时资源会 404。
+    """
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass)
+        # 兜底：.app/Contents/Resources
+        return Path(sys.executable).resolve().parent.parent / "Resources"
+    return Path(__file__).resolve().parent
+
+
+RESOURCE_DIR = _resolve_resource_dir()
+STATIC_DIR = RESOURCE_DIR / "static"

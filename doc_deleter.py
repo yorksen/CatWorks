@@ -1,0 +1,316 @@
+#!/usr/bin/env python
+"""doc_deleter.py — 删除单个 Raw 原始文件，并级联清理 pipeline 为其建立的全部数据。
+
+这是跨存储（磁盘文件 + SQLite + FAISS）"强一致删除"的唯一入口，Web 页面只负责
+收集文件名并调用 delete_raw_file()，不在 UI 层直连任何数据库。
+
+删除一个 Raw 文件时按顺序清理（Raw 本体最后删除）：
+  1. 定位其派生产物 source md：
+       - .md        Raw X.md      → source/X.md（同名，1:1）
+       - .doc/.docx Raw X.docx    → source/X_page_*.md（1:N，分页产物）
+  2. 从这些 source 中收集它们引用的 [[链接]] 术语（删除前先记录）。
+  3. 删除派生产物 source md。
+  4. SQLite：删除对应 documents 行（外键 ON DELETE CASCADE 自动清掉
+     term_document 关联）；再判断该文件引用过的每个术语——
+       · 若在"其他剩余文档"中仍被引用：保留术语文件与 terms 行；
+       · 若全库已无任何文档引用：删除 terms 行（级联）并删除其 entity/concept .md。
+  5. FAISS：按切片 metadata.source 删除该文件的全部向量切片，重建 doc_map.pkl
+     并重新持久化（删除/保存不调用嵌入接口，无 API 开销）。
+  6. Word 文档额外删除提取图片目录 images/{stem}/ 与 .doc 转换临时文件。
+  7. 最后删除 Raw 文件本体。
+
+所有路径参数化（默认取 app_core 常量），便于对沙箱副本做验证；delete 用
+模块级锁串行化，避免 ThreadingHTTPServer 下并发删除造成跨存储不一致。
+"""
+
+import pickle
+import re
+import shutil
+import sqlite3
+import sys
+import threading
+from pathlib import Path
+
+import app_core
+from app_core import BRACKET_RE
+from langchain_community.vectorstores import FAISS
+
+# 默认路径（可在调用时覆盖以做沙箱测试）
+RAW_DIR = app_core.WIKI_DIR.parent / "Raw"        # Workspace/Raw
+WIKI_DIR = app_core.WIKI_DIR
+SOURCE_DIR = app_core.SOURCE_DIR
+ENTITY_DIR = WIKI_DIR / "entity"
+CONCEPT_DIR = WIKI_DIR / "concept"
+DB_PATH = app_core.DB_PATH
+VECTOR_DB_DIR = app_core.VECTOR_DB_DIR
+IMAGES_ROOT = WIKI_DIR / "images"
+DOC_CONVERT_DIR = WIKI_DIR / ".doc_converted"
+
+_delete_lock = threading.Lock()
+
+
+# ---------- 列举 ----------
+
+def list_raw_files(raw_dir=RAW_DIR):
+    """返回 Raw 目录下全部原始文件名（跳过 Word 临时锁文件 ~$ 与隐藏文件），按名排序。"""
+    raw_dir = Path(raw_dir)
+    if not raw_dir.is_dir():
+        return []
+    return sorted(
+        p.name for p in raw_dir.iterdir()
+        if p.is_file() and not p.name.startswith(("~$", "."))
+    )
+
+
+# ---------- 安全校验 / 运行时缓存失效 ----------
+
+def _validate_raw_name(raw_name):
+    """拒绝任何带路径成分的名字，防止 Web 入参穿越 Raw 目录。"""
+    if not isinstance(raw_name, str) or not raw_name:
+        raise ValueError("文件名为空")
+    if raw_name != Path(raw_name).name or raw_name in (".", ".."):
+        raise ValueError(f"非法文件名: {raw_name}")
+    if "/" in raw_name or "\\" in raw_name or "\x00" in raw_name:
+        raise ValueError(f"非法文件名: {raw_name}")
+    if raw_name.startswith(("~$", ".")):
+        raise ValueError(f"非法文件名: {raw_name}")
+
+
+def _invalidate_runtime_caches():
+    """删除落盘后，重置问答进程内缓存的旧向量库/BM25 索引，
+    使下一次请求重新从磁盘加载（否则进程仍会召回已删切片）。"""
+    app_core._vector_store = None
+    hybrid = sys.modules.get("hybrid_retrieval")
+    if hybrid is not None:
+        hybrid._bm25 = None
+        hybrid._chunks = None
+        hybrid._sources = None
+
+
+# ---------- 派生文件定位 ----------
+
+def _derive_source_files(raw_name, source_dir):
+    """按 Raw 扩展名精确定位其派生产物 source md 的 Path 列表。
+
+    .md → 同名文件；.doc/.docx → 文件名严格匹配 {stem}_page_数字.md
+    （用 re.escape + 正则精确匹配，避免 stem 中的 glob 魔术字符与短词前缀误匹配）。
+    """
+    source_dir = Path(source_dir)
+    stem = Path(raw_name).stem
+    suffix = Path(raw_name).suffix.lower()
+
+    if suffix == ".md":
+        f = source_dir / raw_name
+        return [f] if f.exists() else []
+
+    if suffix in (".doc", ".docx"):
+        pat = re.compile(r"^" + re.escape(stem) + r"_page_\d+\.md$")
+        return sorted(f for f in source_dir.glob("*.md") if pat.match(f.name))
+
+    return []
+
+
+def _link_canonical_map(entity_dir, concept_dir):
+    """构建 链接文本 → 规范术语名 的映射（链接可能是 stem 或 _与/ 变体）。"""
+    mapping = {}
+    for d in (Path(entity_dir), Path(concept_dir)):
+        if not d.is_dir():
+            continue
+        for f in d.glob("*.md"):
+            stem = f.stem
+            mapping.setdefault(stem, stem)
+            if "_" in stem:
+                mapping.setdefault(stem.replace("_", "/"), stem)
+    return mapping
+
+
+# ---------- SQLite ----------
+
+def _connect(db_path):
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA foreign_keys = ON;")
+    return conn
+
+
+def _clean_sqlite(conn, doc_names, candidate_terms):
+    """删除 documents（级联 term_document），再删除"全库已无引用"的 terms。
+
+    返回 (被删关联记录数, [(canonical, type) 被删术语]）。
+    被其他文档继续引用的术语不在返回列表中，其 terms 行保留。
+    """
+    placeholders = ",".join("?" * len(doc_names))
+
+    # 删除前先统计将被移除的关联记录数
+    n_removed_links = conn.execute(
+        f"SELECT COUNT(*) FROM term_document td JOIN documents d ON d.id=td.document_id "
+        f"WHERE d.name IN ({placeholders})",
+        doc_names,
+    ).fetchone()[0]
+
+    # 删除 documents 行：ON DELETE CASCADE 自动删除其 term_document 关联
+    conn.execute(
+        f"DELETE FROM documents WHERE name IN ({placeholders})", doc_names
+    )
+
+    removed_terms = []
+    for canonical in candidate_terms:
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM term_document td JOIN terms t ON t.id=td.term_id "
+            "WHERE t.name = ?",
+            (canonical,),
+        ).fetchone()[0]
+        if remaining == 0:
+            # 全库已无文档引用该术语 → 连 terms 行一并删除（级联清残留关联）
+            r = conn.execute(
+                "SELECT type FROM terms WHERE name = ?", (canonical,)
+            ).fetchone()
+            ttype = r[0] if r else "entity"
+            conn.execute("DELETE FROM terms WHERE name = ?", (canonical,))
+            removed_terms.append((canonical, ttype))
+
+    conn.commit()
+    return n_removed_links, removed_terms
+
+
+# ---------- FAISS ----------
+
+def _clean_faiss(doc_names, vector_db_dir, embedding_model, api_key):
+    """按 metadata.source 删除这些文档的全部向量切片，重建 doc_map 并持久化。
+
+    返回删除的切片数；向量库不存在时返回 0。嵌入对象仅用于 load_local，
+    delete/save 不会调用任何嵌入接口，故无 API key 时用占位串也能删除。
+    """
+    vector_db_dir = Path(vector_db_dir)
+    if not vector_db_dir.is_dir() or not (vector_db_dir / "index.faiss").exists():
+        return 0
+
+    embeddings = app_core.get_embeddings()  # 由配置决定 DashScope 或本地模型
+    store = app_core.faiss_load_local(str(vector_db_dir), embeddings)
+
+    # 收集 metadata.source 命中的 docstore id
+    ids_to_delete = []
+    for ds_id, doc in store.docstore._dict.items():
+        if doc.metadata.get("source") in doc_names:
+            ids_to_delete.append(ds_id)
+
+    if ids_to_delete:
+        store.delete(ids=ids_to_delete)
+
+    # 重建 FAISS 行号 → 源文档名 映射并重新持久化（与 build_vector_db.py 一致）
+    doc_map = {}
+    for row_idx, ds_id in store.index_to_docstore_id.items():
+        doc = store.docstore.search(ds_id)
+        doc_map[row_idx] = doc.metadata.get("source", "")
+    app_core.faiss_save_local(store, str(vector_db_dir))
+    with open(vector_db_dir / "doc_map.pkl", "wb") as f:
+        pickle.dump(doc_map, f)
+
+    return len(ids_to_delete)
+
+
+# ---------- 主入口 ----------
+
+def delete_raw_file(raw_name, *, raw_dir=RAW_DIR, wiki_dir=WIKI_DIR):
+    """删除单个 Raw 文件并级联清理其全部派生产物。返回统计字典。
+
+    线程安全：模块级锁串行化整个删除流程。文件不存在时抛 FileNotFoundError。
+    """
+    with _delete_lock:
+        _validate_raw_name(raw_name)
+        raw_dir = Path(raw_dir)
+        wiki_dir = Path(wiki_dir)
+        source_dir = wiki_dir / "source"
+        entity_dir = wiki_dir / "entity"
+        concept_dir = wiki_dir / "concept"
+        db_path = wiki_dir / "wiki_index.db"
+        vector_db_dir = wiki_dir / "vector_db"
+        images_root = wiki_dir / "images"
+        doc_convert_dir = wiki_dir / ".doc_converted"
+
+        raw_path = raw_dir / raw_name
+        if not raw_path.is_file() or raw_path.parent.resolve() != raw_dir.resolve():
+            raise FileNotFoundError(f"Raw 文件不存在: {raw_name}")
+
+        stem = Path(raw_name).stem
+        suffix = Path(raw_name).suffix.lower()
+
+        # 1) 定位派生产物 source
+        derived = _derive_source_files(raw_name, source_dir)
+        doc_names = [f.name for f in derived]
+
+        # 2) 删除前收集这些 source 引用的术语（链接文本 → 规范术语）
+        link_map = _link_canonical_map(entity_dir, concept_dir)
+        candidate_terms = set()
+        for f in derived:
+            for m in BRACKET_RE.finditer(f.read_text(encoding="utf-8")):
+                canonical = link_map.get(m.group(1))
+                if canonical:
+                    candidate_terms.add(canonical)
+
+        # 3) 删除派生产物 source md
+        for f in derived:
+            f.unlink()
+
+        # 4) SQLite：删 documents（级联关联），再删无引用术语
+        n_removed_links = 0
+        removed_terms = []
+        if db_path.exists() and doc_names:
+            conn = _connect(db_path)
+            try:
+                n_removed_links, removed_terms = _clean_sqlite(
+                    conn, doc_names, candidate_terms
+                )
+                conn.commit()
+                # 回收已释放的页空间
+                conn.execute("VACUUM")
+            finally:
+                conn.close()
+
+        # 5) 删除无引用术语对应的 entity/concept .md 文件。
+        # 目录按磁盘存在性定位（DB 中的 type 万一与磁盘不一致也能删准）。
+        term_files_removed = []
+        for canonical, ttype in removed_terms:
+            for sub in ("entity", "concept"):
+                tf = wiki_dir / sub / f"{canonical}.md"
+                if tf.exists():
+                    tf.unlink()
+                    term_files_removed.append(f"{sub}/{canonical}")
+                    break
+
+        # 6) FAISS：删除这些文档的向量切片（无派生源文档时跳过，避免无谓重写）
+        n_vectors_removed = 0
+        if doc_names:
+            n_vectors_removed = _clean_faiss(
+                doc_names, vector_db_dir,
+                app_core.EMBEDDING_MODEL, app_core.dashscope.api_key,
+            )
+
+        # 7) Word 文档：删提取图片目录与 .doc 转换临时文件
+        images_removed = False
+        if suffix in (".doc", ".docx"):
+            img_dir = images_root / stem
+            if img_dir.is_dir():
+                shutil.rmtree(img_dir)
+                images_removed = True
+            converted = doc_convert_dir / f"{stem}.docx"
+            if converted.exists():
+                converted.unlink()
+
+        # 8) 最后删除 Raw 文件本体
+        raw_path.unlink()
+
+        # 9) 失效问答进程内缓存的旧向量库/BM25（正在处理中的请求仍用旧引用，
+        #    下一次请求起读到的就是删除后的状态）
+        _invalidate_runtime_caches()
+
+        return {
+            "raw_file": raw_name,
+            "source_files_removed": doc_names,
+            "term_document_links_removed": n_removed_links,
+            "terms_removed": term_files_removed,
+            "terms_kept": sorted(
+                candidate_terms - {c for c, _ in removed_terms}
+            ),
+            "vectors_removed": n_vectors_removed,
+            "images_removed": images_removed,
+        }

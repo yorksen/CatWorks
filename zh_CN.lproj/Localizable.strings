@@ -1,0 +1,4 @@
+/* 本地化占位资源文件：macOS 通过 Contents/Resources/zh_CN.lproj
+   目录识别本 app 支持简体中文，从而让 NSSavePanel / NSOpenPanel
+   等系统控件自动使用中文（存储、取消、标签、位置等）。
+   App 自身界面文字由前端与 launcher.py 的运行时语言检测处理。 */

@@ -1,0 +1,444 @@
+// ===== 附件作为问答上下文 =====
+// 两类附件：
+//   attachedFiles 知识库内 Raw 文件名（左侧列表拖入，走索引文档读取）；
+//   externalDocs  浏览器本地文件 [{name,text}]（按钮选择/外部拖入，仅解析为文本，不入库不建索引）
+let attachedFiles = [];
+let externalDocs = [];
+let refDocs = [];   // 引用型附件 [{name, orig, size?}]——只按名引用此前发送过的文件，发送时不重复携带内容
+const extTextCache = {};   // name -> {text, size}：外部文件文本的页面级缓存（发送/移除后仍可双击查看）
+function fileTypeIcon(name) {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  return ext === 'md' ? '📄' : '📘';  // .md 文本图标；.doc/.docx Word 文档图标
+}
+function fmtSize(b) {
+  if (typeof b !== 'number' || !isFinite(b) || b < 0) return '';
+  if (b < 1024) return b + ' B';
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+  return (b / 1024 / 1024).toFixed(1) + ' MB';
+}
+// kind: 'in' 知识库内文件（蓝色卡片）；'ext' 外部临时文件（绿色卡片）；
+//       'asset' 资产文件；'asset-folder' 资产文件夹（橙色卡片）；
+//       'ref' 引用（紫色卡片，只按名引用此前发送过的文件，不重复传入内容）
+// orig: kind='ref' 时的原始来源（in/ext/asset/asset-folder），供双击打开与拖拽判断
+const _REF_ORIG_LABEL = { 'in': '知识库文件', 'ext': '临时附件', 'asset': '资产文件', 'asset-folder': '资产文件夹' };
+// 条目唯一标识：落盘 key（内容哈希）优先，兼容无 key 条目退回文件名
+// ——同名不同内容的外部文件因此可以在同一会话中共存
+function _attIdent(it) { return (it && it.key) || it.name; }
+
+function chipHtml(name, removable, kind, size, orig, key) {
+  const extCls = kind === 'ext' ? ' attach-chip ext' : kind === 'ref' ? ' attach-chip ref'
+    : (kind === 'asset' || kind === 'asset-folder' ? ' attach-chip asset' : '');
+  const xFn = kind === 'ref' ? 'removeRef(this)'
+    : (kind === 'ext' || kind === 'asset' || kind === 'asset-folder' ? 'removeExternal(this)' : 'removeAttached(this)');
+  const icon = kind === 'ref' ? '🔗' : (kind === 'asset-folder' ? '📁' : fileTypeIcon(name));
+  // 显示时只取基名（路径放入 data-name，供删除/匹配使用）
+  const display = name.split('/').pop() || name;
+  // 同名不同父目录的资产（如 A/report.md 与 B/report.md）：元信息行补显所属目录以便区分
+  const slash = name.lastIndexOf('/');
+  const parent = (slash > 0 && kind !== 'in') ? name.slice(0, slash) : '';
+  const typeLabel = kind === 'asset-folder' ? '文件夹'
+    : kind === 'ref' ? (_REF_ORIG_LABEL[orig] || '文件')
+    : ((name.split('.').pop() || '').toUpperCase() || '文件');
+  const sizeStr = kind === 'ref' ? '' : fmtSize(size);
+  const meta = (parent ? parent + ' · ' : '') + typeLabel + (sizeStr ? ' · ' + sizeStr : '');
+  const tips = kind === 'ref' ? '（引用此前发送的文件，不重复传入内容；双击查看）'
+    : kind === 'ext' ? '（临时附件，不会入库）'
+    : kind === 'asset' ? '（资产文件，作为上下文）'
+    : kind === 'asset-folder' ? '（资产文件夹，内含所有文件作为上下文）' : '';
+  return '<span class="attach-chip' + extCls + '" draggable="true" data-name="' + escapeHtml(name) + '"' +
+    (kind === 'ref' ? ' data-orig="' + escapeHtml(orig || 'ext') + '"' : '') +
+    ((kind === 'ext' || kind === 'ref') && key ? ' data-key="' + escapeHtml(key) + '"' : '') +
+    ' title="' + escapeHtml(name) + tips + '">' +
+    '<span class="aic-icon">' + icon + '</span>' +
+    '<span class="aic-text">' +
+      '<span class="aic-name">' + escapeHtml(display) + '</span>' +
+      '<span class="aic-meta">' + escapeHtml(meta) + '</span>' +
+    '</span>' +
+    (removable ? '<button class="aic-x" type="button" onclick="' + xFn + '" title="移除">×</button>' : '') +
+    '</span>';
+}
+function renderAttachedChips() {
+  const box = document.getElementById('attachChips');
+  const html = attachedFiles.map(n => chipHtml(n, true, 'in', rawFileSizes[n]))
+    .concat(externalDocs.map(d => chipHtml(d.name, true, d.kind || 'ext', d.size, null, d.key)))
+    .concat(refDocs.map(r => chipHtml(r.name, true, 'ref', r.size, r.orig, r.key))).join('');
+  box.innerHTML = html;
+}
+function _attTotal() { return attachedFiles.length + externalDocs.length + refDocs.length; }
+// 加入引用型附件（气泡卡片重新拖入时调用）。
+// 身份模型：去重/互斥只在「同一来源身份」内生效——
+//   知识库引用（orig='in'，无 key）按文件名与 attachedFiles 冲突；
+//   ext/asset 引用按 key‖名 与 externalDocs/refDocs 冲突。
+// 不同来源即使同名也允许共存（如知识库文件 + 同名外部文件，是两份不同文档）。
+function addRef(items) {
+  let added = 0;
+  (items || []).forEach(it => {
+    if (!it || !it.name) return;
+    if (_attTotal() >= 10) return;
+    const orig = it.orig || 'ext';
+    const ident = _attIdent(it);
+    if (refDocs.some(r => (r.orig || 'ext') === orig && _attIdent(r) === ident)) return;
+    // 同一身份的完整附件已在 → 引用冗余；判断仅限同一来源（资产按相对路径、外部按 key‖名）
+    const isAssetOrig = orig === 'asset' || orig === 'asset-folder';
+    if (externalDocs.some(d => {
+      const dAsset = d.kind === 'asset' || d.kind === 'asset-folder';
+      if (isAssetOrig !== dAsset) return false;
+      return _attIdent(d) === ident;
+    })) return;
+    if (orig === 'in' && attachedFiles.includes(it.name)) return; // 知识库完整附件已在，引用冗余
+    refDocs.push({ name: it.name, orig: orig, size: it.size, key: it.key });
+    added++;
+  });
+  if (added) renderAttachedChips();
+}
+function removeRef(btn) {
+  const chip = btn.closest('.attach-chip');
+  const name = chip ? chip.getAttribute('data-name') || chip.querySelector('.aic-name').textContent : '';
+  const key = chip ? chip.getAttribute('data-key') || '' : '';
+  const orig = chip ? (chip.getAttribute('data-orig') || 'ext') : 'ext';
+  // 同 (orig, key‖名) 才删除：同名不同来源（如知识库引用 + 外部引用）互不连带
+  refDocs = refDocs.filter(r => !((r.orig || 'ext') === orig && _attIdent(r) === (key || name)));
+  renderAttachedChips();
+}
+function addAttached(names) {
+  let added = 0;
+  names.forEach(n => {
+    if (n && rawFiles.includes(n) && !attachedFiles.includes(n)
+        // 仅与无 key 的旧路径「外部临时附件」（ext，非资产）互斥；
+        // 资产文件（kind asset/asset-folder，按相对路径识别）与带 key 外部文件是其他来源，允许共存
+        && !externalDocs.some(d => !d.key && d.kind !== 'asset' && d.kind !== 'asset-folder' && d.name === n)
+        && _attTotal() < 10) {
+      // 同名知识库引用升级为完整附件（仅 orig='in' 的引用）；不同来源的同名引用保留
+      refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'in' && r.name === n));
+      attachedFiles.push(n);
+      added++;
+    }
+  });
+  if (added) renderAttachedChips();
+}
+function removeAttached(btn) {
+  const chip = btn.closest('.attach-chip');
+  const name = chip ? chip.getAttribute('data-name') || chip.querySelector('.aic-name').textContent : '';
+  attachedFiles = attachedFiles.filter(n => n !== name);
+  renderAttachedChips();
+}
+function removeExternal(btn) {
+  const chip = btn.closest('.attach-chip');
+  const name = chip ? chip.getAttribute('data-name') || chip.querySelector('.aic-name').textContent : '';
+  const key = chip ? chip.getAttribute('data-key') || '' : '';
+  // 移除前把文本存入缓存：发送后/移除后仍可双击查看与重新引用
+  const doc = externalDocs.find(d => _attIdent(d) === (key || name));
+  if (doc && doc.text) extTextCache[doc.key || doc.name] = { text: doc.text, size: doc.size };
+  externalDocs = externalDocs.filter(d => _attIdent(d) !== (key || name));
+  renderAttachedChips();
+  // 外部临时附件（仅 ext 芯片带 key；资产芯片无 key、不属临时目录）移除后通知后端：
+  // 无历史消息引用该 key 时删除 SessionFiles 落盘文件释放空间；被历史气泡引用则保留
+  if (key && chip && chip.classList.contains('ext') && currentSessionId) {
+    fetch('/api/session_ext_file/unlink', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sid: currentSessionId, key })
+    }).catch(() => {});
+  }
+}
+
+// 外部本地文件：上传到 /api/context/parse 解析为文本（doc/docx 复用 word_to_md 逻辑，
+// 产物仅存临时目录），返回文本随问答发送，绝不落 Raw、不建索引
+let _ctxParsing = 0;  // 在途解析计数，防止 change 重入导致按钮状态互相覆盖
+async function parseContextFiles(fileList) {
+  const files = [...fileList].filter(f => /\.(md|doc|docx)$/i.test(f.name));
+  if (!files.length) {
+    showToast('没有可用的文件（仅支持 .md/.doc/.docx）', true);
+    return;
+  }
+  const btn = document.getElementById('attachUploadBtn');
+  _ctxParsing++;
+  if (btn) btn.disabled = true;  // 解析中禁用菜单项（重新打开菜单时呈灰态）
+  try {
+    const fd = new FormData();
+    for (const f of files) fd.append('files', f);
+    // 会话上下文：后端把解析文本落盘到会话临时目录（跨启动可回读）
+    if (currentSessionId) fd.append('session_id', currentSessionId);
+    showToast(`正在解析 ${files.length} 个文件（Word 文档可能需要几秒）…`);
+    const resp = await fetch('/api/context/parse', { method: 'POST', body: fd });
+    const data = await resp.json();
+    if (!data.ok) {
+      showToast('解析失败：' + (data.error || '未知错误'), true);
+      return;
+    }
+    let added = 0;
+    const sizeOf = name => { const f = files.find(x => x.name === name); return f ? f.size : undefined; };
+    (data.docs || []).forEach(d => {
+      // 文本入页面级缓存（key 优先）：发送/移除后仍可双击查看与重新引用
+      extTextCache[d.key || d.name] = { text: d.text, size: sizeOf(d.name) };
+      const ident = d.key || d.name;
+      // 仅与已存在的外部临时附件去重（同 ext 来源）；资产附件按相对路径识别，互不影响
+      if (externalDocs.some(x => x.kind !== 'asset' && x.kind !== 'asset-folder' && (x.key || x.name) === ident)) return;
+      // 带内容哈希 key 的外部附件与知识库同名文件是不同来源的独立文档，允许共存；
+      // 仅无 key（无会话时的旧路径）保持与知识库附件按名互斥
+      if (!d.key && attachedFiles.includes(d.name)) return;
+      if (_attTotal() >= 10) return;
+      // 仅升级同身份的外部引用（orig='ext'）；知识库引用（in）与资产引用（asset*）不触碰
+      refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'ext' && (r.key || r.name) === ident));
+      externalDocs.push({ name: d.name, text: d.text, kind: 'ext', size: sizeOf(d.name), key: d.key });
+      added++;
+    });
+    if (added) renderAttachedChips();
+    const skipped = data.skipped || [];
+    let msg = added ? `已添加 ${added} 个临时附件（仅作上下文，不会入库）` : '没有新增附件';
+    if (skipped.length) {
+      msg += '；跳过：' + skipped.map(s => `${s.file}（${s.reason}）`).join('、');
+    }
+    showToast(msg, skipped.length > 0 || added === 0);
+  } catch (e) {
+    showToast('解析失败：' + e.message, true);
+  } finally {
+    // 全部在途解析结束后才恢复菜单项，避免并发批次互相覆盖状态
+    _ctxParsing = Math.max(0, _ctxParsing - 1);
+    if (_ctxParsing === 0 && btn) btn.disabled = false;
+  }
+}
+
+// 上传附件按钮（＋菜单中的「附件」项）→ 隐藏 file input → 选择后解析
+document.getElementById('attachUploadBtn').addEventListener('click', () => {
+  document.getElementById('ctxFileInput').click();
+});
+
+// ＋ 按钮：弹出/收起菜单（附件 + 检索模式互斥勾选项）；点击菜单项、外部区域或 Esc 时收起
+(function setupPlusMenu() {
+  const btn = document.getElementById('plusMenuBtn');
+  const menu = document.getElementById('plusMenu');
+  if (!btn || !menu) return;
+  const close = () => { menu.hidden = true; btn.classList.remove('open'); };
+  btn.addEventListener('click', e => {
+    e.stopPropagation();
+    menu.hidden = !menu.hidden;
+    btn.classList.toggle('open', !menu.hidden);
+  });
+  menu.addEventListener('click', e => {
+    if (e.target.closest('.plus-menu-item')) close();
+  });
+  document.addEventListener('click', e => {
+    if (!menu.hidden && !e.target.closest('#plusMenu') && e.target !== btn && !btn.contains(e.target)) close();
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !menu.hidden) close(); });
+})();
+document.getElementById('ctxFileInput').addEventListener('change', async e => {
+  if (e.target.files && e.target.files.length) await parseContextFiles(e.target.files);
+  e.target.value = '';  // 清空，便于再次选择同一个文件
+});
+
+// 文件行开始拖拽：写入自定义 MIME（text/plain 兼容 Firefox）
+document.getElementById('sbList').addEventListener('dragstart', e => {
+  const item = e.target.closest('.sb-item');
+  if (!item) return;
+  const name = rawFiles[Number(item.dataset.i)];
+  if (!name) return;
+  e.dataTransfer.effectAllowed = 'copy';
+  e.dataTransfer.setData('application/x-wiki-file', name);
+  e.dataTransfer.setData('text/plain', name);
+});
+
+// 聊天输入框放置区：
+//   内部拖拽（application/x-wiki-file，来自左侧文件列表）→ 加入知识库附件；
+//   资产拖拽（application/x-asset-file，来自右侧资产列表）→ 取内容作为上下文；
+//   重拖（application/x-attach-redrag，来自气泡/输入框中的附件卡片）→ 按名引用，不重复传内容；
+//   外部文件（types 含 Files，来自浏览器/系统）→ 解析为临时文本附件，不入库
+(function setupChatDrop() {
+  const wrap = document.getElementById('chatInputWrap');
+  const hint = wrap.querySelector('.chat-drop-hint');
+  let depth = 0;
+  const typesOf = e => Array.from(e.dataTransfer && e.dataTransfer.types || []);
+  const isInternal = e => typesOf(e).includes('application/x-wiki-file');
+  const isAsset = e => typesOf(e).includes('application/x-asset-file');
+  const isRedrag = e => typesOf(e).includes('application/x-attach-redrag');
+  // 侧边栏内部拖拽只带自定义 MIME 与 text/plain，不会含 Files，二者天然互斥
+  const isExternal = e => !isInternal(e) && !isAsset(e) && !isRedrag(e) && typesOf(e).includes('Files');
+  const readName = dt => dt.getData('application/x-wiki-file') || dt.getData('text/plain');
+  const readAssetPaths = dt => {
+    try { return JSON.parse(dt.getData('application/x-asset-file') || dt.getData('text/plain') || '[]'); }
+    catch (_) { return []; }
+  };
+  const readRedragItems = dt => {
+    try {
+      const arr = JSON.parse(dt.getData('application/x-attach-redrag') || '[]');
+      return Array.isArray(arr) ? arr.filter(x => x && x.name) : [];
+    } catch (_) { return []; }
+  };
+  wrap.addEventListener('dragenter', e => {
+    if (!isInternal(e) && !isExternal(e) && !isAsset(e) && !isRedrag(e)) return;
+    e.preventDefault();
+    depth++;
+    if (isRedrag(e)) hint.textContent = '松开鼠标，引用该文件（不重复传入内容）';
+    else if (isAsset(e)) hint.textContent = '松开鼠标，将资产文件/文件夹作为上下文';
+    else hint.textContent = isExternal(e)
+      ? '松开鼠标，解析为临时附件（不会入库）'
+      : '松开鼠标，将文件添加为上下文';
+    wrap.classList.add('file-over');
+  });
+  wrap.addEventListener('dragover', e => {
+    if (!isInternal(e) && !isExternal(e) && !isAsset(e) && !isRedrag(e)) return;
+    e.preventDefault();  // 必须阻止默认行为，drop 事件才会触发
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  wrap.addEventListener('dragleave', e => {
+    if (!isInternal(e) && !isExternal(e) && !isAsset(e) && !isRedrag(e)) return;
+    depth = Math.max(0, depth - 1);
+    if (depth === 0) wrap.classList.remove('file-over');
+  });
+  wrap.addEventListener('drop', async e => {
+    const internal = isInternal(e);
+    const external = isExternal(e);
+    const asset = isAsset(e);
+    const redrag = isRedrag(e);
+    if (!internal && !external && !asset && !redrag) return;
+    e.preventDefault();
+    e.stopPropagation();  // 阻止冒泡到 window 兜底与侧边栏上传逻辑
+    depth = 0;
+    wrap.classList.remove('file-over');
+    if (internal) {
+      addAttached([readName(e.dataTransfer)]);
+      document.getElementById('query').focus();
+    } else if (asset) {
+      await dropAssetToChat(readAssetPaths(e.dataTransfer));
+      document.getElementById('query').focus();
+    } else if (redrag) {
+      // 气泡/输入框中的卡片拖回输入框 → 转为按名引用（不重复插入内容）
+      // key 必须透传：同名不同内容的外部文件靠 key 区分，丢 key 会导致
+      // ① 第二份同名引用被按名去重拦截；② 引用芯片无 data-key，重启后无法磁盘回读
+      addRef(readRedragItems(e.dataTransfer)
+        .map(x => ({ name: x.name, orig: x.orig, size: x.size, key: x.key })));
+      document.getElementById('query').focus();
+    } else {
+      const files = [...(e.dataTransfer.files || [])];
+      if (files.length) await parseContextFiles(files);
+    }
+  });
+})();
+
+// 将资产文件/文件夹拖到聊天：获取内容后加入 externalDocs 作为上下文
+async function dropAssetToChat(paths) {
+  if (!paths.length || !currentSessionId) return;
+  const sid = encodeURIComponent(currentSessionId);
+  let added = 0;
+  for (const p of paths) {
+    try {
+      const r = await fetch(`/api/assets/${sid}/content?path=${encodeURIComponent(p)}`);
+      const j = await r.json();
+      if (!j.ok) { showToast(j.error || '加载失败', true); continue; }
+      if (j.type === 'dir') {
+        // 文件夹：保存每个文件的独立内容，发送时展开为多个 external_doc 供 LLM 逐个处理。
+        // 身份用完整相对路径 p（基名相同的嵌套文件夹也是不同对象）；芯片显示时 chipHtml 自动取基名
+        const files = j.files || [];
+        if (!files.length) { showToast(`文件夹「${p}」为空`, true); continue; }
+        if (externalDocs.some(x => x.kind === 'asset-folder' && x.name === p)) continue;
+        if (_attTotal() >= 10) { showToast('上下文附件已达上限（10个）', true); break; }
+        // 仅升级同路径的资产文件夹引用（orig='asset-folder'），不触碰同名其他来源引用
+        refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'asset-folder' && r.name === p));
+        const totalSize = files.reduce((s, f) => s + new Blob([f.md || '']).size, 0);
+        externalDocs.push({ name: p, text: '', kind: 'asset-folder', files: files, size: totalSize });
+        added++;
+      } else {
+        // 单个文件：保留资产相对路径（含子目录），供 LLM 调用 read_file 时定位
+        const name = p;
+        // 仅与同路径的资产文件附件去重；同名的知识库文件/带 key 外部临时文件是其他来源的独立文档，允许共存
+        if (externalDocs.some(x => x.kind === 'asset' && x.name === name)) continue;
+        if (_attTotal() >= 10) { showToast('上下文附件已达上限（10个）', true); break; }
+        // 仅升级同路径的资产文件引用（orig='asset'），不触碰同名其他来源引用
+        refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'asset' && r.name === name));
+        externalDocs.push({ name: name, text: j.md || '', kind: 'asset', size: new Blob([j.md || '']).size });
+        added++;
+      }
+    } catch (err) {
+      showToast('读取资产文件失败：' + err.message, true);
+    }
+  }
+  if (added) { renderAttachedChips(); showToast(`已添加 ${added} 个资产文件作为上下文`); }
+}
+
+// ===== 附件卡片的拖拽与双击（气泡内 .msg-attachs 与输入框 #attachChips 共用） =====
+
+// 卡片可拖拽：写入「重新引用」MIME，拖回聊天输入框即转为按名引用（不重复插入内容）
+function _attachChipDragStart(e) {
+  const chip = e.target.closest('.attach-chip');
+  if (!chip) return;
+  const name = chip.getAttribute('data-name') || '';
+  if (!name) return;
+  let orig = 'in';
+  if (chip.classList.contains('ref')) orig = chip.getAttribute('data-orig') || 'ext';
+  else if (chip.classList.contains('asset-folder')) orig = 'asset-folder';
+  else if (chip.classList.contains('asset')) orig = 'asset';
+  else if (chip.classList.contains('ext')) orig = 'ext';
+  e.dataTransfer.effectAllowed = 'copy';
+  const dkey = chip.getAttribute('data-key') || '';
+  e.dataTransfer.setData('application/x-attach-redrag', JSON.stringify([{ name: name, orig: orig, key: dkey }]));
+  e.dataTransfer.setData('text/plain', name);
+}
+document.getElementById('chatList').addEventListener('dragstart', _attachChipDragStart);
+document.getElementById('attachChips').addEventListener('dragstart', _attachChipDragStart);
+
+// 从会话临时目录（SessionFiles）回读外部附件文本并打开预览
+//（内存缓存已空时的跨启动回退；成功后写入 extTextCache 供后续秒开）
+// key 为精确匹配；key 缺失（修复前的历史引用卡片）时由后端按 name 兜底：
+// 唯一匹配正常打开，同名多份返回 409 提示重建引用
+async function openSessionExtFile(sid, key, name) {
+  try {
+    let url = '/api/session_ext_file?sid=' + encodeURIComponent(sid)
+      + '&name=' + encodeURIComponent(name);
+    if (key) url += '&key=' + encodeURIComponent(key);
+    const resp = await fetch(url);
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || 'HTTP ' + resp.status);
+    const ident = key || data.name || name;
+    extTextCache[ident] = { text: data.text, size: new Blob([data.text]).size };
+    openTextDocView(name, data.text);
+  } catch (e) {
+    showToast('回读临时附件失败：' + e.message + '，请重新添加该文件', true);
+  }
+}
+
+// 双击卡片打开内容：知识库→主面板文档视图；外部→主面板临时视图；
+// 资产→等同资产面板打开（普通模式替换聊天页，交互模式走文件预览编辑窗口）
+function openAttachChipContent(chip) {
+  if (!chip) return;
+  const name = chip.getAttribute('data-name') || '';
+  if (!name) return;
+  let kind = 'in';
+  if (chip.classList.contains('ref')) kind = chip.getAttribute('data-orig') || 'ext';
+  else if (chip.classList.contains('asset-folder')) kind = 'asset-folder';
+  else if (chip.classList.contains('asset')) kind = 'asset';
+  else if (chip.classList.contains('ext')) kind = 'ext';
+  if (kind === 'asset' || kind === 'asset-folder') {
+    if (!currentSessionId) { showToast('会话不存在，无法打开资产文件', true); return; }
+    openAssetDocView(name);
+    return;
+  }
+  if (kind === 'ext') {
+    const key = chip.getAttribute('data-key') || '';
+    const ident = key || name;
+    const doc = externalDocs.find(d => _attIdent(d) === ident);
+    const cached = extTextCache[ident];
+    const text = doc && typeof doc.text === 'string' && doc.text ? doc.text : (cached ? cached.text : null);
+    if (!text) {
+      // 内存已空（页面刷新/应用重启）：优先按 key 精确回读；无 key 的历史卡片
+      // 由后端按 name 兜底（唯一匹配可打开，同名多份会返回明确提示重建引用）
+      if (currentSessionId) { openSessionExtFile(currentSessionId, key, name); return; }
+      showToast('临时附件内容已不在内存，且无落盘副本可回读，请重新添加该文件查看', true);
+      return;
+    }
+    openTextDocView(name, text);
+    return;
+  }
+  openDocView(name);   // 知识库文件（气泡内引用同样按名打开）
+}
+document.getElementById('chatList').addEventListener('dblclick', e => {
+  if (e.target.closest('.aic-x')) return;
+  const chip = e.target.closest('.msg-attachs .attach-chip');
+  if (chip) openAttachChipContent(chip);
+});
+document.getElementById('attachChips').addEventListener('dblclick', e => {
+  if (e.target.closest('.aic-x')) return;
+  const chip = e.target.closest('.attach-chip');
+  if (chip) openAttachChipContent(chip);
+});
+

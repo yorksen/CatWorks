@@ -1,0 +1,1148 @@
+// ===== 布局持久化（服务端存储，兼容 .app 打包后 WKWebView 无 localStorage 的场景）=====
+let _layoutData = {};
+let _layoutSaveTimer = null;
+async function loadLayout() {
+  try {
+    const r = await fetch('/api/layout');
+    _layoutData = await r.json();
+  } catch (e) { _layoutData = {}; }
+  return _layoutData;
+}
+function saveLayout() {
+  if (_layoutSaveTimer) clearTimeout(_layoutSaveTimer);
+  _layoutSaveTimer = setTimeout(() => {
+    fetch('/api/layout', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(_layoutData) }).catch(()=>{});
+  }, 300);
+}
+function saveLayoutNow() {
+  if (_layoutSaveTimer) { clearTimeout(_layoutSaveTimer); _layoutSaveTimer = null; }
+  fetch('/api/layout', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(_layoutData) }).catch(()=>{});
+}
+// 应用保存的布局值（在 loadLayout 完成后调用）
+function applyLayout() {
+  const root = document.documentElement;
+  // 左侧边栏宽度（允许 0 = 折叠）
+  const sw = parseInt(_layoutData.sidebar_width, 10);
+  if (!isNaN(sw) && sw >= 0) {
+    const maxW = Math.floor(window.innerWidth * 0.7);
+    root.style.setProperty('--sidebar-width', Math.min(sw, maxW) + 'px');
+  }
+  // 右侧资产边栏宽度
+  const aw = parseInt(_layoutData.assets_width, 10);
+  if (!isNaN(aw) && aw > 0) {
+    const maxW = Math.floor(window.innerWidth * 0.6);
+    root.style.setProperty('--assets-width', Math.min(aw, maxW) + 'px');
+    if (aw > 0) setTimeout(() => { if (typeof loadAssetsTree === 'function') loadAssetsTree(); }, 100);
+  }
+  // 聊天输入框高度
+  const ch = parseInt(_layoutData.chat_input_height, 10);
+  if (!isNaN(ch) && ch >= 44) {
+    const ta = document.getElementById('query');
+    if (ta) {
+      const maxH = Math.round(window.innerHeight * 0.5);
+      ta.style.height = Math.min(ch, maxH) + 'px';
+    }
+  }
+  // 字体大小：小/中/大 → zoom 缩放
+  applyFontSize(_layoutData.font_size || 'small');
+  // 左侧边栏宽度 ≤ 0 → 启动即进入可视化编辑模式（与拖拽逻辑一致）
+  // 0 是合法折叠宽度，不能用 `|| 280`（会把协作模式误判为普通模式）
+  const curSw = parseFloat(getComputedStyle(root).getPropertyValue('--sidebar-width'));
+  onSidebarWidthChange(isNaN(curSw) ? 280 : curSw);
+}
+function applyFontSize(size) {
+  const scale = size === 'large' ? 1.3 : size === 'medium' ? 1.15 : 1;
+  document.documentElement.style.setProperty('--zoom', scale);
+  document.body.style.zoom = scale;
+  // 用 JS 精确设置 .main 高度，避免 vh 与 innerHeight 的偏差
+  // 减去 .main 的 top 偏移（如 sidebar 在移动端为 static 时），确保不超出视口
+  const main = document.querySelector('.main');
+  if (main) {
+    const top = main.getBoundingClientRect().top;
+    main.style.height = ((window.innerHeight / scale) - top) + 'px';
+  }
+}
+window.addEventListener('resize', () => {
+  const scale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--zoom')) || 1;
+  const main = document.querySelector('.main');
+  if (main) {
+    const top = main.getBoundingClientRect().top;
+    main.style.height = ((window.innerHeight / scale) - top) + 'px';
+  }
+});
+// 页面加载时先获取布局数据，再应用
+loadLayout().then(applyLayout);
+
+// 当前选中的检索模式（默认自动，由 LLM 经 ReAct 自主选择工具）
+let currentMode = 'none';
+let chatHistory = [];  // 当前会话的对话历史 [{mid, role, content}, ...]，随请求发给大模型
+// 多会话并发问答：sessionId → 进行中问答的记录 {abortCtrl, stopped, events, bubble, curBlock, ...}
+// 一个会话同时只允许一个进行中的问答；不同会话的问答互不影响（切换会话不中断流）。
+const inflight = new Map();
+// 各会话的对话历史缓存：sessionId → 数组；chatHistory 始终指向当前会话的数组
+const sessionHistories = new Map();
+let _msgSeq = 0;       // 消息自增 ID，用于气泡删除时同步移除 chatHistory 中的记录
+
+// 当前正在显示的会话是否处于"回答中"
+function curInflight() { return currentSessionId ? inflight.get(currentSessionId) : null; }
+
+// 依据当前会话的回答状态刷新发送/停止按钮（圆形图标按钮：三角=发送，红色方块=停止）
+function updateAskBtn() {
+  const btn = document.getElementById('askBtn');
+  if (!btn) return;
+  if (curInflight()) {
+    btn.classList.add('stop');
+    btn.title = '停止';
+    btn.onclick = stopAsk;
+  } else {
+    btn.classList.remove('stop');
+    btn.title = '发送';
+    btn.onclick = ask;
+  }
+  btn.disabled = false;
+}
+// 多会话状态
+let sessions = [];        // 会话列表 [{id,name,created_at,updated_at,msg_count}]
+let currentSessionId = null; // 当前激活的会话 id
+const MODE_LABELS = {
+  none: '无知识库', auto: '自动检索', entity: '实体检索', vector: '向量检索', hybrid: 'BM25向量检索'
+};
+
+// UI 偏好持久化：检索模式 + 联网搜索开关 + 当前会话，由后端存 JSON，重启 app 后注入还原
+function saveUiPrefs() {
+  try {
+    fetch('/api/ui_prefs', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        mode: currentMode,
+        webSearch: document.getElementById('webSearchInput')?.checked === true,
+        sessionId: currentSessionId
+      })
+    });
+  } catch (e) { /* 保存失败静默 */ }
+}
+function restoreUiPrefs() {
+  try {
+    const prefs = window.__UI_PREFS;
+    if (!prefs) return;
+    if (prefs.mode && ['auto', 'vector', 'hybrid', 'entity', 'none'].includes(prefs.mode)) {
+      currentMode = prefs.mode;
+      document.querySelectorAll('.plus-menu-item[data-mode]').forEach(b => {
+        b.classList.toggle('checked', b.dataset.mode === prefs.mode);
+      });
+    }
+    if (prefs.webSearch) {
+      const input = document.getElementById('webSearchInput');
+      if (input) {
+        input.checked = true;
+        document.getElementById('webSearchToggle')?.classList.add('active');
+      }
+    }
+  } catch (e) { /* 偏好损坏时回退默认 */ }
+}
+restoreUiPrefs();
+updateAskBtn();  // 初始为发送态（须在 currentSessionId 声明之后调用）
+
+// 悬浮输入卡片：消息列表底部留白动态跟随输入区实际高度，
+// 覆盖拖动调高、附件行增减、字体档位切换等一切尺寸变化（ResizeObserver 统一处理）
+{
+  const inputArea = document.querySelector('.chat-input-area');
+  const chatList = document.getElementById('chatList');
+  if (inputArea && chatList && window.ResizeObserver) {
+    new ResizeObserver(() => {
+      chatList.style.paddingBottom = (inputArea.offsetHeight + 24) + 'px';
+    }).observe(inputArea);
+  }
+}
+
+// ＋ 菜单中的检索模式项：互斥勾选（只能同时勾选一个）
+document.querySelectorAll('.plus-menu-item[data-mode]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.plus-menu-item[data-mode]').forEach(b => b.classList.remove('checked'));
+    btn.classList.add('checked');
+    currentMode = btn.dataset.mode;
+    saveUiPrefs();
+  });
+});
+
+// 联网搜索开关：勾选时高亮，取消时恢复；不参与检索模式互斥
+(function setupWebSearchToggle() {
+  const wrap = document.getElementById('webSearchToggle');
+  const input = document.getElementById('webSearchInput');
+  if (!wrap || !input) return;
+  // label 包裹 input，点击任意位置都会原生切换 checkbox；change 时同步高亮态
+  input.addEventListener('change', () => {
+    wrap.classList.toggle('active', input.checked);
+    saveUiPrefs();
+  });
+  wrap.classList.toggle('active', input.checked);
+})();
+
+// 气泡底部操作栏 HTML：复制 / 删除；用户消息额外有重发，被停止的用户消息有编辑。
+// 纯图标按钮（无文字），功能名通过 hover tooltip 展示。
+function _msgActIcon(kind) {
+  const icons = {
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+    resend: '<polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    del: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/>'
+  };
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (icons[kind] || '') + '</svg>';
+}
+function actionsHtml(opts = {}) {
+  const { withResend = false, withEdit = false } = opts;
+  let html = '<div class="msg-actions">';
+  html += `<a class="msg-act msg-act-copy" href="javascript:void(0)" onclick="copyMsg(this)" data-tip="复制">${_msgActIcon('copy')}</a>`;
+  if (withResend) html += `<a class="msg-act msg-act-resend" href="javascript:void(0)" onclick="resendMsg(this)" data-tip="重发">${_msgActIcon('resend')}</a>`;
+  if (withEdit) html += `<a class="msg-act msg-act-edit" href="javascript:void(0)" onclick="editMsg(this)" data-tip="编辑">${_msgActIcon('edit')}</a>`;
+  html += `<a class="msg-act msg-act-del" href="javascript:void(0)" onclick="delMsg(this)" data-tip="删除">${_msgActIcon('del')}</a>`
+    + '</div>';
+  return html;
+}
+
+// 提取气泡的纯文本内容（不含操作按钮）
+function bubbleText(bubble) {
+  const clone = bubble.cloneNode(true);
+  clone.querySelectorAll('.msg-actions').forEach(a => a.remove());
+  return clone.textContent.trim();
+}
+
+// 复制气泡内容到剪贴板（AI 气泡只复制最终回答，不含推理过程和元数据）
+function copyMsg(el) {
+  const bubble = el.closest('.msg-bubble');
+  if (!bubble) return;
+  const ansEl = bubble.querySelector('.msg-answer');
+  const text = ansEl ? ansEl.textContent.trim() : bubbleText(bubble);
+  if (!text) return;
+  navigator.clipboard.writeText(text).then(() => {
+    el.textContent = '已复制';
+    setTimeout(() => { el.textContent = '复制'; }, 1200);
+  });
+}
+
+// 重发：用户消息重发该问题；AI 消息重发其上一条用户问题
+function resendMsg(el) {
+  if (curInflight()) return;  // 当前会话正在回答时不允许重发
+  const wrap = el.closest('.msg');
+  if (!wrap) return;
+  let query = '';
+  if (wrap.classList.contains('msg-user')) {
+    query = bubbleText(wrap.querySelector('.msg-bubble'));
+  } else {
+    // AI 消息：向上找最近的用户消息
+    let prev = wrap.previousElementSibling;
+    while (prev && !prev.classList.contains('msg-user')) prev = prev.previousElementSibling;
+    if (prev) query = bubbleText(prev.querySelector('.msg-bubble'));
+  }
+  if (!query) return;
+  document.getElementById('query').value = query;
+  ask();
+}
+
+// 判断最后一个 AI 气泡是否还在生成中（回答未完整显示在界面上）：
+// 规则：有 .cursor（正在流式输出）/ 有"（已停止）"标记 / 没有 .msg-answer（finalize_answer 还没到，回答尚未渲染）
+// 注意：旧的 .msg-reasoning（无 cursor）可能是历史残留（tool_result 创建的），不算未完成
+function isLastAiIncomplete() {
+  const list = document.getElementById('chatList');
+  const lastAi = list.querySelector('.msg:last-of-type.msg-ai .msg-bubble');
+  if (!lastAi) return false;
+  if (lastAi.querySelector('.cursor')) return true;       // 还在流式生成
+  if (lastAi.textContent.includes('（已停止）')) return true; // 被标记已停止
+  // 有 .msg-answer 说明 finalize_answer 已到，最终回答已在界面上完整渲染
+  // 没有 .msg-answer 说明还在灰色推理阶段，回答尚未显示完毕
+  return !lastAi.querySelector('.msg-answer');
+}
+
+// 给最后一条用户气泡追加「编辑」按钮（仅当紧随其后的 AI 气泡尚未完整显示时调用）
+function markLastUserEditable() {
+  const list = document.getElementById('chatList');
+  const msgs = list.querySelectorAll('.msg');
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i].classList.contains('msg-user')) {
+      const bubble = msgs[i].querySelector('.msg-bubble');
+      if (!bubble) break;
+      bubble.querySelectorAll('.msg-actions').forEach(a => a.remove());
+      bubble.insertAdjacentHTML('beforeend',
+        actionsHtml({withResend: true, withEdit: true}));
+      break;
+    }
+  }
+}
+
+// 编辑：删除这条用户气泡和紧随其后的所有 AI 气泡，把问题放回输入框
+function editMsg(el) {
+  if (curInflight()) return;  // 当前会话正在回答时不允许编辑
+  const wrap = el.closest('.msg');
+  if (!wrap) return;
+  const query = bubbleText(wrap.querySelector('.msg-bubble'));
+  // 删除当前用户气泡 + 后续连续的 AI 气泡
+  let cur = wrap.nextElementSibling;
+  const toRemove = [wrap];
+  while (cur && cur.classList.contains('msg-ai')) {
+    toRemove.push(cur);
+    cur = cur.nextElementSibling;
+  }
+  toRemove.forEach(n => n.remove());
+  // 同步从 chatHistory 里删掉对应的 assistant 条目（用户条目不在历史里）
+  const delIds = toRemove.map(n => n.dataset.msgId).filter(Boolean);
+  if (delIds.length) {
+    chatHistory = chatHistory.filter(h => !delIds.includes(String(h.mid)));
+  }
+  // 放回输入框
+  const input = document.getElementById('query');
+  input.value = query;
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+// 向聊天列表追加一条消息
+function appendMsg(role, text, tools, msgId, attachments, extAttachments) {
+  const list = document.getElementById('chatList');
+  const wrap = document.createElement('div');
+  wrap.className = 'msg msg-' + role;
+  if (msgId !== undefined && msgId !== null) wrap.dataset.msgId = msgId;
+  // attachments 支持两种格式：字符串数组（旧，kind=in）或 {name,kind} 对象数组
+  const norm = arr => (arr || []).map(a =>
+    typeof a === 'string' ? {name: a, kind: 'in'} : a
+  );
+  const allAtt = norm(attachments).concat(norm(extAttachments));
+  const chips = allAtt.map(a => chipHtml(a.name, false, a.kind || 'in',
+    (a.kind || 'in') === 'in' ? rawFileSizes[a.name] : a.size, a.orig, a.key));
+  const attachHtml = (role === 'user' && chips.length)
+    ? `<div class="msg-attachs">${chips.join('')}</div>`
+    : '';
+  const textHtml = text ? escapeHtml(text) : '';
+  let html;
+  if (role === 'user') {
+    html = `<div class="msg-bubble">${attachHtml}${textHtml}${actionsHtml({withResend: true})}</div>`;
+  } else {
+    // AI 回复为非气泡全宽样式；工具记录也放入容器内，操作栏凭 order 始终沉底左对齐
+    const toolsHtml = (tools && tools.length)
+      ? `<div class="msg-tools">调用工具：${tools.map(t => `<span class="tool-chip">${escapeHtml(t)}</span>`).join('')}</div>`
+      : '';
+    html = `<div class="msg-bubble">${textHtml}${toolsHtml}${actionsHtml({})}</div>`;
+  }
+  wrap.innerHTML = html;
+  list.appendChild(wrap);
+  scrollToBottom(list, true);
+}
+
+// 跟踪用户是否在底部附近：通过 scroll 事件持续更新
+// （不能只在追加内容后判断——meta 块等大内容追加后差距已超阈值，会误判为用户上翻）
+let userAtBottom = true;
+document.getElementById('chatList').addEventListener('scroll', () => {
+  const list = document.getElementById('chatList');
+  userAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+});
+
+// 滚动到底部；force=true 时强制滚动（发送新消息），否则仅当用户本就在底部时跟随
+// （用户上翻阅读历史时不强行拉回底部）
+function scrollToBottom(list, force) {
+  if (force) userAtBottom = true;
+  if (userAtBottom) list.scrollTop = list.scrollHeight;
+}
+
+// 删除一条消息气泡，同时从对话历史中移除对应记录
+function delMsg(el) {
+  const wrap = el.closest('.msg');
+  if (!wrap) return;
+  const mid = wrap.dataset.msgId;
+  if (mid) {
+    // msgId 与 chatHistory 索引绑定：删除时同步移除，不再提供给大模型
+    chatHistory = chatHistory.filter(h => String(h.mid) !== String(mid));
+  }
+  wrap.remove();
+}
+
+// 追加一条 AI 消息，返回其 bubble 节点，供流式内容逐步填充
+function appendAiBubble(msgId) {
+  const list = document.getElementById('chatList');
+  const wrap = document.createElement('div');
+  wrap.className = 'msg msg-ai';
+  if (msgId !== undefined && msgId !== null) wrap.dataset.msgId = msgId;
+  wrap.innerHTML = '<div class="msg-bubble">' + actionsHtml({}) + '</div>';
+  list.appendChild(wrap);
+  scrollToBottom(list, true);
+  return wrap.querySelector('.msg-bubble');
+}
+
+// 工具中文名映射
+const TOOL_LABELS = {
+  auto_retrieve: '自动检索', entity_retrieve: '实体检索',
+  vector_retrieve: '向量检索', hybrid_retrieve: 'BM25向量检索',
+  create_directory: '创建目录', delete_directory: '删除目录',
+  rename_directory: '重命名目录', create_file: '创建文件',
+  delete_file: '删除文件', write_file_content: '写入文件',
+  rename_file: '重命名文件', list_directory: '列目录',
+  read_file: '读取文件'
+};
+
+// 渲染工具结果元数据（改写问题 / 实体 / 关系图 / 召回&选用文档）
+function renderMetaBlock(meta) {
+  const tool = meta.tool || '';
+  const label = TOOL_LABELS[tool] || tool;
+  const entities = meta.entities || [];
+  const graph = meta.graph;
+  const recalled = meta.recalled_docs || [];
+  const selected = new Set(meta.selected_docs || []);
+  const rewritten = meta.rewritten_queries || [];
+
+  const entHtml = entities.length
+    ? entities.map(e => `<span class="tag ${e.type || 'concept'}">${escapeHtml(e.name)}</span>`).join('')
+    : '<span style="color:#9ca3af">无</span>';
+
+  // recalled 现可能是 [{name, similarity, bm25?, vector?}]，也兼容旧的纯字符串列表
+  const normDoc = d => (typeof d === 'string' ? {name: d, similarity: null} : d);
+  const pct0 = v => Math.round(v * 100) + '%';
+  const docsHtml = recalled.length
+    ? recalled.map(d => {
+        const doc = normDoc(d);
+        const name = doc.name;
+        const hasSim = typeof doc.similarity === 'number' && !isNaN(doc.similarity);
+        let scoreHtml = '';
+        if (hasSim) {
+          // 混合模式：最终相似度后括号补充 BM25 / VEC 两路子分
+          let sub = '';
+          if (typeof doc.bm25 === 'number' && typeof doc.vector === 'number') {
+            sub = ` <span class="doc-sub-sim">(BM25: ${pct0(doc.bm25)}, VEC: ${pct0(doc.vector)})</span>`;
+          }
+          scoreHtml = `<span class="doc-sim">${(doc.similarity * 100).toFixed(1)}%${sub}</span>`;
+        }
+        return `<div class="doc-item ${selected.has(name) ? 'sel' : ''}" data-doc-name="${escapeHtml(name)}" title="双击查看文档内容" style="cursor:pointer"><span class="doc-name">${escapeHtml(name)}</span>${scoreHtml}</div>`;
+      }).join('')
+    : '<div class="doc-item" style="color:#9ca3af">无召回文档</div>';
+
+  // 向量/混合模式：列表下方展示当前生效的相似度阈值；混合模式再展示 BM25 融合权重
+  let paramHtml = '';
+  if (typeof meta.retrieval_threshold === 'number') {
+    const parts = [`相似度召回阈值 ${pct0(meta.retrieval_threshold)}`];
+    if (typeof meta.bm25_weight === 'number') parts.push(`BM25融合权重 ${pct0(meta.bm25_weight)}`);
+    paramHtml = `<div class="meta-params">${parts.map(escapeHtml).join('　·　')}</div>`;
+  }
+
+  let graphHtml = '';
+  if (graph && graph.nodes && graph.nodes.length) {
+    const graphId = 'g_' + Math.random().toString(36).slice(2, 8);
+    graphHtml = `<div class="graph-toggle" onclick="toggleGraph('${graphId}')">▸ 展开实体-文档关系图</div><div id="box_${graphId}" class="graph-wrap" style="display:none"><canvas id="${graphId}" class="graph-canvas"></canvas></div>`;
+  }
+
+  // 改写问题（向量/混合检索的 Multi-Query 变体，第 1 条为原始问题，只展示变体）
+  let rewriteHtml = '';
+  const variants = rewritten.slice(1).filter(q => q && q.trim());
+  if (variants.length) {
+    rewriteHtml = `<div class="meta-line"><span class="lbl">改写问题：</span></div>` +
+      `<div class="rewrite-list">` +
+      variants.map(q => `<div class="rewrite-item">↳ ${escapeHtml(q)}</div>`).join('') +
+      `</div>`;
+  }
+
+  return `<div class="meta-block">` +
+    `<div class="meta-title"><span class="tool-chip">${escapeHtml(label)}</span> 检索结果</div>` +
+    rewriteHtml +
+    `<div class="meta-line"><span class="lbl">提取实体/概念：</span>${entHtml}</div>` +
+    graphHtml +
+    `<div class="meta-line"><span class="lbl">召回文档（${recalled.length}），蓝色为最终选用（${selected.size}）：</span></div>` +
+    `<div class="doc-list">${docsHtml}</div>` +
+    paramHtml +
+    `</div>`;
+}
+
+// 折叠/展开实体关系图（用 canvas 简易绘制）
+function toggleGraph(id) {
+  const cv = document.getElementById(id);
+  const box = document.getElementById('box_' + id);
+  const tog = box.previousElementSibling;
+  if (box.style.display === 'none') {
+    box.style.display = 'block';
+    tog.textContent = '▾ 收起实体-文档关系图';
+    drawGraph(cv);
+    // 用户拖动右下角调整大小时重绘 canvas（canvas 位图需按新尺寸重画）。
+    // ResizeObserver 在活跃标签页实时生效；pointerup 兜底拖拽结束后的最终尺寸
+    // （后台/被节流的标签页中 RO 回调可能被暂停投递）。
+    if (!box._ro) {
+      box._ro = new ResizeObserver(() => { if (box.style.display !== 'none') drawGraph(cv); });
+      box._ro.observe(box);
+      box.addEventListener('pointerup', () => drawGraph(cv));
+    }
+  } else {
+    box.style.display = 'none';
+    tog.textContent = '▸ 展开实体-文档关系图';
+  }
+}
+
+// 简易关系图绘制（无需外部库）：实体/概念为彩色圆点，文档为方框，连线表示关联
+function drawGraph(canvas, graph) {
+  // graph 暂存于 canvas 元素的 dataset
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width = canvas.offsetWidth;
+  const h = canvas.height = canvas.offsetHeight;
+  ctx.clearRect(0, 0, w, h);
+  const nodes = JSON.parse(canvas.dataset.nodes || '[]');
+  const edges = JSON.parse(canvas.dataset.edges || '[]');
+  if (!nodes.length) return;
+  // 简单圆形布局
+  const cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 40;
+  const pos = {};
+  nodes.forEach((n, i) => {
+    const a = (i / nodes.length) * Math.PI * 2;
+    pos[n.id] = { x: cx + R * Math.cos(a), y: cy + R * Math.sin(a) };
+  });
+  // 连线
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1;
+  edges.forEach(e => {
+    const p1 = pos[e.from], p2 = pos[e.to];
+    if (p1 && p2) { ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke(); }
+  });
+  // 节点
+  nodes.forEach(n => {
+    const p = pos[n.id];
+    const isDoc = n.group === 'document';
+    ctx.fillStyle = isDoc ? '#74b9ff' : (n.group === 'concept' ? '#a8e6cf' : '#ffeaa7');
+    ctx.strokeStyle = isDoc ? '#0984e3' : (n.group === 'concept' ? '#27ae60' : '#f39c12');
+    ctx.lineWidth = 1.5;
+    if (isDoc) {
+      ctx.fillRect(p.x - 30, p.y - 10, 60, 20);
+      ctx.strokeRect(p.x - 30, p.y - 10, 60, 20);
+    } else {
+      ctx.beginPath(); ctx.arc(p.x, p.y, 12, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    ctx.fillStyle = '#334155';
+    ctx.font = '10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(n.label.slice(0, 12), p.x, p.y + (isDoc ? 24 : 28));
+  });
+}
+
+function stopAsk() {
+  const rec = curInflight();
+  if (!rec) return;
+  rec.stopped = true;
+  if (rec.abortCtrl) { rec.abortCtrl.abort(); rec.abortCtrl = null; }
+  // 用户点了停止后，异步等一个 tick 让 DOM 更新，然后看 AI 气泡是否已完整显示。
+  // 如果还在生成中（有光标 / reasoning / 已停止文字），给上一条用户气泡加「编辑」按钮。
+  setTimeout(() => { if (isLastAiIncomplete()) markLastUserEditable(); }, 0);
+}
+
+// 把一个流式事件应用到问答记录的渲染节点上（实时流式与切回会话时的重放共用）
+function applyStreamEvent(rec, ev) {
+  const list = document.getElementById('chatList');
+  // 仅当该记录属于当前显示的会话时才跟随滚动
+  const scroll = () => { if (rec.sid === currentSessionId) scrollToBottom(list, false); };
+  switch (ev.type) {
+    case 'thinking_token':
+      rec.curBlock.textContent += ev.text;
+      scroll();
+      break;
+    case 'tool_call': {
+      const label = TOOL_LABELS[ev.tool] || ev.tool;
+      const line = `🔧 调用工具：${label}（"${ev.input}"）…`;
+      rec.curBlock.textContent = rec.curBlock.textContent ? rec.curBlock.textContent + '\n' + line : line;
+      scroll();
+      break;
+    }
+    case 'tool_result': {
+      rec.curBlock.classList.remove('cursor');
+      if (ev.metadata && ev.metadata.tool) {
+        const metaDiv = document.createElement('div');
+        metaDiv.innerHTML = renderMetaBlock(ev.metadata);
+        const cv = metaDiv.querySelector('.graph-canvas');
+        if (cv && ev.metadata.graph) {
+          cv.dataset.nodes = JSON.stringify(ev.metadata.graph.nodes || []);
+          cv.dataset.edges = JSON.stringify(ev.metadata.graph.edges || []);
+        }
+        rec.bubble.appendChild(metaDiv.firstElementChild);
+      }
+      rec.curBlock = document.createElement('div');
+      rec.curBlock.className = 'msg-reasoning cursor';
+      rec.bubble.appendChild(rec.curBlock);
+      scroll();
+      break;
+    }
+    case 'finalize_answer':
+      rec.curBlock.classList.remove('msg-reasoning', 'cursor');
+      rec.curBlock.classList.add('msg-answer', 'cursor');
+      rec.ansRaw = rec.curBlock.textContent;
+      rec.curBlock.innerHTML = renderMarkdown(rec.ansRaw);
+      _renderMermaid(rec.curBlock);
+      rec.finalAnswer = true;
+      scroll();
+      break;
+    case 'error':
+      rec.curBlock.classList.remove('cursor');
+      rec.curBlock.textContent = '（出错）' + (ev.message || '');
+      break;
+  }
+}
+
+async function ask() {
+  if (curInflight()) { showToast('当前会话正在回答中，请等待完成或先停止'); return; }
+  const input = document.getElementById('query');
+  const query = input.value.trim();
+  // 允许只附文件不输入文字（后端会让模型概括文档内容）
+  if (!query && !attachedFiles.length && !externalDocs.length && !refDocs.length) return;
+  const files = attachedFiles.slice();
+  const docs = externalDocs.slice();  // [{name,text}]，仅本次请求随上下文发送
+  const refs = refDocs.slice();       // [{name,orig}]，按名引用此前发送过的文件（不重复传内容）
+  const thisMid = ++_msgSeq;
+
+  // 外部文件文本入页面级缓存（key 优先，同名多份互不覆盖）：发送后仍可双击气泡卡片查看
+  docs.forEach(d => { if (d.text) extTextCache[d.key || d.name] = { text: d.text, size: d.size }; });
+
+  const fileAtts = files.map(n => ({name: n, kind: 'in'}))
+    .concat(refs.filter(r => r.orig === 'in').map(r => ({name: r.name, kind: 'ref', orig: 'in'})));
+  const docAtts = docs.map(d => ({name: d.name, kind: d.kind || 'ext', key: d.key, size: d.size}))
+    .concat(refs.filter(r => r.orig !== 'in').map(r => ({name: r.name, kind: 'ref', orig: r.orig, key: r.key})));
+
+  appendMsg('user', query, null, thisMid, fileAtts, docAtts);
+  input.value = '';
+  attachedFiles = [];
+  externalDocs = [];
+  refDocs = [];
+  renderAttachedChips();
+
+  // 若无当前会话，尝试兜底选择已有会话；真没有才自动创建一个
+  if (!currentSessionId) {
+    if (sessions && sessions.length) {
+      currentSessionId = sessions[0].id;
+    } else {
+      try {
+        const sr = await fetch('/api/sessions', { method: 'POST' });
+        const sj = await sr.json();
+        if (sj.ok) currentSessionId = sj.session.id;
+      } catch (e) { /* 忽略，走无会话模式 */ }
+    }
+  }
+  const sid = currentSessionId || '__nosession__';
+
+  // 对话历史绑定 msgId，供删除气泡时同步移除
+  // 历史中只保存文本（外部文件全文不入库）；纯附件提问时补一条文档提示
+  const allNames = files.concat(docs.map(d => d.name), refs.map(r => r.name));
+  const histContent = query || `（用户发送了文档：${allNames.join('、')}，请基于其内容作答）`;
+  chatHistory.push({mid: thisMid, role: 'user', content: histContent});
+  if (chatHistory.length > 40) chatHistory.splice(0, chatHistory.length - 40);
+
+  // 本次问答的全部状态收进一条记录、按会话隔离；切换会话不中断流式渲染
+  const rec = {
+    sid, mid: thisMid, query, histContent,
+    fileAtts: fileAtts,
+    docAtts: docAtts,
+    hist: chatHistory,             // 该会话的历史数组引用（完成/停止时回写）
+    events: [],                    // 已收到的事件缓冲，供切回会话时重放
+    abortCtrl: new AbortController(),
+    stopped: false, wasStopped: false,
+    ansRaw: '', finalAnswer: false,
+    bubble: null, curBlock: null,
+  };
+  rec.bubble = appendAiBubble(thisMid);
+  // 当前接收 token 的文本块（灰色推理，收到 finalize_answer 后转为黑色回答）
+  rec.curBlock = document.createElement('div');
+  rec.curBlock.className = 'msg-reasoning cursor';
+  rec.bubble.appendChild(rec.curBlock);
+  inflight.set(sid, rec);
+  updateAskBtn();
+  try {
+    // 知识库引用按名并入 files（后端读盘注入）；外部/资产引用以 ref 条目传名，
+    // 由后端解析内容（ext 带落盘 key，跨启动可从会话临时目录回读）
+    const refInNames = refs.filter(r => r.orig === 'in').map(r => r.name);
+    const refExtDocs = refs.filter(r => r.orig !== 'in')
+      .map(r => ({name: r.name, ref: true, kind: r.orig, key: r.key}));
+    const resp = await fetch('/api/ask/stream', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        query, mode: currentMode,
+        files: files.concat(refInNames),
+        web_search: document.getElementById('webSearchInput')?.checked === true,
+        // kind 必须透传：asset（含文件夹展开出的子文件）是工作区真实文件，
+        // 后端据此给模型 read_file/write_file_content 引导；ext 外部临时附件
+        // 则明确告知模型内容已附、禁止再用文件工具查找
+        external_docs: docs.flatMap(d => d.kind === 'asset-folder'
+          ? (d.files || []).map(f => ({name: f.name, text: f.md, kind: 'asset'}))
+          : [{name: d.name, text: d.text, key: d.key,
+              kind: d.kind === 'asset' ? 'asset' : 'ext'}]).concat(refExtDocs),
+        session_id: currentSessionId,
+        history: rec.hist.map(h => ({role: h.role, content: h.content})),
+        // 附件元信息（仅名称+类型，不含全文），用于会话恢复时重建附件胶囊
+        msg_attachments: fileAtts.concat(docAtts)
+      }),
+      signal: rec.abortCtrl.signal
+    });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let streamDone = false;  // 收到 done 事件后置 true，用于跳出外层读取循环
+
+    while (!streamDone) {
+      try {
+        const {done, value} = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, {stream: true});
+      } catch (readErr) {
+        if (readErr.name === 'AbortError') { rec.wasStopped = true; break; }
+        throw readErr;
+      }
+
+      let nl;
+      while ((nl = buffer.indexOf('\n\n')) >= 0) {
+        const raw = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 2);
+        if (!raw.startsWith('data:')) continue;
+        let ev;
+        try { ev = JSON.parse(raw.slice(5).trim()); } catch { continue; }
+
+        rec.events.push(ev);  // 缓冲全部事件，切回会话时重放
+        if (ev.type === 'done') {
+          streamDone = true;  // 跳出外层读取循环
+          reader.cancel().catch(() => {});  // 主动关闭流，避免连接长期占用
+          // LLM 调用了文件操作工具时刷新资产树
+          if (ev.file_ops) loadAssetsTree();
+        } else {
+          applyStreamEvent(rec, ev);
+        }
+        if (streamDone) break;  // done 事件后跳出内层事件解析循环
+      }
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      rec.curBlock.classList.remove('cursor');
+      rec.curBlock.textContent = '请求失败：' + err.message;
+    } else {
+      rec.wasStopped = true;
+    }
+  } finally {
+    const stopped = rec.wasStopped || rec.stopped;
+    if (stopped) {
+      // 被中断时添加视觉提示，让灰色推理块变为红色「已停止」标记
+      rec.curBlock.classList.remove('cursor');
+      if (!rec.finalAnswer) {
+        rec.curBlock.innerHTML = '<span style="color:#e74c3c">（已停止）</span>';
+      }
+      // 给上一条用户气泡加上「编辑」按钮（仅当该会话正在显示）
+      if (rec.sid === currentSessionId) markLastUserEditable();
+    }
+    // 去掉所有光标，清理 UI
+    rec.bubble.querySelectorAll('.cursor').forEach(el => el.classList.remove('cursor'));
+
+    // 只有非「停止」且回答已完整（收到了 finalize_answer）时才保存到该会话的对话历史
+    if (!stopped && rec.finalAnswer && rec.ansRaw.trim()) {
+      rec.hist.push({mid: rec.mid, role: 'assistant', content: rec.ansRaw.trim()});
+      if (rec.hist.length > 40) rec.hist.splice(0, rec.hist.length - 40);
+    } else if (stopped) {
+      // 被停止的问答对不进入历史，避免污染后续对话上下文
+      const i = rec.hist.findIndex(h => h.mid === rec.mid);
+      if (i >= 0) rec.hist.splice(i, 1);
+    }
+
+    inflight.delete(rec.sid);
+    updateAskBtn();  // 恢复按钮为「发送」状态（若该会话仍在显示）
+    input.focus();
+    // 回答完成后刷新会话列表（首条对话后后端已用 LLM 自动命名）
+    loadSessions();
+  }
+}
+
+document.getElementById('query').addEventListener('keydown', e => {
+  // Enter 发送，Shift+Enter 换行；输入法组词过程中（isComposing）的回车不触发发送
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    ask();
+  }
+});
+// 右上角握柄自定义调整输入框高度：握柄在顶部，向上拖增高、向下拖变矮
+(function setupChatResizer() {
+  const grip = document.getElementById('chatResizer');
+  const ta = document.getElementById('query');
+  grip.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = ta.getBoundingClientRect().height;
+    const minH = 44;
+    const maxH = Math.round(window.innerHeight * 0.5);
+    document.body.classList.add('chat-resizing');
+    try { grip.setPointerCapture(e.pointerId); } catch (_) {}
+    const onMove = ev => {
+      // 向上拖（dy<0）增高，向下拖（dy>0）变矮
+      const h = Math.min(maxH, Math.max(minH, startH - (ev.clientY - startY)));
+      ta.style.height = h + 'px';
+    };
+    const onUp = () => {
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onUp);
+      document.removeEventListener('pointercancel', onUp);
+      document.body.classList.remove('chat-resizing');
+      _layoutData.chat_input_height = Math.round(ta.getBoundingClientRect().height);
+      saveLayout();
+    };
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp);
+    document.addEventListener('pointercancel', onUp);
+  });
+})();
+
+// ===== 可视化编辑模式（协同模式）=====
+// 左侧边栏宽度 ≤ 0（含负值）进入；> 0 立即退出。实现见 specs/可视化编辑模式特性说明.md
+// 未保存内容由后端 editor_state（RLock 保护）为权威来源，此处仅保留本地镜像用于即时 UI 提示。
+
+let _visualEditMode = false;
+const EDITOR_DEFAULT_WIDTH = 520;      // 编辑面板默认宽度（首次无保存值时使用）
+const EDITOR_MIN_WIDTH = 280;          // 最小宽度
+const EDITOR_MAX_RATIO = 0.6;          // 最大不超过窗口 60%
+const EDITOR_MAIN_MIN = 240;           // 拖宽时给主面板（聊天区）保留的最小宽度
+const EDITOR_POLL_MS = 500;            // pending / 外部变更轮询间隔
+
+// 未保存内容本地镜像：`${sid}::${path}` → 内容
+const _dirtyBuffer = new Map();
+// 后端下发的未保存集合（轮询权威）：sid → Set(path)；会话列表用 _editorDirtySessions
+const _editorDirtyBySid = new Map();
+const _editorDirtySessions = new Set();
+
+// 当前各面板打开的资产文件：{sid, relPath}；无则 null（面板迁移据此判断）
+let _mainPanelFile = null;
+let _editorPanelFile = null;
+
+function _dirtyKey(sid, path) { return `${sid}::${path}`; }
+
+function _localDirtyPaths(sid) {
+  const out = new Set();
+  const prefix = sid + '::';
+  for (const k of _dirtyBuffer.keys()) {
+    if (k.startsWith(prefix)) out.add(k.slice(prefix.length));
+  }
+  return out;
+}
+
+// 上报后等待后端轮询确认的时间窗（避免上报在途时星号闪烁）
+const DIRTY_ACK_MS = 1200;
+// 最近一次上报时间：`${sid}::${path}` → 时间戳
+const _dirtyReportedAt = new Map();
+
+// 未保存内容辅助函数（spec §2.3）：本地镜像 + 触发 UI 提示刷新
+function markDirty(sid, path, content) {
+  if (!sid || !path) return;
+  _dirtyBuffer.set(_dirtyKey(sid, path), content);
+  _dirtyReportedAt.set(_dirtyKey(sid, path), Date.now());
+  _editorDirtySessions.add(sid);
+  _scheduleDirtyRender();
+}
+function clearDirty(sid, path) {
+  if (!sid || !path) return;
+  _dirtyBuffer.delete(_dirtyKey(sid, path));
+  _dirtyReportedAt.delete(_dirtyKey(sid, path));
+  // 同步从后端轮询结果集中移除（避免最后一次轮询残留的路径继续渲染红星）
+  const set = _editorDirtyBySid.get(sid);
+  if (set) { set.delete(path); if (!set.size) _editorDirtyBySid.delete(sid); }
+  if (!_localDirtyPaths(sid).size && !_editorDirtyBySid.has(sid)) _editorDirtySessions.delete(sid);
+  _scheduleDirtyRender();
+}
+function hasDirty(sid) { return _editorDirtySessions.has(sid); }
+function getDirtyContent(sid, path) { return _dirtyBuffer.get(_dirtyKey(sid, path)); }
+
+// 文件/目录被删除：清除该范围内所有本地未保存镜像与后端集合缓存
+// （后端已同步清除该文件的未保存内存，此处避免本地残留星号/内存泄漏）
+function purgeDeletedDirty(sid, path, isDir) {
+  if (!sid || !path) return;
+  const dir = String(path).replace(/\/+$/, '');
+  const within = (p) => p === path || (isDir && (p === dir || p.startsWith(dir + '/')));
+  const targets = new Set();
+  _localDirtyPaths(sid).forEach(p => { if (within(p)) targets.add(p); });
+  const set = _editorDirtyBySid.get(sid);
+  if (set) for (const p of [...set]) if (within(p)) targets.add(p);
+  targets.forEach(p => clearDirty(sid, p));
+}
+
+// 用最新的资产树校正本地未保存状态：不在树中的文件视为已被删除，
+// 清除其未保存镜像与集合缓存，避免目录/会话标题残留红色星号（spec §1.9）
+function pruneDeletedDirty(sid, tree) {
+  if (!sid || !Array.isArray(tree)) return;
+  const present = new Set();
+  (function walk(nodes, base) {
+    for (const n of nodes || []) {
+      if (!n || !n.name) continue;
+      const p = base ? base + '/' + n.name : n.name;
+      if (n.type === 'dir') walk(n.children, p);
+      else present.add(p);
+    }
+  })(tree, '');
+  const stale = new Set();
+  _localDirtyPaths(sid).forEach(p => { if (!present.has(p)) stale.add(p); });
+  const set = _editorDirtyBySid.get(sid);
+  if (set) for (const p of [...set]) if (!present.has(p)) stale.add(p);
+  stale.forEach(p => clearDirty(sid, p));
+}
+
+// 某会话的未保存文件相对路径集合（后端轮询结果 ∪ 本地镜像，供目录树星号使用）
+function dirtyPathsOfSession(sid) {
+  const merged = new Set(_editorDirtyBySid.get(sid) || []);
+  _localDirtyPaths(sid).forEach(p => merged.add(p));
+  return merged;
+}
+
+let _dirtyRenderTimer = null;
+function _scheduleDirtyRender() {
+  if (_dirtyRenderTimer) return;
+  _dirtyRenderTimer = setTimeout(() => {
+    _dirtyRenderTimer = null;
+    if (typeof renderAssetsTree === 'function') renderAssetsTree();
+    if (typeof renderSessions === 'function') renderSessions();
+  }, 30);
+}
+
+// 最近一次 editor 轮询得到的未保存状态签名（本会话 dirty_paths ∪ 全局 dirty_sessions）。
+// 轮询每 500ms 一次，状态未变时不触发列表重绘：renderSessions/renderAssetsTree 均为
+// innerHTML 全量重建，重建会销毁正被 :hover 的节点，导致会话 hover 灰底规律性闪烁。
+let _editorDirtySig = '';
+
+// 启动时/刷新会话列表后拉取一次全局未保存会话（会话列表星号）
+async function refreshDirtySessions() {
+  try {
+    const r = await fetch('/api/editor/dirty_sessions');
+    const j = await r.json();
+    if (j && j.ok && Array.isArray(j.sessions)) {
+      j.sessions.forEach(s => _editorDirtySessions.add(s));
+      _scheduleDirtyRender();
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
+// ----- 模式切换 -----
+function onSidebarWidthChange(width) {
+  const wasVisual = _visualEditMode;
+  _visualEditMode = (width <= 0);   // 负值同样判为进入（渲染宽度已截断为 0）
+  if (!wasVisual && _visualEditMode) enterVisualMode();
+  else if (wasVisual && !_visualEditMode) exitVisualMode();
+}
+
+async function enterVisualMode() {
+  // 主面板若打开了资产文件 → 迁移到独立编辑面板：先让主面板回到聊天页
+  // （_closeAssetPanel 会先 flush 编辑中的未保存内容，随后 open 时经 /api/editor/open 取回），
+  // 避免同一文件在主面板与编辑面板同时显示。知识库文件不占 _mainPanelFile，留在主面板不受影响。
+  // 必须 await 关闭完成：关闭会通知后端 clear_current，与随后的 open 同属一个会话，
+  // 若不等待，close 可能晚于 open 执行而把迁移后的「当前文件」清空。
+  if (_mainPanelFile && typeof openAssetDocView === 'function') {
+    const f = _mainPanelFile;
+    if (typeof _closeAssetPanel === 'function') await _closeAssetPanel('main');
+    openAssetDocView(f.relPath, { ctx: 'editor', sid: f.sid });
+  }
+}
+
+function exitVisualMode() {
+  // 编辑面板若打开了文件 → 关闭编辑面板，该文件立即替换显示到主面板（未保存内容保持）
+  const f = _editorPanelFile;
+  if (typeof closeEditorPanel === 'function') closeEditorPanel();
+  if (f && typeof openAssetDocView === 'function') {
+    openAssetDocView(f.relPath, { ctx: 'main', sid: f.sid });
+  }
+}
+
+// ----- 编辑面板显示/隐藏 -----
+// 宽度约束：280 ~ min(窗口60%, 窗口-资产栏-240)；资产栏展开时自动扣除其宽度
+function _clampEditorWidth(w) {
+  const root = document.documentElement;
+  const assetsW = parseFloat(getComputedStyle(root).getPropertyValue('--assets-width')) || 0;
+  const maxW = Math.min(
+    Math.floor(window.innerWidth * EDITOR_MAX_RATIO),
+    Math.max(EDITOR_MIN_WIDTH, window.innerWidth - assetsW - EDITOR_MAIN_MIN)
+  );
+  return Math.max(EDITOR_MIN_WIDTH, Math.min(w, maxW));
+}
+
+// 打开面板时恢复上次拖出的宽度（无保存值用默认 520），不影响普通模式
+function _editorInitialWidth() {
+  const saved = parseInt(_layoutData.editor_width, 10);
+  if (!isNaN(saved) && saved >= EDITOR_MIN_WIDTH) return _clampEditorWidth(saved);
+  return _clampEditorWidth(EDITOR_DEFAULT_WIDTH);
+}
+
+function showEditorPanel() {
+  const p = document.getElementById('editorPanel');
+  if (p) p.hidden = false;
+  document.documentElement.style.setProperty('--editor-width', _editorInitialWidth() + 'px');
+}
+function closeEditorPanel() {
+  const p = document.getElementById('editorPanel');
+  if (p) p.hidden = true;
+  document.documentElement.style.setProperty('--editor-width', '0px');
+  _editorPanelFile = null;
+}
+
+// 编辑栏宽度拖拽：把手与左右边栏/聊天框同款，向左拖增宽；拖动中防抖保存，释放立即保存
+(function initEditorResizer() {
+  const resizer = document.getElementById('editorResizer');
+  if (!resizer) return;
+  const root = document.documentElement;
+
+  function applyWidth(w) {
+    w = _clampEditorWidth(w);
+    root.style.setProperty('--editor-width', w + 'px');
+    return w;
+  }
+
+  let startX = 0, startW = 0;
+  function onDown(e) {
+    if (e.type === 'mousedown' && e.button !== 0) return;
+    startX = (e.touches ? e.touches[0].clientX : e.clientX);
+    startW = parseFloat(getComputedStyle(root).getPropertyValue('--editor-width')) || EDITOR_DEFAULT_WIDTH;
+    resizer.classList.add('dragging');
+    document.body.classList.add('editor-resizing');
+    e.preventDefault();
+  }
+  function onMove(e) {
+    if (!resizer.classList.contains('dragging')) return;
+    const clientX = (e.touches ? e.touches[0].clientX : e.clientX);
+    const w = applyWidth(startW - (clientX - startX));  // 向左拖增宽
+    _layoutData.editor_width = w; saveLayout();
+  }
+  function onUp() {
+    if (!resizer.classList.contains('dragging')) return;
+    resizer.classList.remove('dragging');
+    document.body.classList.remove('editor-resizing');
+    saveLayoutNow();
+  }
+  resizer.addEventListener('mousedown', onDown);
+  document.addEventListener('mousemove', onMove);
+  document.addEventListener('mouseup', onUp);
+  resizer.addEventListener('touchstart', onDown, { passive: false });
+  document.addEventListener('touchmove', onMove, { passive: true });
+  document.addEventListener('touchend', onUp);
+  // 窗口缩放时把编辑栏宽度夹回允许范围（面板隐藏时不动 --editor-width）
+  window.addEventListener('resize', () => {
+    const panel = document.getElementById('editorPanel');
+    if (!panel || panel.hidden) return;
+    const cur = parseFloat(getComputedStyle(root).getPropertyValue('--editor-width')) || 0;
+    if (cur > 0) applyWidth(cur);
+  });
+})();
+
+// ----- 资产文件打开/关闭时的轮询生命周期 + 编辑状态上报 -----
+let _editorPollTimer = null;
+let _editorPollSid = null;
+
+function onAssetOpened(sid, ctx, relPath) {
+  if (ctx === 'editor') _editorPanelFile = { sid, relPath };
+  else _mainPanelFile = { sid, relPath };
+  _editorPollSid = sid;
+  if (!_editorPollTimer) {
+    _editorPollTimer = setInterval(_editorPollOnce, EDITOR_POLL_MS);
+  }
+  _editorPollOnce();
+}
+function onAssetClosed(ctx) {
+  if (ctx === 'editor') { _editorPanelFile = null; closeEditorPanel(); }
+  else _mainPanelFile = null;
+  if (!_mainPanelFile && !_editorPanelFile) {
+    _editorPollSid = null;
+    if (_editorPollTimer) { clearInterval(_editorPollTimer); _editorPollTimer = null; }
+  }
+}
+
+// 上报编辑框改动到后端（写内存、标记未保存），供 LLM 工具与轮询共享同一份内容
+function reportDirty(sid, path, content) {
+  markDirty(sid, path, content);
+  try {
+    // 记录在途请求：退出前「保存全部」需等待最近一次上报到达后端，
+    // 否则 save_all 可能拿到旧内容
+    _lastDirtyReportReq = fetch('/api/editor/dirty', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sid, path, content })
+    }).catch(() => {});
+  } catch (e) { /* 忽略 */ }
+}
+let _lastDirtyReportReq = null;
+
+async function _editorPollOnce() {
+  const sid = _editorPollSid;
+  if (!sid) return;
+  let p;
+  try {
+    const r = await fetch('/api/editor/poll?session_id=' + encodeURIComponent(sid));
+    p = await r.json();
+  } catch (e) { return; }
+  if (!p || !p.ok) return;
+  // 未保存集合：后端为权威；保留刚上报、后端尚未反映的本地条目（避免星号闪烁）
+  const now = Date.now();
+  const paths = new Set(p.dirty_paths || []);
+  for (const [k, t] of _dirtyReportedAt) {
+    if (k.startsWith(sid + '::') && now - t < DIRTY_ACK_MS) paths.add(k.slice(sid.length + 2));
+  }
+  // 已确认存档的本地镜像清除（如 LLM save_asset_file 后星号还原）
+  for (const k of [..._dirtyBuffer.keys()]) {
+    if (k.startsWith(sid + '::') && !paths.has(k.slice(sid.length + 2))) {
+      _dirtyBuffer.delete(k);
+      _dirtyReportedAt.delete(k);
+    }
+  }
+  _editorDirtyBySid.set(sid, paths);
+  // 会话级星号：后端全局列表为权威，再叠加本会话本地乐观条目
+  _editorDirtySessions.clear();
+  (p.dirty_sessions || []).forEach(s => _editorDirtySessions.add(s));
+  if (paths.size) _editorDirtySessions.add(sid);
+  // 未保存状态签名未变 → 不重绘会话列表/资产树（避免轮询期间全量重建 DOM 造成 hover 闪烁）
+  const sig = [...paths].sort().join(',') + '##'
+    + (p.dirty_sessions || []).slice().sort().join(',');
+  if (sig !== _editorDirtySig) {
+    _editorDirtySig = sig;
+    _scheduleDirtyRender();
+  }
+  // 交 doc-editor 处理 pending（LLM 编辑态写入）与外部变更
+  if (typeof applyEditorPoll === 'function') applyEditorPoll(p, sid);
+}
+
+// ----- 退出应用时的未保存确认 -----
+// 退出前「保存全部」：把所有会话中编辑但未保存的资产文件写盘。
+// 可靠性：先把编辑框中可能还在 400ms 防抖内的最新改动立即上报，
+// 并等待上报请求到达后端后，再调 save_all 全量存档；后端逐文件同步
+// 写盘、全部完成后才返回，前端仅在全部成功时放行退出。
+async function _saveAllDirtyAssets() {
+  try {
+    if (typeof _flushDirtyReport === 'function') _flushDirtyReport();
+  } catch (e) { /* 忽略 */ }
+  try {
+    if (_lastDirtyReportReq) await _lastDirtyReportReq;
+  } catch (e) { /* 忽略 */ }
+  let res;
+  try {
+    const r = await fetch('/api/editor/save_all', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+    });
+    res = await r.json();
+  } catch (e) {
+    return { ok: false, error: '保存请求失败（网络错误），未退出。可重试或选择其他操作。' };
+  }
+  if (res && res.ok) return { ok: true };
+  const failed = (res && res.failed) || [];
+  const names = failed.map(f => f.path).slice(0, 3).join('、');
+  return { ok: false, error: '部分文件保存失败' + (names ? `（${names}${failed.length > 3 ? ' 等' : ''}）` : '') + '，未退出。可重试或选择其他操作。' };
+}
+// pywebview 侧拦截窗口关闭后会调用本函数；用户确认后经原生 confirm_exit 真正退出
+window.__onAppCloseRequest = async function () {
+  const go = await appConfirm('有资产文件尚未保存，确定要退出吗？未保存的修改将丢失。',
+    { okText: '继续退出', danger: true, saveAllText: '保存全部', onSaveAll: _saveAllDirtyAssets });
+  if (!go) {
+    // 用户取消：通知原生端复位「确认中」状态，下次关闭可再次拦截弹框
+    try {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.cancel_exit) {
+        await window.pywebview.api.cancel_exit();
+      }
+    } catch (e) { /* 忽略 */ }
+    return;
+  }
+  // go === true（继续退出）或 'saveAll'（保存全部成功）：放行退出
+  try {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.confirm_exit) {
+      await window.pywebview.api.confirm_exit();
+    }
+  } catch (e) { /* 忽略 */ }
+};
+// 浏览器环境兜底（pywebview 下由 closing 事件拦截）
+window.addEventListener('beforeunload', (e) => {
+  if (_editorDirtySessions.size && !window.pywebview) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+

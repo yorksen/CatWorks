@@ -1,0 +1,134 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller spec — 阅师傅 macOS .app 打包配置"""
+
+import os
+import sys
+from PyInstaller.utils.hooks import collect_all
+
+block_cipher = None
+
+# 需要完整收集（数据文件 + 动态库 + 子模块）的第三方包
+COLLECT_PACKAGES = [
+    "faiss",
+    "jieba",
+    "langchain",
+    "langchain_core",
+    "langchain_community",
+    "langchain_openai",
+    "langchain_text_splitters",
+    "langchain_classic",
+    "langchain_protocol",
+    "langchain_tavily",
+    "dashscope",
+    "numpy",
+    "rank_bm25",
+    "docx",
+    "openai",
+    "webview",
+    "pyobjc",
+    "pyobjc_core",
+    "Framework",
+]
+
+datas = []
+binaries = []
+hiddenimports = []
+
+for pkg in COLLECT_PACKAGES:
+    try:
+        d, b, h = collect_all(pkg)
+        datas += d
+        binaries += b
+        hiddenimports += h
+    except Exception:
+        pass
+
+# 项目自身的 Python 模块（随主入口一起分析，但显式列出以防遗漏）
+project_modules = [
+    "gui_main", "app_core", "react_agent", "doc_rebuilder", "doc_deleter",
+    "build_vector_db", "gen_index", "extract_terms", "entity_retrieval",
+    "vector_retrieval", "hybrid_retrieval", "auto_retrieval", "word_to_md",
+    "md_to_word", "md_parser", "pipeline", "build_index_db", "link_terms",
+    "simple_agent", "ingest_raw", "parallel_utils", "doc_to_md",
+    "app_config",
+    "paths",
+    # Web 界面包（gui_main 已拆分至此）
+    "webui", "webui.version", "webui.network", "webui.sessions",
+    "webui.assets", "webui.uploads", "webui.uiprefs", "webui.page",
+    "webui.api_pages", "webui.api_sessions", "webui.api_config",
+    "webui.api_assets", "webui.api_ask", "webui.api_files", "webui.api_misc",
+    "webui.handler", "webui.app",
+]
+hiddenimports += project_modules
+
+# Workspace 目录不打包（用户首次运行时自动创建）
+# static 目录打包（含 mermaid.min.js 等前端静态资源）
+# zh_CN.lproj：声明简体中文本地化，使 NSSavePanel/NSOpenPanel 系统控件跟随系统语言
+datas += [
+    ("static", "static"),
+    ("zh_CN.lproj", "zh_CN.lproj"),
+]
+
+a = Analysis(
+    ["launcher.py"],
+    pathex=[os.getcwd()],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[
+        "matplotlib", "tkinter", "PyQt5", "PyQt6", "PySide2", "PySide6",
+        "IPython", "notebook", "jupyter", "pytest",
+    ],
+    cipher=block_cipher,
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="阅师傅",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,  # 无终端窗口
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch="arm64",
+    icon="app_icon.icns",
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="阅师傅",
+)
+
+app = BUNDLE(
+    coll,
+    name="阅师傅.app",
+    icon="app_icon.icns",
+    bundle_identifier="com.yuewen.master",
+    info_plist={
+        "CFBundleDisplayName": "阅师傅",
+        "CFBundleShortVersionString": "1.0.0",
+        "CFBundleVersion": "1.0.0",
+        # 本地化声明：让系统控件（NSSavePanel/NSOpenPanel）跟随系统首选语言
+        "CFBundleDevelopmentRegion": "zh_CN",
+        "CFBundleLocalizations": ["zh_CN", "en"],
+        "NSHighResolutionCapable": True,
+        "LSMinimumSystemVersion": "12.0",
+    },
+)
