@@ -370,15 +370,6 @@ def _window_state_path():
     return BASE / "Workspace" / "window_state.json"
 
 
-def _safe_maximize(window):
-    """WinForms maximize 偶发在 loaded 事件里因窗口尚未完全就绪抛异常，
-    这里吞掉，让主流程继续；失败最坏情况就是用户手动点一下最大化按钮。"""
-    try:
-        window.maximize()
-    except Exception:
-        pass
-
-
 def _is_on_screen_macos(x, y, w, h):
     """macOS：用 NSScreen 判断窗口中心点是否落在任一屏幕内。"""
     try:
@@ -562,8 +553,12 @@ def main():
         min_size=(900, 600),
         text_select=True,
         js_api=JsApi(),
-        maximized=want_max,   # 关键：构造时就最大化，无闪烁
     )
+    # maximized 仅 Windows pywebview（WinForms 后端）支持；macOS 后端的
+    # create_window 无此参数，无条件传入会在构造时 TypeError 导致 app 秒崩，
+    # 故必须按平台隔离，只在 Windows 上注入。
+    if sys.platform.startswith("win"):
+        win_kwargs["maximized"] = want_max   # 构造时就最大化，无闪烁
     # 最大化恢复时不传 x/y（WinForms maximize 会自动占满屏幕，坐标无意义）；
     # 非最大化恢复才传 x/y。
     if state and not want_max:
