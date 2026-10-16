@@ -244,8 +244,8 @@ function baseStatus() {
 })();
 
 // 界面状态统一收口：
-// - 全选/反选链接、底部操作条 仅在编辑模式或重建中显示
-// - 编辑按钮文字在 编辑/取消 间切换；全选链接文字在 全选/反选 间切换
+// - 工具条（全选/添加/删除/重建/停止）仅在编辑模式显示
+// - 编辑按钮文字在 编辑/完成 间切换；全选链接文字在 全选/反选 间切换
 // - 删除/重建 在未选中任何文件时禁用；重建中禁用除停止外的所有按钮
 function updateToolbar() {
   const on = selectMode || rebuilding;
@@ -260,10 +260,10 @@ function updateToolbar() {
     : rawFiles;
   btnAll.textContent = (visible.length > 0 && visible.every(n => selected.has(n))) ? '反选' : '全选';
   btnAll.classList.toggle('disabled', rebuilding);
-  document.getElementById('btnAdd').disabled = rebuilding;
-  document.getElementById('btnDelete').disabled = rebuilding || selected.size === 0;
-  document.getElementById('btnRebuild').disabled = rebuilding || selected.size === 0;
-  document.getElementById('btnStop').disabled = !rebuilding;
+  document.getElementById('btnAdd').classList.toggle('disabled', rebuilding);
+  document.getElementById('btnDelete').classList.toggle('disabled', rebuilding || selected.size === 0);
+  document.getElementById('btnRebuild').classList.toggle('disabled', rebuilding || selected.size === 0);
+  document.getElementById('btnStop').classList.toggle('disabled', !rebuilding);
 }
 
 // 文件行点击：编辑模式下单击切换选中；非编辑模式下不响应（双击才打开文档）

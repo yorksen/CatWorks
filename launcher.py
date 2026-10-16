@@ -131,6 +131,12 @@ _force_close = [False]
 # 期间重复点击关闭按钮直接吞掉，避免重复弹框/重入
 _close_confirming = [False]
 
+# Windows 窗口最大化状态缓存：pywebview WinForms backend 在 closing 事件
+# 触发前会把 Form.WindowState 自动复位成 Normal，读 .gui.WindowState 永远
+# 拿到 0。改用 pywebview 原生 events.maximized / events.restored 在用户操作
+# 瞬间记录状态，closing 时直接读此缓存值（仅 Windows 用）。
+_win_maximized = [False]
+
 # 确认退出后，留给 JS bridge 回传 Promise 结果（evaluate_js）的宽限秒数：
 # 必须在 WebView 被销毁前让回传 JS 在主线程执行完毕
 _QUIT_DESTROY_GRACE = 0.2
@@ -364,6 +370,15 @@ def _window_state_path():
     return BASE / "Workspace" / "window_state.json"
 
 
+def _safe_maximize(window):
+    """WinForms maximize 偶发在 loaded 事件里因窗口尚未完全就绪抛异常，
+    这里吞掉，让主流程继续；失败最坏情况就是用户手动点一下最大化按钮。"""
+    try:
+        window.maximize()
+    except Exception:
+        pass
+
+
 def _is_on_screen_macos(x, y, w, h):
     """macOS：用 NSScreen 判断窗口中心点是否落在任一屏幕内。"""
     try:
@@ -449,7 +464,11 @@ def _is_on_screen(x, y, w, h):
 
 
 def load_window_state():
-    """读取上次窗口状态；不存在或异常时返回 None（用默认值）。"""
+    """读取上次窗口状态；不存在或异常时返回 None（用默认值）。
+
+    Windows 额外返回 maximized 字段：上次关闭时窗口若处于最大化，
+    下次打开直接 maximize() 恢复，忽略坐标校验（最大化窗口必然在屏幕内）。
+    """
     p = _window_state_path()
     try:
         if not p.is_file():
@@ -462,21 +481,50 @@ def load_window_state():
         # 基本合理性校验
         if w < 400 or h < 300:
             return None
-        if not _is_on_screen(x, y, w, h):
+        maximized = bool(d.get("maximized", False)) if sys.platform.startswith("win") else False
+        # 最大化窗口必然在屏幕内，跳过屏幕外检测
+        if not maximized and not _is_on_screen(x, y, w, h):
             return None
-        return {"x": x, "y": y, "width": w, "height": h}
+        state = {"x": x, "y": y, "width": w, "height": h}
+        if sys.platform.startswith("win"):
+            state["maximized"] = maximized
+        return state
     except Exception:
         return None
 
 
 def save_window_state(window):
-    """保存当前窗口位置与大小到 JSON 文件。"""
+    """保存当前窗口位置、大小及最大化状态（Windows 专属最大化）。
+
+    Windows 下用 _win_maximized 缓存判断最大化（由 events.maximized /
+    events.restored 实时维护），避免 closing 回调里读 WinForms Form 时
+    WindowState 已被自动复位成 Normal 的时机问题。
+
+    关闭时若窗口处于最大化，x/y/width/height 保留「上次非最大化时的值」，
+    只新增 maximized=true 字段——因为最大化状态下读取的坐标是屏幕工作区
+    坐标，下次打开用这个坐标恢复会出现怪位置。下次非最大化关闭时再刷新
+    这四个字段。macOS 路径不存 maximized（系统 NSWindow 自己维护）。
+    """
     try:
-        x = int(window.x)
-        y = int(window.y)
-        w = int(window.width)
-        h = int(window.height)
+        # Windows 专属：读缓存的最大化状态，而不是读 WinForms Form
+        is_max = _win_maximized[0] if sys.platform.startswith("win") else False
+
+        prev = load_window_state() or {}
+        if is_max and prev.get("maximized"):
+            # 还在最大化：保留上次非最大化时的 x/y/w/h
+            x = int(prev.get("x", window.x))
+            y = int(prev.get("y", window.y))
+            w = int(prev.get("width", window.width))
+            h = int(prev.get("height", window.height))
+        else:
+            x = int(window.x)
+            y = int(window.y)
+            w = int(window.width)
+            h = int(window.height)
+
         d = {"x": x, "y": y, "width": w, "height": h}
+        if sys.platform.startswith("win"):
+            d["maximized"] = is_max
         _window_state_path().write_text(
             json.dumps(d, ensure_ascii=False), encoding="utf-8")
     except Exception:
@@ -500,8 +548,12 @@ def main():
     # 注意：JS prompt() 已由前端 appPrompt() 自定义模态框替代，
     # 不再需要补 pywebview 的 prompt 委托（补委托会因 pyobjc block 签名问题崩溃）。
 
-    # 恢复上次窗口位置与大小（首次运行用默认值）
+    # 恢复上次窗口位置、大小与最大化状态（首次运行用默认值）。
+    # maximized 直接传给 create_window——pywebview 在 WinForms Form 构造阶段
+    # 就把 WindowState 设成 Maximized，Show 出来时直接最大化，完全看不到
+    # "先普通窗口再变大" 的延迟闪烁（loaded 事件里再调 maximize 会有此问题）。
     state = load_window_state()
+    want_max = bool(state.get("maximized")) if (state and sys.platform.startswith("win")) else False
     win_kwargs = dict(
         title="阅师傅",
         url=f"http://127.0.0.1:{_port}/",
@@ -510,11 +562,45 @@ def main():
         min_size=(900, 600),
         text_select=True,
         js_api=JsApi(),
+        maximized=want_max,   # 关键：构造时就最大化，无闪烁
     )
-    if state:
+    # 最大化恢复时不传 x/y（WinForms maximize 会自动占满屏幕，坐标无意义）；
+    # 非最大化恢复才传 x/y。
+    if state and not want_max:
         win_kwargs["x"] = state["x"]
         win_kwargs["y"] = state["y"]
     window = webview.create_window(**win_kwargs)
+
+    # Windows：用 pywebview 原生事件实时维护最大化状态缓存。
+    # 注意：pywebview Event.set() 完全不传参数，回调签名必须是 0 参数，
+    # 多一个形参都会被 TypeError 吞掉（pywebview 的 logger.exception 只打后端）。
+    # 同时加一个定时轮询兜底——某些 pywebview 版本的 WinForms backend 下
+    # events.maximized 可能因 Resize 事件时序被跳过，轮询 window.native（真正
+    # 的 BrowserForm）的 WindowState 能覆盖所有情况。
+    if sys.platform.startswith("win"):
+        def _on_maximized(): _win_maximized[0] = True
+        def _on_restored():  _win_maximized[0] = False
+        window.events.maximized += _on_maximized
+        window.events.restored  += _on_restored
+
+        def _poll_winstate(w=window):
+            """每 500ms 直接读 BrowserForm.WindowState 更新缓存。
+            Maximized=2, Minimized=1, Normal=0。仅窗口存在时跑。"""
+            def _loop():
+                import time as _t
+                while True:
+                    _t.sleep(0.5)
+                    try:
+                        native = getattr(w, "native", None)
+                        if native is None:
+                            continue
+                        st = int(getattr(native, "WindowState", 0))
+                        _win_maximized[0] = (st == 2)
+                    except Exception:
+                        pass
+            import threading as _tmod
+            _tmod.Thread(target=_loop, daemon=True).start()
+        window.events.loaded += _poll_winstate
 
     # 窗口关闭前保存位置与大小；存在未保存资产文件时拦截关闭，交前端确认
     window.events.closing += _make_on_closing(window)

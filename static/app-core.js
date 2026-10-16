@@ -205,7 +205,7 @@ function actionsHtml(opts = {}) {
 // 提取气泡的纯文本内容（不含操作按钮）
 function bubbleText(bubble) {
   const clone = bubble.cloneNode(true);
-  clone.querySelectorAll('.msg-actions').forEach(a => a.remove());
+  clone.querySelectorAll('.msg-actions, .msg-attachs').forEach(a => a.remove());
   return clone.textContent.trim();
 }
 
@@ -222,21 +222,59 @@ function copyMsg(el) {
   });
 }
 
-// 重发：用户消息重发该问题；AI 消息重发其上一条用户问题
+// 重发：用户消息重发该问题；AI 消息重发其上一条用户问题。
+// 附件一律转成 ref 引用类型重新挂到输入区：
+//   - ext 外部临时附件：后端按 data-key 从 SessionFiles/<sid>/ 回读（重发不重复传全文）
+//   - asset 资产文件：后端按资产目录真实路径读
+//   - in 知识库文件：按名引用
+// 这样重发不会丢失附件内容，也不会让大体积文本重复占用带宽。
 function resendMsg(el) {
   if (curInflight()) return;  // 当前会话正在回答时不允许重发
   const wrap = el.closest('.msg');
   if (!wrap) return;
   let query = '';
+  let attachs = null;  // .msg-bubble 内的附件胶囊容器
   if (wrap.classList.contains('msg-user')) {
-    query = bubbleText(wrap.querySelector('.msg-bubble'));
+    const bubble = wrap.querySelector('.msg-bubble');
+    query = bubbleText(bubble);
+    attachs = bubble.querySelector('.msg-attachs');
   } else {
-    // AI 消息：向上找最近的用户消息
+    // AI 消息：向上找最近的用户消息（带 query + 附件）
     let prev = wrap.previousElementSibling;
     while (prev && !prev.classList.contains('msg-user')) prev = prev.previousElementSibling;
-    if (prev) query = bubbleText(prev.querySelector('.msg-bubble'));
+    if (prev) {
+      const bubble = prev.querySelector('.msg-bubble');
+      query = bubbleText(bubble);
+      attachs = bubble.querySelector('.msg-attachs');
+    }
   }
-  if (!query) return;
+  // 附件转 refDocs：所有类型都按名/key 引用，不重复传全文
+  if (attachs) {
+    const existing = new Set(refDocs.map(r => (r.orig || 'ext') + '|' + (r.key || r.name)));
+    attachs.querySelectorAll('.attach-chip').forEach(c => {
+      const name = c.dataset.name;
+      if (!name) return;
+      const isRefChip = c.classList.contains('ref');
+      // chip 上 data-orig 只在「原本就是 ref 类型」时有值；普通 ext/asset/in 的 orig 要从 class 反推
+      let orig;
+      if (isRefChip) {
+        orig = c.dataset.orig || 'ext';
+      } else if (c.classList.contains('asset')) {
+        orig = 'asset';
+      } else if (c.classList.contains('ext')) {
+        orig = 'ext';
+      } else {
+        orig = 'in';
+      }
+      const key = c.dataset.key || '';
+      const ident = orig + '|' + (key || name);
+      if (existing.has(ident)) return;
+      existing.add(ident);
+      refDocs.push({name, orig, key: key || undefined});
+    });
+    renderAttachedChips();
+  }
+  if (!query && refDocs.length === 0) return;  // 既没文本也没附件，不允许重发
   document.getElementById('query').value = query;
   ask();
 }

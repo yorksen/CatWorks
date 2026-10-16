@@ -41,15 +41,15 @@ __UI_PREFS_INJECT__
     </div>
     <div class="sb-status">
       <span class="sb-status-text" id="sbStatusText">共 <span id="sbCount">0</span> 个文件(双击打开)</span>
-      <a id="btnSelectAll" class="sb-selectall" href="javascript:void(0)">全选</a>
+      <div class="sb-status-actions">
+        <a id="btnSelectAll" class="sb-link-btn" href="javascript:void(0)">全选</a>
+        <a id="btnAdd" class="sb-link-btn sb-link-add" href="javascript:void(0)" title="上传本机文件到 Raw 并自动建立索引（.md/.doc/.docx）">+ 添加</a>
+        <a id="btnDelete" class="sb-link-btn sb-link-del disabled" href="javascript:void(0)" title="删除选中文件及 pipeline 为其建立的全部数据">删除</a>
+        <a id="btnRebuild" class="sb-link-btn sb-link-rebuild disabled" href="javascript:void(0)" title="对选中文件重建 pipeline 各环节数据">重建</a>
+        <a id="btnStop" class="sb-link-btn sb-link-stop disabled" href="javascript:void(0)" title="在当前文件处理完后停止重建">停止</a>
+      </div>
     </div>
     <div id="sbList" class="sb-list"></div>
-    <div class="sb-actions">
-      <button id="btnAdd" class="tb tb-blue" title="上传本机文件到 Raw 并自动建立索引（.md/.doc/.docx）"><span class="tb-plus">+</span>添加</button>
-      <button id="btnDelete" class="tb tb-red" title="删除选中文件及 pipeline 为其建立的全部数据" disabled>删除</button>
-      <button id="btnRebuild" class="tb tb-green" title="对选中文件重建 pipeline 各环节数据" disabled>重建</button>
-      <button id="btnStop" class="tb tb-amber" title="在当前文件处理完后停止重建" disabled>停止</button>
-    </div>
     <input type="file" id="fileInput" accept=".md,.doc,.docx" multiple hidden>
     <div class="sb-drop-overlay"><div class="sb-drop-tip">松开鼠标即可上传文件<span class="sb-drop-sub">支持 .md / .doc / .docx</span></div></div>
   </div>
