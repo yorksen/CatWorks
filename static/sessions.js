@@ -341,7 +341,11 @@ function renderSessionLog(container, entries) {
 
 async function doDeleteSession(sid) {
   const sess = sessions.find(s => s.id === sid);
-  if (!confirm(`确定删除会话「${sess ? sess.name : ''}」？此操作不可恢复。`)) return;
+  const okDel = await appConfirm(
+    `确定删除会话「${sess ? sess.name : ''}」？此操作不可恢复。`,
+    { okText: '删除', danger: true }
+  );
+  if (!okDel) return;
   try {
     const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}/delete`, { method: 'POST' });
     const j = await r.json();

@@ -549,7 +549,11 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
         ? `「${names[0]}」`
         : ` ${names.length} 项（${names.slice(0, 3).join('、')}${names.length > 3 ? '…' : ''} ）`;
       const hasDir = targets.some(t => !t || _isDirPath(t));
-      if (!confirm(`确定删除${desc}？${hasDir ? '目录内所有文件将被删除。' : ''}`)) return;
+      const okDel = await appConfirm(
+        `确定删除${desc}？${hasDir ? '目录内所有文件将被删除。' : ''}`,
+        { okText: '删除', danger: true }
+      );
+      if (!okDel) return;
       let okCount = 0, failCount = 0;
       for (const p of targets) {
         const isDir = _isDirPath(p);
@@ -596,11 +600,11 @@ async function _submitAssetsUpload(targetDir, entries) {
     let msg = `已上传 ${nUp} 个文件`;
     if (targetDir) msg += ` 到「${targetDir.split('/').pop()}」`;
     showToast(msg);
-    // 有上传失败 / 不支持的文件时弹框逐一告知
+    // 有上传失败 / 不支持的文件时用页内确认框逐一告知
     if (j.skipped && j.skipped.length) {
       const lines = j.skipped.map(s => `• ${s.name}：${s.reason}`).join('\n');
       setTimeout(() => {
-        alert(`以下文件上传失败/不支持，已跳过：\n\n${lines}`);
+        appConfirm(`以下文件上传失败/不支持，已跳过：\n\n${lines}`, { okText: '知道了' });
       }, 300);
     }
   } catch (err) {
