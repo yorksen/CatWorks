@@ -72,6 +72,7 @@ class PageApiMixin:
                             ".js": "application/javascript",
                             ".svg": "image/svg+xml",
                             ".webp": "image/webp",
+                            ".woff2": "font/woff2",
                         }
                         ctype = _EXTRA_CT.get(target.suffix.lower()) or (mimetypes.guess_type(target.name)[0] or "application/octet-stream")
                         self.send_response(200)

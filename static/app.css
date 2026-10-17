@@ -2,7 +2,37 @@
   [hidden] { display: none !important; }  /* 覆盖 .qa-chat 等 display:flex 的类，确保 hidden 生效 */
   html { height: 100%; overflow: hidden; background: #f5f6fa; }
   body { height: 100%; overflow: hidden; }
-  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f5f6fa; color: #2c3e50; }
+  /* macOS UI 图标配色：Apple Color Emoji 的文件夹/文件等图标本身是银灰设计，
+     视觉近似黑白。故 mac 下用本地内嵌的 Twemoji 子集（鲜明彩色，
+     static/twemoji-subset.woff2，授权 static/LICENSE-Twemoji.md）置于字体栈首；
+     子集外的 emoji（如用户文件名里的 ⚽）由系统自动回退 Apple Color Emoji
+     出彩色，无需在栈中显式声明（WKWebView 实测）。仅 html.is-mac 生效，
+     Windows 走 body 默认栈，保持 Segoe UI Emoji 观感。 */
+  /* 子集再生成（新增 UI emoji 后需重跑；环境: pip install fonttools brotli）:
+     源字体为 Twemoji COLR（npm @sableclient/twemoji-font 的 twemoji.woff2），
+     当前子集码位: U+26A0,2702,2705,270F,2728,FE0F,1F310,1F3F7,1F4AC,
+     1F4C1,1F4C2,1F4C4,1F4CB,1F4CC,1F4CE,1F4D0,1F4D8,1F4DD,1F4E4,1F504,
+     1F517,1F527,1F5D1,1F6AB,1F916
+     命令: pyftsubset twemoji.woff2 --text-file=chars.txt
+           --output-file=twemoji-subset.woff2 --flavor=woff2 --layout-features='*' */
+  @font-face {
+    font-family: 'EmojiTw';
+    src: url('twemoji-subset.woff2') format('woff2');
+    font-display: block;
+  }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; background: #f5f6fa; color: #2c3e50; }
+  html.is-mac body { font-family: "EmojiTw", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; }
+  /* WebKit 对 button/input/select/textarea 使用 UA 表单字体（-webkit-small-control，
+     等价 system-ui），不继承 body 栈，导致 <button> 里的 emoji（知识库 Tab、
+     右键菜单的 📁📂📄 等）命中不了 EmojiTw。令其继承 body 栈；code/pre 等宽
+     元素不受影响。按钮内的 <span>（如 .pm-icon）随之级联生效。 */
+  html.is-mac button,
+  html.is-mac input,
+  html.is-mac select,
+  html.is-mac textarea { font-family: inherit; }
+  /* Twemoji 的 ⬇️ 箭头是占满字框的蓝色方块，比同菜单其他 emoji（四周有留白）
+     视觉大一圈，mac 下单独缩小对齐；Windows 走 Segoe 字体不受影响。 */
+  html.is-mac .ctx-mi-shrink { font-size: 0.78em; }
   .header { background: linear-gradient(135deg, #667eea, #764ba2); color: #fff; padding: 20px 30px; }
   .header h1 { font-size: 22px; margin-bottom: 4px; }
   .header p { font-size: 13px; opacity: 0.9; }
@@ -446,7 +476,7 @@
   .tree-row.drag-over { background: #c7d2fe; box-shadow: inset 0 0 0 2px #667eea; }
   .tree-row.tree-root { font-weight: 600; margin-bottom: 2px; }
   .tree-icon { flex: none; width: 18px; text-align: center; font-size: 14px; }
-  .tree-toggle { flex: none; width: 14px; text-align: center; color: #9ca3af; font-size: 10px; }
+  .tree-toggle { flex: none; width: 14px; text-align: center; color: #9ca3af; font-size: 10px; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
   .tree-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tree-children { padding-left: 18px; }
   /* 资产边栏宽度调整把手 */
@@ -562,7 +592,7 @@
   /* 改写问题列表：灰色小字 */
   .rewrite-list { margin: 2px 0 4px; }
   .rewrite-list .rewrite-item { font-size: 12px; color: #9aa3b2; padding: 1px 0; }
-  .graph-toggle { cursor: pointer; color: #667eea; font-size: 12px; user-select: none; }
+  .graph-toggle { cursor: pointer; color: #667eea; font-size: 12px; user-select: none; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
   .graph-wrap { width: 100%; height: 400px; border: 1px solid #e5e7eb; border-radius: 8px; margin-top: 6px; background: #fff; resize: vertical; overflow: hidden; min-height: 200px; max-height: calc(80vh / var(--zoom)); }
   .graph-canvas { width: 100%; height: 100%; display: block; }
   @media (max-width: 768px) {
