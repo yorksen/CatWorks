@@ -92,6 +92,9 @@
   /* 会话列表 */
   .sess-new-btn { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 10px; padding: 8px; border: 1px dashed #c7d2fe; border-radius: 8px; background: #f5f7ff; color: #667eea; font-size: 13px; font-weight: 500; cursor: pointer; flex: none; transition: all .15s; }
   .sess-new-btn:hover { background: #eef1ff; border-color: #667eea; }
+  .sess-new-btn.solid { border-style: solid; }
+  .sess-new-btn.solid.active { background: #667eea; color: #fff; border-color: #667eea; }
+  .sess-new-btn.solid:disabled { opacity: .5; cursor: not-allowed; }
   .sess-list { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
   .sess-item { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 2px; transition: background .12s; position: relative; }
   .sess-item:hover { background: #f3f4f6; }
@@ -118,8 +121,7 @@
   .font-size-btn:hover { border-color: #667eea; }
   .font-size-btn.active { border-color: #667eea; background: #eef1ff; color: #667eea; font-weight: 600; }
   /* 顶部工具条：编辑/取消按钮（常驻） */
-  .sb-toolbar { display: flex; padding: 10px; flex: none; background: #f8fafc; }
-  .sb-toolbar .tb { flex: 1; }
+  .sb-toolbar { flex: none; }
   .tb { padding: 6px 2px; border: none; border-radius: 6px; font-size: 12px; font-weight: 600; color: #fff; letter-spacing: 2px; text-indent: 2px; cursor: pointer; transition: filter .15s; white-space: nowrap; }
   .tb:hover:not(:disabled) { filter: brightness(1.1); }
   .tb:disabled { background: #cbd5e1; color: #f8fafc; cursor: not-allowed; }
@@ -146,7 +148,7 @@
   /* 文件搜索框：输入即时筛选文件名，清空恢复全部 */
   .sb-search { padding: 8px 10px 4px; flex: none; }
   .sb-search-row { position: relative; }
-  .sb-search-row input { width: 100%; box-sizing: border-box; padding: 6px 10px 6px 28px; border: 1px solid #e5e7eb; border-radius: 14px; font-size: 12.5px; color: #374151; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%239aa3af' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cline x1='21' y1='21' x2='16.65' y2='16.65'/%3E%3C/svg%3E") no-repeat 9px center; outline: none; transition: border-color .15s; }
+  .sb-search-row input { width: 100%; box-sizing: border-box; padding: 6px 10px 6px 28px; border: 1px solid transparent; border-radius: 8px; font-size: 12.5px; color: #374151; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%239aa3af' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cline x1='21' y1='21' x2='16.65' y2='16.65'/%3E%3C/svg%3E") no-repeat 9px center; outline: none; transition: border-color .15s; }
   .sb-search-row input:focus { border-color: #667eea; }
   .sb-search-row input::placeholder { color: #b2bec3; }
   .sb-search-clear { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); display: none; width: 16px; height: 16px; line-height: 14px; text-align: center; border: none; background: #cbd5e1; color: #fff; border-radius: 50%; cursor: pointer; font-size: 12px; padding: 0; }
