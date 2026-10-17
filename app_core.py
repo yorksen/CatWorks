@@ -33,9 +33,24 @@ SOURCE_DIR = WIKI_DIR / "source"
 DB_PATH = WIKI_DIR / "wiki_index.db"
 VECTOR_DB_DIR = WIKI_DIR / "vector_db"
 
+
+def get_dashscope_key(category=None):
+    """按类别取 DashScope API Key（llm/embedding/vision 三类分开存储，允许不同值）。
+
+    category 为 None 时返回任一非空密钥（用于模型列表刷新等与单一类别无关的场景）。
+    """
+    if category in ("llm", "embedding", "vision"):
+        return app_config.get(category + "_dashscope_api_key")
+    for cat in ("llm", "embedding", "vision"):
+        key = app_config.get(cat + "_dashscope_api_key")
+        if key:
+            return key
+    return ""
+
+
 # ===== LLM 配置 =====
 MODEL = app_config.get("llm_model")
-dashscope.api_key = app_config.get("dashscope_api_key")
+dashscope.api_key = get_dashscope_key()
 dashscope.timeout = 120
 
 # DashScope 的 OpenAI 兼容端点（react_agent 走 OpenAI 协议时复用）
@@ -59,7 +74,7 @@ def get_llm_config() -> dict:
         "provider": "dashscope",
         "model": cfg.get("llm_model", ""),
         "base_url": DASHSCOPE_COMPATIBLE_URL,
-        "api_key": cfg.get("dashscope_api_key", ""),
+        "api_key": cfg.get("llm_dashscope_api_key", ""),
     }
 
 
@@ -77,7 +92,7 @@ def get_embedding_config() -> dict:
         "provider": "dashscope",
         "model": cfg.get("embedding_model", ""),
         "base_url": DASHSCOPE_COMPATIBLE_URL,
-        "api_key": cfg.get("dashscope_api_key", ""),
+        "api_key": cfg.get("embedding_dashscope_api_key", ""),
     }
 
 
@@ -99,7 +114,7 @@ def get_vision_config() -> dict:
         "provider": "dashscope",
         "model": cfg.get("vision_model", ""),
         "base_url": DASHSCOPE_COMPATIBLE_URL,
-        "api_key": cfg.get("dashscope_api_key", ""),
+        "api_key": cfg.get("vision_dashscope_api_key", ""),
     }
 
 
@@ -196,7 +211,7 @@ def refresh_model_lists(category=None):
     """
     if category not in _MODEL_CATEGORIES:
         category = None
-    key = app_config.get("dashscope_api_key")
+    key = get_dashscope_key(category)
     if not key:
         saved = load_model_lists()
         if category:
@@ -228,7 +243,7 @@ def auto_refresh_model_lists_on_startup():
         try:
             if any(load_model_lists().values()):
                 return  # 已有缓存，不重复拉取
-            if not app_config.get("dashscope_api_key"):
+            if not get_dashscope_key():
                 return
             _, msg, _, _ = refresh_model_lists()
             print(f"[模型列表] {msg}")
@@ -260,7 +275,7 @@ def get_embeddings():
 def apply_api_key():
     """配置变更后把最新的 API Key / 模型名同步到运行时，并清空向量库缓存。"""
     global _vector_store, MODEL, EMBEDDING_MODEL
-    dashscope.api_key = app_config.get("dashscope_api_key")
+    dashscope.api_key = get_dashscope_key()
     MODEL = app_config.get("llm_model")
     EMBEDDING_MODEL = app_config.get("embedding_model")
     _vector_store = None

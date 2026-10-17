@@ -170,36 +170,19 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       </div>
     </div>
     <div class="settings-card">
-      <h2>API 密钥</h2>
-      <p class="card-sub">密钥保存在本地配置文件 Workspace/config.json 中，不会上传到其他位置。</p>
-      <div class="form-row">
-        <label for="cfgDashscopeKey">DashScope API Key</label>
-        <input type="password" id="cfgDashscopeKey" autocomplete="off" placeholder="sk-...">
-        <div class="form-hint">用于大模型问答与文本向量。没有密钥？
-          <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
-        </div>
-      </div>
-      <div class="form-row">
-        <label for="cfgTavilyKey">Tavily API Key</label>
-        <input type="password" id="cfgTavilyKey" autocomplete="off" placeholder="tvly-...">
-        <div class="form-hint">用于「联网搜索」功能。没有密钥？
-          <a href="https://app.tavily.com/" target="_blank" rel="noopener noreferrer">前往 Tavily 官网申请 API Key ↗</a>
-        </div>
-      </div>
-    </div>
-    <div class="settings-card">
       <h2>模型选择</h2>
-      <p class="card-sub">大模型与向量化模型可分别选择 DashScope 云端或本地部署（OpenAI 兼容接口），两者独立、可自由组合。</p>
+      <p class="card-sub">大模型、向量化模型与视觉模型可分别选择 DashScope 云端或 OpenAI 兼容（或本地部署），三者独立、可自由组合。</p>
+      <div class="form-subgroup-title">大模型</div>
       <div class="form-row">
-        <label for="cfgLlmProvider">大模型提供方</label>
+        <label for="cfgLlmProvider">提供方</label>
         <select id="cfgLlmProvider">
           <option value="dashscope">DashScope 云端</option>
-          <option value="local">本地部署（OpenAI 兼容）</option>
+          <option value="local">OpenAI 兼容（或本地部署）</option>
         </select>
       </div>
       <div class="form-row" id="llmModelRow">
         <div class="label-row">
-          <label for="cfgLlmModel">大模型（LLM）</label>
+          <label for="cfgLlmModel">模型名称</label>
           <button type="button" class="model-refresh-btn" id="btnRefreshLlm"
                   title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
         </div>
@@ -207,31 +190,39 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         <input type="text" id="cfgLlmModelCustom" class="model-custom-input" autocomplete="off"
                placeholder="自定义模型名称，例如 qwen3.7-plus" style="display:none;">
       </div>
+      <div class="form-row" id="llmDashKeyRow">
+        <label for="cfgLlmDashKey" class="required">DashScope API Key</label>
+        <input type="password" id="cfgLlmDashKey" autocomplete="off" placeholder="sk-...">
+        <div class="form-hint">没有密钥？
+          <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+        </div>
+      </div>
       <div class="form-row" id="llmLocalModelRow" style="display:none;">
-        <label for="cfgLlmLocalModel">本地模型名称</label>
+        <label for="cfgLlmLocalModel" class="required">模型名称</label>
         <input type="text" id="cfgLlmLocalModel" autocomplete="off"
                placeholder="本地部署的模型名称，例如 qwen2.5:7b">
       </div>
       <div class="form-row" id="llmLocalUrlRow" style="display:none;">
-        <label for="cfgLlmBaseUrl">本地接口地址（OpenAI URL）</label>
+        <label for="cfgLlmBaseUrl" class="required">接口地址（OpenAI URL）</label>
         <input type="text" id="cfgLlmBaseUrl" autocomplete="off"
                placeholder="例如 http://localhost:11434/v1">
       </div>
       <div class="form-row" id="llmLocalKeyRow" style="display:none;">
-        <label for="cfgLlmLocalKey">本地 API Key</label>
+        <label for="cfgLlmLocalKey" class="required">API Key</label>
         <input type="text" id="cfgLlmLocalKey" autocomplete="off"
                placeholder="本地服务不校验时可留空">
       </div>
+      <div class="form-subgroup-title">向量化模型</div>
       <div class="form-row">
-        <label for="cfgEmbProvider">向量化模型提供方</label>
+        <label for="cfgEmbProvider">提供方</label>
         <select id="cfgEmbProvider">
           <option value="dashscope">DashScope 云端</option>
-          <option value="local">本地部署（OpenAI 兼容）</option>
+          <option value="local">OpenAI 兼容（或本地部署）</option>
         </select>
       </div>
       <div class="form-row" id="embModelRow">
         <div class="label-row">
-          <label for="cfgEmbModel">向量化模型（Embedding）</label>
+          <label for="cfgEmbModel">模型名称</label>
           <button type="button" class="model-refresh-btn" id="btnRefreshEmb"
                   title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
         </div>
@@ -239,28 +230,76 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         <input type="text" id="cfgEmbModelCustom" class="model-custom-input" autocomplete="off"
                placeholder="自定义模型名称，例如 text-embedding-v4" style="display:none;">
       </div>
+      <div class="form-row" id="embDashKeyRow">
+        <label for="cfgEmbDashKey" class="required">DashScope API Key</label>
+        <input type="password" id="cfgEmbDashKey" autocomplete="off" placeholder="sk-...">
+        <div class="form-hint">没有密钥？
+          <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+        </div>
+      </div>
       <div class="form-row" id="embLocalModelRow" style="display:none;">
-        <label for="cfgEmbLocalModel">本地模型名称</label>
+        <label for="cfgEmbLocalModel" class="required">模型名称</label>
         <input type="text" id="cfgEmbLocalModel" autocomplete="off"
                placeholder="本地部署的模型名称，例如 bge-m3">
       </div>
       <div class="form-row" id="embLocalUrlRow" style="display:none;">
-        <label for="cfgEmbBaseUrl">本地接口地址（OpenAI URL）</label>
+        <label for="cfgEmbBaseUrl" class="required">接口地址（OpenAI URL）</label>
         <input type="text" id="cfgEmbBaseUrl" autocomplete="off"
                placeholder="例如 http://localhost:11434/v1">
       </div>
       <div class="form-row" id="embLocalKeyRow" style="display:none;">
-        <label for="cfgEmbLocalKey">本地 API Key</label>
+        <label for="cfgEmbLocalKey" class="required">API Key</label>
         <input type="text" id="cfgEmbLocalKey" autocomplete="off"
                placeholder="本地服务不校验时可留空">
       </div>
       <div class="form-hint emb-change-hint" id="embChangedHint" style="display:none;">
         ⚠️ 向量化配置已变更，需<b>重新解析全部文档</b>（左侧「知识库」→ 重新重建）后才能正常检索。
       </div>
+      <div class="form-subgroup-title">视觉模型</div>
+      <div class="form-row">
+        <label for="cfgVisionProvider">提供方</label>
+        <select id="cfgVisionProvider">
+          <option value="dashscope">DashScope 云端</option>
+          <option value="local">OpenAI 兼容（或本地部署）</option>
+        </select>
+        <div class="form-hint">用于导入 Word / Markdown 时识别图片（生成文字描述或转换为 Mermaid 图表），与上方模型相互独立。</div>
+      </div>
+      <div class="form-row" id="visionModelRow">
+        <div class="label-row">
+          <label for="cfgVisionModel">模型名称</label>
+          <button type="button" class="model-refresh-btn" id="btnRefreshVision"
+                  title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
+        </div>
+        <select id="cfgVisionModel"></select>
+        <input type="text" id="cfgVisionModelCustom" class="model-custom-input" autocomplete="off"
+               placeholder="自定义模型名称，例如 qwen3-vl-plus" style="display:none;">
+      </div>
+      <div class="form-row" id="visionDashKeyRow">
+        <label for="cfgVisionDashKey" class="required">DashScope API Key</label>
+        <input type="password" id="cfgVisionDashKey" autocomplete="off" placeholder="sk-...">
+        <div class="form-hint">没有密钥？
+          <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+        </div>
+      </div>
+      <div class="form-row" id="visionLocalModelRow" style="display:none;">
+        <label for="cfgVisionLocalModel" class="required">模型名称</label>
+        <input type="text" id="cfgVisionLocalModel" autocomplete="off"
+               placeholder="本地部署的视觉模型名称，例如 qwen2.5-vl:7b">
+      </div>
+      <div class="form-row" id="visionLocalUrlRow" style="display:none;">
+        <label for="cfgVisionBaseUrl" class="required">接口地址（OpenAI URL）</label>
+        <input type="text" id="cfgVisionBaseUrl" autocomplete="off"
+               placeholder="例如 http://localhost:11434/v1">
+      </div>
+      <div class="form-row" id="visionLocalKeyRow" style="display:none;">
+        <label for="cfgVisionLocalKey">API Key</label>
+        <input type="text" id="cfgVisionLocalKey" autocomplete="off"
+               placeholder="本地服务不校验时可留空">
+      </div>
     </div>
     <div class="settings-card">
       <h2>向量数据库切片</h2>
-      <p class="card-sub">仅影响新加入或重新解析的文档，详见下方说明。视觉模型用于导入 Word / Markdown 时识别图片（生成文字描述或转换为 Mermaid 图表），提供方可选 DashScope 云端或本地部署（OpenAI 兼容接口），与上方模型相互独立。</p>
+      <p class="card-sub">仅影响新加入或重新解析的文档，详见下方说明。</p>
       <div class="form-row-selects">
         <div class="form-row">
           <label for="cfgChunkSize">切片大小（字符数）</label>
@@ -279,38 +318,6 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
             <option value="0.3">切片大小的 30%</option>
           </select>
         </div>
-      </div>
-      <div class="form-row">
-        <label for="cfgVisionProvider">视觉模型提供方</label>
-        <select id="cfgVisionProvider">
-          <option value="dashscope">DashScope 云端</option>
-          <option value="local">本地部署（OpenAI 兼容）</option>
-        </select>
-      </div>
-      <div class="form-row" id="visionModelRow">
-        <div class="label-row">
-          <label for="cfgVisionModel">视觉模型（Vision）</label>
-          <button type="button" class="model-refresh-btn" id="btnRefreshVision"
-                  title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
-        </div>
-        <select id="cfgVisionModel"></select>
-        <input type="text" id="cfgVisionModelCustom" class="model-custom-input" autocomplete="off"
-               placeholder="自定义模型名称，例如 qwen3-vl-plus" style="display:none;">
-      </div>
-      <div class="form-row" id="visionLocalModelRow" style="display:none;">
-        <label for="cfgVisionLocalModel">本地模型名称</label>
-        <input type="text" id="cfgVisionLocalModel" autocomplete="off"
-               placeholder="本地部署的视觉模型名称，例如 qwen2.5-vl:7b">
-      </div>
-      <div class="form-row" id="visionLocalUrlRow" style="display:none;">
-        <label for="cfgVisionBaseUrl">本地接口地址（OpenAI URL）</label>
-        <input type="text" id="cfgVisionBaseUrl" autocomplete="off"
-               placeholder="例如 http://localhost:11434/v1">
-      </div>
-      <div class="form-row" id="visionLocalKeyRow" style="display:none;">
-        <label for="cfgVisionLocalKey">本地 API Key</label>
-        <input type="text" id="cfgVisionLocalKey" autocomplete="off"
-               placeholder="本地服务不校验时可留空">
       </div>
     </div>
     <div class="settings-note">
@@ -413,6 +420,17 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
           清空后问答将无知识库可用，需重新构建才能恢复。
         </div>
         <button type="button" class="btn-danger" id="btnCleanKb">清空知识库</button>
+      </div>
+    </div>
+    <div class="settings-card">
+      <h2>外部服务</h2>
+      <p class="card-sub">密钥保存在本地配置文件 Workspace/config.json 中，不会上传到其他位置。</p>
+      <div class="form-row">
+        <label for="cfgTavilyKey">Tavily API Key（联网搜索）</label>
+        <input type="password" id="cfgTavilyKey" autocomplete="off" placeholder="tvly-...">
+        <div class="form-hint">用于「联网搜索」功能。没有密钥？
+          <a href="https://app.tavily.com/" target="_blank" rel="noopener noreferrer">前往 Tavily 官网申请 API Key ↗</a>
+        </div>
       </div>
     </div>
     <div class="settings-card">

@@ -8,7 +8,7 @@
 和内置默认值播种一份配置文件，保证从旧版本平滑迁移。
 
 当前管理的配置项：
-  - dashscope_api_key    DashScope（灵积）API Key
+  - llm/embedding/vision_dashscope_api_key  DashScope（灵积）API Key，三类分开存储，允许不同值
   - tavily_api_key       Tavily 联网搜索 API Key
   - chunk_size           向量化切片大小（字符数）
   - chunk_overlap_ratio  切片 overlap 占切片大小的比例（0.1 / 0.2 / 0.3）
@@ -32,7 +32,10 @@ CONFIG_FILE = BASE / "Workspace" / "config.json"
 
 # 内置默认值
 DEFAULTS = {
-    "dashscope_api_key": "",
+    # DashScope API Key：LLM / Embedding / Vision 三类分开存储，允许设置不同值
+    "llm_dashscope_api_key": "",
+    "embedding_dashscope_api_key": "",
+    "vision_dashscope_api_key": "",
     "tavily_api_key": "",
     "chunk_size": 500,
     "chunk_overlap_ratio": 0.1,
@@ -111,7 +114,10 @@ def _seed_values() -> dict:
     """配置文件不存在时的初始值：默认值 + 环境变量回填。"""
     return {
         **DEFAULTS,
-        "dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
+        # 环境变量回填：单一 DASHSCOPE_API_KEY 同时初始化三类密钥
+        "llm_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
+        "embedding_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
+        "vision_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
         "tavily_api_key": os.getenv("TAVILY_API_KEY", "").strip(),
     }
 
@@ -119,7 +125,10 @@ def _seed_values() -> dict:
 def _coerce(values: dict) -> dict:
     """类型校正与白名单约束，保证写入/读取的配置合法。"""
     out = dict(DEFAULTS)
-    out["dashscope_api_key"] = str(values.get("dashscope_api_key", "") or "").strip()
+    # DashScope API Key：三类分开存储；旧版单一 dashscope_api_key 作为未设置项的一次性迁移回填
+    old_key = str(values.get("dashscope_api_key", "") or "").strip()
+    for k in ("llm_dashscope_api_key", "embedding_dashscope_api_key", "vision_dashscope_api_key"):
+        out[k] = str(values.get(k, "") or "").strip() or old_key
     out["tavily_api_key"] = str(values.get("tavily_api_key", "") or "").strip()
     try:
         cs = int(values.get("chunk_size", DEFAULTS["chunk_size"]))

@@ -21,7 +21,9 @@ class ConfigApiMixin:
             ml = app_core.load_model_lists()
             self._send_json({
                 "config": {
-                    "dashscope_api_key": cfg.get("dashscope_api_key", ""),
+                    "llm_dashscope_api_key": cfg.get("llm_dashscope_api_key", ""),
+                    "embedding_dashscope_api_key": cfg.get("embedding_dashscope_api_key", ""),
+                    "vision_dashscope_api_key": cfg.get("vision_dashscope_api_key", ""),
                     "tavily_api_key": cfg.get("tavily_api_key", ""),
                     "chunk_size": cfg.get("chunk_size", 500),
                     "chunk_overlap_ratio": cfg.get("chunk_overlap_ratio", 0.1),
@@ -94,7 +96,9 @@ class ConfigApiMixin:
                 if isinstance(payload, dict) else False
             )
             saved = app_config.save_config({
-                "dashscope_api_key": payload.get("dashscope_api_key", ""),
+                "llm_dashscope_api_key": payload.get("llm_dashscope_api_key", ""),
+                "embedding_dashscope_api_key": payload.get("embedding_dashscope_api_key", ""),
+                "vision_dashscope_api_key": payload.get("vision_dashscope_api_key", ""),
                 "tavily_api_key": payload.get("tavily_api_key", ""),
                 "chunk_size": payload.get("chunk_size", 500),
                 "chunk_overlap_ratio": payload.get("chunk_overlap_ratio", 0.1),
@@ -136,7 +140,9 @@ class ConfigApiMixin:
                 "rebind": rebind_needed, "rebind_host": rebind_host,
                 "expose_network": bool(saved["expose_network"]),
                 "config": {
-                "dashscope_api_key": saved["dashscope_api_key"],
+                "llm_dashscope_api_key": saved["llm_dashscope_api_key"],
+                "embedding_dashscope_api_key": saved["embedding_dashscope_api_key"],
+                "vision_dashscope_api_key": saved["vision_dashscope_api_key"],
                 "tavily_api_key": saved["tavily_api_key"],
                 "chunk_size": saved["chunk_size"],
                 "chunk_overlap_ratio": saved["chunk_overlap_ratio"],

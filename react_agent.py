@@ -1241,7 +1241,7 @@ def refresh_clients():
     global llm
     app_config.load_config(force=True)
     # 同步 DashScope key 到两个运行时模块并清空向量库缓存
-    dashscope.api_key = app_config.get("dashscope_api_key")
+    dashscope.api_key = app_core.get_dashscope_key()
     app_core.apply_api_key()
     llm = _build_llm()
     _init_tavily_tool()

@@ -63,30 +63,78 @@ bindModelSelectToggle(document.getElementById('cfgEmbModel'), document.getElemen
 bindModelSelectToggle(document.getElementById('cfgVisionModel'), document.getElementById('cfgVisionModelCustom'));
 bindModelSelectToggle(document.getElementById('cfgWorkers'), document.getElementById('cfgWorkersCustom'));
 
-// 提供方切换：DashScope 显示云端模型下拉；本地显示模型名输入框 + OpenAI URL + API Key
-function bindProviderToggle(providerSelId, cloudRowId, localRowIds) {
-  const sel = document.getElementById(providerSelId);
-  sel.addEventListener('change', () => {
-    const isLocal = sel.value === 'local';
-    document.getElementById(cloudRowId).style.display = isLocal ? 'none' : '';
-    localRowIds.forEach(id => {
-      document.getElementById(id).style.display = isLocal ? '' : 'none';
-    });
-  });
-}
-bindProviderToggle('cfgLlmProvider', 'llmModelRow', ['llmLocalModelRow', 'llmLocalUrlRow', 'llmLocalKeyRow']);
-bindProviderToggle('cfgEmbProvider', 'embModelRow', ['embLocalModelRow', 'embLocalUrlRow', 'embLocalKeyRow']);
-bindProviderToggle('cfgVisionProvider', 'visionModelRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);
-
-// 打开设置时根据 provider 初始化各区域可见性
-function syncProviderUI(providerSelId, cloudRowId, localRowIds) {
-  const sel = document.getElementById(providerSelId);
-  const isLocal = sel.value === 'local';
+// 提供方切换/初始化：DashScope 显示云端模型下拉 + DashScope API Key；本地显示模型名输入框 + OpenAI URL + API Key
+function syncProviderUI(providerSelId, cloudRowId, dashRowId, localRowIds) {
+  const isLocal = document.getElementById(providerSelId).value === 'local';
   document.getElementById(cloudRowId).style.display = isLocal ? 'none' : '';
+  document.getElementById(dashRowId).style.display = isLocal ? 'none' : '';
   localRowIds.forEach(id => {
     document.getElementById(id).style.display = isLocal ? '' : 'none';
   });
 }
+function bindProviderToggle(providerSelId, cloudRowId, dashRowId, localRowIds) {
+  document.getElementById(providerSelId).addEventListener('change', () => {
+    syncProviderUI(providerSelId, cloudRowId, dashRowId, localRowIds);
+    syncDashscopeRequired();
+  });
+}
+bindProviderToggle('cfgLlmProvider', 'llmModelRow', 'llmDashKeyRow', ['llmLocalModelRow', 'llmLocalUrlRow', 'llmLocalKeyRow']);
+bindProviderToggle('cfgEmbProvider', 'embModelRow', 'embDashKeyRow', ['embLocalModelRow', 'embLocalUrlRow', 'embLocalKeyRow']);
+bindProviderToggle('cfgVisionProvider', 'visionModelRow', 'visionDashKeyRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);
+
+// DashScope API Key 必填标识：对应提供方为 DashScope 云端时，其密钥标签后显示红星
+// config = 后端配置字段名（三类密钥分开存储，允许不同值）
+const _DASH_KEY_FIELDS = [
+  { provider: 'cfgLlmProvider', key: 'cfgLlmDashKey', config: 'llm_dashscope_api_key' },
+  { provider: 'cfgEmbProvider', key: 'cfgEmbDashKey', config: 'embedding_dashscope_api_key' },
+  { provider: 'cfgVisionProvider', key: 'cfgVisionDashKey', config: 'vision_dashscope_api_key' },
+];
+function syncDashscopeRequired() {
+  _DASH_KEY_FIELDS.forEach(f => {
+    const need = document.getElementById(f.provider).value === 'dashscope';
+    document.querySelector('label[for="' + f.key + '"]').classList.toggle('required', need);
+  });
+}
+// 密钥联动：输入框失去焦点时，把非空值同步填入同组其他为空的密钥框（DashScope 三处 / 本地三处）
+// 不用 input 事件：边输入边同步会把打字中间态（前几个字符）固化进其他空框
+const _KEY_SYNC_GROUPS = [
+  ['cfgLlmDashKey', 'cfgEmbDashKey', 'cfgVisionDashKey'],
+  ['cfgLlmLocalKey', 'cfgEmbLocalKey', 'cfgVisionLocalKey'],
+];
+_KEY_SYNC_GROUPS.forEach(group => {
+  group.forEach(id => {
+    document.getElementById(id).addEventListener('blur', () => {
+      const v = document.getElementById(id).value;
+      if (!v) return;
+      group.forEach(other => {
+        if (other !== id && !document.getElementById(other).value) {
+          document.getElementById(other).value = v;
+        }
+      });
+    });
+  });
+});
+
+// 校验失败红框定位：给字段所在 form-row 打 has-error，滚动到可见并聚焦
+function markFieldError(el) {
+  if (!el) return;
+  const row = el.closest('.form-row');
+  if (row) row.classList.add('has-error');
+  el.focus();
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+// 模型字段：下拉选「自定义…」时实际取自定义输入框
+function pickModelField(selId, customId) {
+  const sel = document.getElementById(selId);
+  return sel.value === CUSTOM_OPT ? document.getElementById(customId) : sel;
+}
+// 用户修改任意字段时即时清除该行的校验红框
+['input', 'change'].forEach(evt => {
+  document.getElementById('settingsView').addEventListener(evt, (e) => {
+    const row = e.target && e.target.closest && e.target.closest('.form-row');
+    if (row) row.classList.remove('has-error');
+  });
+});
 
 // 保存"恢复默认配置"的快照：当前配置值（所有 API Key 置空）
 let _defaultConfigSnapshot = null;
@@ -94,7 +142,9 @@ let _defaultConfigSnapshot = null;
 // 打开设置：拉取当前配置并填充表单
 async function openSettings() {
   showSettingsView();
-  const ds = document.getElementById('cfgDashscopeKey');
+  // 清除上次校验遗留的红框
+  document.querySelectorAll('#settingsView .form-row.has-error').forEach(r => r.classList.remove('has-error'));
+  const dsKeys = _DASH_KEY_FIELDS.map(f => document.getElementById(f.key));
   const tv = document.getElementById('cfgTavilyKey');
   const cs = document.getElementById('cfgChunkSize');
   const ov = document.getElementById('cfgOverlap');
@@ -107,7 +157,7 @@ async function openSettings() {
   const wk = document.getElementById('cfgWorkers');
   const wkc = document.getElementById('cfgWorkersCustom');
   document.getElementById('embChangedHint').style.display = 'none';
-  ds.value = ''; tv.value = ''; cs.value = '500'; ov.value = '0.1';  // 先置默认，避免加载失败时残留旧输入
+  dsKeys.forEach(el => { el.value = ''; }); tv.value = ''; cs.value = '500'; ov.value = '0.1';  // 先置默认，避免加载失败时残留旧输入
   document.getElementById('cfgExposeNetwork').checked = false;
   document.getElementById('cfgVersion').textContent = 'v1.0.0';
   fillModelSelect(lm, lmc, [], ''); fillModelSelect(em, emc, [], ''); fillModelSelect(vm, vmc, [], ''); fillModelSelect(wk, wkc, [], '');
@@ -116,7 +166,7 @@ async function openSettings() {
     const r = await fetch('/api/config');
     const j = await r.json();
     const c = j.config || {};
-    ds.value = c.dashscope_api_key || '';
+    _DASH_KEY_FIELDS.forEach(f => { document.getElementById(f.key).value = c[f.config] || ''; });
     tv.value = c.tavily_api_key || '';
     cs.value = String(c.chunk_size || 500);
     ov.value = String(c.chunk_overlap_ratio != null ? c.chunk_overlap_ratio : 0.1);
@@ -146,12 +196,15 @@ async function openSettings() {
     document.getElementById('cfgExposeNetwork').checked = !!c.expose_network;
     document.getElementById('cfgLanUrl').textContent =
       'http://' + (j.lan_ip || '127.0.0.1') + ':' + (location.port || '8765');
-    syncProviderUI('cfgLlmProvider', 'llmModelRow', ['llmLocalModelRow', 'llmLocalUrlRow', 'llmLocalKeyRow']);
-    syncProviderUI('cfgEmbProvider', 'embModelRow', ['embLocalModelRow', 'embLocalUrlRow', 'embLocalKeyRow']);
-    syncProviderUI('cfgVisionProvider', 'visionModelRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);
+    syncProviderUI('cfgLlmProvider', 'llmModelRow', 'llmDashKeyRow', ['llmLocalModelRow', 'llmLocalUrlRow', 'llmLocalKeyRow']);
+    syncProviderUI('cfgEmbProvider', 'embModelRow', 'embDashKeyRow', ['embLocalModelRow', 'embLocalUrlRow', 'embLocalKeyRow']);
+    syncProviderUI('cfgVisionProvider', 'visionModelRow', 'visionDashKeyRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);
+    syncDashscopeRequired();
     // 以当前配置为"默认配置"快照（所有 API Key 置空），供"恢复默认配置"按钮使用
     _defaultConfigSnapshot = {
-      dashscope_api_key: '',
+      llm_dashscope_api_key: '',
+      embedding_dashscope_api_key: '',
+      vision_dashscope_api_key: '',
       tavily_api_key: '',
       chunk_size: c.chunk_size || 500,
       chunk_overlap_ratio: c.chunk_overlap_ratio != null ? c.chunk_overlap_ratio : 0.1,
@@ -199,7 +252,7 @@ function resetToDefaultConfig() {
   const vmc = document.getElementById('cfgVisionModelCustom');
   const wk = document.getElementById('cfgWorkers');
   const wkc = document.getElementById('cfgWorkersCustom');
-  document.getElementById('cfgDashscopeKey').value = d.dashscope_api_key;
+  _DASH_KEY_FIELDS.forEach(f => { document.getElementById(f.key).value = d[f.config]; });
   document.getElementById('cfgTavilyKey').value = d.tavily_api_key;
   document.getElementById('cfgChunkSize').value = String(d.chunk_size);
   document.getElementById('cfgOverlap').value = String(d.chunk_overlap_ratio);
@@ -224,9 +277,10 @@ function resetToDefaultConfig() {
   document.getElementById('cfgExposeNetwork').checked = !!d.expose_network;
   document.getElementById('cfgThreshold').value = String(d.retrieval_threshold != null ? d.retrieval_threshold : 0.3);
   document.getElementById('cfgBm25Weight').value = String(d.hybrid_bm25_weight != null ? d.hybrid_bm25_weight : 0.5);
-  syncProviderUI('cfgLlmProvider', 'llmModelRow', ['llmLocalModelRow', 'llmLocalUrlRow', 'llmLocalKeyRow']);
-  syncProviderUI('cfgEmbProvider', 'embModelRow', ['embLocalModelRow', 'embLocalUrlRow', 'embLocalKeyRow']);
-  syncProviderUI('cfgVisionProvider', 'visionModelRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);
+  syncProviderUI('cfgLlmProvider', 'llmModelRow', 'llmDashKeyRow', ['llmLocalModelRow', 'llmLocalUrlRow', 'llmLocalKeyRow']);
+  syncProviderUI('cfgEmbProvider', 'embModelRow', 'embDashKeyRow', ['embLocalModelRow', 'embLocalUrlRow', 'embLocalKeyRow']);
+  syncProviderUI('cfgVisionProvider', 'visionModelRow', 'visionDashKeyRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);
+  syncDashscopeRequired();
   showToast('已恢复默认配置，记得点击「应用」保存');
 }
 
@@ -287,6 +341,7 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
   const btn = document.getElementById('btnSettingsApply');
   const workers = getWorkerValue();
   if (workers === null) {
+    markFieldError(pickModelField('cfgWorkers', 'cfgWorkersCustom'));
     showToast('并发数量必须是 1~100 的整数', true);
     return;
   }
@@ -302,68 +357,90 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
   const visionModel = visionProvider === 'local'
     ? document.getElementById('cfgVisionLocalModel').value.trim()
     : getModelValue(document.getElementById('cfgVisionModel'), document.getElementById('cfgVisionModelCustom'));
-  const dashscopeKey = document.getElementById('cfgDashscopeKey').value.trim();
-  // 必填校验：DashScope API Key（任一模型使用 DashScope 时必填）
-  if ((llmProvider === 'dashscope' || embProvider === 'dashscope' || visionProvider === 'dashscope') && !dashscopeKey) {
-    showToast('使用 DashScope 模型时必须填写 DashScope API Key', true);
-    return;
+  // 必填校验：DashScope API Key（对应提供方为 DashScope 云端时必填）
+  const dashKeyChecks = [
+    [llmProvider, 'cfgLlmDashKey'],
+    [embProvider, 'cfgEmbDashKey'],
+    [visionProvider, 'cfgVisionDashKey'],
+  ];
+  for (const [prov, keyId] of dashKeyChecks) {
+    if (prov === 'dashscope' && !document.getElementById(keyId).value.trim()) {
+      markFieldError(document.getElementById(keyId));
+      showToast('使用 DashScope 模型时必须填写 DashScope API Key', true);
+      return;
+    }
   }
   // 必填校验：本地模型名称与 API Key
   if (llmProvider === 'local') {
     if (!document.getElementById('cfgLlmLocalModel').value.trim()) {
+      markFieldError(document.getElementById('cfgLlmLocalModel'));
       showToast('本地 LLM 需填写模型名称', true);
       return;
     }
     if (!document.getElementById('cfgLlmBaseUrl').value.trim()) {
+      markFieldError(document.getElementById('cfgLlmBaseUrl'));
       showToast('本地 LLM 需填写接口地址（OpenAI URL）', true);
       return;
     }
     if (!document.getElementById('cfgLlmLocalKey').value.trim()) {
+      markFieldError(document.getElementById('cfgLlmLocalKey'));
       showToast('本地 LLM 需填写 API Key', true);
       return;
     }
   }
   if (embProvider === 'local') {
     if (!document.getElementById('cfgEmbLocalModel').value.trim()) {
+      markFieldError(document.getElementById('cfgEmbLocalModel'));
       showToast('本地向量化模型需填写模型名称', true);
       return;
     }
     if (!document.getElementById('cfgEmbBaseUrl').value.trim()) {
+      markFieldError(document.getElementById('cfgEmbBaseUrl'));
       showToast('本地向量化模型需填写接口地址（OpenAI URL）', true);
       return;
     }
     if (!document.getElementById('cfgEmbLocalKey').value.trim()) {
+      markFieldError(document.getElementById('cfgEmbLocalKey'));
       showToast('本地向量化模型需填写 API Key', true);
       return;
     }
   }
   if (visionProvider === 'local') {
     if (!document.getElementById('cfgVisionLocalModel').value.trim()) {
+      markFieldError(document.getElementById('cfgVisionLocalModel'));
       showToast('本地视觉模型需填写模型名称', true);
       return;
     }
     if (!document.getElementById('cfgVisionBaseUrl').value.trim()) {
+      markFieldError(document.getElementById('cfgVisionBaseUrl'));
       showToast('本地视觉模型需填写接口地址（OpenAI URL）', true);
       return;
     }
   }
   if (!llmModel || !embModel || !visionModel) {
+    if (!llmModel) markFieldError(pickModelField('cfgLlmModel', 'cfgLlmModelCustom'));
+    if (!embModel) markFieldError(pickModelField('cfgEmbModel', 'cfgEmbModelCustom'));
+    if (!visionModel) markFieldError(pickModelField('cfgVisionModel', 'cfgVisionModelCustom'));
     showToast('模型名称不能为空', true);
     return;
   }
   // 数值范围校验
   const chunkSize = Number(document.getElementById('cfgChunkSize').value);
   if (!chunkSize || chunkSize <= 0) {
+    markFieldError(document.getElementById('cfgChunkSize'));
     showToast('分块大小必须为正整数', true);
     return;
   }
   const overlap = Number(document.getElementById('cfgOverlap').value);
   if (isNaN(overlap) || overlap < 0 || overlap >= 1) {
+    markFieldError(document.getElementById('cfgOverlap'));
     showToast('重叠比例必须在 [0, 1) 范围内', true);
     return;
   }
   const payload = {
-    dashscope_api_key: document.getElementById('cfgDashscopeKey').value.trim(),
+    llm_dashscope_api_key: document.getElementById('cfgLlmDashKey').value.trim(),
+    embedding_dashscope_api_key: document.getElementById('cfgEmbDashKey').value.trim(),
+    vision_dashscope_api_key: document.getElementById('cfgVisionDashKey').value.trim(),
     tavily_api_key: document.getElementById('cfgTavilyKey').value.trim(),
     chunk_size: Number(document.getElementById('cfgChunkSize').value),
     chunk_overlap_ratio: Number(document.getElementById('cfgOverlap').value),
