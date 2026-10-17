@@ -941,6 +941,8 @@ async function downloadAssets(paths, fmt, outputDir) {
     w = Math.max(0, Math.min(w, maxW));
     const prev = parseFloat(root.style.getPropertyValue('--assets-width')) || 0;
     root.style.setProperty('--assets-width', w + 'px');
+    // 折叠打标：整棵 display:none 清除 WebKit 挤压到 0 的重绘残留（见 app-core.js）
+    if (typeof onAssetsWidthChange === 'function') onAssetsWidthChange(w);
     // 面板从折叠→展开时自动刷新文件树（拾取外部新增的文件）
     if (prev === 0 && w > 0) {
       setTimeout(loadAssetsTree, 100);

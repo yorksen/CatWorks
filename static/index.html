@@ -55,8 +55,12 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
     <input type="file" id="fileInput" accept=".md,.doc,.docx" multiple hidden>
     <div class="sb-drop-overlay"><div class="sb-drop-tip">松开鼠标即可上传文件<span class="sb-drop-sub">支持 .md / .doc / .docx</span></div></div>
   </div>
-  <div class="sb-resizer" id="sbResizer" title="拖动调整宽度，双击折叠/展开"></div>
 </aside>
+<div class="sb-resizer" id="sbResizer" title="拖动调整宽度，双击折叠/展开"></div>
+<!-- 折叠把手必须留在侧栏外：折叠态侧栏整体 display:none 以强制释放渲染层
+     （WebKit 挤压到 0 宽的过程重绘不彻底，会残留高亮/文字竖条），
+     把手自身 fixed 定位不受 DOM 位置影响，需保持可见可点以便展开 -->
+
 <!-- 会话右键/...弹出菜单 -->
 <div class="ctx-menu" id="sessCtxMenu">
   <button data-action="rename">✏️ 重命名</button>

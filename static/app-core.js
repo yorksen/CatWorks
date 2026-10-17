@@ -43,6 +43,9 @@ function applyLayout() {
       ta.style.height = Math.min(ch, maxH) + 'px';
     }
   }
+  // 资产边栏折叠打标：以实际生效宽度为准（保存值 ≤ 0 时不设置变量，走 CSS 默认宽度）
+  const curAw = parseFloat(getComputedStyle(root).getPropertyValue('--assets-width')) || 0;
+  onAssetsWidthChange(curAw);
   // 字体大小：小/中/大 → zoom 缩放
   applyFontSize(_layoutData.font_size || 'small');
   // 左侧边栏宽度 ≤ 0 → 启动即进入可视化编辑模式（与拖拽逻辑一致）
@@ -951,8 +954,19 @@ async function refreshDirtySessions() {
 function onSidebarWidthChange(width) {
   const wasVisual = _visualEditMode;
   _visualEditMode = (width <= 0);   // 负值同样判为进入（渲染宽度已截断为 0）
+  // 折叠态打标：CSS 据此整棵隐藏侧栏（拖拽把手已移到侧栏外）。WebKit 把
+  // 宽度挤压到 0 的过程中重绘不彻底，左缘会残留上一帧的会话高亮/文字/滚动
+  // 条竖条（拖拽路径实测复现），需整棵下树强制释放渲染层才能清干净。
+  document.documentElement.classList.toggle('sb-collapsed', _visualEditMode);
   if (!wasVisual && _visualEditMode) enterVisualMode();
   else if (wasVisual && !_visualEditMode) exitVisualMode();
+}
+
+// 右侧资产边栏折叠打标：与左侧边栏同理，WebKit 把宽度挤压到 0 的拖拽过程
+// 重绘不彻底，右缘会残留上一帧的高亮/文字竖条，折叠态整棵 display:none
+// 强制释放渲染层（折叠把手本就位于面板外，不受影响）
+function onAssetsWidthChange(width) {
+  document.documentElement.classList.toggle('assets-collapsed', width <= 0);
 }
 
 async function enterVisualMode() {

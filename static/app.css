@@ -193,6 +193,14 @@
   .sb-resizer { position: fixed; top: 0; left: var(--sidebar-width); width: 14px; height: calc(100vh / var(--zoom)); cursor: col-resize; z-index: 60; display: flex; align-items: center; justify-content: center; }
   .sb-resizer::before { content: ''; width: 4px; height: 36px; border-radius: 2px; background: #b8bfd8; transition: background .15s, height .15s; }
   .sb-resizer:hover::before, .sb-resizer.dragging::before { background: #667eea; height: 44px; }
+
+  /* 折叠（协作模式）下整棵侧栏 display:none（拖拽把手已移到侧栏外保持可见）：
+     WebKit 把宽度挤压到 0 的过程中重绘不彻底，左缘会残留上一帧的会话高亮/
+     文字/滚动条竖条（拖拽路径实测复现）；visibility:hidden 无法清除层外的
+     残留像素，必须整棵下树强制释放渲染层。 */
+  html.sb-collapsed .sidebar { display: none; }
+  /* 右侧资产边栏同理：折叠态整棵下树清残留（把手位于面板外保持可见） */
+  html.assets-collapsed .assets-panel { display: none; }
   body.resizing { cursor: col-resize !important; user-select: none; }
   body.resizing * { user-select: none !important; }
   .main { margin-left: var(--sidebar-width); margin-right: calc(var(--assets-width) + var(--editor-width)); position: relative; height: calc(100vh / var(--zoom)); overflow: hidden; }
