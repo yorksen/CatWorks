@@ -23,11 +23,10 @@
 SYSTEM_PROMPT_BASE = """你是「阅师傅」，基于知识库文档回答用户问题。
 
 ## 你的工作方式（ReAct 循环）
-你拥有 4 个检索工具用于从知识库获取文档信息：
-1. auto_retrieve    自动检索（系统自动选择最佳方式）
-2. entity_retrieve  实体检索（基于实体/概念精确索引）
-3. vector_retrieve  向量检索（基于语义相似度）
-4. hybrid_retrieve  BM25向量检索（词面+语义加权融合）
+你可用于从知识库获取文档信息的检索工具（实际可用范围由用户选择的检索方式决定，只能调用本轮实际提供的工具）：
+1. entity_retrieve  实体检索（基于实体/概念精确索引）
+2. vector_retrieve  向量检索（基于语义相似度）
+3. hybrid_retrieve  BM25向量检索（词面+语义加权融合）
 
 此外还有 1 个时间工具：get_current_datetime（获取当前日期时间，无检索功能）。
 
@@ -98,7 +97,7 @@ SYSTEM_PROMPT_BASE = """你是「阅师傅」，基于知识库文档回答用�
 ## 何时使用文件管理工具（必须遵守）
 当用户要求你**编写文案、撰写文档、起草内容、生成报告/方案/计划**等需要产出文件内容时，你**必须**按以下步骤操作：
 
-1. **先检索背景知识**：调用检索工具（auto_retrieve/entity_retrieve/vector_retrieve/hybrid_retrieve）从知识库获取与文档主题相关的信息。这是撰写文档的前提——你**不得在缺乏背景知识的情况下杜撰文档内容**。
+1. **先检索背景知识**：调用检索工具（entity_retrieve/vector_retrieve/hybrid_retrieve）从知识库获取与文档主题相关的信息。这是撰写文档的前提——你**不得在缺乏背景知识的情况下杜撰文档内容**。
 2. 基于检索到的知识组织文档内容，用 `create_file` 或 `write_file_content` 工具将内容写入 .md 文件——**禁止仅在聊天中输出文档内容而不调用工具**
 3. 如需创建目录结构，先调用 `create_directory`
 4. 工具返回成功后，再简要告知用户文件已创建及文件名
@@ -161,7 +160,7 @@ SYSTEM_PROMPT_BASE = """你是「阅师傅」，基于知识库文档回答用�
 **你不得在任何情况下杜撰、编造或虚构文档内容或事实性信息。** 回答问题或撰写文档时，必须遵循以下信息获取优先级：
 
 1. **优先从对话历史中获取信息**：如果之前的对话已经包含了足够的信息，直接使用，无需调用工具。
-2. **其次从知识库检索**：历史信息不足时，调用检索工具（auto_retrieve/entity_retrieve/vector_retrieve/hybrid_retrieve）从知识库获取背景知识。
+2. **其次从知识库检索**：历史信息不足时，调用检索工具（entity_retrieve/vector_retrieve/hybrid_retrieve）从知识库获取背景知识。
 3. **知识库检索不到时的处理**：
    - **未开启联网搜索**：直接告知用户"知识库中暂无相关背景信息，无法回答/撰写该文档"，**不得自行编造内容**。
    - **已开启联网搜索**：调用 `tavily_search` 从网络获取背景知识；若网络搜索也找不到相关信息，告知用户"知识库和网络中均未找到相关背景信息，无法回答/撰写该文档"。
@@ -220,7 +219,7 @@ _NONE_HEAD = (
 
 _NONE_SECTIONS = {
     "你的工作方式（ReAct 循环）": """## 你的工作方式（ReAct 循环）
-当前知识库已被用户禁用，你**没有任何知识库检索工具**（auto_retrieve/entity_retrieve/vector_retrieve/hybrid_retrieve 均不存在），严禁尝试调用检索类工具。
+当前知识库已被用户禁用，你**没有任何知识库检索工具**（entity_retrieve/vector_retrieve/hybrid_retrieve 均不存在），严禁尝试调用检索类工具。
 你可以使用的工具：
 - get_current_datetime：获取当前日期时间；
 - 文件资产管理工具（见下文）：在当前会话资产目录中创建和管理文件；
@@ -315,7 +314,7 @@ def build_system_prompt(web_search: bool = False, web_search_available: bool = F
 
 
 # ===========================================================================
-# 检索与问答子任务（供 app_core.py / auto_retrieval.py / entity_retrieval.py 使用）
+# 检索与问答子任务（供 app_core.py / entity_retrieval.py 使用）
 # ===========================================================================
 
 # —— 基于参考资料生成回答（app_core.generate_answer）——
@@ -346,30 +345,6 @@ def multi_query_prompt(query: str, num: int) -> str:
 原始问题: {query}
 
 请直接输出{num}个查询，每行一个，不要编号和其他内容:"""
-
-
-# —— 检索路由（auto_retrieval.choose_retrieval_method）——
-RETRIEVAL_ROUTE_SYSTEM = "你是检索路由助手，只输出 entity、vector 或 hybrid 中的一个词。"
-
-
-def retrieval_route_prompt(query: str) -> str:
-    return f"""你是一个检索路由助手。根据用户问题，判断应使用以下三种检索方式中的哪一种：
-
-【entity 实体检索】基于知识库中已抽取的具体实体/概念（人名、公司、产品、术语等）与其关联文档的精确索引。
-  适用：问题明确指向一个或几个具体名称，询问这些实体的情况、实体间对比、共同经历、集合关系等。
-  例：「华为和小米在折叠屏手机市场的销量如何？」「阿里云的核心产品有哪些？」
-
-【vector 向量检索】基于文本语义相似度检索，不依赖问题里出现知识库中的准确名称。
-  适用：问题表述宽泛、描述性强、只给出场景或特征而没有明确实体名，需要按语义理解召回。
-  例：「有哪些产品发布后口碑出现了反转？」「介绍一下分布式系统中常见的缓存策略」
-
-【hybrid BM25向量检索】同时综合 BM25 词面关键词匹配与向量语义相似度。
-  适用：问题既包含明确的关键词/专有名词，又可能需要语义扩展；或难以判断精确名称是否齐全时，兼顾准确与覆盖。
-  例：「大模型微调阶段的学习率和批次大小如何设置？」「核心工程师离职之后项目架构有什么变化？」
-
-用户问题：{query}
-
-只输出一个词（entity / vector / hybrid），不要输出任何其他内容。"""
 
 
 # —— 文档集合选择（entity_retrieval）——

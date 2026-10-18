@@ -1,11 +1,13 @@
 #!/usr/bin/env python
 """react_agent.py — 基于 LangChain ReAct Loop 的阅师傅
 
-将已实现的四种检索方式封装为 4 个 LangChain @tool：
-  - auto_retrieve    自动检索（由 LLM 选择最佳检索方式）
+将已实现的三种检索方式封装为 3 个 LangChain @tool：
   - entity_retrieve  实体检索（SQLite 实体/概念索引 + LLM 集合决策）
   - vector_retrieve  向量检索（FAISS 语义检索 + 多查询改写）
   - hybrid_retrieve  BM25向量检索（BM25 词面 + 向量语义加权融合）
+
+「自动检索」不是独立工具：该模式下上述 3 个检索工具全部暴露，
+由 agent LLM 直接选择最合适的一种（见 _MODE_ALLOWED_RETRIEVAL）。
 
 create_agent 驱动 ReAct Loop：
   1. LLM 判断是否需要调用检索工具获取文档信息
@@ -41,7 +43,6 @@ from sources.core import editor_state
 from sources.retrieval import entity_retrieval
 from sources.retrieval import vector_retrieval
 from sources.retrieval import hybrid_retrieval
-from sources.retrieval import auto_retrieval
 from sources.core import app_core
 from sources.docproc import doc_rebuilder
 from sources.docproc import doc_deleter
@@ -229,19 +230,6 @@ def _collect_metadata(tool_name: str, query: str, result: dict):
     if mode == "hybrid":
         meta["bm25_weight"] = hybrid_retrieval._bm25_weight()
     _append_metadata(meta)
-
-
-@tool
-def auto_retrieve(query: str) -> str:
-    """自动检索：根据问题自动选择最合适的检索方式（实体/向量/BM25向量），
-    返回从知识库文档中检索到的相关信息。当问题类型不明确、或希望系统自动判断
-    应使用哪种检索方式时使用。输入为用户的原始问题。"""
-    result = auto_retrieval.process_auto_query(query)
-    _collect_metadata("auto_retrieve", query, result)
-    context = result.get("context", "")
-    if not context:
-        return f"未检索到与「{query}」相关的文档信息。"
-    return context
 
 
 @tool
@@ -811,7 +799,7 @@ def save_asset_file(path: str) -> str:
                        "saved": bool(res.get("saved"))}, ensure_ascii=False)
 
 
-TOOLS = [auto_retrieve, entity_retrieve, vector_retrieve, hybrid_retrieve, get_current_datetime,
+TOOLS = [entity_retrieve, vector_retrieve, hybrid_retrieve, get_current_datetime,
          mermaid_syntax, file_ops_guide,
          create_directory, delete_directory, rename_directory,
          create_file, delete_file, write_file_content, rename_file,
@@ -819,9 +807,9 @@ TOOLS = [auto_retrieve, entity_retrieve, vector_retrieve, hybrid_retrieve, get_c
          list_directory, read_file,
          get_current_asset_file, list_unsaved_files, save_asset_file]
 
-# 4 个知识库检索 @tool 的工具名；mode='none'（禁用知识库）时整体不注册给大模型
+# 3 个知识库检索 @tool 的工具名；mode='none'（禁用知识库）时不注册给大模型
 _RETRIEVAL_TOOL_NAMES = {
-    "auto_retrieve", "entity_retrieve", "vector_retrieve", "hybrid_retrieve",
+    "entity_retrieve", "vector_retrieve", "hybrid_retrieve",
 }
 
 # 联网搜索工具（Tavily）。API KEY 从配置文件（设置页）读取，环境变量 TAVILY_API_KEY
@@ -926,38 +914,52 @@ def get_default_system_prompt() -> str:
     return prompts.SYSTEM_PROMPT_BASE
 
 
-def _build_tools(web_search: bool = False, kb_enabled: bool = True) -> list:
-    tools = list(TOOLS)
-    if not kb_enabled:
-        # 禁用知识库：4 个检索 @tool 全部不暴露给大模型（文件/时间/mermaid 等工具保留）
-        tools = [t for t in tools
-                 if getattr(t, "name", "") not in _RETRIEVAL_TOOL_NAMES]
+# 检索模式 -> 允许暴露给大模型的检索工具名集合。
+# 用户在菜单里指定了具体检索方式时只注册对应的检索工具（硬性约束，
+# 不依赖提示词软约束，杜绝模型无视指令调用其他检索工具）；
+# 仅 auto（自动检索）暴露全部检索工具，none（无知识库）不暴露任何检索工具。
+_MODE_ALLOWED_RETRIEVAL = {
+    "auto": _RETRIEVAL_TOOL_NAMES,
+    "entity": {"entity_retrieve"},
+    "vector": {"vector_retrieve"},
+    "hybrid": {"hybrid_retrieve"},
+    "none": set(),
+}
+
+
+def _build_tools(web_search: bool = False, mode: str = "auto") -> list:
+    allowed = _MODE_ALLOWED_RETRIEVAL.get(mode, _MODE_ALLOWED_RETRIEVAL["auto"])
+    # 按模式过滤检索工具（文件/时间/mermaid 等非检索工具始终保留）
+    tools = [t for t in TOOLS
+             if getattr(t, "name", "") not in _RETRIEVAL_TOOL_NAMES
+             or getattr(t, "name", "") in allowed]
     if web_search and _tavily_tool is not None:
         tools = tools + [_tavily_tool]
     return tools
 
 
-def _build_agent(web_search: bool = False, kb_enabled: bool = True):
+def _build_agent(web_search: bool = False, mode: str = "auto"):
     from langchain.agents import create_agent
     return create_agent(
         llm,
-        _build_tools(web_search, kb_enabled),
-        system_prompt=_build_system_prompt(web_search, kb_enabled),
+        _build_tools(web_search, mode),
+        system_prompt=_build_system_prompt(web_search, mode != "none"),
     )
 
 
-# 按「是否开启联网搜索 × 是否启用知识库」四档缓存 agent，避免每次请求重建。
-# 知识库禁用档（kb 列 False）不注册任何检索工具。
+# 按「是否开启联网搜索 × 检索模式」缓存 agent，避免每次请求重建。
+# 各检索模式注册的检索工具不同，需分档构建。
 _agent_cache = {}
 
 
-def get_agent(web_search: bool = False, kb_enabled: bool = True):
+def get_agent(web_search: bool = False, mode: str = "auto"):
     # web_search=True 但 Tavily 不可用时回退到无联网档（与原行为一致）
     ws = bool(web_search and _tavily_tool is not None)
-    kb = bool(kb_enabled)
-    key = (ws, kb)
+    if mode not in _MODE_ALLOWED_RETRIEVAL:
+        mode = "auto"
+    key = (ws, mode)
     if key not in _agent_cache:
-        _agent_cache[key] = _build_agent(web_search=ws, kb_enabled=kb)
+        _agent_cache[key] = _build_agent(web_search=ws, mode=mode)
     return _agent_cache[key]
 
 
@@ -1193,7 +1195,7 @@ def run_query(query: str, mode: str = "auto", history: list = None, files: list 
     _reset_file_ops_ctx()
     _set_assets_root(assets_root)
     _set_session_id(session_id)
-    agent = get_agent(web_search=web_search, kb_enabled=(mode != "none"))
+    agent = get_agent(web_search=web_search, mode=mode)
     pinned = build_pinned_context(files, external_docs)
     result = agent.invoke(
         {"messages": _build_messages(query, mode, history, pinned)},
@@ -1249,7 +1251,7 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
     _reset_file_ops_ctx()
     _set_assets_root(assets_root)
     _set_session_id(session_id)
-    agent = get_agent(web_search=web_search, kb_enabled=(mode != "none"))
+    agent = get_agent(web_search=web_search, mode=mode)
     pinned = build_pinned_context(files, external_docs)
 
     # 流式分类状态机：
@@ -1324,12 +1326,11 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
                 if len(out_str) > _TOOL_OUTPUT_LOG_LIMIT:
                     out_str = out_str[:_TOOL_OUTPUT_LOG_LIMIT] + "…（内容已截断）"
                 _safe_print(f"[工具结果] {name}: {out_str[:200] or '(无输出)'}")
-                # 仅文档检索工具（auto/entity/vector/hybrid_retrieve）会通过 _collect_metadata
+                # 仅文档检索工具（entity/vector/hybrid_retrieve）会通过 _collect_metadata
                 # 写入请求级元数据；非检索工具（get_current_datetime、tavily_search 等）
                 # 不发送元数据，避免前端渲染空的/张冠李戴的「检索结果」块。
-                retrieval_tools = {"auto_retrieve", "entity_retrieve", "vector_retrieve", "hybrid_retrieve"}
                 _metas = _metadata_list()
-                if name in retrieval_tools and _metas:
+                if name in _RETRIEVAL_TOOL_NAMES and _metas:
                     meta = _metas[-1]
                 else:
                     meta = None

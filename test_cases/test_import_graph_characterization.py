@@ -33,7 +33,6 @@ MODULES = [
     "sources.docproc.doc_rebuilder",
     "sources.docproc.doc_deleter",
     # retrieval 包（已迁移）
-    "sources.retrieval.auto_retrieval",
     "sources.retrieval.entity_retrieval",
     "sources.retrieval.vector_retrieval",
     "sources.retrieval.hybrid_retrieval",
@@ -86,5 +85,5 @@ def test_all_modules_importable():
 
 
 def test_module_count():
-    """模块清单应包含 45 个条目（27 个根模块 + 18 个 webui 子模块，排除 simple_agent）。"""
-    assert len(MODULES) == 45
+    """模块清单应包含 44 个条目（26 个根模块 + 18 个 webui 子模块，排除 simple_agent）。"""
+    assert len(MODULES) == 44

@@ -54,7 +54,7 @@ project_modules = [
     "sources.docproc.md_to_word", "sources.docproc.md_parser",
     "sources.docproc.doc_rebuilder", "sources.docproc.doc_deleter",
     # retrieval 包（已迁移至 sources/retrieval/）
-    "sources.retrieval.auto_retrieval", "sources.retrieval.entity_retrieval",
+    "sources.retrieval.entity_retrieval",
     "sources.retrieval.vector_retrieval", "sources.retrieval.hybrid_retrieval",
     # agents 包（已迁移至 sources/agents/）
     "sources.agents.react_agent", "sources.agents.simple_agent",
