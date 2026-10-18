@@ -1,0 +1,77 @@
+#!/usr/bin/env python
+"""test_prompt_enhancers.py — 提示词增强资源库
+（specs/大模型资产文件操作工具.md 相关的工具参考资源）
+
+覆盖行为：
+- get_mermaid_syntax 按图型名/别名返回 通用规则 + 对应图型语法 + 自查清单
+- topic 为 all / 空 / 全部 时返回全部图型分节
+- 未识别图型返回可用图型列表提示
+- get_file_ops_guide 返回文件操作工具指南
+"""
+
+import pytest
+
+from sources.core import prompt_enhancers as pe
+
+
+# ---- get_mermaid_syntax：图型与别名 ----
+
+def test_query_by_chinese_name():
+    """按中文图型名查询，含通用规则、该图型语法与自查清单。"""
+    text = pe.get_mermaid_syntax("类图")
+    assert "通用规则" in text
+    assert "classDiagram" in text
+    assert "输出前自查" in text
+    # 不含其他图型分节（分节以【图型名 声明】形式出现；自查清单会列出全部声明名）
+    assert "【时序图" not in text
+    assert "【流程图" not in text
+
+
+@pytest.mark.parametrize("alias", ["classdiagram", "class", "UML类图"])
+def test_class_diagram_aliases(alias):
+    """类图别名（英文小写、缩写、大小写混合）均映射到类图。"""
+    assert "classDiagram" in pe.get_mermaid_syntax(alias)
+
+
+@pytest.mark.parametrize("alias,keyword", [
+    ("sequenceDiagram", "sequenceDiagram"),
+    ("序列图", "sequenceDiagram"),
+    ("状态机", "stateDiagram-v2"),
+    ("state", "stateDiagram-v2"),
+    ("flowchart", "flowchart"),
+    ("泳道", "flowchart"),
+    ("ER", "erDiagram"),
+    ("实体关系", "erDiagram"),
+    ("思维导图", "mindmap"),
+    ("甘特图", "gantt"),
+])
+def test_alias_mapping(alias, keyword):
+    """各图型别名映射到正确的语法分节。"""
+    assert keyword in pe.get_mermaid_syntax(alias)
+
+
+def test_query_all_returns_every_section():
+    """topic 为 all / 空 / 全部 时返回全部图型分节。"""
+    for topic in ("all", "", "全部", None):
+        text = pe.get_mermaid_syntax(topic)
+        for keyword in ("classDiagram", "sequenceDiagram", "stateDiagram-v2",
+                        "flowchart", "erDiagram", "mindmap"):
+            assert keyword in text, f"topic={topic!r} 缺少 {keyword}"
+
+
+def test_unknown_topic_returns_hint():
+    """未识别图型返回可用图型列表提示，不抛异常。"""
+    text = pe.get_mermaid_syntax("饼状雷达图")
+    assert "未识别的图型" in text
+    assert "饼状雷达图" in text
+    assert "类图" in text
+
+
+# ---- get_file_ops_guide ----
+
+def test_file_ops_guide_covers_core_tools():
+    """文件操作指南覆盖核心工具名。"""
+    guide = pe.get_file_ops_guide()
+    for tool in ("create_file", "write_file_content", "read_file",
+                 "save_asset_file", "list_unsaved_files"):
+        assert tool in guide

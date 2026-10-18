@@ -1,0 +1,80 @@
+#!/usr/bin/env python
+"""test_prompts.py — 内置系统提示词组装（specs/检索模式与工具绑定.md 相关）
+
+覆盖行为：
+- build_system_prompt 按 联网开关 / Tavily 可用性 / 知识库启停 组装系统提示词
+- 禁用知识库时派生 none 版：替换检索相关小节、保留文件资产等无关小节
+- 用户自定义提示词始终追加到内置提示词之后
+- 内置 BASE 首句被调整时 build_none_system_prompt 兜底为最小可用提示词
+"""
+
+import pytest
+
+from sources.core import prompts
+
+
+# ---- build_system_prompt 组合分支 ----
+
+def test_default_returns_base_prompt():
+    """默认（无联网、知识库启用、无自定义）返回 BASE 原文。"""
+    assert prompts.build_system_prompt() == prompts.SYSTEM_PROMPT_BASE
+
+
+def test_web_search_appended_only_when_available():
+    """联网提示词仅在 开关开启 且 Tavily 可用 时追加。"""
+    with_web = prompts.build_system_prompt(web_search=True, web_search_available=True)
+    assert with_web == prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_WEB
+
+    unavailable = prompts.build_system_prompt(web_search=True, web_search_available=False)
+    assert unavailable == prompts.SYSTEM_PROMPT_BASE
+
+
+def test_kb_disabled_uses_none_prompt():
+    """知识库禁用时派生 none 版：首句替换、不再声称拥有检索工具。"""
+    text = prompts.build_system_prompt(kb_enabled=False)
+    assert text.startswith("你是「阅师傅」。当前用户已禁用知识库")
+    assert "基于知识库文档回答用户问题" not in text
+    assert "没有任何知识库检索工具" in text
+
+
+def test_kb_disabled_keeps_unrelated_sections():
+    """禁用知识库时，与检索无关的小节（文件资产管理等）逐字沿用。"""
+    text = prompts.build_system_prompt(kb_enabled=False)
+    assert "## 文件资产管理能力" in text
+    assert "## 图表绘制（当用户希望画图时）" in text
+    assert "## 回答要求" in text
+
+
+def test_kb_disabled_with_web_appends_web_none():
+    """知识库禁用且联网可用时，末尾追加 none 版联网说明。"""
+    text = prompts.build_system_prompt(
+        web_search=True, web_search_available=True, kb_enabled=False)
+    assert "联网搜索能力（当前已开启，知识库已禁用）" in text
+    # 不应包含依赖知识库检索前提的联网说明
+    assert "联网搜索能力（当前已开启）" not in text
+
+
+def test_custom_prompt_appended_after_builtin():
+    """用户自定义提示词始终追加到内置提示词之后。"""
+    text = prompts.build_system_prompt(custom="  始终用表格回答。  ")
+    assert text == prompts.SYSTEM_PROMPT_BASE + "\n\n## 用户自定义系统提示词\n始终用表格回答。"
+
+
+def test_blank_custom_prompt_ignored():
+    """空白自定义提示词不追加。"""
+    assert prompts.build_system_prompt(custom="   ") == prompts.SYSTEM_PROMPT_BASE
+
+
+# ---- build_none_system_prompt 兜底 ----
+
+def test_none_prompt_fallback_when_base_head_changed(monkeypatch):
+    """内置 BASE 首句被调整时，兜底返回最小可用提示词（不做派生替换）。"""
+    monkeypatch.setattr(prompts, "SYSTEM_PROMPT_BASE", "全新的开头。")
+    text = prompts.build_none_system_prompt()
+    assert text.startswith(prompts._NONE_HEAD)
+
+
+def test_none_prompt_append_web(monkeypatch):
+    """append_web 为 True 时末尾追加 none 版联网说明。"""
+    text = prompts.build_none_system_prompt(append_web=True)
+    assert text.endswith(prompts.SYSTEM_PROMPT_WEB_NONE)

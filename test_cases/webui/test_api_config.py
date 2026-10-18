@@ -1,0 +1,283 @@
+"""webui.api_config 接口契约测试。
+
+覆盖 specs/设置与模型配置.md 的验收标准：
+- GET /api/config 返回配置、模型 choices、版本、局域网 IP
+- POST /api/config 保存配置并热生效（refresh_clients、embedding_changed、rebind）
+- POST /api/models/refresh 按 category 刷新模型列表
+- 非法 chunk_size / chunk_overlap / agent_max_rounds 值保存时被归一
+- retrieval_threshold 越界 clip 到 [0,1]
+"""
+
+import json
+
+import pytest
+
+from sources.webui import api_config as mod
+
+
+class Handler(mod.ConfigApiMixin):
+    """最小 Handler 替身。"""
+
+    def __init__(self, path="/"):
+        self.path = path
+        self.responses = []
+
+    def _send_json(self, obj, status=200):
+        self.responses.append((obj, status))
+
+
+@pytest.fixture()
+def cfg_mocks(monkeypatch, tmp_path):
+    """mock app_config / app_core / react_agent / network 的依赖。"""
+    saved_configs = []
+    fake_config = {
+        "llm_dashscope_api_key": "",
+        "embedding_dashscope_api_key": "",
+        "vision_dashscope_api_key": "",
+        "tavily_api_key": "",
+        "chunk_size": 500,
+        "chunk_overlap_ratio": 0.1,
+        "llm_model": "qwen-max",
+        "embedding_model": "text-embedding-v1",
+        "rebuild_max_workers": 4,
+        "agent_max_rounds": 30,
+        "llm_provider": "dashscope",
+        "llm_local_base_url": "",
+        "llm_local_api_key": "",
+        "embedding_provider": "dashscope",
+        "embedding_local_base_url": "",
+        "embedding_local_api_key": "",
+        "vision_provider": "dashscope",
+        "vision_model": "qwen3-vl-plus",
+        "vision_local_base_url": "",
+        "vision_local_api_key": "",
+        "system_prompt": "",
+        "expose_network": False,
+        "retrieval_threshold": 0.3,
+        "hybrid_bm25_weight": 0.5,
+    }
+
+    def fake_load_config(force=False):
+        return dict(fake_config)
+
+    def fake_save_config(partial):
+        merged = {**fake_config, **partial}
+        # 模拟 app_config._coerce 的归一化逻辑
+        if merged["chunk_size"] not in (250, 500, 1000, 2000):
+            merged["chunk_size"] = 500
+        if merged["chunk_overlap_ratio"] not in (0.1, 0.2, 0.3):
+            merged["chunk_overlap_ratio"] = 0.1
+        if merged["agent_max_rounds"] not in tuple(range(25, 101, 5)):
+            merged["agent_max_rounds"] = 30
+        merged["retrieval_threshold"] = max(0.0, min(1.0, float(merged["retrieval_threshold"])))
+        merged["hybrid_bm25_weight"] = max(0.0, min(1.0, float(merged["hybrid_bm25_weight"])))
+        saved_configs.append(merged)
+        fake_config.update(merged)
+        return merged
+
+    def fake_refresh_model_lists(category=None):
+        if category == "llm":
+            return True, "已从 DashScope 获取 5 个LLM模型", {"llm": ["qwen-max"]}, True
+        return True, "已从 DashScope 获取 10 个可用模型", {
+            "llm": ["qwen-max"], "embedding": ["text-embedding-v1"], "vision": ["qwen3-vl-plus"]
+        }, True
+
+    monkeypatch.setattr(mod.app_config, "load_config", fake_load_config)
+    monkeypatch.setattr(mod.app_config, "save_config", fake_save_config)
+    monkeypatch.setattr(mod.app_core, "load_model_lists", lambda: {"llm": [], "embedding": [], "vision": []})
+    monkeypatch.setattr(mod.app_core, "refresh_model_lists", fake_refresh_model_lists)
+    monkeypatch.setattr(mod.react_agent, "refresh_clients", lambda: None)
+    monkeypatch.setattr(mod, "_lan_ip", lambda: "192.168.1.100")
+    monkeypatch.setattr(mod, "_schedule_rebind", lambda host: None)
+    return {"saved": saved_configs, "config": fake_config}
+
+
+# ---- GET /api/config ----
+
+def test_get_config_returns_all_fields(cfg_mocks):
+    """GET /api/config 返回完整配置、choices、版本与局域网 IP。"""
+    h = Handler("/api/config")
+    assert h._route_get_config("/api/config") is True
+    obj, status = h.responses[-1]
+    assert status == 200
+    cfg = obj["config"]
+    assert cfg["chunk_size"] == 500
+    assert cfg["agent_max_rounds"] == 30
+    assert cfg["retrieval_threshold"] == 0.3
+    assert obj["version"] == mod.APP_VERSION
+    assert obj["lan_ip"] == "192.168.1.100"
+    assert "chunk_size_choices" in obj
+    assert "agent_max_rounds_choices" in obj
+    assert "llm_model_choices" in obj
+
+
+def test_get_config_unknown_path_not_handled(cfg_mocks):
+    """非 /api/config 的 GET 路径返回 False。"""
+    h = Handler("/api/other")
+    assert h._route_get_config("/api/other") is False
+    assert h.responses == []
+
+
+# ---- POST /api/config 保存与归一化 ----
+
+def test_post_config_saves_and_returns(cfg_mocks):
+    """POST /api/config 保存配置并返回 ok/applied/embedding_changed/rebind。"""
+    h = Handler()
+    body = json.dumps({"chunk_size": 1000, "agent_max_rounds": 50}).encode("utf-8")
+    assert h._route_post_config("/api/config", body) is True
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert obj["ok"] is True
+    assert obj["applied"] is True
+    assert obj["config"]["chunk_size"] == 1000
+    assert obj["config"]["agent_max_rounds"] == 50
+
+
+def test_post_config_normalizes_invalid_chunk_size(cfg_mocks):
+    """非法 chunk_size 保存时被归一到合法档位（500）。"""
+    h = Handler()
+    body = json.dumps({"chunk_size": 300}).encode("utf-8")
+    h._route_post_config("/api/config", body)
+    assert h.responses[-1][0]["config"]["chunk_size"] == 500
+
+
+def test_post_config_normalizes_invalid_overlap(cfg_mocks):
+    """非法 chunk_overlap_ratio 保存时被归一到合法档位（0.1）。"""
+    h = Handler()
+    body = json.dumps({"chunk_overlap_ratio": 0.5}).encode("utf-8")
+    h._route_post_config("/api/config", body)
+    assert h.responses[-1][0]["config"]["chunk_overlap_ratio"] == 0.1
+
+
+def test_post_config_normalizes_invalid_agent_rounds(cfg_mocks):
+    """非法 agent_max_rounds 保存时被归一到合法档位（30）。"""
+    h = Handler()
+    body = json.dumps({"agent_max_rounds": 33}).encode("utf-8")
+    h._route_post_config("/api/config", body)
+    assert h.responses[-1][0]["config"]["agent_max_rounds"] == 30
+
+
+def test_post_config_clips_retrieval_threshold(cfg_mocks):
+    """retrieval_threshold 越界时 clip 到 [0,1]。"""
+    h = Handler()
+    h._route_post_config("/api/config", json.dumps({"retrieval_threshold": 1.5}).encode("utf-8"))
+    assert h.responses[-1][0]["config"]["retrieval_threshold"] == 1.0
+
+    h2 = Handler()
+    h2._route_post_config("/api/config", json.dumps({"retrieval_threshold": -0.2}).encode("utf-8"))
+    assert h2.responses[-1][0]["config"]["retrieval_threshold"] == 0.0
+
+
+def test_post_config_embedding_changed_flag(cfg_mocks):
+    """embedding 配置变化时 embedding_changed 为 True。"""
+    h = Handler()
+    body = json.dumps({"embedding_model": "text-embedding-v4"}).encode("utf-8")
+    h._route_post_config("/api/config", body)
+    assert h.responses[-1][0]["embedding_changed"] is True
+
+
+def test_post_config_embedding_unchanged_flag(cfg_mocks):
+    """embedding 配置未变化时 embedding_changed 为 False。"""
+    # POST /api/config 是全量保存：不传 embedding_model 会覆盖为空字符串，导致 embedding_changed=True
+    # 因此需传入与当前配置一致的 embedding_model
+    h = Handler()
+    body = json.dumps({"embedding_model": "text-embedding-v1"}).encode("utf-8")
+    h._route_post_config("/api/config", body)
+    assert h.responses[-1][0]["embedding_changed"] is False
+
+
+def test_post_config_expose_network_triggers_rebind(cfg_mocks, monkeypatch):
+    """expose_network 变化时返回 rebind=True 并调用 _schedule_rebind。"""
+    rebind_called = []
+    monkeypatch.setattr(mod, "_schedule_rebind", lambda host: rebind_called.append(host))
+    h = Handler()
+    body = json.dumps({"expose_network": True}).encode("utf-8")
+    h._route_post_config("/api/config", body)
+    obj = h.responses[-1][0]
+    assert obj["rebind"] is True
+    assert obj["rebind_host"] == "0.0.0.0"
+    assert rebind_called == ["0.0.0.0"]
+
+
+def test_post_config_refresh_clients_failure(cfg_mocks, monkeypatch):
+    """refresh_clients 抛异常时 applied=False，不中断保存。"""
+    def boom():
+        raise RuntimeError("LLM 配置错误")
+    monkeypatch.setattr(mod.react_agent, "refresh_clients", boom)
+    h = Handler()
+    body = json.dumps({"chunk_size": 1000}).encode("utf-8")
+    h._route_post_config("/api/config", body)
+    obj = h.responses[-1][0]
+    assert obj["ok"] is True
+    assert obj["applied"] is False
+
+
+def test_post_config_invalid_body(cfg_mocks):
+    """请求体非 JSON 时按空 dict 处理。"""
+    h = Handler()
+    h._route_post_config("/api/config", b"not-json")
+    obj = h.responses[-1][0]
+    assert obj["ok"] is True
+
+
+# ---- POST /api/models/refresh ----
+
+def test_post_models_refresh_all(cfg_mocks):
+    """POST /api/models/refresh 无 category 时刷新全部模型列表。"""
+    h = Handler()
+    h._route_post_config("/api/models/refresh", b"{}")
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert obj["ok"] is True
+    assert obj["updated"] is True
+    assert obj["llm_model_choices"] == ["qwen-max"]
+    assert obj["embedding_model_choices"] == ["text-embedding-v1"]
+    assert obj["vision_model_choices"] == ["qwen3-vl-plus"]
+
+
+def test_post_models_refresh_category_llm(cfg_mocks):
+    """POST /api/models/refresh 指定 category=llm 时只刷新 LLM 列表。"""
+    h = Handler()
+    body = json.dumps({"category": "llm"}).encode("utf-8")
+    h._route_post_config("/api/models/refresh", body)
+    obj = h.responses[-1][0]
+    assert obj["ok"] is True
+    assert "LLM" in obj["message"]
+
+
+def test_post_models_refresh_invalid_category_defaults_all(cfg_mocks):
+    """非法 category 时按全部刷新处理。"""
+    h = Handler()
+    body = json.dumps({"category": "invalid"}).encode("utf-8")
+    h._route_post_config("/api/models/refresh", body)
+    obj = h.responses[-1][0]
+    assert obj["ok"] is True
+    assert "10 个可用模型" in obj["message"]
+
+
+def test_post_models_refresh_no_key_clears_list(cfg_mocks, monkeypatch):
+    """无 API Key 时刷新模型列表清空 choices。"""
+    def no_key_refresh(category=None):
+        return False, "未设置 DashScope API Key，已清空模型列表", \
+               {"llm": [], "embedding": [], "vision": []}, True
+    monkeypatch.setattr(mod.app_core, "refresh_model_lists", no_key_refresh)
+    h = Handler()
+    h._route_post_config("/api/models/refresh", b"{}")
+    obj = h.responses[-1][0]
+    assert obj["ok"] is False
+    assert obj["llm_model_choices"] == []
+    assert obj["updated"] is True
+
+
+def test_post_models_refresh_network_failure_keeps_old(cfg_mocks, monkeypatch):
+    """网络失败时保留旧列表，updated=False。"""
+    def fail_refresh(category=None):
+        return False, "获取模型列表失败（网络异常或服务不可用），已保留原列表", \
+               {"llm": ["qwen-max"], "embedding": [], "vision": []}, False
+    monkeypatch.setattr(mod.app_core, "refresh_model_lists", fail_refresh)
+    h = Handler()
+    h._route_post_config("/api/models/refresh", b"{}")
+    obj = h.responses[-1][0]
+    assert obj["ok"] is False
+    assert obj["llm_model_choices"] == ["qwen-max"]
+    assert obj["updated"] is False

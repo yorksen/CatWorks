@@ -490,3 +490,82 @@ def test_post_editing_without_current_file_is_ignored(api_env):
     assert _post(h, "editing", {"session_id": "s1", "editing": True}) is True
     assert h.responses[-1] == ({"ok": True}, 200)
     assert mod.editor_state.EditorState.get_current("s1") is None
+
+
+# ---------------------------------------------------------------- spec §3.12 删除目录信号
+
+def test_get_poll_returns_closed_signal_for_directory(api_env):
+    """删除包含已打开文件的目录时，closed 信号携带 is_dir=True。"""
+    mod, root, Handler = api_env
+    es = mod.editor_state.EditorState
+    d = root / "docs"
+    d.mkdir()
+    f = d / "a.md"
+    f.write_text("x", encoding="utf-8")
+    es.set_current("s1", "docs/a.md", "a.md", True, f)
+    es.on_deleted("s1", "docs", True)
+
+    h = Handler("/api/editor/poll?session_id=s1")
+    h._route_get_editor("/api/editor/poll")
+    obj, _ = h.responses[-1]
+    # closed 信号中的 path 是当前打开的文件路径（而非被删除的目录路径）
+    assert obj["closed"] == {"path": "docs/a.md", "is_dir": True}
+    assert obj["current"] is None
+
+
+# ---------------------------------------------------------------- spec §3.8 保存全部 save_all
+
+def test_post_save_all_saves_all_sessions(api_env):
+    """save_all 跨会话保存所有未保存内容，返回各文件结果。"""
+    mod, root, Handler = api_env
+    es = mod.editor_state.EditorState
+    (root / "a.md").write_text("a", encoding="utf-8")
+    (root / "b.md").write_text("b", encoding="utf-8")
+    es.mark_dirty("s1", "a.md", "新A", root / "a.md")
+    es.mark_dirty("s2", "b.md", "新B", root / "b.md")
+
+    h = Handler()
+    assert _post(h, "save_all", {}) is True
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert obj["ok"] is True
+    assert (root / "a.md").read_text(encoding="utf-8") == "新A"
+    assert (root / "b.md").read_text(encoding="utf-8") == "新B"
+    assert es.dirty_sessions() == []
+
+
+def test_post_save_all_failure_returns_500(api_env, monkeypatch):
+    """save_all 中任一文件写盘失败时返回 500 与失败列表。"""
+    mod, root, Handler = api_env
+    es = mod.editor_state.EditorState
+    f = root / "a.md"
+    f.write_text("a", encoding="utf-8")
+    es.mark_dirty("s1", "a.md", "新A", f)
+
+    def fail_save(*args, **kwargs):
+        return {"ok": False, "failed": [{"path": "a.md", "error": "disk full"}]}
+    monkeypatch.setattr(mod.editor_state, "save_all", fail_save)
+
+    h = Handler()
+    _post(h, "save_all", {})
+    obj, status = h.responses[-1]
+    assert status == 500
+    assert obj["ok"] is False
+
+
+# ---------------------------------------------------------------- spec §3.4 purge_session
+
+def test_post_close_then_purge_session_clears_editor_state(api_env):
+    """删除会话后 purge_session 清除该会话全部编辑器状态。"""
+    mod, root, Handler = api_env
+    es = mod.editor_state.EditorState
+    (root / "a.md").write_text("a", encoding="utf-8")
+    es.set_current("s1", "a.md", "a.md", True, root / "a.md")
+    es.mark_dirty("s1", "a.md", "未保存", root / "a.md")
+    es.set_pending("s1", "a.md", "未保存")
+
+    es.purge_session("s1")
+    assert es.get_current("s1") is None
+    assert es.get_dirty("s1", "a.md") is None
+    assert es.pop_pending("s1") is None
+    assert es.dirty_sessions() == []
