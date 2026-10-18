@@ -36,6 +36,7 @@ os.environ.pop("LANGCHAIN_API_KEY", None)
 import dashscope
 from langchain_openai import ChatOpenAI
 from langchain_core.tools import tool
+from langgraph.errors import GraphRecursionError
 
 from sources.core import app_config
 from sources.core import editor_state
@@ -51,9 +52,9 @@ from sources.core import prompt_enhancers
 from sources.core import prompts
 from sources.agents import tools_fileops
 from sources.agents.agent_context import (
-    _append_metadata, _file_ops_flagged, _flag_file_ops, _get_assets_root,
-    _get_session_id, _metadata_list, _reset_file_ops_ctx, _reset_metadata_ctx,
-    _set_assets_root, _set_session_id,
+    _append_metadata, _file_ops_flagged, _file_ops_list, _flag_file_ops,
+    _get_assets_root, _get_session_id, _metadata_list, _reset_file_ops_ctx,
+    _reset_metadata_ctx, _set_assets_root, _set_session_id,
 )
 from sources.agents.tools_fileops import FILEOPS_TOOLS
 
@@ -618,6 +619,34 @@ def _recursion_limit():
     return n if 25 <= n <= 100 else 30
 
 
+def _recursion_limit_hint() -> str:
+    """达到最大执行轮次时追加在答案末尾的提示文案（spec 问答与流式输出 §5）。"""
+    return (f"（已达到 React 智能体的最大执行轮次（{_recursion_limit()} 轮），"
+            "回答可能不完整。可在设置页调高「问答最大轮数」后重新提问。）")
+
+
+def _extract_token_usage(msg):
+    """从 LLM 消息中提取 token 用量，统一为 prompt/completion/total 三个键。
+
+    兼容两种来源：LangChain 标准 usage_metadata（input/output/total_tokens）
+    与 OpenAI 风格 response_metadata.token_usage（prompt/completion/total_tokens）。
+    均未返回 usage 时返回 None。
+    """
+    um = getattr(msg, "usage_metadata", None)
+    if isinstance(um, dict) and um:
+        return {"prompt_tokens": um.get("input_tokens"),
+                "completion_tokens": um.get("output_tokens"),
+                "total_tokens": um.get("total_tokens")}
+    rm = getattr(msg, "response_metadata", None)
+    if isinstance(rm, dict):
+        tu = rm.get("token_usage")
+        if isinstance(tu, dict) and tu:
+            return {"prompt_tokens": tu.get("prompt_tokens"),
+                    "completion_tokens": tu.get("completion_tokens"),
+                    "total_tokens": tu.get("total_tokens")}
+    return None
+
+
 def run_query(query: str, mode: str = "auto", history: list = None, files: list = None,
               external_docs: list = None, web_search: bool = False, assets_root: Path = None,
               session_id: str = None):
@@ -630,10 +659,16 @@ def run_query(query: str, mode: str = "auto", history: list = None, files: list 
     _set_session_id(session_id)
     agent = get_agent(web_search=web_search, mode=mode)
     pinned = build_pinned_context(files, external_docs)
-    result = agent.invoke(
-        {"messages": _build_messages(query, mode, history, pinned)},
-        config={"recursion_limit": _recursion_limit()},
-    )
+    try:
+        result = agent.invoke(
+            {"messages": _build_messages(query, mode, history, pinned)},
+            config={"recursion_limit": _recursion_limit()},
+        )
+    except GraphRecursionError:
+        # 达到最大执行轮次：LangGraph 直接抛错且不返回消息状态，
+        # 以提示文案作为答案兜底（spec：答案末尾追加「最大执行轮次」提示）
+        return {"answer": _recursion_limit_hint(), "tool_calls": [],
+                "metadata": _metadata_list()}
     messages = result.get("messages", [])
 
     tool_calls = []
@@ -676,7 +711,9 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
       {"type": "tool_call", "tool": str, "input": str}  工具开始调用
       {"type": "tool_result", "tool": str, "metadata": dict}  工具执行完毕，含实体/文档/关系图
       {"type": "finalize_answer"}   标记当前推理块为最终回答（前端转黑色）
-      {"type": "done", "answer": str, "metadata": list, "file_ops": bool}  全部结束
+      {"type": "done", "metadata": list, "file_ops": list, "token_usage": dict}  全部结束；
+        file_ops 为本轮成功文件操作列表，token_usage 为本轮 token 用量
+        （LLM 未返回 usage 时为空 dict）
     """
     if mode not in MODE_INSTRUCTION:
         mode = "auto"
@@ -695,6 +732,10 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
     # 注意：DashScope 兼容端点的 tool_call 消息 content 通常为空，
     # 但若模型输出了思考文本，会以 thinking_token 实时流出。
     cur_has_tools = False
+    streamed_parts = []  # 本轮已流出的全部 LLM 文本（递归超限时兜底为答案）
+    final_answer = ""    # 已确认的最终回答全文（最后一条不带 tool_calls 的消息）
+    token_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    usage_seen = False   # 本轮是否有任一 LLM 消息返回了 usage 信息
 
     try:
         async for event in agent.astream_events(
@@ -712,16 +753,26 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
                 chunk = data.get("chunk")
                 content = getattr(chunk, "content", "") or ""
                 if content:
+                    streamed_parts.append(content)
                     yield {"type": "thinking_token", "text": content}
 
             elif etype == "on_chat_model_end":
                 msg = data.get("output")
+                # 采集本轮 token 用量（模型未返回 usage 时跳过，保持空累计）
+                usage = _extract_token_usage(msg)
+                if usage:
+                    usage_seen = True
+                    for k in token_usage:
+                        v = usage.get(k)
+                        if isinstance(v, int):
+                            token_usage[k] += v
                 calls = getattr(msg, "tool_calls", None)
                 if calls:
                     cur_has_tools = True
                 else:
                     # 不带 tool_calls 的 LLM 消息 = 最终回答；把完整文本一并传出，供后端持久化到会话
                     ans_text = getattr(msg, "content", "") or ""
+                    final_answer = ans_text
                     yield {"type": "finalize_answer", "text": ans_text}
 
             elif etype == "on_tool_start":
@@ -769,9 +820,18 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
                     meta = None
                 yield {"type": "tool_result", "tool": name,
                        "metadata": meta, "output": out_str}
+    except GraphRecursionError:
+        # 达到最大执行轮次：把已流出内容作为最终回答下发，末尾追加提示（spec §5）
+        hint = _recursion_limit_hint()
+        base = final_answer or "".join(streamed_parts)
+        text = f"{base}\n\n{hint}" if base else hint
+        _safe_print(f"[react_agent] 已达到最大执行轮次（{_recursion_limit()}），提前收尾")
+        yield {"type": "finalize_answer", "text": text}
     except Exception as e:
         yield {"type": "error", "message": f"{type(e).__name__}: {e}"}
 
     # 最终回答已通过 thinking_token + finalize_answer 流式输出给前端，
-    # 这里发送结束信号与汇总的工具元数据。
-    yield {"type": "done", "metadata": _metadata_list(), "file_ops": _file_ops_flagged()}
+    # 这里发送结束信号与汇总的工具元数据、本轮文件操作列表与 token 用量。
+    yield {"type": "done", "metadata": _metadata_list(),
+           "file_ops": _file_ops_list(),
+           "token_usage": token_usage if usage_seen else {}}

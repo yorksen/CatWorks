@@ -146,10 +146,6 @@ def test_evidence_window_recovers_tail_hit(source_dir):
     assert hit in result
 
 
-@pytest.mark.xfail(
-    reason="spec与实现不符：命中紧贴文尾且文档远超预算时，_windows_within_budget "
-           "总长达标后按窗口起点截 MAX_DOC_CHARS，位于窗口尾部的命中区间被裁掉",
-    strict=False)
 def test_evidence_window_keeps_hit_at_very_end_of_long_doc(source_dir):
     """命中段落紧贴超长文档文末时，仍应进入上下文（spec：保证相关段落进入上下文）。"""
     hit = "关键命中段落ABC内容XYZ"

@@ -17,6 +17,7 @@
 .doc（旧二进制 OLE 格式）无法被 python-docx 直接读取，本模块按以下顺序处理：
   1. 先按文件头魔数判断真实格式——扩展名是 .doc 但内容为 ZIP 的文件
      （常见于网上下载的伪 .doc）实为 .docx，直接用 python-docx 解析；
+     反之扩展名是 .docx 但内容为 OLE 的文件按魔数走下方 .doc 转换/兜底链；
   2. 真正的 OLE 二进制 .doc 优先调用系统工具转为 .docx：
        - macOS：textutil -convert docx
        - Linux/Windows：soffice（LibreOffice）--headless --convert-to docx
@@ -127,8 +128,13 @@ def _paragraph_text(para):
 
 
 def _paragraph_has_image(para):
-    return para._p.find(qn("w:drawing")) is not None or \
-        para._p.find(qn("w:pict")) is not None
+    """判断段落是否含图片。w:drawing / w:pict 通常嵌套在 w:r 等后代节点内，
+    需遍历整棵段落子树，不能用仅查直接子节点的 find。"""
+    image_tags = (qn("w:drawing"), qn("w:pict"))
+    for el in para._p.iter():
+        if el.tag in image_tags:
+            return True
+    return False
 
 
 def _read_code_block(para):
@@ -520,10 +526,10 @@ def convert_doc_to_md(doc_path, md_path=None):
     if suffix not in (".doc", ".docx"):
         raise ValueError(f"不支持的文件类型: {suffix}")
 
-    # 先按魔数看真实格式：伪 .doc（实为 ZIP/docx）直读；真 OLE .doc 走
-    # 系统转换器，失败再用 olefile 纯文本兜底（见模块说明）。
+    # 先按魔数看真实格式：伪 .doc（实为 ZIP/docx）直读；伪 .docx（实为 OLE）
+    # 走系统转换器，失败再用 olefile 纯文本兜底（见模块说明）。
     fmt = sniff_word_format(doc_path)
-    if suffix == ".docx" or fmt == "docx":
+    if fmt == "docx" or (fmt is None and suffix == ".docx"):
         md_text = convert_docx_to_md(doc_path)
     else:
         try:

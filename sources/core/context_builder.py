@@ -95,7 +95,19 @@ def _locate_spans(text: str, anchors: list):
 
 
 def _windows_within_budget(spans, text_len, budget):
-    """把命中区间向两侧扩展为窗口，逐步加大半径直到合计长度达到 budget 或覆盖全文。"""
+    """把命中区间向两侧扩展为窗口，逐步加大半径直到合计长度达到 budget 或覆盖全文。
+
+    截断时保证命中区间完整：若从窗口起点截 budget 字会裁掉紧贴窗口尾部的
+    命中段落，则把窗口整体右移，以窗口内最后一个命中区间的右端为锚截取。
+    """
+    def _cap(s, e):
+        if e - s <= budget:
+            return (s, e)
+        # spans 的右端为含端点，换算为切片右界需 +1
+        hit_end = max(se + 1 for ss, se in spans if ss < e and se >= s)
+        ns = max(s, hit_end - budget)
+        return (ns, min(e, ns + budget))
+
     radius = 0
     while True:
         windows = []
@@ -110,7 +122,7 @@ def _windows_within_budget(spans, text_len, budget):
                 merged.append([s, e])
         total_len = sum(e - s for s, e in merged)
         if total_len >= budget or (merged[0][0] == 0 and merged[-1][1] == text_len):
-            return [(s, min(e, s + budget)) for s, e in merged]
+            return [_cap(s, e) for s, e in merged]
         radius += 120
 
 

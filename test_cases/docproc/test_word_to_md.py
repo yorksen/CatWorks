@@ -1,8 +1,7 @@
 """test_word_to_md.py — word_to_md（docx → 分页 Markdown 主链路）测试
 
 覆盖 specs/文档解析与格式转换.md 的验收标准：
-- 轻量链路（enhance=False）全程不调用 LLM/视觉模型（spec 另要求图片输出
-  占位符，当前实现直接丢弃图片 → xfail 记录）
+- 轻量链路（enhance=False）全程不调用 LLM/视觉模型，图片仅输出占位符
 - 重量链路产出 images 目录、图片描述文字与框图 Mermaid 源码
 - 图片描述失败（返回带星号说明）不阻断整篇转换
 - 非中文内容经翻译器映射为中文
@@ -220,10 +219,6 @@ class TestLightPipeline:
         word_to_md.convert_word_to_md(src, out_dir=out_dir, enhance=False)
         assert not stale.exists()
 
-    @pytest.mark.xfail(
-        reason="spec与实现不符：spec 验收标准要求轻量链路图片以占位符表示，"
-               "当前 enhance=False 直接丢弃图片块，md 中无任何图片痕迹",
-        strict=False)
     def test_light_pipeline_keeps_image_placeholder(self, tmp_path, monkeypatch):
         """spec：轻量链路图片仅输出占位符（而非完全消失）。"""
         monkeypatch.setattr(word_to_md, "get_image_describer", lambda: None)
@@ -397,10 +392,6 @@ class TestOlePlaintextFallback:
         assert "第一段兜底正文" in joined
         assert "第二段" in joined
 
-    @pytest.mark.xfail(
-        reason="spec与实现不符：spec 要求扩展名 .docx 但内容为 OLE 的文件按魔数"
-               "嗅探走兜底链，实现按扩展名直读而抛 PackageNotFoundError",
-        strict=False)
     def test_docx_suffix_with_ole_content_sniffed_by_magic(self, tmp_path, monkeypatch):
         monkeypatch.setattr(word_to_md, "find_soffice", lambda: None)
         monkeypatch.setattr(word_to_md.shutil, "which", lambda n: None)

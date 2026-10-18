@@ -82,12 +82,12 @@ def create_directory(path: str) -> str:
     支持多级目录创建（父目录不存在时自动创建）。目录已存在时视为成功。"""
     if _get_assets_root() is None:
         return "错误：未指定当前会话资产目录，无法操作。"
-    _flag_file_ops()
     target = _safe_resolve(path)
     if target is None:
         return f"错误：路径「{path}」不合法或越出资产目录范围。"
     try:
         target.mkdir(parents=True, exist_ok=True)
+        _flag_file_ops({"tool": "create_directory", "path": path})
         return f"已创建目录：{path}"
     except Exception as e:
         return f"创建目录失败：{type(e).__name__}: {e}"
@@ -100,7 +100,6 @@ def delete_directory(path: str) -> str:
     若该目录下的文件正在被用户查看或编辑，删除后其查看/编辑面板会自动关闭，未保存内容一并清除。"""
     if _get_assets_root() is None:
         return "错误：未指定当前会话资产目录，无法操作。"
-    _flag_file_ops()
     target = _safe_resolve(path, must_exist=True)
     if target is None:
         return f"错误：目录「{path}」不存在或路径越界。"
@@ -112,6 +111,7 @@ def delete_directory(path: str) -> str:
         shutil.rmtree(target)
     except Exception as e:
         return f"删除目录失败：{type(e).__name__}: {e}"
+    _flag_file_ops({"tool": "delete_directory", "path": path})
     # 该目录下若有打开（浏览或编辑）的文件：通知前端关闭面板，并清除其未保存内容缓存
     sid = _get_session_id()
     if sid:
@@ -151,7 +151,7 @@ def rename_directory(path: str, new_name: str) -> str:
     new_rel = (path.rsplit('/', 1)[0] + '/' + new_name) if '/' in path else new_name
     if sid:
         editor_state.rename_dir(sid, path, new_rel, str(target), str(dest))
-    _flag_file_ops()
+    _flag_file_ops({"tool": "rename_directory", "path": path, "target": new_rel})
     return f"已将目录「{path}」重命名为「{new_name}」"
 
 
@@ -162,7 +162,6 @@ def create_file(path: str, content: str = "") -> str:
     若文件已存在则覆盖写入。父目录不存在时自动创建。"""
     if _get_assets_root() is None:
         return "错误：未指定当前会话资产目录，无法操作。"
-    _flag_file_ops()
     target = _safe_resolve(path)
     if target is None:
         return f"错误：路径「{path}」不合法或越出资产目录范围。"
@@ -171,6 +170,7 @@ def create_file(path: str, content: str = "") -> str:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content or "", encoding="utf-8")
         rel = target.relative_to(_get_assets_root().resolve())
+        _flag_file_ops({"tool": "create_file", "path": str(rel)})
         return f"已创建文件：{rel}"
     except Exception as e:
         return f"创建文件失败：{type(e).__name__}: {e}"
@@ -184,7 +184,6 @@ def delete_file(path: str) -> str:
     若该文件正在被用户查看或编辑，删除后其查看/编辑面板会自动关闭，未保存内容一并清除。"""
     if _get_assets_root() is None:
         return "错误：未指定当前会话资产目录，无法操作。"
-    _flag_file_ops()
     target = _safe_resolve(path, must_exist=True)
     if target is None:
         return f"错误：文件「{path}」不存在或路径越界。"
@@ -194,6 +193,7 @@ def delete_file(path: str) -> str:
         target.unlink()
     except Exception as e:
         return f"删除文件失败：{type(e).__name__}: {e}"
+    _flag_file_ops({"tool": "delete_file", "path": path})
     # 该文件若处于打开（浏览或编辑）状态：通知前端关闭面板，并清除未保存内容缓存
     sid = _get_session_id()
     if sid:
@@ -235,7 +235,7 @@ def write_file_content(path: str, content: str) -> str:
         if cur and cur.get("path") == rel and cur.get("editing"):
             editor_state.mark_dirty(sid, rel, content, target)
             editor_state.set_pending(sid, rel, content)
-            _flag_file_ops()
+            _flag_file_ops({"tool": "write_file_content", "path": rel})
             return f"已更新当前编辑中的文件：{rel}（{len(content)} 字符，未保存）"
         # 非当前编辑文件或非编辑态：直接写入磁盘
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -243,7 +243,7 @@ def write_file_content(path: str, content: str) -> str:
         # 若写入的是当前打开但非编辑态的文件，也设 pending 让 UI 刷新（非编辑态无未保存标记）
         if cur and cur.get("path") == rel and not cur.get("editing"):
             editor_state.set_pending(sid, rel, content)
-        _flag_file_ops()
+        _flag_file_ops({"tool": "write_file_content", "path": rel})
         return f"已写入文件：{rel}（{len(content)} 字符）"
     except Exception as e:
         return f"写入文件失败：{type(e).__name__}: {e}"
@@ -285,7 +285,7 @@ def rename_file(path: str, new_name: str) -> str:
     new_rel = dest.relative_to(root).as_posix()
     if sid:
         editor_state.rename(sid, old_rel, new_rel, dest)
-    _flag_file_ops()
+    _flag_file_ops({"tool": "rename_file", "path": old_rel, "target": new_rel})
     return f"已将文件「{old_rel}」重命名为「{new_name}」"
 
 
@@ -336,9 +336,9 @@ def copy_file(path: str, target_dir: str = "") -> str:
     src_rel = src.relative_to(root).as_posix()
     dest_rel = "" if dest_dir.resolve() == root else dest_dir.relative_to(root).as_posix()
     created, errors = copy_asset_paths(root, [src_rel], dest_rel)
-    _flag_file_ops()
     if not created:
         return f"复制失败：{'; '.join(errors) or '未知原因'}"
+    _flag_file_ops({"tool": "copy_file", "path": src_rel, "target": created[0]})
     return f"已复制文件：{src_rel} → {created[0]}"
 
 
@@ -357,9 +357,9 @@ def copy_directory(path: str, target_dir: str = "") -> str:
     src_rel = src.relative_to(root).as_posix()
     dest_rel = "" if dest_dir.resolve() == root else dest_dir.relative_to(root).as_posix()
     created, errors = copy_asset_paths(root, [src_rel], dest_rel)
-    _flag_file_ops()
     if not created:
         return f"复制失败：{'; '.join(errors) or '未知原因'}"
+    _flag_file_ops({"tool": "copy_directory", "path": src_rel, "target": created[0]})
     return f"已复制文件夹：{src_rel} → {created[0]}"
 
 
@@ -384,7 +384,7 @@ def move_file(path: str, target_dir: str) -> str:
     sid = _get_session_id()
     if sid:
         editor_state.rename(sid, src_rel, new_rel, root / new_rel)
-    _flag_file_ops()
+    _flag_file_ops({"tool": "move_file", "path": src_rel, "target": new_rel})
     return f"已移动文件：{src_rel} → {new_rel}"
 
 
@@ -408,7 +408,7 @@ def move_directory(path: str, target_dir: str) -> str:
     sid = _get_session_id()
     if sid:
         editor_state.rename_dir(sid, src_rel, new_rel, str(src), str(root / new_rel))
-    _flag_file_ops()
+    _flag_file_ops({"tool": "move_directory", "path": src_rel, "target": new_rel})
     return f"已移动文件夹：{src_rel} → {new_rel}"
 
 
@@ -525,7 +525,7 @@ def save_asset_file(path: str) -> str:
     if not res.get("ok"):
         return f"存档失败：{res.get('error', '未知错误')}"
     if res.get("saved"):
-        _flag_file_ops()
+        _flag_file_ops({"tool": "save_asset_file", "path": res.get("path", "")})
     return json.dumps({"success": True, "path": res.get("path"),
                        "saved": bool(res.get("saved"))}, ensure_ascii=False)
 

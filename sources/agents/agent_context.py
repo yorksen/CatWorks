@@ -5,14 +5,15 @@
 支持多会话并发互不污染：
   - assets_root：当前会话资产目录（文件操作工具据此限定操作范围）
   - session_id ：当前问答所属会话（协同编辑工具据此读写该会话的资产文件）
-  - file_ops   ：本次问答是否调用过文件工具（流式结束后用于触发资产刷新）
+  - file_ops   ：本次问答成功执行的文件操作列表（随 done 事件下发前端，
+                 用于展示「本轮修改了哪些文件」并触发资产刷新）
   - metadata   ：工具执行时收集的元数据（实体、关系图、召回/选用文档）
 """
 
 import contextvars
 
 _ctx_assets_root = contextvars.ContextVar("assets_root", default=None)
-_ctx_file_ops = contextvars.ContextVar("file_ops", default=False)
+_ctx_file_ops = contextvars.ContextVar("file_ops", default=None)
 _ctx_metadata = contextvars.ContextVar("metadata", default=None)
 # 当前问答所属会话 ID：协同编辑工具据此读写该会话打开的资产文件，避免串会话
 _ctx_session_id = contextvars.ContextVar("session_id", default=None)
@@ -35,15 +36,30 @@ def _set_session_id(session_id):
 
 
 def _reset_file_ops_ctx():
-    _ctx_file_ops.set(False)
+    _ctx_file_ops.set([])
 
 
-def _flag_file_ops():
-    _ctx_file_ops.set(True)
+def _flag_file_ops(op=None):
+    """记录本轮一次成功的文件操作。
+
+    op 为操作详情 dict（如 {"tool": "create_file", "path": "a.md"}，
+    重命名/复制/移动另带 "target"）；缺省时记入空占位，保持
+    「本轮是否发生过文件操作」的布尔语义不变。
+    """
+    lst = _ctx_file_ops.get()
+    if lst is None:
+        lst = []
+        _ctx_file_ops.set(lst)
+    lst.append(op if isinstance(op, dict) else {})
 
 
 def _file_ops_flagged():
-    return _ctx_file_ops.get()
+    return bool(_ctx_file_ops.get())
+
+
+def _file_ops_list():
+    lst = _ctx_file_ops.get()
+    return list(lst) if lst is not None else []
 
 
 def _reset_metadata_ctx():

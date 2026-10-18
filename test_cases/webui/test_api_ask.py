@@ -6,8 +6,8 @@
 - done 事件携带 token metadata 与 file_ops
 - 会话日志写入顺序
 - 共享后台事件循环 _get_stream_loop
-- session_id 不存在自动补建（spec 与实现不符，标记 xfail）
-- mode 省略时取会话保存的检索模式（spec 与实现不符，标记 xfail）
+- session_id 不存在时自动补建会话（create_session）
+- mode 省略时取会话保存的检索模式（ui_prefs）
 """
 
 import asyncio
@@ -47,8 +47,14 @@ class Handler(mod.AskApiMixin):
 # ---- 通用 fixture ----
 
 @pytest.fixture()
-def ask_mocks(monkeypatch):
-    """mock 掉 api_ask 对外部模块的依赖，返回各 mock 对象。"""
+def ask_mocks(monkeypatch, tmp_path):
+    """mock 掉 api_ask 对外部模块的依赖，并把会话/上传落盘隔离到临时目录，返回各 mock 对象。"""
+    # 隔离落盘位置，防止带 session_id 的用例触发自动补建时污染真实工作区
+    from sources.webui import sessions, uploads
+    monkeypatch.setattr(sessions, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(sessions, "ASSETS_DIR", tmp_path / "Wiki" / "assets")
+    monkeypatch.setattr(sessions, "SESSION_LOGS_DIR", tmp_path / "session_logs")
+    monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
     calls = {"run_query": None, "stream_query": None, "append_log": [], "persist": []}
 
     def fake_run_query(query, **kwargs):
@@ -249,30 +255,26 @@ def test_get_stream_loop_returns_same_running_loop():
         mod._stream_loop = old
 
 
-# ---- spec 与实现不符的条目（xfail） ----
+# ---- 会话自动补建与 mode 回退 ----
 
-@pytest.mark.xfail(reason="spec要求session_id不存在时自动补建会话，但api_ask未调用create_session，_persist_session_messages内部因get_session返回None而静默丢弃消息", strict=False)
-def test_session_id_missing_auto_created(ask_mocks, monkeypatch):
-    """spec: session_id 不存在时自动补建（new_session_if_missing），保证消息能持久化。"""
-    # 当前实现中 api_ask 没有自动补建逻辑；_persist_session_messages 内部
-    # 调用 get_session(session_id) 返回 None 后直接 return，消息被静默丢弃。
-    # 若 spec 要求被实现，persist 应能成功写入（即 get_session 不再返回 None）。
+def test_session_id_missing_auto_created(ask_mocks):
+    """session_id 不存在时自动补建（create_session），保证消息能持久化。"""
     h = Handler()
     body = json.dumps({"query": "问题", "session_id": "missing_sid"}).encode("utf-8")
     h._route_post_ask("/api/ask/stream", body)
     assert len(ask_mocks["persist"]) == 1
     # 关键断言：自动补建后 get_session 应返回会话对象，而非 None
-    # 当前实现下会失败，故标记 xfail
     from sources.webui.sessions import get_session
     assert get_session("missing_sid") is not None
 
 
-@pytest.mark.xfail(reason="spec要求mode省略时取会话保存的检索模式，但实现默认回退为auto", strict=False)
 def test_mode_omitted_uses_session_saved_mode(ask_mocks, monkeypatch):
-    """spec: mode 省略时使用该会话当前保存的检索模式（ui_prefs）。"""
-    # 当前实现中 mode 省略时硬编码回退为 "auto"，没有读取 ui_prefs
+    """mode 省略时使用该会话当前保存的检索模式（ui_prefs）。"""
+    # 模拟 ui_prefs 中保存的检索模式为 hybrid
+    monkeypatch.setattr(mod, "load_ui_prefs",
+                        lambda: {"mode": "hybrid", "webSearch": False, "sessionId": "s1"})
     h = Handler()
     body = json.dumps({"query": "问题", "session_id": "s1"}).encode("utf-8")
     h._route_post_ask("/api/ask/stream", body)
-    # 期望：stream_query 收到的 mode 是 ui_prefs 中保存的 mode（例如 "hybrid"），而非 "auto"
+    # stream_query 收到的 mode 应是 ui_prefs 中保存的 "hybrid"，而非 "auto"
     assert ask_mocks["stream_query"]["mode"] == "hybrid"

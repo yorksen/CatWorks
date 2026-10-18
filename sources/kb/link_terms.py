@@ -13,6 +13,31 @@ CONCEPT_DIR = BASE / "Workspace" / "Wiki" / "concept"
 # 已有 [[...]] 链接（含捕获组，切分后保留）
 BRACKET_RE = re.compile(r"(\[\[[^\[\]]+?\]\])")
 
+# 链接时需跳过的语法：围栏代码块、行内代码、图片（顺序即优先级）
+_SKIP_RE = re.compile(
+    r"```[\s\S]*?```"           # ``` 围栏代码块（可跨行）
+    r"|`[^`\n]*`"               # `行内代码`
+    r"|!\[[^\]]*\]\([^)]*\)"    # ![alt](url) 图片语法
+)
+
+# 屏蔽占位符：单个 NUL 字符，术语与括号正则均不会匹配它
+_PLACEHOLDER = "\x00"
+
+
+def _mask_skippable(text):
+    """把代码块/行内代码/图片语法临时替换为占位符，
+    返回 (屏蔽后文本, 被屏蔽片段列表)。"""
+    spans = []
+    masked = _SKIP_RE.sub(
+        lambda m: spans.append(m.group(0)) or _PLACEHOLDER, text)
+    return masked, spans
+
+
+def _restore_skippable(text, spans):
+    """按出现顺序把占位符还原为被屏蔽的原始片段。"""
+    it = iter(spans)
+    return re.sub(re.escape(_PLACEHOLDER), lambda m: next(it), text)
+
 
 def collect_terms():
     """从 entity / concept 目录的文件名收集全部术语（去 .md 扩展名）"""
@@ -182,9 +207,11 @@ def expand_brackets(text, terms):
 
 
 def link_text(text, pattern, terms):
-    """先扩展现有括号（覆盖跨括号的更长术语），再把非括号段中的术语用 [[...]] 包裹"""
-    text, n_expand = expand_brackets(text, terms)
-    parts = BRACKET_RE.split(text)
+    """先扩展现有括号（覆盖跨括号的更长术语），再把非括号段中的术语用 [[...]] 包裹。
+    代码块（围栏/行内）与图片语法内的文本先被屏蔽、不参与链接，处理后原样恢复。"""
+    masked, spans = _mask_skippable(text)
+    masked, n_expand = expand_brackets(masked, terms)
+    parts = BRACKET_RE.split(masked)
     n = n_expand
     # split 带捕获组：偶数下标为非括号段，奇数下标为已有 [[...]] 段（原样保留）
     for i in range(0, len(parts), 2):
@@ -195,7 +222,7 @@ def link_text(text, pattern, terms):
         if count:
             parts[i] = new_seg
             n += count
-    return "".join(parts), n
+    return _restore_skippable("".join(parts), spans), n
 
 
 def cleanup_orphans(files):
