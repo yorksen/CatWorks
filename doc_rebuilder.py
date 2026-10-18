@@ -38,8 +38,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 
-import app_core
-import app_config
+from sources.core import app_core
+from sources.core import app_config
 import doc_deleter
 import md_parser
 import word_to_md
@@ -47,10 +47,10 @@ import extract_terms
 import link_terms
 import build_index_db
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from app_core import get_embeddings, faiss_load_local, faiss_save_local
+from sources.core.app_core import get_embeddings, faiss_load_local, faiss_save_local
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
-from paths import BASE
+from sources.core.paths import BASE
 
 RAW_DIR = BASE / "Workspace" / "Raw"
 WIKI_DIR = BASE / "Workspace" / "Wiki"

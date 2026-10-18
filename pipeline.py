@@ -24,7 +24,7 @@
   python pipeline.py --clean -y       # 同上，跳过交互式确认（供 Web 后端调用）
 """
 
-from paths import BASE
+from sources.core.paths import BASE
 
 import argparse
 import shutil

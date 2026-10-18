@@ -28,7 +28,7 @@ import pytest
 @pytest.fixture()
 def launcher(editor_state_module, monkeypatch):
     """导入 launcher 并复位退出标志；用假 webview 隔离原生窗口。"""
-    import editor_state
+    from sources.core import editor_state
     import launcher
 
     launcher._force_close[0] = False

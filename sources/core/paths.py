@@ -1,7 +1,7 @@
 """paths.py — 项目路径统一管理
 
 所有项目模块从此处导入 BASE，避免路径逻辑散落多处。
-- 源码运行：BASE = 脚本所在目录
+- 源码运行：BASE = 项目根目录（paths.py 位于 sources/core/ 下，上溯两级）
 - PyInstaller 打包：从可执行文件向上查找 Workspace 目录
 
 首次运行（Workspace 目录不存在）时，会按既定结构一次性创建全部子目录，
@@ -10,6 +10,9 @@
 
 import sys
 from pathlib import Path
+
+# 项目根目录（源码模式：paths.py → core → sources → 项目根）
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 # Workspace 目录骨架（相对 Workspace 根的 POSIX 相对路径）。
 # 仅包含应用运行时会写入的目录；.obsidian 等第三方工具配置不在此列。
@@ -46,7 +49,7 @@ def _resolve_base() -> Path:
     if getattr(sys, "frozen", False):
         app_root = Path(sys.executable).resolve().parent.parent.parent.parent
     else:
-        app_root = Path(__file__).resolve().parent
+        app_root = PROJECT_ROOT
     if (app_root / "Workspace").is_dir():
         return app_root
 
@@ -78,7 +81,7 @@ BASE = _resolve_base()
 def _resolve_resource_dir() -> Path:
     """只读资源根（static 等随包分发、不被用户修改的数据文件）。
 
-    - 源码运行：即项目根目录（__file__ 所在目录）
+    - 源码运行：即项目根目录（static/ 在项目根下）
     - PyInstaller 打包：sys._MEIPASS（.app 内部，onedir 下为
       Contents/Frameworks，其内 static 为指向 Contents/Resources/static
       的符号链接）。必须从包内读取，不能用 BASE/static——
@@ -90,7 +93,7 @@ def _resolve_resource_dir() -> Path:
             return Path(meipass)
         # 兜底：.app/Contents/Resources
         return Path(sys.executable).resolve().parent.parent / "Resources"
-    return Path(__file__).resolve().parent
+    return PROJECT_ROOT
 
 
 RESOURCE_DIR = _resolve_resource_dir()

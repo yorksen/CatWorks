@@ -10,7 +10,7 @@ from io import BytesIO
 from pathlib import Path
 from urllib.parse import unquote
 
-from paths import BASE
+from sources.core.paths import BASE
 
 import doc_rebuilder
 import doc_to_md

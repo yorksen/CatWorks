@@ -3,7 +3,7 @@
 import shutil
 from pathlib import Path
 
-import app_core
+from sources.core import app_core
 import build_index_db
 import doc_deleter
 import doc_rebuilder

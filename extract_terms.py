@@ -1,4 +1,4 @@
-from paths import BASE
+from sources.core.paths import BASE
 
 import os
 import re
@@ -9,10 +9,10 @@ from pathlib import Path
 import jieba.posseg as pseg
 import dashscope
 
-import parallel_utils
-import app_config
-import app_core
-import prompts
+from sources.core import parallel_utils
+from sources.core import app_config
+from sources.core import app_core
+from sources.core import prompts
 
 # ===== 配置 =====
 

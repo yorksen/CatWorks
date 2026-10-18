@@ -31,8 +31,8 @@ import sys
 import threading
 from pathlib import Path
 
-import app_core
-from app_core import BRACKET_RE
+from sources.core import app_core
+from sources.core.app_core import BRACKET_RE
 from langchain_community.vectorstores import FAISS
 
 # 默认路径（可在调用时覆盖以做沙箱测试）

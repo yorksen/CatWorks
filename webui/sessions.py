@@ -12,9 +12,9 @@ import time
 import uuid
 from pathlib import Path
 
-from paths import BASE
-import app_core
-import prompts
+from sources.core.paths import BASE
+from sources.core import app_core
+from sources.core import prompts
 
 # ============================== 会话持久化 ==============================
 

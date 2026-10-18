@@ -17,7 +17,7 @@
   python -m unittest test_gui_main -v
 """
 
-from paths import BASE
+from sources.core.paths import BASE
 
 import json
 import sys
@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(BASE))
 
-import app_core
+from sources.core import app_core
 import entity_retrieval
 
 

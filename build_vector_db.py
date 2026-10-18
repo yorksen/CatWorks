@@ -18,7 +18,7 @@
   python build_vector_db.py
 """
 
-from paths import BASE
+from sources.core.paths import BASE
 
 import os
 import pickle
@@ -27,9 +27,9 @@ import sys
 import time
 from pathlib import Path
 
-import parallel_utils
-import app_config
-import app_core
+from sources.core import parallel_utils
+from sources.core import app_config
+from sources.core import app_core
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document

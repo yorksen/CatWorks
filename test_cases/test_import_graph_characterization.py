@@ -14,27 +14,32 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-# 全部项目模块（平铺名，迁移后需改为 sources.xxx 点分形式）。
+# 全部项目模块（迁移后使用 sources.xxx 点分形式）。
 # 注：simple_agent 依赖外部包 qwen_agent（实验性脚本），不在核心导入图中，故排除。
 MODULES = [
-    "paths",
-    "app_config",
-    "app_core",
-    "editor_state",
-    "parallel_utils",
-    "prompts",
-    "prompt_enhancers",
+    # core 包（已迁移）
+    "sources.core.paths",
+    "sources.core.app_config",
+    "sources.core.app_core",
+    "sources.core.editor_state",
+    "sources.core.parallel_utils",
+    "sources.core.prompts",
+    "sources.core.prompt_enhancers",
+    # docproc 包（待迁移）
     "doc_to_md",
     "word_to_md",
     "md_to_word",
     "md_parser",
     "doc_rebuilder",
     "doc_deleter",
+    # retrieval 包（待迁移）
     "auto_retrieval",
     "entity_retrieval",
     "vector_retrieval",
     "hybrid_retrieval",
+    # agents 包（待迁移）
     "react_agent",
+    # kb 包（待迁移）
     "pipeline",
     "ingest_raw",
     "extract_terms",
@@ -42,6 +47,7 @@ MODULES = [
     "gen_index",
     "build_index_db",
     "build_vector_db",
+    # entry 包（待迁移）
     "launcher",
     "gui_main",
     # webui 子包

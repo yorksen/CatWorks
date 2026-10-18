@@ -4,8 +4,8 @@ import argparse
 
 from http.server import ThreadingHTTPServer
 
-import app_config
-import app_core
+from sources.core import app_config
+from sources.core import app_core
 
 from .handler import Handler
 from .network import _lan_ip, _server_serve_loop

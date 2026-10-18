@@ -3,7 +3,7 @@ import dashscope
 from qwen_agent.agents import Assistant
 from qwen_agent.gui import WebUI
 
-import prompts
+from sources.core import prompts
 
 # 配置 DashScope API
 dashscope.api_key = os.getenv('DASHSCOPE_API_KEY', '')

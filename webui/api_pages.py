@@ -6,7 +6,7 @@ import os
 from urllib.parse import unquote
 
 import doc_rebuilder
-from paths import STATIC_DIR
+from sources.core.paths import STATIC_DIR
 
 from .assets import _assets_root, _safe_assets_path
 from .page import _render_index_html

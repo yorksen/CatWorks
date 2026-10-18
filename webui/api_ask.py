@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-import app_core
+from sources.core import app_core
 import react_agent
 
 from .assets import _assets_root

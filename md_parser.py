@@ -23,8 +23,8 @@ import shutil
 import sys
 from pathlib import Path
 
-import parallel_utils
-from paths import BASE
+from sources.core import parallel_utils
+from sources.core.paths import BASE
 import word_to_md
 
 RAW_DIR = BASE / "Workspace" / "Raw"

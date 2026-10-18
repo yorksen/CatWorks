@@ -20,7 +20,7 @@ Word 派生图片/转换文件），验证删除单个 Raw 文件时：
   python -m unittest test_doc_deleter -v
 """
 
-from paths import BASE
+from sources.core.paths import BASE
 
 import pickle
 import shutil
@@ -36,7 +36,7 @@ import numpy as np
 
 sys.path.insert(0, str(BASE))
 
-import app_core
+from sources.core import app_core
 import doc_deleter
 import build_index_db
 from langchain_community.vectorstores import FAISS

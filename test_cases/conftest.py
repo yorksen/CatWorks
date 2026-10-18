@@ -20,7 +20,7 @@ if str(ROOT) not in sys.path:
 @pytest.fixture()
 def editor_state_module():
     """重置并返回 editor_state 模块（用例间状态隔离）。"""
-    import editor_state
+    from sources.core import editor_state
 
     editor_state.EditorState.reset()
     yield editor_state

@@ -36,17 +36,17 @@ import dashscope
 from langchain_openai import ChatOpenAI
 from langchain_core.tools import tool
 
-import app_config
-import editor_state
+from sources.core import app_config
+from sources.core import editor_state
 import entity_retrieval
 import vector_retrieval
 import hybrid_retrieval
 import auto_retrieval
-import app_core
+from sources.core import app_core
 import doc_rebuilder
 import doc_deleter
-import prompt_enhancers
-import prompts
+from sources.core import prompt_enhancers
+from sources.core import prompts
 from webui.assets import copy_asset_paths, move_asset_paths
 
 MODEL = app_core.MODEL  # 单一来源：app_core 从配置读取，refresh_clients 时同步刷新

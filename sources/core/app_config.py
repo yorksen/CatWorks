@@ -27,7 +27,7 @@ import sys
 import threading
 from pathlib import Path
 
-from paths import BASE
+from sources.core.paths import BASE
 CONFIG_FILE = BASE / "Workspace" / "config.json"
 
 # 内置默认值

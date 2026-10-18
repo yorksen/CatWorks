@@ -14,7 +14,7 @@ import json
 
 from urllib.parse import parse_qs, unquote, urlparse
 
-import editor_state
+from sources.core import editor_state
 
 from .assets import _assets_root, _safe_assets_path
 

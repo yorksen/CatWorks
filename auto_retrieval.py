@@ -14,8 +14,8 @@
 
 import re
 
-from app_core import call_llm
-import prompts
+from sources.core.app_core import call_llm
+from sources.core import prompts
 import entity_retrieval
 import vector_retrieval
 import hybrid_retrieval

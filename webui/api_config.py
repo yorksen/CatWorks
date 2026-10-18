@@ -4,8 +4,8 @@ import json
 
 from urllib.parse import unquote
 
-import app_config
-import app_core
+from sources.core import app_config
+from sources.core import app_core
 import react_agent
 
 from .network import _lan_ip, _schedule_rebind

@@ -6,7 +6,7 @@
 
 import json
 
-from paths import BASE
+from sources.core.paths import BASE
 
 _UI_PREFS_FILE = BASE / "Workspace" / "ui_prefs.json"
 _VALID_MODES = ("auto", "vector", "hybrid", "entity", "none")

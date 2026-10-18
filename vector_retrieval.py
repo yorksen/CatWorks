@@ -14,7 +14,7 @@
 
 import numpy as np
 
-from app_core import (
+from sources.core.app_core import (
     MAX_FINAL_DOCS,
     VECTOR_K,
     build_context_with_evidence,
@@ -23,7 +23,7 @@ from app_core import (
     get_vector_store,
     strip_links,
 )
-import app_config
+from sources.core import app_config
 
 
 def _cosine_from_l2(q_vec, d_vec, l2_sq_dist):

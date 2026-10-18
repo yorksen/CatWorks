@@ -17,13 +17,14 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import paths
+from sources.core import paths
 
 
 def test_base_resolves_to_project_root():
-    """BASE 应解析为项目根目录（即 paths.py 的父目录）。"""
-    expected = Path(paths.__file__).resolve().parent
-    assert paths.BASE == expected, f"BASE 应等于 paths.py 所在目录，实际: {paths.BASE}"
+    """BASE 应解析为项目根目录（paths.py 上溯两级到项目根）。"""
+    expected = Path(paths.__file__).resolve().parents[2]
+    assert paths.BASE == expected, f"BASE 应等于项目根目录，实际: {paths.BASE}"
+    assert paths.PROJECT_ROOT == expected
 
 
 def test_static_dir_under_base():
