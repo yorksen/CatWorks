@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 # 全部项目模块（迁移后使用 sources.xxx 点分形式）。
-# 注：simple_agent 依赖外部包 qwen_agent（实验性脚本），不在核心导入图中，故排除。
+# 注：早期实验脚本 simple_agent（依赖外部包 qwen_agent）已删除，不在清单中。
 MODULES = [
     # core 包（已迁移）
     "sources.core.paths",
@@ -36,7 +36,7 @@ MODULES = [
     "sources.retrieval.entity_retrieval",
     "sources.retrieval.vector_retrieval",
     "sources.retrieval.hybrid_retrieval",
-    # agents 包（已迁移；simple_agent 依赖外部包 qwen_agent，不在核心导入图中）
+    # agents 包（已迁移）
     "sources.agents.react_agent",
     # kb 包（已迁移）
     "sources.kb.pipeline",
@@ -85,5 +85,5 @@ def test_all_modules_importable():
 
 
 def test_module_count():
-    """模块清单应包含 44 个条目（26 个根模块 + 18 个 webui 子模块，排除 simple_agent）。"""
+    """模块清单应包含 44 个条目（26 个根模块 + 18 个 webui 子模块）。"""
     assert len(MODULES) == 44

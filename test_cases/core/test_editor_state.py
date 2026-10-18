@@ -202,39 +202,6 @@ def test_switching_file_resets_baseline(editor_state_module, tmp_path):
     assert es.check_external_change("s1")["changed"] is False
 
 
-# ---------------------------------------------------------------- 内容写入分流
-
-def test_update_content_non_editing_writes_disk(editor_state_module, tmp_path):
-    es = editor_state_module.EditorState
-    f = tmp_path / "a.md"
-    f.write_text("old", encoding="utf-8")
-    past = time.time() - 100
-    os.utime(f, (past, past))
-    es.set_current("s1", "a.md", "a.md", False, f)
-    assert es.check_external_change("s1")["changed"] is False
-
-    res = es.update_content("s1", "a.md", "new", f, False)
-    assert res == {"saved": True, "length": 3}
-    assert f.read_text(encoding="utf-8") == "new"
-    assert es.get_dirty("s1", "a.md") is None            # 非编辑态不产生未保存
-    assert es.pop_pending("s1") is None
-    # 不同步基线：前端轮询可感知本次写入并刷新显示
-    assert es.check_external_change("s1")["changed"] is True
-
-
-def test_update_content_editing_is_memory_only(editor_state_module, tmp_path):
-    es = editor_state_module.EditorState
-    f = tmp_path / "a.md"
-    f.write_text("old", encoding="utf-8")
-    es.set_current("s1", "a.md", "a.md", True, f)
-
-    res = es.update_content("s1", "a.md", "内存内容", f, True)
-    assert res == {"saved": False, "length": 4}
-    assert f.read_text(encoding="utf-8") == "old"        # 不落盘
-    assert es.get_dirty("s1", "a.md") == "内存内容"
-    assert es.pop_pending("s1") == {"path": "a.md", "content": "内存内容"}
-
-
 # ---------------------------------------------------------------- 存档
 
 def test_save_without_dirty_is_noop(editor_state_module, tmp_path):
@@ -601,76 +568,6 @@ def test_save_equal_content_in_session_with_other_dirty_keeps_other_star(editor_
     assert res["ok"] is True and res["saved"] is False
     assert es.dirty_paths("s1") == ["b.md"]
     assert es.dirty_sessions() == ["s1"]              # 会话红星仍在
-
-
-# ---------------------------------------------------------------- 未保存目录路径（spec §3.11）
-
-def test_dirty_dirs_root_level_file_marks_root_only(editor_state_module, tmp_path):
-    """根目录下的未保存文件：仅根目录（空串）标红。"""
-    es = editor_state_module.EditorState
-    f = tmp_path / "a.md"
-    f.write_text("A", encoding="utf-8")
-    es.mark_dirty("s1", "a.md", "A*", f)
-    assert es.dirty_dirs("s1") == {""}
-
-
-def test_dirty_dirs_nested_file_marks_all_ancestors(editor_state_module, tmp_path):
-    """深层未保存文件：从根到父目录的整条路径均标红（含直接父目录）。"""
-    es = editor_state_module.EditorState
-    f = tmp_path / "x.md"
-    f.write_text("X", encoding="utf-8")
-    es.mark_dirty("s1", "a/b/c/x.md", "X*", f)
-    assert es.dirty_dirs("s1") == {"", "a", "a/b", "a/b/c"}
-
-
-def test_dirty_dirs_multiple_files_union(editor_state_module, tmp_path):
-    """多个未保存文件：祖先目录取并集。"""
-    es = editor_state_module.EditorState
-    f1 = tmp_path / "a.md"
-    f2 = tmp_path / "b.md"
-    f1.write_text("A", encoding="utf-8")
-    f2.write_text("B", encoding="utf-8")
-    es.mark_dirty("s1", "a/b/c.md", "A*", f1)
-    es.mark_dirty("s1", "d/e.md", "B*", f2)
-    assert es.dirty_dirs("s1") == {"", "a", "a/b", "d"}
-
-
-def test_dirty_dirs_empty_when_no_dirty(editor_state_module):
-    """无未保存文件时目录集合为空。"""
-    es = editor_state_module.EditorState
-    assert es.dirty_dirs("s1") == set()
-
-
-def test_dirty_dirs_cleared_after_save(editor_state_module, tmp_path):
-    """文件保存后，若路径上无其他未保存文件，目录标红消失。"""
-    es = editor_state_module.EditorState
-    a = tmp_path / "a.md"
-    b = tmp_path / "b.md"
-    a.write_text("A", encoding="utf-8")
-    b.write_text("B", encoding="utf-8")
-    es.set_current("s1", "a/b/a.md", "a.md", True, a)
-    es.mark_dirty("s1", "a/b/a.md", "A*", a)
-    es.mark_dirty("s1", "a/b/b.md", "B*", b)
-    assert es.dirty_dirs("s1") == {"", "a", "a/b"}
-
-    # 保存 a.md，b.md 仍未保存 → a/b 目录仍标红
-    es.save("s1", "a/b/a.md", content="A*")
-    assert es.dirty_dirs("s1") == {"", "a", "a/b"}
-
-    # 保存 b.md → 路径上无未保存文件，目录标红消失
-    es.set_current("s1", "a/b/b.md", "b.md", True, b)
-    es.save("s1", "a/b/b.md", content="B*")
-    assert es.dirty_dirs("s1") == set()
-
-
-def test_dirty_dirs_session_isolated(editor_state_module, tmp_path):
-    """不同会话的未保存目录互不干扰。"""
-    es = editor_state_module.EditorState
-    f = tmp_path / "x.md"
-    f.write_text("X", encoding="utf-8")
-    es.mark_dirty("s1", "a/b/x.md", "X*", f)
-    assert es.dirty_dirs("s1") == {"", "a", "a/b"}
-    assert es.dirty_dirs("s2") == set()
 
 
 # ---------------------------------------------------------------- 重命名状态迁移

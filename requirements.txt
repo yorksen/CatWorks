@@ -30,5 +30,4 @@ olefile==0.47
 
 # 备注：
 # - 标准库 http.server 提供 Web 服务，无需额外 Web 框架。
-# - simple_agent.py 为早期独立脚本，依赖 qwen-agent（当前 venv 未安装，主流程不使用）；
-#   PyPDF2 仅被根目录“参考”示例脚本引用，主流程不使用。
+# - PyPDF2 仅被根目录“参考”示例脚本引用，主流程不使用。
