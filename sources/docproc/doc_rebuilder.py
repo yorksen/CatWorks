@@ -40,9 +40,9 @@ from pathlib import Path
 
 from sources.core import app_core
 from sources.core import app_config
-import doc_deleter
-import md_parser
-import word_to_md
+from sources.docproc import doc_deleter
+from sources.docproc import md_parser
+from sources.docproc import word_to_md
 import extract_terms
 import link_terms
 import build_index_db

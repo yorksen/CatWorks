@@ -84,12 +84,16 @@ project_modules = [
     "sources.core.paths", "sources.core.app_config", "sources.core.app_core",
     "sources.core.editor_state", "sources.core.parallel_utils",
     "sources.core.prompts", "sources.core.prompt_enhancers",
+    # docproc 包（已迁移至 sources/docproc/）
+    "sources.docproc.doc_to_md", "sources.docproc.word_to_md",
+    "sources.docproc.md_to_word", "sources.docproc.md_parser",
+    "sources.docproc.doc_rebuilder", "sources.docproc.doc_deleter",
     # 以下模块后续步骤迁移，暂时保留平铺名
-    "gui_main", "react_agent", "doc_rebuilder", "doc_deleter",
+    "gui_main", "react_agent",
     "build_vector_db", "gen_index", "extract_terms", "entity_retrieval",
-    "vector_retrieval", "hybrid_retrieval", "auto_retrieval", "word_to_md",
-    "md_to_word", "md_parser", "pipeline", "build_index_db", "link_terms",
-    "simple_agent", "ingest_raw", "doc_to_md",
+    "vector_retrieval", "hybrid_retrieval", "auto_retrieval",
+    "pipeline", "build_index_db", "link_terms",
+    "simple_agent", "ingest_raw",
     # Web 界面包（gui_main 已拆分至此）
     "webui", "webui.version", "webui.network", "webui.sessions",
     "webui.assets", "webui.uploads", "webui.uiprefs", "webui.page",

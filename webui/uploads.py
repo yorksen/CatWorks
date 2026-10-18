@@ -12,9 +12,9 @@ from urllib.parse import unquote
 
 from sources.core.paths import BASE
 
-import doc_rebuilder
-import doc_to_md
-import word_to_md
+from sources.docproc import doc_rebuilder
+from sources.docproc import doc_to_md
+from sources.docproc import word_to_md
 
 # ============================== 上传允许的扩展名与临时上下文限制 ==============================
 

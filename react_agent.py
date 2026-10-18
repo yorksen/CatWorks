@@ -43,8 +43,8 @@ import vector_retrieval
 import hybrid_retrieval
 import auto_retrieval
 from sources.core import app_core
-import doc_rebuilder
-import doc_deleter
+from sources.docproc import doc_rebuilder
+from sources.docproc import doc_deleter
 from sources.core import prompt_enhancers
 from sources.core import prompts
 from webui.assets import copy_asset_paths, move_asset_paths

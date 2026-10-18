@@ -5,7 +5,7 @@ import os
 
 from urllib.parse import unquote
 
-import doc_rebuilder
+from sources.docproc import doc_rebuilder
 from sources.core.paths import STATIC_DIR
 
 from .assets import _assets_root, _safe_assets_path

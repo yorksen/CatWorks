@@ -52,7 +52,7 @@ from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 
 # 轻量转换模块：提供魔数嗅探 / soffice 定位 / 旧版 .doc 纯文本兜底
-from doc_to_md import extract_ole_doc_text, find_soffice, sniff_word_format
+from sources.docproc.doc_to_md import extract_ole_doc_text, find_soffice, sniff_word_format
 
 # ===== 路径配置 =====
 
