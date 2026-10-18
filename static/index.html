@@ -388,10 +388,10 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
     </div>
     <div class="settings-card">
       <h2>系统提示词</h2>
-      <p class="card-sub">自定义大模型的系统提示词。留空则使用内置默认提示词；修改后点击「应用」立即生效。</p>
+      <p class="card-sub">输入的内容将追加到内置系统提示词之后；留空则仅使用内置提示词；修改后点击「应用」立即生效。</p>
       <div class="form-row">
-        <textarea id="cfgSystemPrompt" rows="14" placeholder="留空使用内置默认提示词…" style="width:100%;font-family:monospace;font-size:12px;line-height:1.5;padding:10px;border:1px solid #d1d5db;border-radius:8px;resize:vertical;box-sizing:border-box;"></textarea>
-        <div class="form-hint">提示：清空文本框并应用，可恢复为内置默认提示词。</div>
+        <textarea id="cfgSystemPrompt" rows="7" placeholder="在此输入将追加到内置提示词之后的自定义内容（留空则仅使用内置提示词）…" style="width:100%;font-family:monospace;font-size:12px;line-height:1.5;padding:10px;border:1px solid #d1d5db;border-radius:8px;resize:vertical;box-sizing:border-box;"></textarea>
+        <div class="form-hint">提示：清空文本框并应用，可恢复为仅使用内置提示词。</div>
       </div>
     </div>
     <div class="settings-card">

@@ -1183,17 +1183,18 @@ def _build_none_system_prompt(web_search: bool = False) -> str:
 
 
 def _build_system_prompt(web_search: bool = False, kb_enabled: bool = True) -> str:
-    # 知识库禁用时强制使用内置专用提示词：用户自定义提示词可能引导调用
-    # 已被移除的检索工具，故该模式下不采用自定义提示词。
+    # 先确定当前使用的内置提示词（知识库禁用时用内置派生版，开启联网时追加联网说明）
     if not kb_enabled:
-        return _build_none_system_prompt(web_search)
-    # 优先使用用户自定义系统提示词（设置页配置），空则使用内置默认
+        base = _build_none_system_prompt(web_search)
+    elif web_search and _tavily_tool is not None:
+        base = SYSTEM_PROMPT_BASE + SYSTEM_PROMPT_WEB
+    else:
+        base = SYSTEM_PROMPT_BASE
+    # 用户在设置页输入的自定义提示词始终追加到内置提示词之后，不替换内置内容
     custom = (app_config.get("system_prompt") or "").strip()
     if custom:
-        return custom
-    if web_search and _tavily_tool is not None:
-        return SYSTEM_PROMPT_BASE + SYSTEM_PROMPT_WEB
-    return SYSTEM_PROMPT_BASE
+        return base + "\n\n## 用户自定义系统提示词\n" + custom
+    return base
 
 
 def get_default_system_prompt() -> str:

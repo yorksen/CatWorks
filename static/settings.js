@@ -807,7 +807,6 @@ async function pollRebuildStatus() {
     setRebuildingUI(true);
     setStatus(
       `重建中 ${s.done}/${s.total}` +
-      (s.current ? ` · 当前：${escapeHtml(s.current)}` : '') +
       (s.stop_requested ? ' · <b>停止请求已收到，当前文件完成后停止</b>' : '')
     );
     pollTimer = setTimeout(pollRebuildStatus, 1500);

@@ -41,8 +41,6 @@ def find_free_port(start: int = 8765, count: int = 20) -> int:
 
 
 # ---------- 启动 Web 服务（子线程） ----------
-_server = None
-_server_lock = threading.Lock()
 _port = 8765
 
 
@@ -259,33 +257,45 @@ def _patch_should_terminate(window, cocoa_mod=None):
 
 
 def start_server(port: int):
-    """在子线程中启动 gui_main 的 HTTP 服务，不阻塞主线程。"""
-    global _server
+    """在子线程中启动 gui_main 的 HTTP 服务，不阻塞主线程。
 
+    走 webui.network._server_serve_loop 热切换循环，支持运行时在 127.0.0.1
+    与 0.0.0.0 之间切换监听地址（设置页「暴露到网络」开关即时生效）。
+    """
     # 导入 gui_main 的组件（会触发 app_config / app_core 初始化）
     import gui_main  # noqa: F401  — 需要其副作用：定义 Handler 等
     from http.server import ThreadingHTTPServer
+    from webui.network import _server_serve_loop
 
     # 初始监听地址由配置决定
     import app_config
     expose = bool(app_config.get("expose_network"))
     host = "0.0.0.0" if expose else "127.0.0.1"
 
-    with _server_lock:
-        _server = ThreadingHTTPServer((host, port), gui_main.Handler)
-
-    server_thread = threading.Thread(target=_server.serve_forever, daemon=True)
+    server = ThreadingHTTPServer((host, port), gui_main.Handler)
+    server_thread = threading.Thread(
+        target=_server_serve_loop, args=(server, port, gui_main.Handler), daemon=True
+    )
     server_thread.start()
     return server_thread
 
 
 def stop_server():
-    global _server
-    with _server_lock:
-        if _server is not None:
-            _server.shutdown()
-            _server.server_close()
-            _server = None
+    """停止 HTTP 服务。从 webui.network 的运行时状态取当前服务实例
+    （热切换后 launcher 自身不再持有引用）。"""
+    from webui.network import _server_state, _server_lock as _net_lock
+    with _net_lock:
+        srv = _server_state.get("server")
+    if srv is None:
+        return
+    try:
+        srv.shutdown()
+    except Exception:
+        pass
+    try:
+        srv.server_close()
+    except Exception:
+        pass
 
 
 def wait_for_ready(port: int, timeout: float = 15.0):

@@ -2,6 +2,14 @@
   [hidden] { display: none !important; }  /* 覆盖 .qa-chat 等 display:flex 的类，确保 hidden 生效 */
   html { height: 100%; overflow: hidden; background: #f5f6fa; }
   body { height: 100%; overflow: hidden; }
+  /* 全局自绘 8px 细滚动条：替代系统粗滑条（系统「始终显示滚动条」时 WKWebView
+     的常显滑条过宽会遮挡内容）。会话列表、知识库列表、设置页、文档浏览/编辑、
+     聊天区、代码块横向滚动等所有滚动容器观感统一，内容超出时始终可见。 */
+  * { scrollbar-width: thin; scrollbar-color: rgba(0,0,0,.22) transparent; }
+  *::-webkit-scrollbar { width: 8px; height: 8px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb { background: rgba(0,0,0,.22); border-radius: 4px; }
+  *::-webkit-scrollbar-thumb:hover { background: rgba(0,0,0,.35); }
   /* macOS UI 图标配色：Apple Color Emoji 的文件夹/文件等图标本身是银灰设计，
      视觉近似黑白。故 mac 下用本地内嵌的 Twemoji 子集（鲜明彩色，
      static/twemoji-subset.woff2，授权 static/LICENSE-Twemoji.md）置于字体栈首；
@@ -386,10 +394,7 @@
   .switch input:checked + .slider::before { transform: translateX(21px); }
   .switch input:focus-visible + .slider { box-shadow: 0 0 0 3px rgba(102,126,234,.35); }
   .chat-list { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 28px 150px; max-width: 900px; width: 100%; margin: 0 auto; box-sizing: border-box; }
-  /* 隐藏聊天区滚动条（纵向：消息列表；横向：底部检索按钮行），滚轮/触控板仍可滚动。
-     系统设为「始终显示滚动条」时 WKWebView 会绘制常显滑条，遮挡消息工具条与检索按钮。 */
-  .chat-list { scrollbar-width: none; -ms-overflow-style: none; }
-  .chat-list::-webkit-scrollbar { width: 0; height: 0; display: none; }
+  /* 聊天区滚动条已由文件顶部的全局 8px 细条规则统一提供，此处不再单独定义 */
   .msg { display: flex; margin-bottom: 30px; position: relative; }
   .msg-user { justify-content: flex-end; }
   /* AI 回复为非气泡样式：整条纵向铺满，内容左对齐、全宽展示 */
