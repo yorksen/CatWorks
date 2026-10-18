@@ -1,0 +1,84 @@
+#!/usr/bin/env python
+"""test_import_graph_characterization.py — 特征测试：锁定全部模块可导入
+
+迁移前编写，用于在目录重构后验证所有模块仍可正常导入。
+当前行为（平铺布局）：全部 30 个模块名可直接 import。
+迁移后（sources 布局）：模块名变为 sources.<pkg>.<mod>，需同步更新清单。
+"""
+
+import importlib
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+# 全部项目模块（平铺名，迁移后需改为 sources.xxx 点分形式）。
+# 注：simple_agent 依赖外部包 qwen_agent（实验性脚本），不在核心导入图中，故排除。
+MODULES = [
+    "paths",
+    "app_config",
+    "app_core",
+    "editor_state",
+    "parallel_utils",
+    "prompts",
+    "prompt_enhancers",
+    "doc_to_md",
+    "word_to_md",
+    "md_to_word",
+    "md_parser",
+    "doc_rebuilder",
+    "doc_deleter",
+    "auto_retrieval",
+    "entity_retrieval",
+    "vector_retrieval",
+    "hybrid_retrieval",
+    "react_agent",
+    "pipeline",
+    "ingest_raw",
+    "extract_terms",
+    "link_terms",
+    "gen_index",
+    "build_index_db",
+    "build_vector_db",
+    "launcher",
+    "gui_main",
+    # webui 子包
+    "webui",
+    "webui.app",
+    "webui.handler",
+    "webui.page",
+    "webui.sessions",
+    "webui.assets",
+    "webui.network",
+    "webui.uiprefs",
+    "webui.uploads",
+    "webui.version",
+    "webui.api_ask",
+    "webui.api_assets",
+    "webui.api_config",
+    "webui.api_editor",
+    "webui.api_files",
+    "webui.api_misc",
+    "webui.api_pages",
+    "webui.api_sessions",
+]
+
+
+def test_all_modules_importable():
+    """全部模块应能正常 import，无 ImportError。"""
+    failed = []
+    for name in MODULES:
+        try:
+            importlib.import_module(name)
+        except Exception as e:
+            failed.append((name, type(e).__name__, str(e)))
+    assert not failed, f"以下模块导入失败:\n" + "\n".join(
+        f"  {n}: {t}: {m}" for n, t, m in failed
+    )
+
+
+def test_module_count():
+    """模块清单应包含 45 个条目（27 个根模块 + 18 个 webui 子模块，排除 simple_agent）。"""
+    assert len(MODULES) == 45
