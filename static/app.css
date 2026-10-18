@@ -4,12 +4,23 @@
   body { height: 100%; overflow: hidden; }
   /* 全局自绘 8px 细滚动条：替代系统粗滑条（系统「始终显示滚动条」时 WKWebView
      的常显滑条过宽会遮挡内容）。会话列表、知识库列表、设置页、文档浏览/编辑、
-     聊天区、代码块横向滚动等所有滚动容器观感统一，内容超出时始终可见。 */
+     聊天区、代码块横向滚动等所有滚动容器观感统一。macOS 保持常显细条；
+     Windows 由下方 is-win 规则覆盖为自动隐藏。 */
   * { scrollbar-width: thin; scrollbar-color: rgba(0,0,0,.22) transparent; }
   *::-webkit-scrollbar { width: 8px; height: 8px; }
   *::-webkit-scrollbar-track { background: transparent; }
   *::-webkit-scrollbar-thumb { background: rgba(0,0,0,.22); border-radius: 4px; }
   *::-webkit-scrollbar-thumb:hover { background: rgba(0,0,0,.35); }
+  /* Windows (WebView2) 经典滚动条常显且占位，模拟 macOS 覆盖式：平时隐藏，
+     仅在滚动中（.is-scrolling，由 boot.js 捕获阶段监听维护）或悬停滑块时显示。
+     需同时覆盖 webkit 伪元素与标准 scrollbar-color（Chromium 121+ 支持后者，
+     且优先级高于 ::-webkit-scrollbar-thumb，仅改伪元素不够）。
+     仅 html.is-win 生效，macOS WKWebView 行为不受影响。 */
+  html.is-win * { scrollbar-color: transparent transparent; }
+  html.is-win *::-webkit-scrollbar-thumb { background: transparent; }
+  html.is-win *.is-scrolling { scrollbar-color: rgba(0,0,0,.22) transparent; }
+  html.is-win *.is-scrolling::-webkit-scrollbar-thumb { background: rgba(0,0,0,.22); }
+  html.is-win *::-webkit-scrollbar-thumb:hover { background: rgba(0,0,0,.35) !important; }
   /* macOS UI 图标配色：Apple Color Emoji 的文件夹/文件等图标本身是银灰设计，
      视觉近似黑白。故 mac 下用本地内嵌的 Twemoji 子集（鲜明彩色，
      static/twemoji-subset.woff2，授权 static/LICENSE-Twemoji.md）置于字体栈首；

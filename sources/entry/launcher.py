@@ -546,6 +546,31 @@ def main():
         stop_server()
         sys.exit(1)
 
+    # Windows (WebView2)：启用 Chromium 原生覆盖式滚动条，滚动停止后自动隐藏，
+    # 与 macOS 原生行为一致。
+    # pywebview 在 edgechromium.py 的 EdgeChrome.__init__ 中硬编码了
+    # props.AdditionalBrowserArguments，会覆盖 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+    # 环境变量，故必须 monkeypatch EdgeChrome.__init__，在其设置 CreationProperties
+    # 并调用 EnsureCoreWebView2Async 之后追加该 flag。由于 EnsureCoreWebView2Async
+    # 是异步的，环境创建在后台线程进行，此时同步追加仍来得及。
+    if sys.platform.startswith("win"):
+        import webview.platforms.edgechromium as _ec
+        _orig_ec_init = _ec.EdgeChrome.__init__
+
+        def _patched_ec_init(self, *args, **kwargs):
+            _orig_ec_init(self, *args, **kwargs)
+            try:
+                props = self.webview.CreationProperties
+                if props is not None and "OverlayScrollbar" not in (props.AdditionalBrowserArguments or ""):
+                    props.AdditionalBrowserArguments = (
+                        (props.AdditionalBrowserArguments or "")
+                        + " --enable-features=OverlayScrollbar"
+                    )
+            except Exception:
+                pass  # 非关键路径，失败不影响应用启动
+
+        _ec.EdgeChrome.__init__ = _patched_ec_init
+
     # 打开原生浏览器控件窗口（macOS: WKWebView）
     import webview
     # 注意：JS prompt() 已由前端 appPrompt() 自定义模态框替代，
