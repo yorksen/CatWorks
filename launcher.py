@@ -265,7 +265,7 @@ def start_server(port: int):
     # 导入 gui_main 的组件（会触发 app_config / app_core 初始化）
     import gui_main  # noqa: F401  — 需要其副作用：定义 Handler 等
     from http.server import ThreadingHTTPServer
-    from webui.network import _server_serve_loop
+    from sources.webui.network import _server_serve_loop
 
     # 初始监听地址由配置决定
     from sources.core import app_config
@@ -283,7 +283,7 @@ def start_server(port: int):
 def stop_server():
     """停止 HTTP 服务。从 webui.network 的运行时状态取当前服务实例
     （热切换后 launcher 自身不再持有引用）。"""
-    from webui.network import _server_state, _server_lock as _net_lock
+    from sources.webui.network import _server_state, _server_lock as _net_lock
     with _net_lock:
         srv = _server_state.get("server")
     if srv is None:

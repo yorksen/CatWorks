@@ -16,7 +16,7 @@ import pytest
 @pytest.fixture()
 def api_env(monkeypatch, tmp_path, editor_state_module):
     """返回 (api_editor 模块, 资产根目录, Handler 替身类)。"""
-    import webui.api_editor as mod
+    import sources.webui.api_editor as mod
 
     root = tmp_path / "assets"
     root.mkdir()

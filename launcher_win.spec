@@ -99,12 +99,16 @@ project_modules = [
     "sources.kb.build_index_db", "sources.kb.build_vector_db",
     # 以下模块后续步骤迁移，暂时保留平铺名
     "gui_main",
-    # Web 界面包（gui_main 已拆分至此）
-    "webui", "webui.version", "webui.network", "webui.sessions",
-    "webui.assets", "webui.uploads", "webui.uiprefs", "webui.page",
-    "webui.api_pages", "webui.api_sessions", "webui.api_config",
-    "webui.api_assets", "webui.api_ask", "webui.api_files", "webui.api_misc",
-    "webui.handler", "webui.app",
+    # Web 界面包（gui_main 已拆分至此；已迁移至 sources/webui/）
+    "sources.webui", "sources.webui.version", "sources.webui.network",
+    "sources.webui.sessions",
+    "sources.webui.assets", "sources.webui.uploads", "sources.webui.uiprefs",
+    "sources.webui.page",
+    "sources.webui.api_pages", "sources.webui.api_sessions",
+    "sources.webui.api_config",
+    "sources.webui.api_assets", "sources.webui.api_ask", "sources.webui.api_files",
+    "sources.webui.api_misc",
+    "sources.webui.handler", "sources.webui.app",
 ]
 hiddenimports += project_modules
 

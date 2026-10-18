@@ -8,7 +8,7 @@ import os
 
 import pytest
 
-from webui import uploads
+from sources.webui import uploads
 
 
 @pytest.fixture()
@@ -294,7 +294,7 @@ def test_delete_session_ext_file_rejects_illegal(sess_files):
 @pytest.fixture()
 def sessions_data(tmp_path, monkeypatch):
     """sessions.json 指向临时文件，返回写入助手。"""
-    from webui import sessions
+    from sources.webui import sessions
     monkeypatch.setattr(sessions, "_SESSIONS_FILE", tmp_path / "sessions.json")
 
     def _write(sess_list):
@@ -348,11 +348,11 @@ import json  # noqa: E402
 @pytest.fixture()
 def unlink_env(tmp_path, monkeypatch):
     """最小 Handler 替身驱动 FilesApiMixin._route_post_files 的 unlink 分支。"""
-    import webui.api_files as mod
+    import sources.webui.api_files as mod
 
     monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
     sess_file = tmp_path / "sessions.json"
-    import webui.sessions as sessions_mod
+    import sources.webui.sessions as sessions_mod
     monkeypatch.setattr(sessions_mod, "_SESSIONS_FILE", sess_file)
 
     class Handler(mod.FilesApiMixin):
