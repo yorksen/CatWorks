@@ -62,8 +62,8 @@ project_modules = [
     "sources.kb.pipeline", "sources.kb.ingest_raw", "sources.kb.extract_terms",
     "sources.kb.link_terms", "sources.kb.gen_index",
     "sources.kb.build_index_db", "sources.kb.build_vector_db",
-    # 以下模块后续步骤迁移，暂时保留平铺名
-    "gui_main",
+    # entry 包（已迁移至 sources/entry/）
+    "sources.entry.gui_main",
     # Web 界面包（gui_main 已拆分至此；已迁移至 sources/webui/）
     "sources.webui", "sources.webui.version", "sources.webui.network",
     "sources.webui.sessions",
@@ -86,7 +86,7 @@ datas += [
 ]
 
 a = Analysis(
-    ["launcher.py"],
+    ["sources/entry/launcher.py"],
     pathex=[os.getcwd()],
     binaries=binaries,
     datas=datas,

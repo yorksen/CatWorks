@@ -13,9 +13,18 @@
   - auto_retrieval.py    自动判断流程（LLM 选择上述三种方式之一并执行）
 
 用法:
-  python gui_main.py              # 启动 Web 服务（默认端口 8765）
-  python gui_main.py --port 9000  # 指定端口
+  python -m sources.entry.gui_main              # 启动 Web 服务（默认端口 8765）
+  python -m sources.entry.gui_main --port 9000  # 指定端口
 """
+
+import sys
+from pathlib import Path
+
+# 直接以脚本方式运行（python sources/entry/gui_main.py）时，
+# sys.path[0] 是 sources/entry，需补上项目根才能解析 sources.* 包
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 from sources.webui import APP_VERSION, Handler, main
 

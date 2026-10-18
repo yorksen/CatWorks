@@ -91,20 +91,12 @@ check_env() {
   [[ -f "$ICON_FILE" ]] || { err "找不到应用图标: $ICON_FILE"; exit 1; }
 }
 
-# ── 语法检查：编译项目根下所有 .py，提前暴露语法错误 ─────────────────────
+# ── 语法检查：编译 sources/ 下所有 .py，提前暴露语法错误 ─────────────────
 syntax_check() {
   info "语法检查项目 Python 模块 ..."
-  local fails=0
-  local f
-  for f in "$SCRIPT_DIR"/*.py; do
-    [[ -e "$f" ]] || continue
-    if ! "$VENV_PY" -m py_compile "$f" >/dev/null 2>&1; then
-      err "语法错误: $(basename "$f")"
-      fails=$((fails + 1))
-    fi
-  done
-  if (( fails > 0 )); then
-    err "$fails 个文件存在语法错误，已终止打包"
+  if ! "$VENV_PY" -m compileall -q "$SCRIPT_DIR/sources" >/dev/null 2>&1; then
+    err "sources/ 下存在语法错误，已终止打包"
+    "$VENV_PY" -m compileall -q "$SCRIPT_DIR/sources" 2>&1 | tail -5 || true
     exit 1
   fi
   ok "语法检查通过"

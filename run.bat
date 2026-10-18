@@ -8,10 +8,11 @@ setlocal enabledelayedexpansion
 
 REM ── 路径配置 ────────────────────────────────────────────────────────
 set "APP_DIR=%~dp0"
-set "PY_SCRIPT=%APP_DIR%gui_main.py"
+set "PY_SCRIPT=%APP_DIR%sources\entry\gui_main.py"
 set "VENV_PY=%APP_DIR%venv\Scripts\python.exe"
 set "PID_FILE=%APP_DIR%.gui_main.pid"
-set "LOG_FILE=%APP_DIR%.gui_main.log"
+set "LOG_DIR=%APP_DIR%logs"
+set "LOG_FILE=%LOG_DIR%\gui_main.log"
 set "DEFAULT_PORT=8765"
 
 REM ── 解析参数 ────────────────────────────────────────────────────────
@@ -86,6 +87,7 @@ if not "!PORT_PID!"=="" (
 
 REM 4. 启动（后台，最小化窗口）
 echo [run] 启动 阅师傅 (端口=%PORT%) ...
+if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
 pushd "%APP_DIR%"
 start "阅师傅" /MIN "%VENV_PY%" "%PY_SCRIPT%" --port %PORT% >> "%LOG_FILE%" 2>&1
 popd

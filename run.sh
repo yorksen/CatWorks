@@ -7,10 +7,11 @@ set -euo pipefail
 # ── 路径配置 ──────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_DIR="$SCRIPT_DIR"
-PY_SCRIPT="$APP_DIR/gui_main.py"
+PY_SCRIPT="$APP_DIR/sources/entry/gui_main.py"
 VENV_PY="$APP_DIR/venv/bin/python"
 PID_FILE="$APP_DIR/.gui_main.pid"
-LOG_FILE="$APP_DIR/.gui_main.log"
+LOG_DIR="$APP_DIR/logs"
+LOG_FILE="$LOG_DIR/gui_main.log"
 DEFAULT_PORT=8765
 
 # ── 解析参数 ──────────────────────────────────────────────────────────────
@@ -76,6 +77,7 @@ do_start() {
 
   # 5. 启动
   info "启动 阅师傅 (端口=$PORT) ..."
+  mkdir -p "$LOG_DIR"
   cd "$APP_DIR"
   nohup "$VENV_PY" "$PY_SCRIPT" --port "$PORT" > "$LOG_FILE" 2>&1 &
   local pid=$!
