@@ -111,7 +111,7 @@ def test_api_save_all_route(editor_state_module, tmp_path):
     es = editor_state_module
     f = _dirty_file(es, tmp_path, "s9", "x.md", "X新内容")
 
-    from webui.api_editor import EditorApiMixin
+    from sources.webui.api_editor import EditorApiMixin
 
     sent = {}
 
@@ -137,7 +137,7 @@ def test_api_save_all_route_failure_status(editor_state_module, tmp_path):
     gone = tmp_path / "gone" / "b.md"
     es.EditorState.mark_dirty("s2", "b.md", "B新内容", gone)
 
-    from webui.api_editor import EditorApiMixin
+    from sources.webui.api_editor import EditorApiMixin
 
     sent = {}
 

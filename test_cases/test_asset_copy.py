@@ -8,7 +8,7 @@
 - 禁止复制到自身子目录、禁止复制根目录；
 - 批量复制与部分失败。
 """
-from webui.assets import copy_asset_paths, move_asset_paths
+from sources.webui.assets import copy_asset_paths, move_asset_paths
 
 def _mkfile(root, rel, text="x"):
     p = root / rel
@@ -260,7 +260,7 @@ import pytest  # noqa: E402
 @pytest.fixture()
 def route_env(monkeypatch, tmp_path):
     """用最小 Handler 替身驱动 AssetsApiMixin._route_post_assets 的 copy 分支。"""
-    import webui.api_assets as mod
+    import sources.webui.api_assets as mod
 
     root = tmp_path / "assets"
     root.mkdir()

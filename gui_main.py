@@ -17,7 +17,7 @@
   python gui_main.py --port 9000  # 指定端口
 """
 
-from webui import APP_VERSION, Handler, main
+from sources.webui import APP_VERSION, Handler, main
 
 __all__ = ["APP_VERSION", "Handler", "main"]
 

@@ -47,7 +47,7 @@ from sources.docproc import doc_rebuilder
 from sources.docproc import doc_deleter
 from sources.core import prompt_enhancers
 from sources.core import prompts
-from webui.assets import copy_asset_paths, move_asset_paths
+from sources.webui.assets import copy_asset_paths, move_asset_paths
 
 MODEL = app_core.MODEL  # 单一来源：app_core 从配置读取，refresh_clients 时同步刷新
 dashscope.timeout = 120
