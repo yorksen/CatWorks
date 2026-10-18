@@ -27,7 +27,6 @@ Workspace/Raw 下的 Word 文档解析后输出到 Workspace/Wiki/source，使�
 
 from sources.core.paths import BASE
 
-import hashlib
 import html
 import json
 import os
@@ -36,7 +35,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -44,8 +42,8 @@ from pathlib import Path
 from sources.core import parallel_utils
 from sources.core import app_core
 from sources.core import prompts
-import dashscope
-from dashscope import Generation, MultiModalConversation
+from sources.docproc.batch_translator import get_translator
+from sources.docproc.image_describer import get_image_describer
 from docx import Document
 from docx.oxml.ns import qn
 from docx.table import Table, _Cell
@@ -65,17 +63,8 @@ DOC_CONVERT_DIR = WIKI_DIR / ".doc_converted"  # .doc -> .docx 临时目录
 # 本解析器负责的扩展名（供 ingest_raw.py 调度注册）
 SUPPORTED_EXTENSIONS = (".doc", ".docx")
 
-# 图片描述所用多模态模型的兜底名（实际模型由设置页视觉模型配置决定）
-IMAGE_MODEL = "qwen3-vl-plus"
-# 文本翻译所用模型（依次回退）
-TRANSLATE_MODELS = ["qwen-flash", "qwen-turbo"]
 # 无分页符时估算的单页字符数
 PAGE_CHAR_LIMIT = 1000
-
-dashscope.api_key = os.getenv("DASHSCOPE_API_KEY", "")
-
-# 检测非中文外文（拉丁字母词、日文假名、韩文音节）
-FOREIGN_RE = re.compile(r"[A-Za-z]{2,}|[぀-ヿ]|[가-힯]")
 
 # 视觉模型判定为结构图时，返回文本中的 ```mermaid 源码块
 _MERMAID_FENCE_RE = re.compile(r"```mermaid\s*\n(.*?)```", re.DOTALL)
@@ -85,22 +74,6 @@ def extract_mermaid_code(text):
     """若文本含 ```mermaid 源码块则返回其中的代码，否则返回 None。"""
     m = _MERMAID_FENCE_RE.search(text or "")
     return m.group(1).strip() if m else None
-
-
-def call_with_retry(func, retries=3, base_delay=5):
-    """LLM 调用重试封装：网络超时/异常时指数退避重试。"""
-    last_err = None
-    for attempt in range(retries):
-        try:
-            return func()
-        except Exception as e:
-            last_err = e
-            if attempt < retries - 1:
-                delay = base_delay * (2 ** attempt)
-                print(f"  [重试] 调用失败（{type(e).__name__}），{delay}s 后重试 "
-                      f"({attempt + 1}/{retries - 1})")
-                time.sleep(delay)
-    raise last_err
 
 
 # ---------------------------------------------------------------- 基础解析
@@ -295,271 +268,6 @@ def parse_table(table):
             col += span
         grid_rows.append(tds)
     return grid_rows
-
-
-# ---------------------------------------------------------------- LLM：图片描述
-
-class ImageDescriber:
-    """调用多模态模型描述图片，按 md5 缓存避免重复调用。
-
-    多线程共享单例：缓存字典与缓存文件的"读-改-写"用锁保护；
-    LLM 调用在锁外执行（耗时操作不阻塞其他线程），写入前二次检查。
-    """
-
-    def __init__(self, cache_path):
-        self.cache_path = Path(cache_path)
-        self.cache = {}
-        if self.cache_path.exists():
-            try:
-                self.cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
-            except Exception:
-                self.cache = {}
-        self._lock = threading.Lock()
-
-    def describe(self, image_path, blob, prompt=None):
-        """识别图片，返回文字描述或 Mermaid 源码块（结构图）。
-
-        模型与提供方由设置页"视觉模型"配置决定（每次调用实时读取，
-        修改配置后无需重启即生效）：
-          - DashScope 云端：dashscope 原生 MultiModalConversation 协议；
-          - 本地部署：OpenAI 兼容 vision 接口（image_url + base64 dataURL）。
-        按 md5 缓存避免重复调用；失败返回带星号的说明文字，不写缓存。
-        """
-        key = hashlib.md5(blob).hexdigest()
-        with self._lock:
-            if key in self.cache:
-                print(f"  [图片缓存命中] {image_path.name}")
-                return self.cache[key]
-        prompt = prompt or prompts.IMAGE_PROMPT
-        vc = app_core.get_vision_config()
-        model = vc.get("model") or IMAGE_MODEL
-        print(f"  [调用 {model}（{vc['provider']}）] {image_path.name}")
-        if vc["provider"] == "local":
-            ok, text = self._call_local_vision(vc, image_path, blob, prompt)
-        else:
-            ok, text = self._call_dashscope_vision(vc, image_path, prompt)
-        if not ok:
-            return text  # 失败说明（带星号），不写缓存
-        desc = text
-        with self._lock:
-            if key in self.cache:  # 其他线程可能已写入同一图片
-                return self.cache[key]
-            self.cache[key] = desc
-            self._flush()
-        return desc
-
-    @staticmethod
-    def _call_dashscope_vision(vc, image_path, prompt):
-        """DashScope 云端视觉模型：返回 (是否成功, 文本)。"""
-        if not (vc.get("api_key") or dashscope.api_key):
-            return False, "*（未设置 DASHSCOPE_API_KEY，无法生成图片描述）*"
-        dashscope.api_key = vc["api_key"] or dashscope.api_key
-
-        def _call():
-            return MultiModalConversation.call(
-                model=vc["model"],
-                messages=[{
-                    "role": "user",
-                    "content": [
-                        {"image": Path(image_path).resolve().as_uri()},
-                        {"text": prompt},
-                    ],
-                }],
-            )
-
-        try:
-            resp = call_with_retry(_call)
-        except Exception as e:
-            return False, f"*（图片描述生成失败：{type(e).__name__}: {e}）*"
-        if resp.status_code != 200:
-            return False, f"*（图片描述生成失败：{resp.code} {resp.message}）*"
-        return True, resp.output.choices[0].message.content[0]["text"].strip()
-
-    # 本地视觉接口支持的图片 MIME 类型
-    _MIME_TYPES = {
-        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-        ".gif": "image/gif", ".bmp": "image/bmp", ".webp": "image/webp",
-        ".tif": "image/tiff", ".tiff": "image/tiff",
-    }
-
-    @classmethod
-    def _call_local_vision(cls, vc, image_path, blob, prompt):
-        """本地部署 OpenAI 兼容 vision 接口（base64 dataURL）。
-
-        返回 (是否成功, 文本)。
-        """
-        if not vc.get("base_url"):
-            return False, "*（未设置本地视觉模型接口地址，无法生成图片描述）*"
-        mime = cls._MIME_TYPES.get(Path(image_path).suffix.lower(), "image/png")
-        data_url = (
-            f"data:{mime};base64,"
-            f"{base64.b64encode(blob).decode('ascii')}"
-        )
-        messages = [{
-            "role": "user",
-            "content": [
-                {"type": "image_url", "image_url": {"url": data_url}},
-                {"type": "text", "text": prompt},
-            ],
-        }]
-
-        def _call():
-            from openai import OpenAI
-
-            client = OpenAI(base_url=vc["base_url"], api_key=vc["api_key"],
-                            timeout=180)
-            return client.chat.completions.create(
-                model=vc["model"], messages=messages, max_tokens=2048,
-            )
-
-        try:
-            resp = call_with_retry(_call)
-        except Exception as e:
-            return False, f"*（图片描述生成失败：{type(e).__name__}: {e}）*"
-        content = resp.choices[0].message.content
-        return True, (content or "").strip()
-
-    def _flush(self):
-        """调用方须已持锁。"""
-        self.cache_path.write_text(
-            json.dumps(self.cache, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-
-
-# 图片描述器进程内单例（缓存文件全局共享，必须共用同一实例）
-_image_describer = None
-_singleton_lock = threading.Lock()
-
-
-def get_image_describer():
-    global _image_describer
-    if _image_describer is None:
-        with _singleton_lock:
-            if _image_describer is None:
-                _image_describer = ImageDescriber(
-                    SOURCE_DIR / ".image_desc_cache.json"
-                )
-    return _image_describer
-
-
-# 文本翻译器进程内单例（缓存文件全局共享，必须共用同一实例）
-_translator = None
-
-
-def get_translator():
-    global _translator
-    if _translator is None:
-        with _singleton_lock:
-            if _translator is None:
-                _translator = BatchTranslator(SOURCE_DIR / ".translate_cache.json")
-    return _translator
-
-
-# ---------------------------------------------------------------- LLM：批量翻译
-
-class BatchTranslator:
-    """批量为文本中的非中文内容附中文翻译，结果按 md5 缓存。
-
-    多线程共享单例：translate_all 整体加锁。翻译是"收集-批量"模式，
-    串行执行可保证缓存文件与分批逻辑不竞争；最耗时的图片描述已在锁外并行。
-    """
-
-    def __init__(self, cache_path):
-        self.cache_path = Path(cache_path)
-        self.cache = {}
-        if self.cache_path.exists():
-            try:
-                self.cache = json.loads(self.cache_path.read_text(encoding="utf-8"))
-            except Exception:
-                self.cache = {}
-        self._lock = threading.Lock()
-
-    @staticmethod
-    def needs_translation(text):
-        return bool(FOREIGN_RE.search(text))
-
-    def translate_all(self, texts):
-        """texts: 需要去重前的原文列表，返回 {原文: 附翻译后的文本}。"""
-        with self._lock:
-            uniq = list(dict.fromkeys(t for t in texts if t and self.needs_translation(t)))
-            if not uniq:
-                return {}
-            if not dashscope.api_key:
-                print("  [警告] 未设置 DASHSCOPE_API_KEY，跳过文本翻译")
-                return {}
-
-            todo = [t for t in uniq if hashlib.md5(t.encode()).hexdigest() not in self.cache]
-            # 按条数与总长度分批，尽量少的调用次数
-            batches, cur, cur_len = [], [], 0
-            for t in todo:
-                if cur and (len(cur) >= 25 or cur_len + len(t) > 2500):
-                    batches.append(cur)
-                    cur, cur_len = [], 0
-                cur.append(t)
-                cur_len += len(t)
-            if cur:
-                batches.append(cur)
-
-            for i, batch in enumerate(batches, 1):
-                print(f"  [翻译批次 {i}/{len(batches)}] {len(batch)} 条")
-                self._translate_batch(batch)
-            if todo:
-                self.cache_path.write_text(
-                    json.dumps(self.cache, ensure_ascii=False, indent=2), encoding="utf-8"
-                )
-            return {t: self.cache[hashlib.md5(t.encode()).hexdigest()] for t in uniq}
-
-    def _translate_batch(self, batch):
-        prompt = prompts.TRANSLATE_PROMPT + json.dumps(batch, ensure_ascii=False)
-        # 本地部署 LLM：走统一的 OpenAI 兼容路由，直接使用设置页配置的模型
-        if app_core.get_llm_config()["provider"] == "local":
-            content = app_core.call_llm([{"role": "user", "content": prompt}])
-            arr = self._parse_json_array(content) if content else None
-            if arr is not None and len(arr) == len(batch):
-                for orig, anno in zip(batch, arr):
-                    self.cache[hashlib.md5(orig.encode()).hexdigest()] = anno
-                return
-        else:
-            self._translate_batch_dashscope(batch, prompt)
-            return
-        print(f"  [警告] 翻译失败，{len(batch)} 条文本保留原文")
-        for orig in batch:
-            self.cache[hashlib.md5(orig.encode()).hexdigest()] = orig
-
-    def _translate_batch_dashscope(self, batch, prompt):
-        """DashScope 云端：按候选模型列表依次尝试。"""
-        for model in TRANSLATE_MODELS:
-            try:
-                resp = call_with_retry(lambda: Generation.call(
-                    model=model,
-                    messages=[{"role": "user", "content": prompt}],
-                    result_format="message",
-                ))
-            except Exception:
-                continue
-            if resp.status_code != 200:
-                continue
-            content = resp.output.choices[0].message.content
-            arr = self._parse_json_array(content)
-            if arr is not None and len(arr) == len(batch):
-                for orig, anno in zip(batch, arr):
-                    self.cache[hashlib.md5(orig.encode()).hexdigest()] = anno
-                return
-        print(f"  [警告] 翻译失败，{len(batch)} 条文本保留原文")
-        for orig in batch:
-            self.cache[hashlib.md5(orig.encode()).hexdigest()] = orig
-
-    @staticmethod
-    def _parse_json_array(content):
-        content = content.strip()
-        m = re.search(r"\[.*\]", content, re.DOTALL)
-        if not m:
-            return None
-        try:
-            arr = json.loads(m.group(0))
-        except json.JSONDecodeError:
-            return None
-        return arr if isinstance(arr, list) and all(isinstance(x, str) for x in arr) else None
 
 
 # ---------------------------------------------------------------- 解析文档为块

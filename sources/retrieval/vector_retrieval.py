@@ -17,12 +17,11 @@ import numpy as np
 from sources.core.app_core import (
     MAX_FINAL_DOCS,
     VECTOR_K,
-    build_context_with_evidence,
     generate_answer,
     generate_multi_queries,
-    get_vector_store,
-    strip_links,
 )
+from sources.core.context_builder import build_context_with_evidence, strip_links
+from sources.core.vector_store import get_vector_store
 from sources.core import app_config
 
 

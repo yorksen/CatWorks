@@ -29,7 +29,7 @@ from pathlib import Path
 
 from sources.core import parallel_utils
 from sources.core import app_config
-from sources.core import app_core
+from sources.core import vector_store
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
@@ -98,7 +98,7 @@ def build_vector_db():
     t0 = time.time()
     documents, chunks_per_doc = load_and_split()
 
-    embeddings = app_core.get_embeddings()  # 由配置决定 DashScope 或本地模型
+    embeddings = vector_store.get_embeddings()  # 由配置决定 DashScope 或本地模型
 
     # 将切片文本按 EMBED_BATCH_SIZE 分批，多线程并行调用嵌入 API。
     # 每个 worker 只处理自己的批次并返回向量列表，批次间无共享可变状态；
@@ -151,7 +151,7 @@ def build_vector_db():
     if VECTOR_DB_DIR.exists():
         shutil.rmtree(VECTOR_DB_DIR)
     VECTOR_DB_DIR.mkdir(parents=True, exist_ok=True)
-    app_core.faiss_save_local(vectorstore, str(VECTOR_DB_DIR))
+    vector_store.faiss_save_local(vectorstore, str(VECTOR_DB_DIR))
     with open(VECTOR_DB_DIR / "doc_map.pkl", "wb") as f:
         pickle.dump(doc_map, f)
 

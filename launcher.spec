@@ -47,27 +47,32 @@ for pkg in COLLECT_PACKAGES:
 # core 包（已迁移至 sources/core/）
 project_modules = [
     "sources.core.paths", "sources.core.app_config", "sources.core.app_core",
+    "sources.core.vector_store", "sources.core.context_builder",
+    "sources.core.chat_history",
     "sources.core.editor_state", "sources.core.parallel_utils",
     "sources.core.prompts", "sources.core.prompt_enhancers",
     # docproc 包（已迁移至 sources/docproc/）
     "sources.docproc.doc_to_md", "sources.docproc.word_to_md",
+    "sources.docproc.image_describer", "sources.docproc.batch_translator",
     "sources.docproc.md_to_word", "sources.docproc.md_parser",
     "sources.docproc.doc_rebuilder", "sources.docproc.doc_deleter",
     # retrieval 包（已迁移至 sources/retrieval/）
     "sources.retrieval.entity_retrieval",
     "sources.retrieval.vector_retrieval", "sources.retrieval.hybrid_retrieval",
     # agents 包（已迁移至 sources/agents/）
-    "sources.agents.react_agent",
+    "sources.agents.react_agent", "sources.agents.agent_context",
+    "sources.agents.tools_fileops",
     # kb 包（已迁移至 sources/kb/）
     "sources.kb.pipeline", "sources.kb.ingest_raw", "sources.kb.extract_terms",
     "sources.kb.link_terms", "sources.kb.gen_index",
     "sources.kb.build_index_db", "sources.kb.build_vector_db",
     # entry 包（已迁移至 sources/entry/）
-    "sources.entry.gui_main",
+    "sources.entry.gui_main", "sources.entry.window_state",
     # Web 界面包（gui_main 已拆分至此；已迁移至 sources/webui/）
     "sources.webui", "sources.webui.version", "sources.webui.network",
     "sources.webui.sessions",
-    "sources.webui.assets", "sources.webui.uploads", "sources.webui.uiprefs",
+    "sources.webui.assets", "sources.webui.multipart", "sources.webui.uploads",
+    "sources.webui.uiprefs",
     "sources.webui.page",
     "sources.webui.api_pages", "sources.webui.api_sessions",
     "sources.webui.api_config",

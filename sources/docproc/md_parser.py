@@ -25,6 +25,7 @@ from pathlib import Path
 
 from sources.core import parallel_utils
 from sources.core.paths import BASE
+from sources.docproc import image_describer
 from sources.docproc import word_to_md
 
 RAW_DIR = BASE / "Workspace" / "Raw"
@@ -75,7 +76,7 @@ def process_one(md_file):
     images_dir = IMAGES_ROOT / stem
     # 输出 md 位于 OUT_DIR，图片引用需改为输出文件到图片目录的相对路径
     img_rel_prefix = Path(os.path.relpath(images_dir, OUT_DIR)).as_posix()
-    describer = word_to_md.get_image_describer()
+    describer = image_describer.get_image_describer()
 
     copied = {}  # 源图路径 -> 已复制的目标（同一图片多次引用只复制/识别一次）
 

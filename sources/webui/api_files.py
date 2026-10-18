@@ -12,7 +12,8 @@ from sources.docproc import doc_rebuilder
 
 from .assets import _index_status_map
 from .sessions import is_session_ext_key_referenced
-from .uploads import (UPLOAD_EXTENSIONS, _parse_multipart_files,
+from .multipart import parse_multipart_files
+from .uploads import (UPLOAD_EXTENSIONS,
                       delete_session_ext_file,
                       load_session_ext_by_name, load_session_ext_file,
                       safe_print, sanitize_upload_name_for_os)
@@ -141,7 +142,7 @@ class FilesApiMixin:
             # batch_seen 检查同批次内的重名
             existing = {p.name.lower() for p in doc_rebuilder.RAW_DIR.glob("*") if p.is_file()}
             batch_seen = set()
-            for fname, payload in _parse_multipart_files(body, ctype):
+            for fname, payload in parse_multipart_files(body, ctype):
                 # 只取基名防路径穿越；再按目标 OS 净化文件名——Windows 下 NTFS 非法
                 # 字符（< > : " / \ | ? *）直接写盘会抛 OSError 崩溃 handler 线程，
                 # 前端表现为 Failed to fetch。mac 侧为恒等返回，行为不变。
