@@ -4,9 +4,12 @@
 __UI_PREFS_INJECT__
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<script>/* macOS 打标：CSS 据此启用本地 Twemoji 子集（彩色文件/文件夹图标），Windows 不受影响 */
+<script>/* 平台打标：is-mac 启用本地 Twemoji 子集（彩色文件/文件夹图标）；
+     is-win 启用滚动条自动隐藏（WebView2 经典滚动条常显，macOS 原生覆盖式自带隐藏） */
 if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAgent || '')) {
   document.documentElement.classList.add('is-mac');
+} else if (/Win/i.test(navigator.platform || '') || /Windows/i.test(navigator.userAgent || '')) {
+  document.documentElement.classList.add('is-win');
 }</script>
 <title>阅师傅</title>
 <link rel="stylesheet" href="/static/app.css?v=__ASSET_VER__">

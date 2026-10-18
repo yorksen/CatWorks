@@ -1,3 +1,18 @@
+// ===== Windows 滚动条自动隐藏 =====
+// html.is-win（index.html 打标）下，CSS 把滚动条滑块默认设为透明；此处滚动时给容器
+// 加 .is-scrolling 显示滑块，停止滚动 700ms 后移除。捕获阶段监听 document 即可覆盖
+// 所有现有与动态生成的滚动容器（scroll 事件不冒泡，但捕获阶段能截获）。
+// macOS WKWebView 原生覆盖式滚动条自带隐藏，不启用此逻辑。
+if (document.documentElement.classList.contains('is-win')) {
+  document.addEventListener('scroll', function (e) {
+    const el = e.target;
+    if (!el || el === document || !el.classList) return;
+    el.classList.add('is-scrolling');
+    clearTimeout(el._sbHideTimer);
+    el._sbHideTimer = setTimeout(function () { el.classList.remove('is-scrolling'); }, 700);
+  }, true);
+}
+
 // ===== zoom 下的弹出菜单坐标换算 =====
 // body 设置 zoom 后，fixed 定位菜单的 left/top 会被再放大 zoom 倍渲染，而鼠标 clientX/clientY
 // 是视觉坐标，直接赋值会导致菜单偏离鼠标。不同引擎 getBoundingClientRect 是否含 zoom 不一致，
