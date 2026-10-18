@@ -1,0 +1,57 @@
+"""webui.page 模块测试。
+
+覆盖 specs/界面布局与偏好持久化.md 的验收标准：
+- _render_index_html 注入 __UI_PREFS（避免闪烁）
+- _render_index_html 注入 __ASSET_VER__（缓存破坏）
+"""
+
+import json
+
+import pytest
+
+from sources.webui import page
+
+
+@pytest.fixture()
+def static_dir(tmp_path, monkeypatch):
+    """创建临时 static 目录并替换 _TEMPLATE / STATIC_DIR。"""
+    d = tmp_path / "static"
+    d.mkdir()
+    (d / "index.html").write_text(
+        "<html><head></head><body>__UI_PREFS_INJECT__<script src=\"app.js?v=__ASSET_VER__\"></script></body></html>",
+        encoding="utf-8")
+    (d / "app.js").write_text("console.log(1)", encoding="utf-8")
+    (d / "app.css").write_text("body{}", encoding="utf-8")
+    monkeypatch.setattr(page, "_TEMPLATE", d / "index.html")
+    monkeypatch.setattr(page, "STATIC_DIR", d)
+    # 清除缓存的版本号
+    monkeypatch.setattr(page, "_static_ver_cache", None)
+    return d
+
+
+def test_render_injects_ui_prefs(static_dir, monkeypatch):
+    """渲染结果包含 window.__UI_PREFS 注入。"""
+    monkeypatch.setattr(page, "load_ui_prefs", lambda: {"mode": "hybrid", "webSearch": True, "sessionId": "s1"})
+    html = page._render_index_html()
+    assert "window.__UI_PREFS=" in html
+    assert '"mode": "hybrid"' in html
+    assert '"webSearch": true' in html
+    assert '"sessionId": "s1"' in html
+    assert "__UI_PREFS_INJECT__" not in html
+
+
+def test_render_injects_asset_ver(static_dir):
+    """渲染结果包含 __ASSET_VER__（js/css 最大 mtime）。"""
+    html = page._render_index_html()
+    assert "__ASSET_VER__" not in html
+    # 版本号应替换到 script 标签中
+    assert "app.js?v=" in html
+    ver = html.split("app.js?v=")[1].split('"')[0]
+    assert ver.isdigit()
+
+
+def test_render_missing_template_raises(static_dir):
+    """模板缺失时抛出异常（由调用方处理）。"""
+    (static_dir / "index.html").unlink()
+    with pytest.raises(OSError):
+        page._render_index_html()

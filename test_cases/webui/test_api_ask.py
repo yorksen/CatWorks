@@ -1,0 +1,278 @@
+"""webui.api_ask 接口契约测试。
+
+覆盖 specs/问答与流式输出.md 的验收标准：
+- /api/ask 同步返回结构
+- /api/ask/stream SSE 事件序列（thinking_token→tool_call/tool_result→finalize_answer→done）
+- done 事件携带 token metadata 与 file_ops
+- 会话日志写入顺序
+- 共享后台事件循环 _get_stream_loop
+- session_id 不存在自动补建（spec 与实现不符，标记 xfail）
+- mode 省略时取会话保存的检索模式（spec 与实现不符，标记 xfail）
+"""
+
+import asyncio
+import io
+import json
+import threading
+
+import pytest
+
+from sources.webui import api_ask as mod
+
+
+class Handler(mod.AskApiMixin):
+    """最小 Handler 替身：仅提供 _send_json / send_response / send_header / end_headers / wfile。"""
+
+    def __init__(self, path="/"):
+        self.path = path
+        self.headers = {"Content-Type": "application/json"}
+        self.wfile = io.BytesIO()
+        self.responses = []
+        self.status = None
+        self.headers_sent = []
+
+    def _send_json(self, obj, status=200):
+        self.responses.append((obj, status))
+
+    def send_response(self, code):
+        self.status = code
+
+    def send_header(self, key, value):
+        self.headers_sent.append((key, value))
+
+    def end_headers(self):
+        pass
+
+
+# ---- 通用 fixture ----
+
+@pytest.fixture()
+def ask_mocks(monkeypatch):
+    """mock 掉 api_ask 对外部模块的依赖，返回各 mock 对象。"""
+    calls = {"run_query": None, "stream_query": None, "append_log": [], "persist": []}
+
+    def fake_run_query(query, **kwargs):
+        calls["run_query"] = {"query": query, **kwargs}
+        return {"answer": "同步答案", "tool_calls": ["vector_retrieve"],
+                "metadata": [{"tool": "vector_retrieve"}]}
+
+    async def fake_stream_query(query, **kwargs):
+        calls["stream_query"] = {"query": query, **kwargs}
+        yield {"type": "thinking_token", "text": "思考中…"}
+        yield {"type": "tool_call", "tool": "vector_retrieve", "input": "问题"}
+        yield {"type": "tool_result", "tool": "vector_retrieve",
+               "metadata": {"tool": "vector_retrieve", "recalled_docs": []},
+               "output": "检索结果"}
+        yield {"type": "finalize_answer", "text": "最终答案"}
+        yield {"type": "done", "metadata": [{"tool": "vector_retrieve"}],
+               "file_ops": True}
+
+    def fake_append_log(sid, entry_type, **fields):
+        calls["append_log"].append({"sid": sid, "type": entry_type, **fields})
+
+    def fake_persist(sid, query, answer, events, attachments):
+        calls["persist"].append({"sid": sid, "query": query, "answer": answer,
+                                 "events": events, "attachments": attachments})
+
+    monkeypatch.setattr(mod.react_agent, "run_query", fake_run_query)
+    monkeypatch.setattr(mod.react_agent, "stream_query", fake_stream_query)
+    monkeypatch.setattr(mod, "append_session_log", fake_append_log)
+    monkeypatch.setattr(mod, "_persist_session_messages", fake_persist)
+    monkeypatch.setattr(mod.chat_history, "add_history", lambda q: None)
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: None)
+    monkeypatch.setattr(mod, "store_session_docs", lambda sid, docs: None)
+    monkeypatch.setattr(mod, "resolve_ref_docs", lambda sid, docs, root: docs)
+    monkeypatch.setattr(mod, "_parse_pinned_files", lambda data: [])
+    monkeypatch.setattr(mod, "_parse_external_docs", lambda data: data.get("external_docs", []))
+    return calls
+
+
+# ---- POST /api/ask 同步问答 ----
+
+def test_post_ask_sync_returns_structure(ask_mocks):
+    """/api/ask 同步返回 {answer, tool_calls, metadata}。"""
+    h = Handler()
+    body = json.dumps({"query": "什么是 RAG", "mode": "vector", "web_search": False}).encode("utf-8")
+    assert h._route_post_ask("/api/ask", body) is True
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert obj["answer"] == "同步答案"
+    assert obj["tool_calls"] == ["vector_retrieve"]
+    assert obj["metadata"] == [{"tool": "vector_retrieve"}]
+    # 确认 run_query 收到正确参数
+    assert ask_mocks["run_query"]["query"] == "什么是 RAG"
+    assert ask_mocks["run_query"]["mode"] == "vector"
+    assert ask_mocks["run_query"]["web_search"] is False
+
+
+def test_post_ask_sync_invalid_mode_falls_back(ask_mocks):
+    """非法 mode 被归一为 auto。"""
+    h = Handler()
+    body = json.dumps({"query": "test", "mode": "invalid_mode"}).encode("utf-8")
+    h._route_post_ask("/api/ask", body)
+    assert ask_mocks["run_query"]["mode"] == "auto"
+
+
+def test_post_ask_sync_invalid_json_falls_back(ask_mocks):
+    """请求体非 JSON 时回退为默认值，不崩溃。"""
+    h = Handler()
+    h._route_post_ask("/api/ask", b"not-json")
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert obj["answer"] == "同步答案"
+    assert ask_mocks["run_query"]["query"] == ""
+    assert ask_mocks["run_query"]["mode"] == "auto"
+
+
+def test_post_ask_sync_history_type_coercion(ask_mocks):
+    """history 非列表时被重置为空列表。"""
+    h = Handler()
+    body = json.dumps({"query": "test", "history": "not-a-list"}).encode("utf-8")
+    h._route_post_ask("/api/ask", body)
+    assert ask_mocks["run_query"]["history"] == []
+
+
+def test_post_ask_sync_exception_returns_error_message(ask_mocks, monkeypatch):
+    """run_query 抛异常时返回错误提示，不抛出。"""
+    def boom(query, **kwargs):
+        raise RuntimeError("LLM 超时")
+    monkeypatch.setattr(mod.react_agent, "run_query", boom)
+    h = Handler()
+    body = json.dumps({"query": "test"}).encode("utf-8")
+    h._route_post_ask("/api/ask", body)
+    obj, status = h.responses[-1]
+    assert "问答失败" in obj["answer"]
+    assert "RuntimeError" in obj["answer"]
+
+
+# ---- POST /api/ask/stream 流式问答 ----
+
+def test_post_ask_stream_sse_event_sequence(ask_mocks):
+    """/api/ask/stream 按 thinking_token→tool_call→tool_result→finalize_answer→done 顺序下发。"""
+    h = Handler()
+    body = json.dumps({"query": "什么是 RAG", "session_id": "s1", "mode": "hybrid"}).encode("utf-8")
+    assert h._route_post_ask("/api/ask/stream", body) is True
+    assert h.status == 200
+    assert ("Content-Type", "text/event-stream; charset=utf-8") in h.headers_sent
+
+    data = h.wfile.getvalue().decode("utf-8")
+    events = []
+    for block in data.split("\n\n"):
+        block = block.strip()
+        if block.startswith("data: "):
+            events.append(json.loads(block[6:]))
+    types = [e["type"] for e in events]
+    assert types == ["thinking_token", "tool_call", "tool_result", "finalize_answer", "done"]
+    # done 事件携带 metadata 与 file_ops
+    assert events[-1]["metadata"] == [{"tool": "vector_retrieve"}]
+    assert events[-1]["file_ops"] is True
+
+
+def test_post_ask_stream_writes_session_log_in_order(ask_mocks):
+    """会话日志按 user → tool_call → tool_result → answer 顺序追加。"""
+    h = Handler()
+    body = json.dumps({"query": "问题", "session_id": "s1"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    types = [c["type"] for c in ask_mocks["append_log"]]
+    assert types == ["user", "tool_call", "tool_result", "answer"]
+    # user 记录包含 query 文本
+    assert ask_mocks["append_log"][0]["text"] == "问题"
+    # answer 记录包含最终答案
+    assert ask_mocks["append_log"][3]["text"] == "最终答案"
+
+
+def test_post_ask_stream_persist_messages_called(ask_mocks):
+    """done 事件前调用 _persist_session_messages 保存消息与事件。"""
+    h = Handler()
+    body = json.dumps({"query": "问题", "session_id": "s1"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    assert len(ask_mocks["persist"]) == 1
+    p = ask_mocks["persist"][0]
+    assert p["sid"] == "s1"
+    assert p["query"] == "问题"
+    assert p["answer"] == "最终答案"
+    assert len(p["events"]) == 5
+
+
+def test_post_ask_stream_no_session_no_log(ask_mocks):
+    """无 session_id 时不写会话日志；_persist_session_messages 虽被调用但内部会静默返回。"""
+    h = Handler()
+    body = json.dumps({"query": "问题"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    assert ask_mocks["append_log"] == []
+    # _persist_session_messages 仍被调用，但内部因 session_id 为 None 而直接返回
+    assert len(ask_mocks["persist"]) == 1
+    assert ask_mocks["persist"][0]["sid"] is None
+
+
+def test_post_ask_stream_error_event_on_exception(ask_mocks, monkeypatch):
+    """stream_query 抛异常时 SSE 流中发送 error 事件。"""
+    async def boom(query, **kwargs):
+        raise RuntimeError("LLM 失败")
+        yield  # pragma: no cover
+    monkeypatch.setattr(mod.react_agent, "stream_query", boom)
+    h = Handler()
+    body = json.dumps({"query": "问题", "session_id": "s1"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    data = h.wfile.getvalue().decode("utf-8")
+    assert '"type": "error"' in data
+    assert "RuntimeError" in data
+
+
+def test_post_ask_stream_msg_attachments_recorded(ask_mocks):
+    """消息附件名被记录到 user 日志中。"""
+    h = Handler()
+    body = json.dumps({
+        "query": "问题",
+        "session_id": "s1",
+        "msg_attachments": [{"name": "a.md", "kind": "in"}, {"name": "b.md", "kind": "asset"}]
+    }).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    assert ask_mocks["append_log"][0]["attachments"] == ["a.md", "b.md"]
+
+
+# ---- 共享后台事件循环 ----
+
+def test_get_stream_loop_returns_same_running_loop():
+    """_get_stream_loop 多次调用返回同一个正在运行的事件循环。"""
+    # 重置全局变量以测试懒启动
+    old = mod._stream_loop
+    mod._stream_loop = None
+    try:
+        loop1 = mod._get_stream_loop()
+        loop2 = mod._get_stream_loop()
+        assert loop1 is loop2
+        assert loop1.is_running()
+        # 清理：停止并关闭循环（守护线程会随进程退出，但显式清理更干净）
+        loop1.call_soon_threadsafe(loop1.stop)
+    finally:
+        mod._stream_loop = old
+
+
+# ---- spec 与实现不符的条目（xfail） ----
+
+@pytest.mark.xfail(reason="spec要求session_id不存在时自动补建会话，但api_ask未调用create_session，_persist_session_messages内部因get_session返回None而静默丢弃消息", strict=False)
+def test_session_id_missing_auto_created(ask_mocks, monkeypatch):
+    """spec: session_id 不存在时自动补建（new_session_if_missing），保证消息能持久化。"""
+    # 当前实现中 api_ask 没有自动补建逻辑；_persist_session_messages 内部
+    # 调用 get_session(session_id) 返回 None 后直接 return，消息被静默丢弃。
+    # 若 spec 要求被实现，persist 应能成功写入（即 get_session 不再返回 None）。
+    h = Handler()
+    body = json.dumps({"query": "问题", "session_id": "missing_sid"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    assert len(ask_mocks["persist"]) == 1
+    # 关键断言：自动补建后 get_session 应返回会话对象，而非 None
+    # 当前实现下会失败，故标记 xfail
+    from sources.webui.sessions import get_session
+    assert get_session("missing_sid") is not None
+
+
+@pytest.mark.xfail(reason="spec要求mode省略时取会话保存的检索模式，但实现默认回退为auto", strict=False)
+def test_mode_omitted_uses_session_saved_mode(ask_mocks, monkeypatch):
+    """spec: mode 省略时使用该会话当前保存的检索模式（ui_prefs）。"""
+    # 当前实现中 mode 省略时硬编码回退为 "auto"，没有读取 ui_prefs
+    h = Handler()
+    body = json.dumps({"query": "问题", "session_id": "s1"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    # 期望：stream_query 收到的 mode 是 ui_prefs 中保存的 mode（例如 "hybrid"），而非 "auto"
+    assert ask_mocks["stream_query"]["mode"] == "hybrid"
