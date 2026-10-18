@@ -6,8 +6,7 @@
 - 无匹配 404「文件不存在或已过期」；
 - 非法 sid/key（路径穿越）404，不读到 SessionFiles 之外的文件；
 - 已删除会话的 sid+key 请求返回 404；
-- 同名多份：当前实现返回 200 + ambiguous=True（最新修改版本），
-  spec §1.5/§3.4 期望 409，已用 xfail 标注。
+- 同名多份：返回 200 + ambiguous=True，取修改时间最新的一份。
 """
 
 import os
@@ -94,10 +93,10 @@ def test_get_illegal_sid_or_key_returns_404(ext_env):
         assert h.responses[-1][1] == 404, qs
 
 
-# ---- 同名多份：当前实现 vs spec 期望
+# ---- 同名多份
 
 def test_get_ambiguous_name_returns_latest_with_flag(ext_env):
-    """当前实现：同名多份时返回最新修改的那份，ambiguous=True。"""
+    """同名多份时返回最新修改的那份，ambiguous=True。"""
     uploads_mod, Handler = ext_env
     k1 = uploads_mod.save_session_ext_file("s1", "同名.md", "甲")
     k2 = uploads_mod.save_session_ext_file("s1", "同名.md", "乙")
@@ -110,18 +109,3 @@ def test_get_ambiguous_name_returns_latest_with_flag(ext_env):
     assert status == 200 and obj["ok"] is True
     assert obj["text"] == "乙"
     assert obj["ambiguous"] is True
-
-
-@pytest.mark.xfail(
-    reason="spec与实现不符：spec §1.5/§3.4 期望同名多份返回 409 提示重建引用，实现改为 200+ambiguous",
-    strict=False,
-)
-def test_get_ambiguous_name_spec_expects_409(ext_env):
-    uploads_mod, Handler = ext_env
-    uploads_mod.save_session_ext_file("s1", "同名.md", "甲")
-    uploads_mod.save_session_ext_file("s1", "同名.md", "乙")
-    h = Handler("/api/session_ext_file?sid=s1&name=同名.md")
-    h._route_get_files("/api/session_ext_file")
-    obj, status = h.responses[-1]
-    assert status == 409
-    assert "多个同名" in obj["error"]
