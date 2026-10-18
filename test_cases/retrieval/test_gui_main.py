@@ -17,17 +17,17 @@
   python -m unittest test_gui_main -v
 """
 
-from sources.core.paths import BASE
-
-import json
 import sys
-import unittest
-from unittest.mock import patch
 from pathlib import Path
 
-# 确保项目目录在 path 中
+# 直接运行时确保项目根在 sys.path（pytest 场景由 test_cases/conftest.py 负责）
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-sys.path.insert(0, str(BASE))
+import json
+import unittest
+from unittest.mock import patch
 
 from sources.core import app_core
 from sources.retrieval import entity_retrieval

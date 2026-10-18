@@ -20,21 +20,23 @@ Word 派生图片/转换文件），验证删除单个 Raw 文件时：
   python -m unittest test_doc_deleter -v
 """
 
-from sources.core.paths import BASE
+import sys
+from pathlib import Path
+
+# 直接运行时确保项目根在 sys.path（pytest 场景由 test_cases/conftest.py 负责）
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 import pickle
 import shutil
 import sqlite3
-import sys
 import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
 
-
-sys.path.insert(0, str(BASE))
 
 from sources.core import app_core
 from sources.docproc import doc_deleter
