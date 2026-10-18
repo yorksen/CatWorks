@@ -4,6 +4,8 @@
 store_session_docs（key 优先）与 resolve_ref_docs（磁盘回退）。
 """
 
+import os
+
 import pytest
 
 from webui import uploads
@@ -158,13 +160,17 @@ def test_find_by_name_unique(sess_files):
 
 
 def test_find_by_name_multiple_returns_ambiguous(sess_files):
-    """同名不同内容多份共存时：按名兜底标记歧义，绝不任意返回一份误导。"""
-    uploads.save_session_ext_file("sid1", "迪士尼.docx", "4.4KB版内容")
-    uploads.save_session_ext_file("sid1", "迪士尼.docx", "36.8KB版内容")
+    """同名不同内容多份共存时：按名兜底返回最新修改的一份，并以 ambiguous 标记歧义。"""
+    k1 = uploads.save_session_ext_file("sid1", "迪士尼.docx", "4.4KB版内容")
+    k2 = uploads.save_session_ext_file("sid1", "迪士尼.docx", "36.8KB版内容")
     found = uploads.find_session_ext_by_name("sid1", "迪士尼.docx")
     assert len(found) == 2
+    # 显式设定 mtime 顺序，保证「最新」判定确定（避免同 tick 写入顺序抖动）
+    d = uploads.session_ext_dir("sid1")
+    os.utime(d / k1, (1000, 1000))
+    os.utime(d / k2, (2000, 2000))
     text, matched_key, ambiguous = uploads.load_session_ext_by_name("sid1", "迪士尼.docx")
-    assert (text, matched_key, ambiguous) == (None, None, True)
+    assert (text, matched_key, ambiguous) == ("36.8KB版内容", k2, True)
 
 
 def test_find_by_name_none_and_bad_sid(sess_files):
@@ -194,13 +200,16 @@ def test_resolve_keyless_ref_falls_back_to_disk_unique(sess_files):
     assert out[0]["text"] == "磁盘唯一内容"
 
 
-def test_resolve_keyless_ref_ambiguous_gets_hint(sess_files):
-    """无 key 且磁盘有多份同名内容：返回重建引用提示，不随机选一份。"""
-    uploads.save_session_ext_file("sid1", "迪士尼.docx", "版本甲")
-    uploads.save_session_ext_file("sid1", "迪士尼.docx", "版本乙")
+def test_resolve_keyless_ref_ambiguous_returns_newest(sess_files):
+    """无 key 且磁盘有多份同名内容：按最新修改版本解析，不再硬失败。"""
+    k1 = uploads.save_session_ext_file("sid1", "迪士尼.docx", "版本甲")
+    k2 = uploads.save_session_ext_file("sid1", "迪士尼.docx", "版本乙")
+    d = uploads.session_ext_dir("sid1")
+    os.utime(d / k1, (1000, 1000))
+    os.utime(d / k2, (2000, 2000))
     out = uploads.resolve_ref_docs("sid1", [
         {"name": "迪士尼.docx", "ref": True, "kind": "ext"}])
-    assert "多个同名" in out[0]["text"] and "重新从对应文件卡片拖入" in out[0]["text"]
+    assert out[0]["text"] == "版本乙"
 
 
 def test_resolve_two_same_name_refs_keeps_both_keys(sess_files):

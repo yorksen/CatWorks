@@ -38,10 +38,10 @@ from langchain_core.tools import tool
 
 from sources.core import app_config
 from sources.core import editor_state
-import entity_retrieval
-import vector_retrieval
-import hybrid_retrieval
-import auto_retrieval
+from sources.retrieval import entity_retrieval
+from sources.retrieval import vector_retrieval
+from sources.retrieval import hybrid_retrieval
+from sources.retrieval import auto_retrieval
 from sources.core import app_core
 from sources.docproc import doc_rebuilder
 from sources.docproc import doc_deleter

@@ -32,11 +32,11 @@ MODULES = [
     "sources.docproc.md_parser",
     "sources.docproc.doc_rebuilder",
     "sources.docproc.doc_deleter",
-    # retrieval 包（待迁移）
-    "auto_retrieval",
-    "entity_retrieval",
-    "vector_retrieval",
-    "hybrid_retrieval",
+    # retrieval 包（已迁移）
+    "sources.retrieval.auto_retrieval",
+    "sources.retrieval.entity_retrieval",
+    "sources.retrieval.vector_retrieval",
+    "sources.retrieval.hybrid_retrieval",
     # agents 包（待迁移）
     "react_agent",
     # kb 包（待迁移）
