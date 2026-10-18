@@ -2,7 +2,7 @@
 
 覆盖 specs/文档解析与格式转换.md 的验收标准：
 - 扩展名与真实格式不符时按魔数嗅探（伪 .doc = ZIP 直读；.docx 名 OLE 内容
-  按 spec 应嗅探走兜底，当前实现直接抛错 → xfail 记录）
+  按魔数嗅探走转换/兜底链）
 - 无 LibreOffice 且非 macOS 时 .doc 由 olefile 纯 Python 兜底抽出可读正文
 - sniff_word_format / find_soffice 的格式与工具探测
 - convert_docx_to_md 对标题/内联格式/列表/表格/代码块/引用/图片占位的解析
@@ -231,10 +231,6 @@ class TestConvertDocToMdRouting:
         assert out == str(tmp_path / "同目录.md")
         assert (tmp_path / "同目录.md").is_file()
 
-    @pytest.mark.xfail(
-        reason="spec与实现不符：spec 要求扩展名 .docx 但内容为 OLE 的文件按魔数"
-               "嗅探走转换/兜底链，实现却优先按扩展名直读而抛 PackageNotFoundError",
-        strict=False)
     def test_docx_suffix_with_ole_content_sniffed_by_magic(self, tmp_path, monkeypatch):
         """扩展名 .docx 实际为 .doc：按 spec 应由魔数嗅探后正确解析。"""
         monkeypatch.setattr(doc_to_md.shutil, "which", lambda name: None)
@@ -345,11 +341,6 @@ class TestConvertDocxToMd:
         assert "1. 第一步" in md
         assert "2. 第二步" in md
 
-    @pytest.mark.xfail(
-        reason="spec与实现不符：模块约定图片转为 '> [图片]' 占位文字，但 "
-               "_paragraph_has_image 用 find(qn('w:drawing')) 只查直接子节点，"
-               "w:drawing 实际嵌套在 w:r 内，图片段落恒判为无图而被丢弃",
-        strict=False)
     def test_image_paragraph_becomes_placeholder(self, tmp_path):
         from docx.shared import Inches as _In
         import zlib

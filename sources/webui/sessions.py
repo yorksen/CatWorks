@@ -118,9 +118,10 @@ def get_session(sid: str) -> dict | None:
 EMPTY_SESSION_NAME = "空会话"
 
 
-def create_session(name: str = "新会话") -> dict:
+def create_session(name: str = "新会话", sid: str | None = None) -> dict:
+    """创建会话；sid 缺省时随机生成，传入时按指定 id 补建（问答路由自动补建用）。"""
     data = _load_sessions()
-    sid = uuid.uuid4().hex
+    sid = sid or uuid.uuid4().hex
     now = _now_iso()
     sess = {"id": sid, "name": name, "created_at": now, "updated_at": now, "messages": []}
     # 创建与会话名对应的资产目录

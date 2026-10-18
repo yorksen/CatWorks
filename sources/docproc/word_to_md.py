@@ -289,7 +289,7 @@ def parse_blocks(doc, images_dir, img_rel, describer, save_images=True):
         has_break, break_before = detect_page_break(item)
         level = heading_level(item)
         text = para_to_markdown(item)
-        images = extract_images(item, doc) if save_images else []
+        images = extract_images(item, doc)
 
         # 检测 INCLUDEPICTURE 域字段（textutil 将 .doc 的域字段扁平化为文本）
         # 命中时下载远程图片走图片处理流程，不输出域字段文本
@@ -314,16 +314,19 @@ def parse_blocks(doc, images_dir, img_rel, describer, save_images=True):
                 para_blocks.append({"type": "para", "text": prefix + text})
         for blob, ext in images:
             img_count += 1
-            name = f"image_{img_count}{ext}"
-            img_path = images_dir / name
-            img_path.write_bytes(blob)
-            desc = describer.describe(img_path, blob)
-            para_blocks.append({
-                "type": "image",
-                "idx": img_count,
-                "rel": f"{img_rel}/{name}",
-                "desc": desc,
-            })
+            if save_images:
+                name = f"image_{img_count}{ext}"
+                img_path = images_dir / name
+                img_path.write_bytes(blob)
+                desc = describer.describe(img_path, blob)
+                para_blocks.append({
+                    "type": "image",
+                    "idx": img_count,
+                    "rel": f"{img_rel}/{name}",
+                    "desc": desc,
+                })
+            else:
+                para_blocks.append({"type": "para", "text": "[图片]"})
         # 下载失败的远程图片保留为带链接的 markdown 图片引用
         for url in failed_pics:
             img_count += 1
@@ -467,7 +470,7 @@ def ensure_docx(path, convert_dir=None):
     缺省使用模块级 DOC_CONVERT_DIR。
     """
     path = Path(path)
-    if path.suffix.lower() == ".docx":
+    if path.suffix.lower() == ".docx" and sniff_word_format(path) == "docx":
         return path
     target_dir = Path(convert_dir) if convert_dir else DOC_CONVERT_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -563,9 +566,7 @@ def convert_word_to_md(word_path, page_chars=PAGE_CHAR_LIMIT,
     # olefile 纯文本兜底，避免无 Office 环境的 Windows 上整批重建失败。
     fmt = sniff_word_format(word_path)
     fallback_text = None
-    if word_path.suffix.lower() == ".docx" or fmt == "docx":
-        docx_path = word_path
-    elif fmt == "ole":
+    if fmt == "ole":
         try:
             docx_path = ensure_docx(word_path, convert_dir=convert_dir)
         except (RuntimeError, OSError, subprocess.SubprocessError) as e:
@@ -573,6 +574,8 @@ def convert_word_to_md(word_path, page_chars=PAGE_CHAR_LIMIT,
                 f"[{stem}] 未找到 LibreOffice/textutil，改用内置纯文本解析（{e}）")
             docx_path = None
             fallback_text = extract_ole_doc_text(word_path)
+    elif word_path.suffix.lower() == ".docx" or fmt == "docx":
+        docx_path = word_path
     else:
         docx_path = ensure_docx(word_path, convert_dir=convert_dir)
 

@@ -8,9 +8,7 @@
 - [[[X]]] 被修正为 [[X]]，死链还原为纯文本
 - 孤儿术语文件（source 中无链接指向）被清理
 - 间隔符归一化（·/・‧/空格）与文件名 _→/ 变体的兼容匹配
-
-其中「代码块与图片语法内的同名文本不被链接」一条与当前实现不符，
-以 xfail 用例标注（详见用例注释）。
+- 代码块与图片语法内的同名文本不被链接
 """
 
 import pytest
@@ -72,12 +70,8 @@ def test_link_text_underscore_slash_variant():
     assert n == 1
 
 
-# ---- 与 spec 不符项：代码块 / 图片语法内的文本不应被链接（当前实现未跳过） ----
+# ---- 代码块 / 图片语法内的文本不应被链接 ----
 
-@pytest.mark.xfail(
-    reason="spec与实现不符：spec 要求跳过代码块内文本，但 link_terms.link_text 未排除代码块",
-    strict=False,
-)
 def test_link_text_skips_code_block():
     terms = {"机器学习"}
     pattern = link_terms.build_pattern(terms)
@@ -87,10 +81,6 @@ def test_link_text_skips_code_block():
     assert n == 0
 
 
-@pytest.mark.xfail(
-    reason="spec与实现不符：spec 要求跳过图片语法内文本，但 link_terms.link_text 未排除图片语法",
-    strict=False,
-)
 def test_link_text_skips_image_syntax():
     terms = {"结构图"}
     pattern = link_terms.build_pattern(terms)

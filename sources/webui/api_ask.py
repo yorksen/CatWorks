@@ -13,7 +13,10 @@ from sources.agents import react_agent
 
 from .assets import _assets_root
 from .multipart import parse_multipart
-from .sessions import _persist_session_messages, append_session_log
+from .sessions import (
+    _persist_session_messages, append_session_log, create_session, get_session,
+)
+from .uiprefs import load_ui_prefs
 from .uploads import (
     CONTEXT_EXTENSIONS, CONTEXT_MAX_DOCS, CONTEXT_MAX_TEXT_CHARS,
     CONTEXT_MAX_UPLOAD_BYTES, _extract_context_file_text,
@@ -117,15 +120,22 @@ class AskApiMixin:
             try:
                 data = json.loads(body.decode("utf-8"))
                 query = data.get("query", "")
-                mode = data.get("mode", "auto")
+                mode = data.get("mode")
                 history = data.get("history", [])
                 if not isinstance(history, list):
                     history = []
             except Exception:
-                data, query, mode, history = {}, "", "auto", []
+                data, query, mode, history = {}, "", None, []
             pinned_files = _parse_pinned_files(data)
             external_docs = _parse_external_docs(data)
             web_search = bool(data.get("web_search", False))
+            session_id = (data.get("session_id") or "").strip() or None
+            # 会话不存在时自动补建，保证资产目录与消息容器可用
+            if session_id and not get_session(session_id):
+                create_session(sid=session_id)
+            # mode 省略时取该会话保存的检索模式（ui_prefs），非法值回退 auto
+            if mode is None and session_id:
+                mode = load_ui_prefs()["mode"]
             if mode not in ("entity", "vector", "hybrid", "auto", "none"):
                 mode = "auto"
             # 引用型附件：无会话上下文，外部临时引用无法按名取回内容（占位说明）
@@ -150,16 +160,22 @@ class AskApiMixin:
             try:
                 data = json.loads(body.decode("utf-8"))
                 query = data.get("query", "")
-                mode = data.get("mode", "auto")
+                mode = data.get("mode")
                 history = data.get("history", [])
                 if not isinstance(history, list):
                     history = []
             except Exception:
-                data, query, mode, history = {}, "", "auto", []
+                data, query, mode, history = {}, "", None, []
             pinned_files = _parse_pinned_files(data)
             external_docs = _parse_external_docs(data)
             web_search = bool(data.get("web_search", False))
             session_id = (data.get("session_id") or "").strip() or None
+            # 会话不存在时自动补建，保证资产目录与消息容器可用
+            if session_id and not get_session(session_id):
+                create_session(sid=session_id)
+            # mode 省略时取该会话保存的检索模式（ui_prefs），非法值回退 auto
+            if mode is None and session_id:
+                mode = load_ui_prefs()["mode"]
             # 引用型附件解析：先缓存本次携带全文的文档，再把 ref 条目按名解析为文本
             #（ext→会话缓存；asset/asset-folder→资产目录现读；知识库引用在前端已并入 files）
             store_session_docs(session_id, [d for d in external_docs if not d.get("ref")])

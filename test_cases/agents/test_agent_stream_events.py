@@ -5,6 +5,7 @@
   tool_calls 收集自各消息的 tool_calls，metadata 为本轮收集的检索元数据；
 - recursion_limit 取自设置页 agent_max_rounds：合法档位（25~100）原样传入，
   非法值（越界/非数字/空）回退默认 30；run_query/stream_query 均将其传入 config；
+  达到 recursion_limit 时答案末尾追加「已达到 React 智能体的最大执行轮次」提示；
 - stream_query 按 thinking_token → tool_call/tool_result → finalize_answer → done
   顺序构造 SSE 事件；
 - tool_call 事件的输入摘要规则（query / path+content 字符数 / new_name 箭头 /
@@ -13,7 +14,7 @@
   工具输出统一转文本并按 2000 字符截断；
 - finalize_answer 携带完整答案全文；
 - error 事件：agent 流中途抛异常时下发一条 error 事件，且仍以下发 done 收尾；
-- done 事件携带本轮 metadata 与 file_ops 标记；
+- done 事件携带本轮 metadata、文件操作列表 file_ops 与 token 用量 token_usage；
 - agent_context 本轮 metadata / file_ops 记录：每轮问答开始时重置、
   工具执行时追加、按请求隔离；
 - 非法 mode 回退为 auto。
@@ -244,8 +245,9 @@ def test_stream_full_event_sequence(monkeypatch):
     assert events[2]["output"] == "检索结果文本"
     # finalize_answer 携带完整答案全文
     assert events[3] == {"type": "finalize_answer", "text": "最终答案"}
-    # done 携带本轮 metadata 与 file_ops
-    assert events[4] == {"type": "done", "metadata": [meta], "file_ops": False}
+    # done 携带本轮 metadata、文件操作列表与 token 用量
+    assert events[4] == {"type": "done", "metadata": [meta],
+                         "file_ops": [], "token_usage": {}}
 
 
 def test_stream_tool_result_metadata_only_for_retrieval_tools(monkeypatch):
@@ -324,7 +326,7 @@ def test_stream_error_event_then_done(monkeypatch):
 
 
 def test_stream_done_carries_file_ops_flag(monkeypatch):
-    """本轮发生过文件操作时 done 的 file_ops 为真；未发生时为假（含上轮残留重置）。"""
+    """本轮发生过文件操作时 done 的 file_ops 列表非空；未发生时为空（含上轮残留重置）。"""
 
     async def _events_with_op():
         ra._flag_file_ops()  # 模拟本轮文件操作工具执行成功
@@ -334,7 +336,7 @@ def test_stream_done_carries_file_ops_flag(monkeypatch):
     agent = _FakeStreamAgent(_events_with_op)
     monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
     done = [e for e in _run_stream(agent) if e["type"] == "done"][0]
-    assert done["file_ops"] is True
+    assert isinstance(done["file_ops"], list) and len(done["file_ops"]) == 1
 
     # 上轮遗留的标记在新一轮开始时被重置
     ra._flag_file_ops()
@@ -346,15 +348,11 @@ def test_stream_done_carries_file_ops_flag(monkeypatch):
     agent2 = _FakeStreamAgent(_events_no_op)
     monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent2)
     done2 = [e for e in _run_stream(agent2) if e["type"] == "done"][0]
-    assert done2["file_ops"] is False
+    assert done2["file_ops"] == []
 
 
-# ---- spec 期望但实现未达成的行为（疑似 bug，xfail 标记）
+# ---- recursion_limit 提示与 done 事件载荷（spec §3/§5）
 
-@pytest.mark.xfail(reason="spec与实现不符：spec 要求达到 recursion_limit 时答案末尾追加"
-                          "「已达到 React 智能体的最大执行轮次」提示，stream_query 目前"
-                          "只把 GraphRecursionError 作为 error 事件下发",
-                   strict=False)
 def test_stream_recursion_limit_hint_appended(monkeypatch):
     """spec §5：达到最大执行轮次时答案末尾应出现提示文案。"""
 
@@ -370,21 +368,16 @@ def test_stream_recursion_limit_hint_appended(monkeypatch):
     assert any("最大执行轮次" in t for t in texts)
 
 
-@pytest.mark.xfail(reason="spec与实现不符：spec 要求达到 recursion_limit 时答案末尾追加"
-                          "「最大执行轮次」提示，run_query 目前直接抛出 GraphRecursionError",
-                   strict=False)
 def test_run_query_recursion_limit_hint_appended(monkeypatch):
+    """spec §5：run_query 达到最大执行轮次时答案末尾应出现提示文案。"""
     agent = _FakeInvokeAgent(exc=GraphRecursionError("Recursion limit of 30 reached"))
     monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
     out = ra.run_query("问题")
     assert "最大执行轮次" in out["answer"]
 
 
-@pytest.mark.xfail(reason="spec与实现不符：spec（问答与流式输出 §3、大模型资产文件操作工具 "
-                          "验收标准）要求 done 事件携带「本轮文件操作列表」且与实际变更一致，"
-                          "实现仅返回布尔标记 file_ops",
-                   strict=False)
 def test_done_file_ops_is_operation_list(monkeypatch):
+    """spec §3：done 事件的 file_ops 为本轮文件操作列表（而非布尔标记）。"""
     async def _events():
         ra._flag_file_ops()  # 模拟本轮发生过文件操作
         yield {"event": "on_chat_model_end",
@@ -396,10 +389,8 @@ def test_done_file_ops_is_operation_list(monkeypatch):
     assert isinstance(done["file_ops"], list)
 
 
-@pytest.mark.xfail(reason="spec与实现不符：spec（问答与流式输出 §3）要求 done 事件携带 "
-                          "token 用量 metadata，实现未采集任何 token 用量信息",
-                   strict=False)
 def test_done_contains_token_usage(monkeypatch):
+    """spec §3：done 事件携带 token 用量 metadata。"""
     async def _events():
         yield {"event": "on_chat_model_end",
                "data": {"output": SimpleNamespace(tool_calls=[], content="答案")}}
