@@ -4,9 +4,9 @@ import json
 
 from urllib.parse import unquote
 
-import app_core
-import editor_state
-from paths import BASE
+from sources.core import app_core
+from sources.core import editor_state
+from sources.core.paths import BASE
 
 from .sessions import (
     create_session, delete_session, get_session, list_sessions,

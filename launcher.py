@@ -93,7 +93,7 @@ class JsApi:
     def has_unsaved_assets(self):
         """是否存在未保存的资产文件（前端退出确认流程用于判断/展示）。"""
         try:
-            import editor_state
+            from sources.core import editor_state
             return {"unsaved": editor_state.has_any_dirty()}
         except Exception as e:
             return {"unsaved": False, "error": str(e)}
@@ -193,7 +193,7 @@ def _make_on_closing(window):
     def _on_closing():
         if not _force_close[0]:
             try:
-                import editor_state
+                from sources.core import editor_state
                 unsaved = editor_state.has_any_dirty()
             except Exception:
                 unsaved = False
@@ -230,7 +230,7 @@ def _patch_should_terminate(window, cocoa_mod=None):
     def applicationShouldTerminate_(self, app):
         if not _force_close[0]:
             try:
-                import editor_state
+                from sources.core import editor_state
                 unsaved = editor_state.has_any_dirty()
             except Exception:
                 unsaved = False
@@ -268,7 +268,7 @@ def start_server(port: int):
     from webui.network import _server_serve_loop
 
     # 初始监听地址由配置决定
-    import app_config
+    from sources.core import app_config
     expose = bool(app_config.get("expose_network"))
     host = "0.0.0.0" if expose else "127.0.0.1"
 
@@ -376,7 +376,7 @@ def _native_localized_strings():
 # 把上次的窗口位置/大小存在 Workspace/window_state.json，下次启动恢复。
 # 轻量级：无额外依赖，仅读写一个 JSON 文件。
 def _window_state_path():
-    from paths import BASE
+    from sources.core.paths import BASE
     return BASE / "Workspace" / "window_state.json"
 
 

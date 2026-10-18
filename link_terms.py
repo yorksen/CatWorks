@@ -1,9 +1,9 @@
-from paths import BASE
+from sources.core.paths import BASE
 
 import re
 from pathlib import Path
 
-import parallel_utils
+from sources.core import parallel_utils
 
 
 SOURCE_DIR = BASE / "Workspace" / "Wiki" / "source"

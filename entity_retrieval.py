@@ -13,8 +13,8 @@
 import json
 import sqlite3
 
-import prompts
-from app_core import (
+from sources.core import prompts
+from sources.core.app_core import (
     DB_PATH,
     TOP_K_PER_ENTITY,
     MAX_FINAL_DOCS,

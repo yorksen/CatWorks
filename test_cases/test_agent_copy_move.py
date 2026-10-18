@@ -182,7 +182,7 @@ def test_move_file_requires_target_dir_param(agent):
 def test_move_file_migrates_dirty_state(agent):
     """移动带未保存内容的文件：dirty 状态迁移到新路径，存档写回新位置。"""
     ra, root = agent
-    import editor_state
+    from sources.core import editor_state
     f = _mkfile(root, "A/a.md", "磁盘原文")
     editor_state.mark_dirty("s1", "A/a.md", "未保存内容", f)
     _mkdir(root, "B")
@@ -235,7 +235,7 @@ def test_move_root_rejected(agent):
 def test_move_directory_migrates_dirty_state_with_abs(agent):
     """移动含未保存文件的文件夹：前缀迁移 + abs 改写，存档必须写回新目录。"""
     ra, root = agent
-    import editor_state
+    from sources.core import editor_state
     f = _mkfile(root, "d/a.md", "磁盘原文")
     editor_state.mark_dirty("s1", "d/a.md", "目录内未保存", f)
     _mkdir(root, "dst")

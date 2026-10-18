@@ -7,7 +7,7 @@
 
 import json
 
-from paths import STATIC_DIR
+from sources.core.paths import STATIC_DIR
 
 from .uiprefs import load_ui_prefs
 

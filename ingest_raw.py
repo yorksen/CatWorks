@@ -26,8 +26,8 @@ from pathlib import Path
 
 import md_parser
 import word_to_md
-from parallel_utils import run_ordered
-from paths import BASE
+from sources.core.parallel_utils import run_ordered
+from sources.core.paths import BASE
 
 RAW_DIR = BASE / "Workspace" / "Raw"
 

@@ -19,7 +19,7 @@ import numpy as np
 import jieba
 from rank_bm25 import BM25Okapi
 
-from app_core import (
+from sources.core.app_core import (
     MAX_FINAL_DOCS,
     build_context_with_evidence,
     generate_answer,
@@ -28,7 +28,7 @@ from app_core import (
     strip_links,
 )
 from vector_retrieval import _cosine_from_l2
-import app_config
+from sources.core import app_config
 
 # ===== 混合检索参数 =====
 HYBRID_K = 4         # 单个问题在混合检索中返回的切片数（参考脚本取 4）

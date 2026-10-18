@@ -5,7 +5,7 @@
 输出 index.md 作为整个 Wiki 的总目录。
 """
 
-from paths import BASE
+from sources.core.paths import BASE
 
 import os
 import json
@@ -15,10 +15,10 @@ from collections import defaultdict
 
 import dashscope
 
-import parallel_utils
-import app_config
-import app_core
-import prompts
+from sources.core import parallel_utils
+from sources.core import app_config
+from sources.core import app_core
+from sources.core import prompts
 
 # ===== 配置 =====
 

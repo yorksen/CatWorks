@@ -44,14 +44,17 @@ for pkg in COLLECT_PACKAGES:
         pass
 
 # 项目自身的 Python 模块（随主入口一起分析，但显式列出以防遗漏）
+# core 包（已迁移至 sources/core/）
 project_modules = [
-    "gui_main", "app_core", "react_agent", "doc_rebuilder", "doc_deleter",
+    "sources.core.paths", "sources.core.app_config", "sources.core.app_core",
+    "sources.core.editor_state", "sources.core.parallel_utils",
+    "sources.core.prompts", "sources.core.prompt_enhancers",
+    # 以下模块后续步骤迁移，暂时保留平铺名
+    "gui_main", "react_agent", "doc_rebuilder", "doc_deleter",
     "build_vector_db", "gen_index", "extract_terms", "entity_retrieval",
     "vector_retrieval", "hybrid_retrieval", "auto_retrieval", "word_to_md",
     "md_to_word", "md_parser", "pipeline", "build_index_db", "link_terms",
-    "simple_agent", "ingest_raw", "parallel_utils", "doc_to_md",
-    "app_config",
-    "paths",
+    "simple_agent", "ingest_raw", "doc_to_md",
     # Web 界面包（gui_main 已拆分至此）
     "webui", "webui.version", "webui.network", "webui.sessions",
     "webui.assets", "webui.uploads", "webui.uiprefs", "webui.page",

@@ -25,9 +25,9 @@ from dashscope import Generation
 from langchain_community.embeddings import DashScopeEmbeddings
 from langchain_community.vectorstores import FAISS
 
-import app_config
-import prompts
-from paths import BASE
+from sources.core import app_config
+from sources.core import prompts
+from sources.core.paths import BASE
 
 WIKI_DIR = BASE / "Workspace" / "Wiki"
 SOURCE_DIR = WIKI_DIR / "source"

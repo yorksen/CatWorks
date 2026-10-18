@@ -13,7 +13,7 @@
   python build_index_db.py stats            # 打印数据库统计信息
 """
 
-from paths import BASE
+from sources.core.paths import BASE
 
 import argparse
 import re
@@ -21,7 +21,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-import parallel_utils
+from sources.core import parallel_utils
 
 
 WIKI_DIR = BASE / "Workspace" / "Wiki"

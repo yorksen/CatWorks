@@ -25,7 +25,7 @@ Workspace/Raw 下的 Word 文档解析后输出到 Workspace/Wiki/source，使�
   python word_to_md.py <目录>          # 批量解析某目录
 """
 
-from paths import BASE
+from sources.core.paths import BASE
 
 import hashlib
 import html
@@ -41,9 +41,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-import parallel_utils
-import app_core
-import prompts
+from sources.core import parallel_utils
+from sources.core import app_core
+from sources.core import prompts
 import dashscope
 from dashscope import Generation, MultiModalConversation
 from docx import Document

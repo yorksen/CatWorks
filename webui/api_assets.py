@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 import doc_to_md
-import editor_state
+from sources.core import editor_state
 import md_to_word
 
 from .assets import (
