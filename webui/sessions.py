@@ -14,6 +14,7 @@ from pathlib import Path
 
 from paths import BASE
 import app_core
+import prompts
 
 # ============================== 会话持久化 ==============================
 
@@ -310,8 +311,8 @@ def generate_session_name(user_text: str, ai_text: str) -> str:
     """调用 LLM 根据首条对话生成简洁的会话标题（不超过 20 字）。失败时用用户问题截断。"""
     try:
         messages = [
-            {"role": "system", "content": "你是一个对话标题生成助手，根据用户与助手的首条对话生成一个不超过12个字的中文标题，只输出标题文字，不要加引号或解释。"},
-            {"role": "user", "content": f"用户：{user_text[:200]}\n助手：{ai_text[:200]}"},
+            {"role": "system", "content": prompts.SESSION_TITLE_SYSTEM},
+            {"role": "user", "content": prompts.session_title_user_prompt(user_text, ai_text)},
         ]
         name = (app_core.call_llm(messages, max_tokens=64) or "").strip()
         name = name.strip('"\'《》「』').splitlines()[0].strip()

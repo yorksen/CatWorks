@@ -18,6 +18,7 @@ import dashscope
 import parallel_utils
 import app_config
 import app_core
+import prompts
 
 # ===== 配置 =====
 
@@ -40,24 +41,6 @@ INDEX_MAX_WORKERS = int(
 
 dashscope.api_key = os.getenv("DASHSCOPE_API_KEY", "")
 dashscope.timeout = 120
-
-SYSTEM_PROMPT = """你是一个知识库索引生成助手。请将给定的术语列表分门别类，并为每个术语生成简短说明。
-
-要求：
-1. 按主题将术语分组，类别名称简洁（2-8字），如"赛事概念""球场位置""传奇球星""传统强队"等
-2. 每个术语的说明简明扼要（5-20字），便于人类快速理解其含义
-3. 必须覆盖所有术语，不得遗漏
-4. 同类术语应归入同一类别
-5. 只输出 JSON 数组：[{"term": "原词", "category": "类别名", "desc": "简短说明"}, ...]
-6. 不要输出任何解释文字"""
-
-SOURCE_SYSTEM_PROMPT = """你是一个知识库索引生成助手。请将给定的文档标题列表按主题分类。
-
-要求：
-1. 按主题将文档分组，类别名称简洁（2-8字）
-2. 必须覆盖所有文档，不得遗漏
-3. 只输出 JSON 数组：[{"title": "原标题", "category": "类别名"}, ...]
-4. 不要输出任何解释文字"""
 
 
 def collect_terms():
@@ -162,7 +145,7 @@ def run_classify_batch(spec):
             f"{terms_str}\n\n"
             f"请分门别类并生成简短说明，只输出 JSON。"
         )
-        system_prompt = SYSTEM_PROMPT
+        system_prompt = prompts.GEN_INDEX_SYSTEM
     else:
         batch = spec["batch"]
         label = f"源文档 批次 {bn}/{nb}"
@@ -172,7 +155,7 @@ def run_classify_batch(spec):
             f"{titles_str}\n\n"
             f"请按主题分类，只输出 JSON。"
         )
-        system_prompt = SOURCE_SYSTEM_PROMPT
+        system_prompt = prompts.GEN_INDEX_SOURCE_SYSTEM
 
     messages = [
         {"role": "system", "content": system_prompt},

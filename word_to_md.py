@@ -43,6 +43,7 @@ from pathlib import Path
 
 import parallel_utils
 import app_core
+import prompts
 import dashscope
 from dashscope import Generation, MultiModalConversation
 from docx import Document
@@ -70,34 +71,6 @@ IMAGE_MODEL = "qwen3-vl-plus"
 TRANSLATE_MODELS = ["qwen-flash", "qwen-turbo"]
 # 无分页符时估算的单页字符数
 PAGE_CHAR_LIMIT = 1000
-
-# 图片识别提示词：视觉模型先判断图片类型——结构图输出 Mermaid 源码块；
-# 照片/截图/装饰图输出文字描述（两类规则与输出格式二选一）。
-IMAGE_PROMPT = (
-    "你是图片分析助手。请先判断这张图片属于下面哪一类，然后严格按对应规则输出：\n"
-    "一、若图片是结构类图表（流程图、架构图、时序图、类图、状态图、ER 图等"
-    "由节点和连线组成的示意图）：请将其转换为 Mermaid 图表代码，只输出一个"
-    "以 ```mermaid 开头、``` 结尾的代码块，不要输出任何其他文字。"
-    "节点与连线上的文字使用图中可见的原文；若原文含非中文文字"
-    "（如英文、日文、韩文等），在该外文后面用中文括号附上对应的中文翻译，"
-    "例如：Epcot（艾波卡特）。\n"
-    "二、其余图片（照片、截图、装饰图等）：请详细描述图片的内容："
-    "1.整体内容与主题；2.图片中全部可见的文字；3.主要元素与布局。"
-    "若图片中的文字或你的描述中含有非中文文字，在该外文后面用中文括号附上"
-    "对应的中文翻译，例如：Epcot（艾波卡特）。直接输出描述文字，"
-    "不要使用代码块。"
-)
-
-TRANSLATE_PROMPT = (
-    "你是翻译助手。给你一个 JSON 字符串数组，请对数组中每个元素做如下处理：\n"
-    "1. 完整保留原文内容（包括 markdown 标记、标点、换行、引用编号如[1]）；\n"
-    "2. 仅在其中出现的非中文外文（如英文、日文、韩文等）单词或短语后面，"
-    "用中文括号附上对应的中文翻译，例如：Epcot（艾波卡特）；\n"
-    "3. 若某外文紧邻的前面或后面已经有对应的中文名称/翻译，则该处无需再添加；\n"
-    "4. 纯数字、标点、网址、[1]之类的引用编号无需翻译。\n"
-    "直接输出 JSON 字符串数组，长度必须与输入完全一致，不要输出任何其他内容。\n"
-    "输入：\n"
-)
 
 dashscope.api_key = os.getenv("DASHSCOPE_API_KEY", "")
 
@@ -357,7 +330,7 @@ class ImageDescriber:
             if key in self.cache:
                 print(f"  [图片缓存命中] {image_path.name}")
                 return self.cache[key]
-        prompt = prompt or IMAGE_PROMPT
+        prompt = prompt or prompts.IMAGE_PROMPT
         vc = app_core.get_vision_config()
         model = vc.get("model") or IMAGE_MODEL
         print(f"  [调用 {model}（{vc['provider']}）] {image_path.name}")
@@ -537,7 +510,7 @@ class BatchTranslator:
             return {t: self.cache[hashlib.md5(t.encode()).hexdigest()] for t in uniq}
 
     def _translate_batch(self, batch):
-        prompt = TRANSLATE_PROMPT + json.dumps(batch, ensure_ascii=False)
+        prompt = prompts.TRANSLATE_PROMPT + json.dumps(batch, ensure_ascii=False)
         # 本地部署 LLM：走统一的 OpenAI 兼容路由，直接使用设置页配置的模型
         if app_core.get_llm_config()["provider"] == "local":
             content = app_core.call_llm([{"role": "user", "content": prompt}])

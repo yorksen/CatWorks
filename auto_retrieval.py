@@ -15,6 +15,7 @@
 import re
 
 from app_core import call_llm
+import prompts
 import entity_retrieval
 import vector_retrieval
 import hybrid_retrieval
@@ -30,25 +31,9 @@ DEFAULT_METHOD = "hybrid"   # LLM 判断失败时的兜底（词面+语义覆盖
 
 def choose_retrieval_method(query: str) -> str:
     """让 LLM 根据问题选择最佳检索方式，返回 entity/vector/hybrid。"""
-    prompt = f"""你是一个检索路由助手。根据用户问题，判断应使用以下三种检索方式中的哪一种：
-
-【entity 实体检索】基于知识库中已抽取的具体实体/概念（人名、公司、产品、术语等）与其关联文档的精确索引。
-  适用：问题明确指向一个或几个具体名称，询问这些实体的情况、实体间对比、共同经历、集合关系等。
-  例：「华为和小米在折叠屏手机市场的销量如何？」「阿里云的核心产品有哪些？」
-
-【vector 向量检索】基于文本语义相似度检索，不依赖问题里出现知识库中的准确名称。
-  适用：问题表述宽泛、描述性强、只给出场景或特征而没有明确实体名，需要按语义理解召回。
-  例：「有哪些产品发布后口碑出现了反转？」「介绍一下分布式系统中常见的缓存策略」
-
-【hybrid BM25向量检索】同时综合 BM25 词面关键词匹配与向量语义相似度。
-  适用：问题既包含明确的关键词/专有名词，又可能需要语义扩展；或难以判断精确名称是否齐全时，兼顾准确与覆盖。
-  例：「大模型微调阶段的学习率和批次大小如何设置？」「核心工程师离职之后项目架构有什么变化？」
-
-用户问题：{query}
-
-只输出一个词（entity / vector / hybrid），不要输出任何其他内容。"""
+    prompt = prompts.retrieval_route_prompt(query)
     messages = [
-        {"role": "system", "content": "你是检索路由助手，只输出 entity、vector 或 hybrid 中的一个词。"},
+        {"role": "system", "content": prompts.RETRIEVAL_ROUTE_SYSTEM},
         {"role": "user", "content": prompt},
     ]
     text = call_llm(messages, max_tokens=32)

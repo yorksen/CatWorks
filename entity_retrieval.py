@@ -13,6 +13,7 @@
 import json
 import sqlite3
 
+import prompts
 from app_core import (
     DB_PATH,
     TOP_K_PER_ENTITY,
@@ -135,23 +136,9 @@ def decide_documents(query: str, entity_doc_sets: dict) -> list:
         sets_desc.append(f"实体「{ent}」召回文档：{', '.join(docs)}")
     sets_text = "\n".join(sets_desc)
 
-    prompt = f"""用户问题：{query}
-
-已从问题中提取出以下实体，每个实体召回了若干文档：
-{sets_text}
-
-这些文档集合之间可能存在交集（多个实体共有的文档）、并集等关系。
-请根据用户问题的语义，判断应该使用哪些文档来回答：
-- 若问题涉及多个实体的**共同点/对比**，优先取交集文档
-- 若问题涉及任一实体的**各自情况**，取并集文档
-- 若问题聚焦单个实体，仅取该实体的文档
-- 文档总数尽量控制在 {MAX_FINAL_DOCS} 篇以内
-
-只输出 JSON 数组，数组元素必须是上面列出的文档**完整文件名**（含 .md 扩展名），
-不要修改、缩写或去掉扩展名。不要任何解释文字。
-"""
+    prompt = prompts.doc_select_prompt(query, sets_text, MAX_FINAL_DOCS)
     messages = [
-        {"role": "system", "content": "你是一个文档集合选择助手，只输出 JSON 数组。"},
+        {"role": "system", "content": prompts.DOC_SELECT_SYSTEM},
         {"role": "user", "content": prompt},
     ]
     text = call_llm(messages, max_tokens=1024)

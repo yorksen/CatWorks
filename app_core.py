@@ -26,6 +26,7 @@ from langchain_community.embeddings import DashScopeEmbeddings
 from langchain_community.vectorstores import FAISS
 
 import app_config
+import prompts
 from paths import BASE
 
 WIKI_DIR = BASE / "Workspace" / "Wiki"
@@ -473,17 +474,9 @@ def call_llm(messages, max_tokens=2048):
 
 def generate_answer(query: str, context: str) -> str:
     """基于上下文生成回答"""
-    prompt = f"""请基于以下参考资料回答用户问题。回答应简洁准确，引用资料中的信息。
-若资料中没有相关信息，请如实说明。
-
-【参考资料】
-{context}
-
-【用户问题】
-{query}
-"""
+    prompt = prompts.qa_prompt(context, query)
     messages = [
-        {"role": "system", "content": "你是一个知识库问答助手，严格依据参考资料回答。"},
+        {"role": "system", "content": prompts.QA_SYSTEM},
         {"role": "user", "content": prompt},
     ]
     answer = call_llm(messages, max_tokens=2048)
@@ -562,15 +555,9 @@ def generate_multi_queries(query: str, num: int = NUM_VARIANT_QUERIES) -> list:
     """用 LLM 将用户问题改写为多个不同视角的类似问题（Multi-Query）。
     返回 [原始问题, 变体1, 变体2, ...]。
     """
-    prompt = f"""你是一个AI助手，负责生成多个不同视角的搜索查询。
-给定一个用户问题，生成{num}个不同但语义相关的查询，以帮助从知识库中检索更全面的信息。
-每个查询应从不同角度表达相同的信息需求（例如换一种说法、使用相关表述）。
-
-原始问题: {query}
-
-请直接输出{num}个查询，每行一个，不要编号和其他内容:"""
+    prompt = prompts.multi_query_prompt(query, num)
     messages = [
-        {"role": "system", "content": "你是一个搜索查询改写助手。"},
+        {"role": "system", "content": prompts.MULTI_QUERY_SYSTEM},
         {"role": "user", "content": prompt},
     ]
     text = call_llm(messages, max_tokens=512)

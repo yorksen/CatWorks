@@ -3,16 +3,11 @@ import dashscope
 from qwen_agent.agents import Assistant
 from qwen_agent.gui import WebUI
 
+import prompts
+
 # 配置 DashScope API
 dashscope.api_key = os.getenv('DASHSCOPE_API_KEY', '')
 dashscope.timeout = 30
-
-# 系统提示词
-system_prompt = """
-1.我是你的智能助手，我可以回答你的各种问题，包括地图导航、路线规划等地理相关问题。
-2.你扮演一个搜索助手，你具有网络搜索、信息检索、内容提取等能力。你可以帮助用户搜索新闻、查找信息、提取网页内容等。 你应该充分利用 Tavily 搜索的各种功能来提供专业的建议。
-3.当涉及到地理位置相关信息时，你应该通过amap-maps提供的服务获取这些信息，而不能自己编造。
-"""
 
 tools = [
 {
@@ -63,7 +58,7 @@ def create_agent():
     return Assistant(
         llm=llm_cfg,
         name='智能助手',
-        system_message=system_prompt,
+        system_message=prompts.SIMPLE_AGENT_SYSTEM,
         function_list=tools
     )
 
