@@ -1,7 +1,6 @@
 """launcher 退出确认能力测试（spec §3.8 / §1.10）。
 
 覆盖 JsApi 暴露给前端的原生方法：
-- has_unsaved_assets：以后端 editor_state 为权威判断是否存在未保存资产；
 - confirm_exit：用户在前端确认「继续退出」后置强制关闭标志，由后台守护
   线程延迟销毁窗口（不能在 bridge 调用线程同步销毁，否则其回传 Promise
   结果的 evaluate_js 随 WebView 拆除永不完成、非守护线程挂死、进程无法退出），
@@ -47,30 +46,6 @@ def launcher(editor_state_module, monkeypatch):
 
     launcher._force_close[0] = False
     launcher._close_confirming[0] = False
-
-
-def test_has_unsaved_assets_false_when_clean(launcher):
-    launcher_mod, _, _ = launcher
-    assert launcher_mod.JsApi().has_unsaved_assets() == {"unsaved": False}
-
-
-def test_has_unsaved_assets_true_when_dirty(launcher, tmp_path):
-    launcher_mod, editor_state, _ = launcher
-    editor_state.EditorState.mark_dirty("s1", "a.md", "改", tmp_path / "a.md")
-    assert launcher_mod.JsApi().has_unsaved_assets() == {"unsaved": True}
-
-
-def test_has_unsaved_assets_swallows_errors(launcher, monkeypatch):
-    """状态查询本身异常时不得阻断退出流程：返回 unsaved=False 并带 error。"""
-    launcher_mod, editor_state, _ = launcher
-
-    def boom():
-        raise RuntimeError("state unavailable")
-
-    monkeypatch.setattr(editor_state, "has_any_dirty", boom)
-    out = launcher_mod.JsApi().has_unsaved_assets()
-    assert out["unsaved"] is False
-    assert "state unavailable" in out["error"]
 
 
 def test_confirm_exit_sets_flag_and_returns_without_destroying(launcher, monkeypatch):

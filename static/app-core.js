@@ -881,7 +881,6 @@ function clearDirty(sid, path) {
   _scheduleDirtyRender();
 }
 function hasDirty(sid) { return _editorDirtySessions.has(sid); }
-function getDirtyContent(sid, path) { return _dirtyBuffer.get(_dirtyKey(sid, path)); }
 
 // 文件/目录被删除：清除该范围内所有本地未保存镜像与后端集合缓存
 // （后端已同步清除该文件的未保存内存，此处避免本地残留星号/内存泄漏）

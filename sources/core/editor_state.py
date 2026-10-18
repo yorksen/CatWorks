@@ -286,25 +286,6 @@ class EditorState:
             return sorted(_split_key(k)[1] for k in cls._dirty if k.startswith(prefix))
 
     @classmethod
-    def dirty_dirs(cls, session_id):
-        """包含未保存文件的目录相对路径集合（含根目录，以空串表示）。
-
-        对每个未保存文件路径，收集其所有祖先目录，用于资产目录树中将
-        未保存文件的上层目录标红（spec §3.11）。空串代表资产根目录。
-        """
-        dirs = set()
-        for file_path in cls.dirty_paths(session_id):
-            p = file_path
-            while True:
-                idx = p.rfind("/")
-                if idx <= 0:
-                    dirs.add("")  # 根目录
-                    break
-                p = p[:idx]
-                dirs.add(p)
-        return dirs
-
-    @classmethod
     def dirty_sessions(cls):
         """存在未保存内容的所有会话 ID 列表（供会话列表红点/星号）。"""
         with cls._lock:
@@ -312,7 +293,7 @@ class EditorState:
 
     @classmethod
     def has_any_dirty(cls):
-        """是否存在任何未保存内容（退出应用确认用；锁内快照判断）。"""
+        """是否存在任何未保存内容（关闭/退出拦截判断用；锁内快照）。"""
         with cls._lock:
             return bool(cls._dirty)
 
@@ -370,24 +351,6 @@ class EditorState:
             if now is not None and not (changed and editing):
                 cls._mtimes[k] = now
             return {"path": path, "changed": changed, "editing": editing}
-
-    # ---------------- 内容写入（LLM 协同编辑分流） ----------------
-
-    @classmethod
-    def update_content(cls, session_id, path, content, abs_path, editing):
-        """LLM 修改内容：编辑态→写内存 + 置 pending；非编辑态→直接落盘。
-
-        非编辑态即时存档，不产生未保存状态；写盘后**不同步** mtime 基线，
-        使前端的外部变更检测能感知本次写入并刷新显示。
-        """
-        if editing:
-            cls.mark_dirty(session_id, path, content, abs_path)
-            cls.set_pending(session_id, path, content)
-            return {"saved": False, "length": len(content)}
-        Path(abs_path).write_text(content, encoding="utf-8")
-        with cls._lock:
-            cls.clear_pending(session_id, path)
-        return {"saved": True, "length": len(content)}
 
     # ---------------- 存档 ----------------
 
@@ -569,10 +532,6 @@ def dirty_paths(session_id):
     return EditorState.dirty_paths(session_id)
 
 
-def dirty_dirs(session_id):
-    return EditorState.dirty_dirs(session_id)
-
-
 def dirty_sessions():
     return EditorState.dirty_sessions()
 
@@ -595,10 +554,6 @@ def clear_pending(session_id, path=None):
 
 def check_external_change(session_id):
     return EditorState.check_external_change(session_id)
-
-
-def update_content(session_id, path, content, abs_path, editing):
-    return EditorState.update_content(session_id, path, content, abs_path, editing)
 
 
 def save(session_id, path=None, content=None, expect_version=None):

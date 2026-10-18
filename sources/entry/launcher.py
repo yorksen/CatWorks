@@ -92,14 +92,6 @@ class JsApi:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    def has_unsaved_assets(self):
-        """是否存在未保存的资产文件（前端退出确认流程用于判断/展示）。"""
-        try:
-            from sources.core import editor_state
-            return {"unsaved": editor_state.has_any_dirty()}
-        except Exception as e:
-            return {"unsaved": False, "error": str(e)}
-
     def confirm_exit(self):
         """用户在前端确认「继续退出」后调用：强制关闭窗口（跳过未保存拦截）。
 

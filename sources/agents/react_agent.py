@@ -19,7 +19,6 @@ create_agent 驱动 ReAct Loop：
   - stream_query()     异步生成器，逐 token 流式输出推理/回答 + 工具调用事件
 """
 
-import asyncio
 import json
 import os
 import re
@@ -909,11 +908,6 @@ def _build_system_prompt(web_search: bool = False, kb_enabled: bool = True) -> s
     )
 
 
-def get_default_system_prompt() -> str:
-    """返回内置默认系统提示词（供设置页"恢复默认"功能展示/回填）。"""
-    return prompts.SYSTEM_PROMPT_BASE
-
-
 # 检索模式 -> 允许暴露给大模型的检索工具名集合。
 # 用户在菜单里指定了具体检索方式时只注册对应的检索工具（硬性约束，
 # 不依赖提示词软约束，杜绝模型无视指令调用其他检索工具）；
@@ -1342,8 +1336,3 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
     # 最终回答已通过 thinking_token + finalize_answer 流式输出给前端，
     # 这里发送结束信号与汇总的工具元数据。
     yield {"type": "done", "metadata": _metadata_list(), "file_ops": _file_ops_flagged()}
-
-
-def run_query_async(query: str, mode: str = "auto"):
-    """同步包装 stream_query，便于在非 async 上下文中使用。"""
-    return asyncio.run(stream_query(query, mode))
