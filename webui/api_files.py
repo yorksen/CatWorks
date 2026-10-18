@@ -7,8 +7,8 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-import doc_deleter
-import doc_rebuilder
+from sources.docproc import doc_deleter
+from sources.docproc import doc_rebuilder
 
 from .assets import _index_status_map
 from .sessions import is_session_ext_key_referenced

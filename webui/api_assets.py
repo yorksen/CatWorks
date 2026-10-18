@@ -12,9 +12,9 @@ from io import BytesIO
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-import doc_to_md
+from sources.docproc import doc_to_md
 from sources.core import editor_state
-import md_to_word
+from sources.docproc import md_to_word
 
 from .assets import (
     _assets_root,

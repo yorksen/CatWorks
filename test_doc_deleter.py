@@ -37,7 +37,7 @@ import numpy as np
 sys.path.insert(0, str(BASE))
 
 from sources.core import app_core
-import doc_deleter
+from sources.docproc import doc_deleter
 import build_index_db
 from langchain_community.vectorstores import FAISS
 

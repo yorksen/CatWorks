@@ -3,8 +3,8 @@
 重点覆盖同名不同内容（不同 key）的外部临时附件必须双双注入、标题可区分，
 以及 asset 真实文件与 ext 临时附件的引导分流。
 """
-import doc_deleter
-import doc_rebuilder
+from sources.docproc import doc_deleter
+from sources.docproc import doc_rebuilder
 import react_agent
 
 

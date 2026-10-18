@@ -5,8 +5,8 @@ import json
 import re
 from io import StringIO
 
-import doc_deleter
-import doc_rebuilder
+from sources.docproc import doc_deleter
+from sources.docproc import doc_rebuilder
 import pipeline
 
 

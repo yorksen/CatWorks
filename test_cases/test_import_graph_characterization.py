@@ -25,13 +25,13 @@ MODULES = [
     "sources.core.parallel_utils",
     "sources.core.prompts",
     "sources.core.prompt_enhancers",
-    # docproc 包（待迁移）
-    "doc_to_md",
-    "word_to_md",
-    "md_to_word",
-    "md_parser",
-    "doc_rebuilder",
-    "doc_deleter",
+    # docproc 包（已迁移）
+    "sources.docproc.doc_to_md",
+    "sources.docproc.word_to_md",
+    "sources.docproc.md_to_word",
+    "sources.docproc.md_parser",
+    "sources.docproc.doc_rebuilder",
+    "sources.docproc.doc_deleter",
     # retrieval 包（待迁移）
     "auto_retrieval",
     "entity_retrieval",

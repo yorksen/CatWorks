@@ -24,8 +24,8 @@
 import sys
 from pathlib import Path
 
-import md_parser
-import word_to_md
+from sources.docproc import md_parser
+from sources.docproc import word_to_md
 from sources.core.parallel_utils import run_ordered
 from sources.core.paths import BASE
 

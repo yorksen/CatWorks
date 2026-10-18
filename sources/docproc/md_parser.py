@@ -25,7 +25,7 @@ from pathlib import Path
 
 from sources.core import parallel_utils
 from sources.core.paths import BASE
-import word_to_md
+from sources.docproc import word_to_md
 
 RAW_DIR = BASE / "Workspace" / "Raw"
 OUT_DIR = BASE / "Workspace" / "Wiki" / "source"
