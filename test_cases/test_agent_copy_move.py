@@ -13,7 +13,7 @@ import pytest
 
 @pytest.fixture()
 def agent(editor_state_module, tmp_path):
-    import react_agent as ra
+    from sources.agents import react_agent as ra
 
     ra._set_assets_root(tmp_path)
     ra._set_session_id("s1")

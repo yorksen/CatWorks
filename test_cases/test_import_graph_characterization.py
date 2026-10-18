@@ -37,8 +37,8 @@ MODULES = [
     "sources.retrieval.entity_retrieval",
     "sources.retrieval.vector_retrieval",
     "sources.retrieval.hybrid_retrieval",
-    # agents 包（待迁移）
-    "react_agent",
+    # agents 包（已迁移；simple_agent 依赖外部包 qwen_agent，不在核心导入图中）
+    "sources.agents.react_agent",
     # kb 包（待迁移）
     "pipeline",
     "ingest_raw",
