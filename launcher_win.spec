@@ -91,11 +91,13 @@ project_modules = [
     # retrieval 包（已迁移至 sources/retrieval/）
     "sources.retrieval.auto_retrieval", "sources.retrieval.entity_retrieval",
     "sources.retrieval.vector_retrieval", "sources.retrieval.hybrid_retrieval",
+    # agents 包（已迁移至 sources/agents/）
+    "sources.agents.react_agent", "sources.agents.simple_agent",
     # 以下模块后续步骤迁移，暂时保留平铺名
-    "gui_main", "react_agent",
+    "gui_main",
     "build_vector_db", "gen_index", "extract_terms",
     "pipeline", "build_index_db", "link_terms",
-    "simple_agent", "ingest_raw",
+    "ingest_raw",
     # Web 界面包（gui_main 已拆分至此）
     "webui", "webui.version", "webui.network", "webui.sessions",
     "webui.assets", "webui.uploads", "webui.uiprefs", "webui.page",

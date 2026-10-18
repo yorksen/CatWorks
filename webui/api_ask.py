@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from sources.core import app_core
-import react_agent
+from sources.agents import react_agent
 
 from .assets import _assets_root
 from .sessions import _persist_session_messages, append_session_log

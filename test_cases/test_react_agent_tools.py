@@ -24,7 +24,7 @@ import pytest
 @pytest.fixture()
 def agent(editor_state_module, tmp_path):
     """注入资产根目录并复位 contextvars；用例结束后清理。"""
-    import react_agent as ra
+    from sources.agents import react_agent as ra
 
     ra._set_assets_root(tmp_path)
     ra._set_session_id(None)

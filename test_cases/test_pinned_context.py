@@ -5,7 +5,7 @@
 """
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
-import react_agent
+from sources.agents import react_agent
 
 
 def _docs(*triples):

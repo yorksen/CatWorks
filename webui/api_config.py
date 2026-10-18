@@ -6,7 +6,7 @@ from urllib.parse import unquote
 
 from sources.core import app_config
 from sources.core import app_core
-import react_agent
+from sources.agents import react_agent
 
 from .network import _lan_ip, _schedule_rebind
 from .version import APP_VERSION
