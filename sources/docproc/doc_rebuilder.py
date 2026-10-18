@@ -43,9 +43,9 @@ from sources.core import app_config
 from sources.docproc import doc_deleter
 from sources.docproc import md_parser
 from sources.docproc import word_to_md
-import extract_terms
-import link_terms
-import build_index_db
+from sources.kb import extract_terms
+from sources.kb import link_terms
+from sources.kb import build_index_db
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sources.core.app_core import get_embeddings, faiss_load_local, faiss_save_local
 from langchain_community.vectorstores import FAISS

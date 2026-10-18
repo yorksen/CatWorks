@@ -39,14 +39,14 @@ MODULES = [
     "sources.retrieval.hybrid_retrieval",
     # agents 包（已迁移；simple_agent 依赖外部包 qwen_agent，不在核心导入图中）
     "sources.agents.react_agent",
-    # kb 包（待迁移）
-    "pipeline",
-    "ingest_raw",
-    "extract_terms",
-    "link_terms",
-    "gen_index",
-    "build_index_db",
-    "build_vector_db",
+    # kb 包（已迁移）
+    "sources.kb.pipeline",
+    "sources.kb.ingest_raw",
+    "sources.kb.extract_terms",
+    "sources.kb.link_terms",
+    "sources.kb.gen_index",
+    "sources.kb.build_index_db",
+    "sources.kb.build_vector_db",
     # entry 包（待迁移）
     "launcher",
     "gui_main",

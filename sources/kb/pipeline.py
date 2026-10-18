@@ -2,29 +2,29 @@
 """pipeline.py — Wiki 知识库构建总入口
 
 按顺序执行全流程（gen_index 为可选步骤，默认不执行，仅供手动触发）：
-  1. ingest_raw.py  — 按扩展名调度各格式解析器，输出到 source/
-  2. extract_terms.py — 调用 LLM 提取实体/概念，生成空 .md 文件
-  3. link_terms.py   — 在 source 中建立 [[链接]]，清理死链与游离文件
-  [可选] gen_index.py — 调用 LLM 分类生成 index.md 总目录（给人浏览用，问答不依赖）
-  4. build_index_db.py — 构建实体/概念 与 源文档 SQLite 关联索引
-  5. build_vector_db.py — 源文档切片向量化，构建 FAISS 向量数据库
+  1. ingest_raw   — 按扩展名调度各格式解析器，输出到 source/
+  2. extract_terms — 调用 LLM 提取实体/概念，生成空 .md 文件
+  3. link_terms   — 在 source 中建立 [[链接]]，清理死链与游离文件
+  [可选] gen_index — 调用 LLM 分类生成 index.md 总目录（给人浏览用，问答不依赖）
+  4. build_index_db — 构建实体/概念 与 源文档 SQLite 关联索引
+  5. build_vector_db — 源文档切片向量化，构建 FAISS 向量数据库
 
-用法:
-  python pipeline.py                  # 执行默认步骤（不含 index）
-  python pipeline.py --step ingest    # 仅执行步骤 1
-  python pipeline.py --step extract   # 仅执行步骤 2
-  python pipeline.py --step link      # 仅执行步骤 3
-  python pipeline.py --step index     # 手动单独生成 index.md 总目录
-  python pipeline.py --step db        # 仅执行步骤 4
-  python pipeline.py --step vector    # 仅执行步骤 5
-  python pipeline.py --from extract   # 从步骤 2 执行到末尾（不含 index）
-  python pipeline.py --from link --to db  # 执行步骤 3-4（跳过 index）
-  python pipeline.py --from link --to index  # 显式点名 index，才会执行
-  python pipeline.py --clean          # 仅清空 Wiki 输出（不执行生成步骤）
-  python pipeline.py --clean -y       # 同上，跳过交互式确认（供 Web 后端调用）
+用法（模块方式运行，cwd 为项目根）:
+  python -m sources.kb.pipeline                  # 执行默认步骤（不含 index）
+  python -m sources.kb.pipeline --step ingest    # 仅执行步骤 1
+  python -m sources.kb.pipeline --step extract   # 仅执行步骤 2
+  python -m sources.kb.pipeline --step link      # 仅执行步骤 3
+  python -m sources.kb.pipeline --step index     # 手动单独生成 index.md 总目录
+  python -m sources.kb.pipeline --step db        # 仅执行步骤 4
+  python -m sources.kb.pipeline --step vector    # 仅执行步骤 5
+  python -m sources.kb.pipeline --from extract   # 从步骤 2 执行到末尾（不含 index）
+  python -m sources.kb.pipeline --from link --to db  # 执行步骤 3-4（跳过 index）
+  python -m sources.kb.pipeline --from link --to index  # 显式点名 index，才会执行
+  python -m sources.kb.pipeline --clean          # 仅清空 Wiki 输出（不执行生成步骤）
+  python -m sources.kb.pipeline --clean -y       # 同上，跳过交互式确认（供 Web 后端调用）
 """
 
-from sources.core.paths import BASE
+from sources.core.paths import BASE, PROJECT_ROOT
 
 import argparse
 import shutil
@@ -37,16 +37,16 @@ from pathlib import Path
 PYTHON = sys.executable
 WIKI_DIR = BASE / "Workspace" / "Wiki"
 
-# 步骤定义：(步骤名, 脚本文件, 显示名称, 是否默认执行)
+# 步骤定义：(步骤名, 模块点分名, 显示名称, 是否默认执行)
 # index 标记为可选（False）：默认运行与普通区间运行都跳过它，
 # 只有命令中显式点名 index（--step index，或 --from/--to 端点为 index）才执行。
 STEPS = [
-    ("ingest", "ingest_raw.py", "解析原始文档", True),
-    ("extract", "extract_terms.py", "提取实体/概念", True),
-    ("link", "link_terms.py", "建立文档链接", True),
-    ("index", "gen_index.py", "生成索引目录（可选，问答不依赖）", False),
-    ("db", "build_index_db.py", "构建关联索引数据库", True),
-    ("vector", "build_vector_db.py", "构建 FAISS 向量数据库", True),
+    ("ingest", "sources.kb.ingest_raw", "解析原始文档", True),
+    ("extract", "sources.kb.extract_terms", "提取实体/概念", True),
+    ("link", "sources.kb.link_terms", "建立文档链接", True),
+    ("index", "sources.kb.gen_index", "生成索引目录（可选，问答不依赖）", False),
+    ("db", "sources.kb.build_index_db", "构建关联索引数据库", True),
+    ("vector", "sources.kb.build_vector_db", "构建 FAISS 向量数据库", True),
 ]
 
 
@@ -117,22 +117,26 @@ def clean_wiki(assume_yes: bool = False) -> bool:
     return True
 
 
-def run_step(name: str, script: str, desc: str) -> bool:
-    """执行单个步骤，返回是否成功"""
-    script_path = BASE / script
-    if not script_path.exists():
-        print(f"[错误] 脚本不存在: {script_path}")
+def run_step(name: str, module: str, desc: str) -> bool:
+    """执行单个步骤，返回是否成功。
+
+    以 `python -m <模块>` 方式在子进程中运行，cwd 固定为项目根目录，
+    保证源码模式下模块可定位（不受 BASE 指向用户主目录的影响）。"""
+    if getattr(sys, "frozen", False):
+        # 打包模式下 sys.executable 是应用本体，无法以 -m 方式运行源码模块；
+        # Web 后端的清空/重建均走进程内调用，不会触达此分支。
+        print("[错误] 打包模式下不支持以子进程方式执行流水线步骤")
         return False
 
     print(f"\n{'='*60}")
     print(f"  [{name}] {desc}")
-    print(f"  脚本: {script}")
+    print(f"  模块: {module}")
     print(f"{'='*60}\n")
 
     t0 = time.time()
     result = subprocess.run(
-        [PYTHON, "-u", str(script_path)],
-        cwd=str(BASE),
+        [PYTHON, "-u", "-m", module],
+        cwd=str(PROJECT_ROOT),
     )
     elapsed = time.time() - t0
     print(f"\n[{name}] 完成，耗时 {elapsed:.1f}s，退出码 {result.returncode}")
@@ -145,20 +149,20 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""\
 示例:
-  python pipeline.py                        # 执行默认步骤（不含 index）
-  python pipeline.py --step ingest          # 仅执行原始文档解析
-  python pipeline.py --step extract         # 仅执行提取
-  python pipeline.py --step link            # 仅执行链接
-  python pipeline.py --step index           # 手动单独生成 index.md 总目录
-  python pipeline.py --step db              # 仅构建关联索引数据库
-  python pipeline.py --step vector          # 仅构建 FAISS 向量数据库
-  python pipeline.py --from extract         # 从提取步骤执行到末尾（不含 index）
-  python pipeline.py --from link --to db    # 执行链接到数据库（跳过 index）
-  python pipeline.py --from link --to index # 显式点名 index 时才执行该步
-  python pipeline.py --clean                # 仅清空 Wiki 输出（不执行生成步骤）
+  python -m sources.kb.pipeline                        # 执行默认步骤（不含 index）
+  python -m sources.kb.pipeline --step ingest          # 仅执行原始文档解析
+  python -m sources.kb.pipeline --step extract         # 仅执行提取
+  python -m sources.kb.pipeline --step link            # 仅执行链接
+  python -m sources.kb.pipeline --step index           # 手动单独生成 index.md 总目录
+  python -m sources.kb.pipeline --step db              # 仅构建关联索引数据库
+  python -m sources.kb.pipeline --step vector          # 仅构建 FAISS 向量数据库
+  python -m sources.kb.pipeline --from extract         # 从提取步骤执行到末尾（不含 index）
+  python -m sources.kb.pipeline --from link --to db    # 执行链接到数据库（跳过 index）
+  python -m sources.kb.pipeline --from link --to index # 显式点名 index 时才执行该步
+  python -m sources.kb.pipeline --clean                # 仅清空 Wiki 输出（不执行生成步骤）
 
 说明:
-  index（gen_index.py）是给人浏览的总目录页，问答系统不依赖它，故默认不执行；
+  index（sources.kb.gen_index）是给人浏览的总目录页，问答系统不依赖它，故默认不执行；
   需要该导航页时用 --step index 手动生成。
 """,
     )
@@ -223,8 +227,8 @@ def main():
     print(f"将执行步骤: {', '.join(STEPS[i][0] for i in indices)}")
     t_total = time.time()
     for i in indices:
-        name, script, desc, _is_default = STEPS[i]
-        ok = run_step(name, script, desc)
+        name, module, desc, _is_default = STEPS[i]
+        ok = run_step(name, module, desc)
         if not ok:
             print(f"\n[中止] 步骤 [{name}] 失败，后续步骤不再执行")
             sys.exit(1)
