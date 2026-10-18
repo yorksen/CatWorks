@@ -23,7 +23,9 @@ if getattr(sys, "frozen", False):
     if os.path.basename(app_contents) == "Contents":
         BASE_DIR = os.path.join(app_contents, "Resources")
 else:
-    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    # 源码模式：launcher.py 位于 sources/entry/ 下，上溯两级到项目根
+    BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
 
 os.chdir(BASE_DIR)
 sys.path.insert(0, BASE_DIR)
@@ -263,7 +265,7 @@ def start_server(port: int):
     与 0.0.0.0 之间切换监听地址（设置页「暴露到网络」开关即时生效）。
     """
     # 导入 gui_main 的组件（会触发 app_config / app_core 初始化）
-    import gui_main  # noqa: F401  — 需要其副作用：定义 Handler 等
+    from sources.entry import gui_main  # noqa: F401  — 需要其副作用：定义 Handler 等
     from http.server import ThreadingHTTPServer
     from sources.webui.network import _server_serve_loop
 

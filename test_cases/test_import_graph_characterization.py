@@ -47,9 +47,9 @@ MODULES = [
     "sources.kb.gen_index",
     "sources.kb.build_index_db",
     "sources.kb.build_vector_db",
-    # entry 包（待迁移）
-    "launcher",
-    "gui_main",
+    # entry 包（已迁移）
+    "sources.entry.launcher",
+    "sources.entry.gui_main",
     # webui 子包（已迁移至 sources/webui/）
     "sources.webui",
     "sources.webui.app",

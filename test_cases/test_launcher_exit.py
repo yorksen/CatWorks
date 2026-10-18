@@ -33,7 +33,7 @@ requires_macos = pytest.mark.skipif(sys.platform != "darwin", reason="macOS 特�
 def launcher(editor_state_module, monkeypatch):
     """导入 launcher 并复位退出标志；用假 webview 隔离原生窗口。"""
     from sources.core import editor_state
-    import launcher
+    from sources.entry import launcher
 
     launcher._force_close[0] = False
     launcher._close_confirming[0] = False
