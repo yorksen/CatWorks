@@ -1,21 +1,23 @@
 @echo off
 REM =================================================================
-REM  é˜…å¸ˆå‚… â€” å¯åœè„šæœ¬ (Windows)
-REM  ç”¨æ³•: run.bat [start|stop|restart|status] [--port PORT]
+REM  ÔÄÊ¦¸µ ¡ª ÆôÍ£½Å±¾ (Windows)
+REM  ÓÃ·¨: run.bat [start|stop|restart|status] [--port PORT]
 REM =================================================================
 
 setlocal enabledelayedexpansion
 
-REM â”€â”€ è·¯å¾„é…ç½® â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+REM ©¤©¤ Â·¾¶ÅäÖÃ ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
 set "APP_DIR=%~dp0"
 set "PY_SCRIPT=%APP_DIR%sources\entry\gui_main.py"
 set "VENV_PY=%APP_DIR%venv\Scripts\python.exe"
+REM Windows x64 ¿ª·¢»·¾³Ê¹ÓÃ venv-win£¨venv Ä¿Â¼Áô¸ø macOS£©
+if not exist "%VENV_PY%" set "VENV_PY=%APP_DIR%venv-win\Scripts\python.exe"
 set "PID_FILE=%APP_DIR%.gui_main.pid"
 set "LOG_DIR=%APP_DIR%logs"
 set "LOG_FILE=%LOG_DIR%\gui_main.log"
 set "DEFAULT_PORT=8765"
 
-REM â”€â”€ è§£æå‚æ•° â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+REM ©¤©¤ ½âÎö²ÎÊı ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
 set "ACTION=start"
 set "PORT=%DEFAULT_PORT%"
 
@@ -27,72 +29,72 @@ if /i "%~1"=="restart" (set "ACTION=restart" & shift & goto parse_args)
 if /i "%~1"=="status"  (set "ACTION=status"  & shift & goto parse_args)
 if /i "%~1"=="--port"  (set "PORT=%~2"       & shift & shift & goto parse_args)
 if /i "%~1"=="-p"      (set "PORT=%~2"       & shift & shift & goto parse_args)
-echo æœªçŸ¥å‚æ•°: %~1
+echo Î´Öª²ÎÊı: %~1
 exit /b 1
 :end_parse
 
-REM â”€â”€ åˆ†å‘ â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+REM ©¤©¤ ·Ö·¢ ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
 if /i "%ACTION%"=="start"   goto :do_start
 if /i "%ACTION%"=="stop"    goto :do_stop
 if /i "%ACTION%"=="restart" goto :do_restart
 if /i "%ACTION%"=="status"  goto :do_status
-echo ç”¨æ³•: run.bat [start^|stop^|restart^|status] [--port PORT]
+echo ÓÃ·¨: run.bat [start^|stop^|restart^|status] [--port PORT]
 exit /b 1
 
-REM â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-REM  åŠ¨ä½œ: start
-REM â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+REM ¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T
+REM  ¶¯×÷: start
+REM ¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T
 :do_start
-REM 1. å‰ç½®æ£€æŸ¥
+REM 1. Ç°ÖÃ¼ì²é
 if not exist "%PY_SCRIPT%" (
-  echo [run] X æ‰¾ä¸åˆ° gui_main.py: %PY_SCRIPT%
+  echo [run] X ÕÒ²»µ½ gui_main.py: %PY_SCRIPT%
   exit /b 1
 )
 if not exist "%VENV_PY%" (
-  echo [run] X æ‰¾ä¸åˆ° venv è§£é‡Šå™¨: %VENV_PY%
+  echo [run] X ÕÒ²»µ½ venv ½âÊÍÆ÷: %VENV_PY%
   exit /b 1
 )
 
-REM 2. æ£€æŸ¥å·²æœ‰å®ä¾‹
+REM 2. ¼ì²éÒÑÓĞÊµÀı
 if exist "%PID_FILE%" (
   set /p EXIST_PID=<"%PID_FILE%"
   if exist "%PID_FILE%" call :pid_alive !EXIST_PID!
   if !PIDALIVE!==1 (
-    echo [run] ! æœåŠ¡å·²åœ¨è¿è¡Œ (PID=!EXIST_PID!, ç«¯å£=%PORT%)
+    echo [run] ! ·şÎñÒÑÔÚÔËĞĞ ^(PID=!EXIST_PID!, ¶Ë¿Ú=%PORT%^)
     exit /b 0
   )
-  echo [run] ! PID æ–‡ä»¶æ®‹ç•™ï¼Œæ¸…ç† !EXIST_PID!
+  echo [run] ! PID ÎÄ¼ş²ĞÁô£¬ÇåÀí !EXIST_PID!
   del /f "%PID_FILE%" >nul 2>&1
 )
 
-REM 3. æ£€æŸ¥ç«¯å£å ç”¨
+REM 3. ¼ì²é¶Ë¿ÚÕ¼ÓÃ
 set "PORT_PID="
-for /f "tokens=5" %%a in ('netstat -ano 2^>nul ^| findstr /r ": %PORT%" ^| findstr LISTENING') do (
+for /f "tokens=5" %%a in ('netstat -ano 2^>nul ^| findstr /r /c:":%PORT% " ^| findstr LISTENING') do (
   if "!PORT_PID!"=="" set "PORT_PID=%%a"
 )
 if not "!PORT_PID!"=="" (
-  echo [run] ! ç«¯å£ %PORT% å·²è¢«å ç”¨ (PID=!PORT_PID!)ï¼Œå°è¯•åœæ­¢...
+  echo [run] ! ¶Ë¿Ú %PORT% ÒÑ±»Õ¼ÓÃ ^(PID=!PORT_PID!^)£¬³¢ÊÔÍ£Ö¹...
   taskkill /PID !PORT_PID! /T /F >nul 2>&1
   timeout /t 2 /nobreak >nul
   set "PORT_PID2="
-  for /f "tokens=5" %%a in ('netstat -ano 2^>nul ^| findstr /r ": %PORT%" ^| findstr LISTENING') do (
+  for /f "tokens=5" %%a in ('netstat -ano 2^>nul ^| findstr /r /c:":%PORT% " ^| findstr LISTENING') do (
     if "!PORT_PID2!"=="" set "PORT_PID2=%%a"
   )
   if not "!PORT_PID2!"=="" (
-    echo [run] X ç«¯å£ %PORT% ä»è¢«å ç”¨ï¼Œè¯·æ‰‹åŠ¨å¤„ç†
+    echo [run] X ¶Ë¿Ú %PORT% ÈÔ±»Õ¼ÓÃ£¬ÇëÊÖ¶¯´¦Àí
     exit /b 1
   )
-  echo [run] v ç«¯å£å·²é‡Šæ”¾
+  echo [run] v ¶Ë¿ÚÒÑÊÍ·Å
 )
 
-REM 4. å¯åŠ¨ï¼ˆåå°ï¼Œæœ€å°åŒ–çª—å£ï¼‰
-echo [run] å¯åŠ¨ é˜…å¸ˆå‚… (ç«¯å£=%PORT%) ...
+REM 4. Æô¶¯£¨ºóÌ¨£¬×îĞ¡»¯´°¿Ú£©
+echo [run] Æô¶¯ ÔÄÊ¦¸µ (¶Ë¿Ú=%PORT%) ...
 if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
 pushd "%APP_DIR%"
-start "é˜…å¸ˆå‚…" /MIN "%VENV_PY%" "%PY_SCRIPT%" --port %PORT% >> "%LOG_FILE%" 2>&1
+start "ÔÄÊ¦¸µ" /MIN "%VENV_PY%" -u "%PY_SCRIPT%" --port %PORT% >> "%LOG_FILE%" 2>&1
 popd
 
-REM æ‹¿åˆ° PID (Windows start å‘½ä»¤ä¸è¿”å› PIDï¼Œç”¨ wmic æŸ¥è¯¢åˆšå¯åŠ¨çš„ python è¿›ç¨‹)
+REM ÄÃµ½ PID (Windows start ÃüÁî²»·µ»Ø PID£¬ÓÃ wmic ²éÑ¯¸ÕÆô¶¯µÄ python ½ø³Ì)
 timeout /t 2 /nobreak >nul
 set "NEW_PID="
 for /f "tokens=2" %%a in ('wmic process where "name='python.exe' and commandline like '%%gui_main%%'" get processid 2^>nul ^| findstr /r "[0-9]"') do (
@@ -100,90 +102,90 @@ for /f "tokens=2" %%a in ('wmic process where "name='python.exe' and commandline
 )
 if not "!NEW_PID!"=="" (
   echo !NEW_PID!>"%PID_FILE%"
-  echo [run] v å¯åŠ¨æˆåŠŸ â€” PID=!NEW_PID!, ç«¯å£=%PORT%
+  echo [run] v Æô¶¯³É¹¦ ¡ª PID=!NEW_PID!, ¶Ë¿Ú=%PORT%
 ) else (
-  echo [run] ! å¯åŠ¨ä¸­ä½†æœªè·å–åˆ° PID â€” æŸ¥çœ‹æ—¥å¿—: %LOG_FILE%
+  echo [run] ! Æô¶¯ÖĞµ«Î´»ñÈ¡µ½ PID ¡ª ²é¿´ÈÕÖ¾: %LOG_FILE%
 )
-echo [run]   è®¿é—®åœ°å€: http://localhost:%PORT%/
-echo [run]   æ—¥å¿—æ–‡ä»¶: %LOG_FILE%
+echo [run]   ·ÃÎÊµØÖ·: http://localhost:%PORT%/
+echo [run]   ÈÕÖ¾ÎÄ¼ş: %LOG_FILE%
 exit /b 0
 
-REM â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-REM  åŠ¨ä½œ: stop
-REM â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+REM ¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T
+REM  ¶¯×÷: stop
+REM ¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T
 :do_stop
 if not exist "%PID_FILE%" (
-  echo [run] æœåŠ¡æœªåœ¨è¿è¡Œ (æ—  PID æ–‡ä»¶)
+  echo [run] ·şÎñÎ´ÔÚÔËĞĞ (ÎŞ PID ÎÄ¼ş)
   exit /b 0
 )
 
 set /p PID=<"%PID_FILE%"
 if "%PID%"=="" (
   del /f "%PID_FILE%" >nul 2>&1
-  echo [run] æœåŠ¡æœªåœ¨è¿è¡Œ
+  echo [run] ·şÎñÎ´ÔÚÔËĞĞ
   exit /b 0
 )
 
-echo [run] åœæ­¢æœåŠ¡ (PID=%PID%) ...
+echo [run] Í£Ö¹·şÎñ (PID=%PID%) ...
 taskkill /PID %PID% /T /F >nul 2>&1
 timeout /t 2 /nobreak >nul
 
-REM éªŒè¯æ˜¯å¦å·²åœ
+REM ÑéÖ¤ÊÇ·ñÒÑÍ£
 call :pid_alive %PID%
 if !PIDALIVE!==1 (
-  echo [run] X æ— æ³•ç»ˆæ­¢è¿›ç¨‹ %PID%ï¼Œè¯·æ‰‹åŠ¨ taskkill /PID %PID% /F
+  echo [run] X ÎŞ·¨ÖÕÖ¹½ø³Ì %PID%£¬ÇëÊÖ¶¯ taskkill /PID %PID% /F
   exit /b 1
 )
 
-echo [run] v å·²åœæ­¢
+echo [run] v ÒÑÍ£Ö¹
 del /f "%PID_FILE%" >nul 2>&1
 exit /b 0
 
-REM â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-REM  åŠ¨ä½œ: restart
-REM â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+REM ¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T
+REM  ¶¯×÷: restart
+REM ¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T
 :do_restart
 call :do_stop
 timeout /t 2 /nobreak >nul
 call :do_start
 exit /b 0
 
-REM â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-REM  åŠ¨ä½œ: status
-REM â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+REM ¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T
+REM  ¶¯×÷: status
+REM ¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T
 :do_status
-set "PID_TEXT=æœªè¿è¡Œ"
-set "PORT_TEXT=æœªç›‘å¬"
+set "PID_TEXT=Î´ÔËĞĞ"
+set "PORT_TEXT=Î´¼àÌı"
 
 if exist "%PID_FILE%" (
   set /p CHECK_PID=<"%PID_FILE%"
   call :pid_alive !CHECK_PID!
   if !PIDALIVE!==1 (
-    set "PID_TEXT=è¿è¡Œä¸­ (PID=!CHECK_PID!)"
+    set "PID_TEXT=ÔËĞĞÖĞ (PID=!CHECK_PID!)"
   ) else (
-    set "PID_TEXT=PID æ–‡ä»¶æ®‹ç•™ (è¿›ç¨‹å·²æ­»)"
+    set "PID_TEXT=PID ÎÄ¼ş²ĞÁô (½ø³ÌÒÑËÀ)"
   )
 )
 
 set "LISTEN_PID="
-for /f "tokens=5" %%a in ('netstat -ano 2^>nul ^| findstr /r ": %PORT%" ^| findstr LISTENING') do (
+for /f "tokens=5" %%a in ('netstat -ano 2^>nul ^| findstr /r /c:":%PORT% " ^| findstr LISTENING') do (
   if "!LISTEN_PID!"=="" set "LISTEN_PID=%%a"
 )
-if not "!LISTEN_PID!"=="" set "PORT_TEXT=ç›‘å¬ä¸­ (ç«¯å£ %PORT%)"
+if not "!LISTEN_PID!"=="" set "PORT_TEXT=¼àÌıÖĞ (¶Ë¿Ú %PORT%)"
 
-echo â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-echo   é˜…å¸ˆå‚… çŠ¶æ€
-echo â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+echo ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
+echo   ÔÄÊ¦¸µ ×´Ì¬
+echo ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
 echo   PID:    !PID_TEXT!
-echo   ç«¯å£:   !PORT_TEXT!
-echo   ç›®å½•:   %APP_DIR%
-echo   æ—¥å¿—:   %LOG_FILE%
-echo â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+echo   ¶Ë¿Ú:   !PORT_TEXT!
+echo   Ä¿Â¼:   %APP_DIR%
+echo   ÈÕÖ¾:   %LOG_FILE%
+echo ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
 exit /b 0
 
-REM â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-REM  è¾…åŠ©: åˆ¤æ–­ PID æ˜¯å¦å­˜æ´»  (è®¾ %PIDALIVE%=1 æˆ– 0)
-REM â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+REM ¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T
+REM  ¸¨Öú: ÅĞ¶Ï PID ÊÇ·ñ´æ»î  (Éè %PIDALIVE%=1 »ò 0)
+REM ¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T¨T
 :pid_alive
 set "PIDALIVE=0"
 wmic process where "processid=%~1" get processid 2>nul | findstr /r "[0-9]" >nul

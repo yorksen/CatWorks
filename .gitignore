@@ -26,6 +26,7 @@ Workspace/
 *.swp
 .DS_Store
 Thumbs.db
+.gui_main.pid
 
 # === 编辑器 ===
 .vscode/

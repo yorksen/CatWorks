@@ -79,7 +79,7 @@ do_start() {
   info "启动 阅师傅 (端口=$PORT) ..."
   mkdir -p "$LOG_DIR"
   cd "$APP_DIR"
-  nohup "$VENV_PY" "$PY_SCRIPT" --port "$PORT" > "$LOG_FILE" 2>&1 &
+  nohup "$VENV_PY" -u "$PY_SCRIPT" --port "$PORT" > "$LOG_FILE" 2>&1 &
   local pid=$!
   echo "$pid" > "$PID_FILE"
 
