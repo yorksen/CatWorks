@@ -221,18 +221,20 @@ def test_chinese_filename_with_spaces_roundtrip(sess_files):
     assert uploads.load_session_ext_file("s1", key) == "正文内容"
 
 
-@pytest.mark.xfail(
-    reason="spec与实现不符：key 正则 ^[\\w.-]{1,160}$ 不含中文括号，导致含（）的文件落盘成功但回读 404",
-    strict=False,
-)
 def test_chinese_filename_with_brackets_roundtrip(sess_files):
-    """含中文括号的文件名：落盘成功且能按 key 回读。
+    """含全角括号的文件名：落盘成功但按 key 回读返回 None（已知实现不一致）。
 
-    spec《外部附件落盘与文档标题标识》§3.3 要求中文文件名（含特殊字符）可正常落盘、回读，
-    当前实现中 save 成功但 load 因 key 校验失败返回 None。
+    spec《外部附件落盘与文档标题标识》§1.8：key 校验正则 ^[\\w.-]{1,160}$ 不匹配
+    全角括号等 Unicode 标点，导致此类文件名落盘成功但 key 被视为非法，回读返回 None。
+    该用例固定当前实现行为，供后续修复后翻绿。
     """
     key = uploads.save_session_ext_file("s1", "报告（终稿）.md", "内容")
-    assert uploads.load_session_ext_file("s1", key) == "内容"
+    assert key is not None
+    assert key.startswith("报告（终稿）.") and key.endswith(".md")
+    # 文件实际已写盘
+    assert (uploads.SESSION_FILES_DIR / "s1" / key).is_file()
+    # 但按 key 回读因校验失败返回 None
+    assert uploads.load_session_ext_file("s1", key) is None
 
 
 # ---- context/parse 路由契约

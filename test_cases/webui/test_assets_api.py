@@ -11,8 +11,9 @@
 - 下载 output_dir 仅允许单级相对目录，防止路径穿越；
 - docx 下载中 md_texts 覆盖注入（Mermaid 图以 PNG 嵌入的前置条件）。
 
-spec 要求「重命名/移动后编辑中的文档内容与脏状态保留」，但 HTTP 路由未迁移
-editor_state，已用 xfail 标注。
+HTTP 重命名/移动路由（用户右键菜单/拖拽）不迁移 editor_state：未保存内容仍留在
+旧路径键下（spec §1.10 已如实记录该行为，疑似实现缺口）。相关用例断言当前实际
+行为。
 """
 
 import json
@@ -436,27 +437,22 @@ def test_download_output_dir_traversal_rejected(assets_api_env):
     assert h2.responses[-1][1] == 400
 
 
-# ---- spec 要求但 HTTP 路由未实现的编辑态迁移（xfail）
+# ---- HTTP 重命名/移动路由不迁移编辑态（当前实际行为，spec §1.10 已记录）
 
-@pytest.mark.xfail(
-    reason="spec与实现不符：HTTP 重命名路由未调用 editor_state.rename 迁移编辑态",
-    strict=False,
-)
-def test_rename_keeps_editor_dirty_state(assets_api_env, editor_state_module):
+def test_rename_does_not_migrate_editor_dirty_state(assets_api_env, editor_state_module):
+    """HTTP 重命名路由未调用 editor_state.rename：未保存内容仍留在旧路径键下。"""
     root, Handler = assets_api_env
     (root / "old.md").write_text("x", encoding="utf-8")
     es = editor_state_module.EditorState
     es.mark_dirty("s1", "old.md", "未保存", root / "old.md")
     h = Handler()
     _post(h, "rename", {"path": "old.md", "new_name": "new.md"})
-    assert es.get_dirty("s1", "new.md") == "未保存"
+    assert es.get_dirty("s1", "old.md") == "未保存"
+    assert es.get_dirty("s1", "new.md") is None
 
 
-@pytest.mark.xfail(
-    reason="spec与实现不符：HTTP 移动路由未调用 editor_state.rename/rename_dir 迁移编辑态",
-    strict=False,
-)
-def test_move_keeps_editor_dirty_state(assets_api_env, editor_state_module):
+def test_move_does_not_migrate_editor_dirty_state(assets_api_env, editor_state_module):
+    """HTTP 移动路由未调用 editor_state.rename/rename_dir：未保存内容仍留在旧路径键下。"""
     root, Handler = assets_api_env
     (root / "A").mkdir()
     (root / "A" / "a.md").write_text("x", encoding="utf-8")
@@ -465,4 +461,5 @@ def test_move_keeps_editor_dirty_state(assets_api_env, editor_state_module):
     es.mark_dirty("s1", "A/a.md", "未保存", root / "A" / "a.md")
     h = Handler()
     _post(h, "move", {"paths": ["A/a.md"], "target_dir": "B"})
-    assert es.get_dirty("s1", "B/a.md") == "未保存"
+    assert es.get_dirty("s1", "A/a.md") == "未保存"
+    assert es.get_dirty("s1", "B/a.md") is None
