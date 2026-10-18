@@ -411,7 +411,7 @@ function appendAiBubble(msgId) {
 
 // 工具中文名映射
 const TOOL_LABELS = {
-  auto_retrieve: '自动检索', entity_retrieve: '实体检索',
+  entity_retrieve: '实体检索',
   vector_retrieve: '向量检索', hybrid_retrieve: 'BM25向量检索',
   create_directory: '创建目录', delete_directory: '删除目录',
   rename_directory: '重命名目录', create_file: '创建文件',

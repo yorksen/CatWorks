@@ -10,7 +10,7 @@
   - entity_retrieval.py  实体检索流程（SQLite 实体索引 + LLM 集合决策）
   - vector_retrieval.py  向量检索流程（FAISS + LLM 多查询改写）
   - hybrid_retrieval.py  BM25 混合检索流程（BM25 + 向量加权融合 + 多查询改写）
-  - auto_retrieval.py    自动判断流程（LLM 选择上述三种方式之一并执行）
+  自动检索不是独立流程：该模式下三种检索工具全部暴露，由 agent LLM 自行选择。
 
 用法:
   python -m sources.entry.gui_main              # 启动 Web 服务（默认端口 8765）
