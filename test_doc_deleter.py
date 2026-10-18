@@ -366,7 +366,7 @@ class TestDocDeleter(unittest.TestCase):
         self._setup_full()
         sentinel = object()
         app_core._vector_store = sentinel
-        import hybrid_retrieval
+        from sources.retrieval import hybrid_retrieval
         hybrid_retrieval._bm25 = sentinel
         hybrid_retrieval._chunks = sentinel
         hybrid_retrieval._sources = sentinel

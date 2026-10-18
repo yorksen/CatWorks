@@ -16,9 +16,9 @@ import re
 
 from sources.core.app_core import call_llm
 from sources.core import prompts
-import entity_retrieval
-import vector_retrieval
-import hybrid_retrieval
+from sources.retrieval import entity_retrieval
+from sources.retrieval import vector_retrieval
+from sources.retrieval import hybrid_retrieval
 
 VALID_METHODS = ("entity", "vector", "hybrid")
 METHOD_LABELS = {

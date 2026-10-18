@@ -53,10 +53,12 @@ project_modules = [
     "sources.docproc.doc_to_md", "sources.docproc.word_to_md",
     "sources.docproc.md_to_word", "sources.docproc.md_parser",
     "sources.docproc.doc_rebuilder", "sources.docproc.doc_deleter",
+    # retrieval 包（已迁移至 sources/retrieval/）
+    "sources.retrieval.auto_retrieval", "sources.retrieval.entity_retrieval",
+    "sources.retrieval.vector_retrieval", "sources.retrieval.hybrid_retrieval",
     # 以下模块后续步骤迁移，暂时保留平铺名
     "gui_main", "react_agent",
-    "build_vector_db", "gen_index", "extract_terms", "entity_retrieval",
-    "vector_retrieval", "hybrid_retrieval", "auto_retrieval",
+    "build_vector_db", "gen_index", "extract_terms",
     "pipeline", "build_index_db", "link_terms",
     "simple_agent", "ingest_raw",
     # Web 界面包（gui_main 已拆分至此）

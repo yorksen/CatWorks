@@ -27,7 +27,7 @@ from sources.core.app_core import (
     get_vector_store,
     strip_links,
 )
-from vector_retrieval import _cosine_from_l2
+from sources.retrieval.vector_retrieval import _cosine_from_l2
 from sources.core import app_config
 
 # ===== 混合检索参数 =====

@@ -80,7 +80,7 @@ def _invalidate_runtime_caches():
     """删除落盘后，重置问答进程内缓存的旧向量库/BM25 索引，
     使下一次请求重新从磁盘加载（否则进程仍会召回已删切片）。"""
     app_core._vector_store = None
-    hybrid = sys.modules.get("hybrid_retrieval")
+    hybrid = sys.modules.get("sources.retrieval.hybrid_retrieval")
     if hybrid is not None:
         hybrid._bm25 = None
         hybrid._chunks = None

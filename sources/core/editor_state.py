@@ -202,8 +202,14 @@ class EditorState:
         new_abs_prefix = str(new_abs_dir).rstrip('/') + '/' if new_abs_dir else None
 
         def _swap_abs(abs_str):
-            if abs_str and old_abs_prefix and abs_str.startswith(old_abs_prefix):
-                return new_abs_prefix + abs_str[len(old_abs_prefix):]
+            if not (abs_str and old_abs_prefix):
+                return abs_str
+            # Windows 下 str(Path) 为反斜杠，与 rstrip('/')+'/' 拼出的前缀
+            # 分隔符不一致会导致 startswith 失配，统一按正斜杠比较
+            norm_abs = abs_str.replace("\\", "/")
+            norm_old = old_abs_prefix.replace("\\", "/")
+            if norm_abs.startswith(norm_old):
+                return new_abs_prefix + norm_abs[len(norm_old):]
             return abs_str
 
         with cls._lock:

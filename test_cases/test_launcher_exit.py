@@ -24,6 +24,10 @@ import types
 
 import pytest
 
+# macOS 特有：Cmd+Q / AppDelegate.applicationShouldTerminate_ 拦截
+# 非 darwin 平台直接跳过（Windows 无 Cocoa AppDelegate）
+requires_macos = pytest.mark.skipif(sys.platform != "darwin", reason="macOS 特有（Cocoa/AppDelegate）")
+
 
 @pytest.fixture()
 def launcher(editor_state_module, monkeypatch):
@@ -287,6 +291,7 @@ def _make_terminate_handler(launcher_mod, win, cocoa):
     return cocoa.BrowserView.AppDelegate.applicationShouldTerminate_
 
 
+@requires_macos
 def test_cmdq_blocked_by_unsaved_and_js_fired(launcher, tmp_path):
     launcher_mod, editor_state, _ = launcher
     editor_state.EditorState.mark_dirty("s1", "a.md", "改", tmp_path / "a.md")
@@ -303,6 +308,7 @@ def test_cmdq_blocked_by_unsaved_and_js_fired(launcher, tmp_path):
     assert "__onAppCloseRequest" in fake_win.scripts[0]
 
 
+@requires_macos
 def test_cmdq_reentry_while_confirming_fires_js_once(launcher, tmp_path):
     launcher_mod, editor_state, _ = launcher
     editor_state.EditorState.mark_dirty("s1", "a.md", "改", tmp_path / "a.md")
@@ -332,6 +338,7 @@ def test_cmdq_reentry_while_confirming_fires_js_once(launcher, tmp_path):
     assert hanging.count == 1
 
 
+@requires_macos
 def test_cmdq_allowed_without_unsaved(launcher, monkeypatch):
     launcher_mod, _, _ = launcher
     saved = []
@@ -348,6 +355,7 @@ def test_cmdq_allowed_without_unsaved(launcher, monkeypatch):
     assert launcher_mod._close_confirming[0] is False
 
 
+@requires_macos
 def test_cmdq_allowed_after_force_close(launcher, tmp_path):
     launcher_mod, editor_state, _ = launcher
     editor_state.EditorState.mark_dirty("s1", "a.md", "改", tmp_path / "a.md")
