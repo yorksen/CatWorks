@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import pipeline
+from sources.kb import pipeline
 
 
 def test_steps_count_and_order():
@@ -37,14 +37,14 @@ def test_steps_default_flags():
 
 
 def test_steps_scripts_mapping():
-    """各步骤对应的脚本文件名。"""
+    """各步骤对应的执行模块（sources 布局后改为模块点分名）。"""
     scripts = {s[0]: s[1] for s in pipeline.STEPS}
-    assert scripts["ingest"] == "ingest_raw.py"
-    assert scripts["extract"] == "extract_terms.py"
-    assert scripts["link"] == "link_terms.py"
-    assert scripts["index"] == "gen_index.py"
-    assert scripts["db"] == "build_index_db.py"
-    assert scripts["vector"] == "build_vector_db.py"
+    assert scripts["ingest"] == "sources.kb.ingest_raw"
+    assert scripts["extract"] == "sources.kb.extract_terms"
+    assert scripts["link"] == "sources.kb.link_terms"
+    assert scripts["index"] == "sources.kb.gen_index"
+    assert scripts["db"] == "sources.kb.build_index_db"
+    assert scripts["vector"] == "sources.kb.build_vector_db"
 
 
 def test_clean_wiki_callable():

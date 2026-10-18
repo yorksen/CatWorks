@@ -7,7 +7,7 @@ from io import StringIO
 
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
-import pipeline
+from sources.kb import pipeline
 
 
 class MiscApiMixin:

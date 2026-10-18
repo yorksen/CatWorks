@@ -38,7 +38,7 @@ sys.path.insert(0, str(BASE))
 
 from sources.core import app_core
 from sources.docproc import doc_deleter
-import build_index_db
+from sources.kb import build_index_db
 from langchain_community.vectorstores import FAISS
 
 

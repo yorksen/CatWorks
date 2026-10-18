@@ -4,7 +4,7 @@ import shutil
 from pathlib import Path
 
 from sources.core import app_core
-import build_index_db
+from sources.kb import build_index_db
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
 
