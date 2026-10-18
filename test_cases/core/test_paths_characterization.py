@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 # 确保项目根在 sys.path（兼容直接运行）
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
