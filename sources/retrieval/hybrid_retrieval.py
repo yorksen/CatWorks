@@ -21,12 +21,11 @@ from rank_bm25 import BM25Okapi
 
 from sources.core.app_core import (
     MAX_FINAL_DOCS,
-    build_context_with_evidence,
     generate_answer,
     generate_multi_queries,
-    get_vector_store,
-    strip_links,
 )
+from sources.core.context_builder import build_context_with_evidence, strip_links
+from sources.core.vector_store import get_vector_store
 from sources.retrieval.vector_retrieval import _cosine_from_l2
 from sources.core import app_config
 

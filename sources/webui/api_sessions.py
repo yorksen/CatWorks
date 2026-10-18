@@ -4,7 +4,7 @@ import json
 
 from urllib.parse import unquote
 
-from sources.core import app_core
+from sources.core import chat_history
 from sources.core import editor_state
 from sources.core.paths import BASE
 
@@ -19,7 +19,7 @@ class SessionsApiMixin:
     def _route_get_sessions(self, path):
         """GET /api/history | /api/layout | /api/sessions[/<sid>[/log]]"""
         if path == "/api/history":
-            self._send_json({"history": app_core.load_history()})
+            self._send_json({"history": chat_history.load_history()})
         elif path == "/api/layout":
             # 布局持久化（边栏宽度、聊天输入框高度）
             layout_file = BASE / "Workspace" / "layout.json"
@@ -126,7 +126,7 @@ class SessionsApiMixin:
                 query = data.get("query", "")
             except Exception:
                 query = ""
-            self._send_json({"history": app_core.add_history(query)})
+            self._send_json({"history": chat_history.add_history(query)})
         else:
             return False
         return True
@@ -137,7 +137,7 @@ class SessionsApiMixin:
                 index = int(path.rsplit("/", 1)[-1])
             except ValueError:
                 index = -1
-            self._send_json({"history": app_core.delete_history(index)})
+            self._send_json({"history": chat_history.delete_history(index)})
         else:
             return False
         return True

@@ -3,7 +3,7 @@
 import shutil
 from pathlib import Path
 
-from sources.core import app_core
+from sources.core import vector_store
 from sources.kb import build_index_db
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
@@ -210,7 +210,7 @@ def _index_status_map(files):
     # 向量库中已有切片的 source 名（用运行时缓存；删除/重建后会失效重载）
     vec_sources = set()
     try:
-        store = app_core.get_vector_store()
+        store = vector_store.get_vector_store()
         vec_sources = {d.metadata.get("source", "") for d in store.docstore._dict.values()}
     except Exception:
         pass

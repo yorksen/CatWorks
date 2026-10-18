@@ -18,10 +18,10 @@ from sources.core.app_core import (
     DB_PATH,
     TOP_K_PER_ENTITY,
     MAX_FINAL_DOCS,
-    build_context,
     call_llm,
     generate_answer,
 )
+from sources.core.context_builder import build_context
 
 
 # ---------- 数据库工具 ----------

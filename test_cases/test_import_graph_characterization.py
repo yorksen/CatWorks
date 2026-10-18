@@ -21,6 +21,9 @@ MODULES = [
     "sources.core.paths",
     "sources.core.app_config",
     "sources.core.app_core",
+    "sources.core.vector_store",
+    "sources.core.context_builder",
+    "sources.core.chat_history",
     "sources.core.editor_state",
     "sources.core.parallel_utils",
     "sources.core.prompts",
@@ -28,6 +31,8 @@ MODULES = [
     # docproc 包（已迁移）
     "sources.docproc.doc_to_md",
     "sources.docproc.word_to_md",
+    "sources.docproc.image_describer",
+    "sources.docproc.batch_translator",
     "sources.docproc.md_to_word",
     "sources.docproc.md_parser",
     "sources.docproc.doc_rebuilder",
@@ -38,6 +43,8 @@ MODULES = [
     "sources.retrieval.hybrid_retrieval",
     # agents 包（已迁移）
     "sources.agents.react_agent",
+    "sources.agents.agent_context",
+    "sources.agents.tools_fileops",
     # kb 包（已迁移）
     "sources.kb.pipeline",
     "sources.kb.ingest_raw",
@@ -49,6 +56,7 @@ MODULES = [
     # entry 包（已迁移）
     "sources.entry.launcher",
     "sources.entry.gui_main",
+    "sources.entry.window_state",
     # webui 子包（已迁移至 sources/webui/）
     "sources.webui",
     "sources.webui.app",
@@ -56,6 +64,7 @@ MODULES = [
     "sources.webui.page",
     "sources.webui.sessions",
     "sources.webui.assets",
+    "sources.webui.multipart",
     "sources.webui.network",
     "sources.webui.uiprefs",
     "sources.webui.uploads",
@@ -85,5 +94,5 @@ def test_all_modules_importable():
 
 
 def test_module_count():
-    """模块清单应包含 44 个条目（26 个根模块 + 18 个 webui 子模块）。"""
-    assert len(MODULES) == 44
+    """模块清单应包含 53 个条目（34 个根模块 + 19 个 webui 子模块）。"""
+    assert len(MODULES) == 53

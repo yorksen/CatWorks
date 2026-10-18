@@ -366,8 +366,9 @@ class TestDocDeleter(unittest.TestCase):
     def test_runtime_caches_invalidated(self):
         sb = self.sb
         self._setup_full()
+        from sources.core import vector_store
         sentinel = object()
-        app_core._vector_store = sentinel
+        vector_store._vector_store = sentinel
         from sources.retrieval import hybrid_retrieval
         hybrid_retrieval._bm25 = sentinel
         hybrid_retrieval._chunks = sentinel
@@ -375,7 +376,7 @@ class TestDocDeleter(unittest.TestCase):
 
         doc_deleter.delete_raw_file("A.md", raw_dir=sb.raw, wiki_dir=sb.wiki)
 
-        self.assertIsNone(app_core._vector_store)
+        self.assertIsNone(vector_store._vector_store)
         self.assertIsNone(hybrid_retrieval._bm25)
         self.assertIsNone(hybrid_retrieval._chunks)
         self.assertIsNone(hybrid_retrieval._sources)

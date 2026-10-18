@@ -23,7 +23,8 @@ from .assets import (
     copy_asset_paths,
     move_asset_paths,
 )
-from .uploads import _parse_multipart, _process_zip_upload, _safe_upload_rel_path, _unique_path
+from .multipart import parse_multipart
+from .uploads import _process_zip_upload, _safe_upload_rel_path, _unique_path
 
 
 def _read_asset_content(path, suffix):
@@ -466,7 +467,7 @@ class AssetsApiMixin:
                 if not ctype.startswith("multipart/form-data"):
                     self._send_json({"ok": False, "error": "需要 multipart/form-data"}, 400)
                     return True
-                files, fields = _parse_multipart(body, ctype)
+                files, fields = parse_multipart(body, ctype)
                 target_rel = (fields.get("target_dir") or "").strip().strip('/')
                 if target_rel:
                     target_dir = _safe_assets_path(root, target_rel)

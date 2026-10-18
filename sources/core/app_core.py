@@ -1,29 +1,26 @@
 #!/usr/bin/env python
-"""app_core.py — 阅师傅共享模块
+"""app_core.py — 模型提供方配置与 LLM 调用
 
-集中存放实体 / 向量 / BM25混合 三条检索流程共用的：
-  - 路径与 LLM 配置、召回参数
-  - LLM 调用（call_llm）与回答生成（generate_answer）
-  - 源文档内容加载（load_doc_content）与上下文拼接（build_context）
-  - FAISS 向量库加载（get_vector_store）
-  - LLM 多查询改写（generate_multi_queries）
-  - 提问历史记录的读写
+职责单一：集中管理模型提供方配置与运行时客户端：
+  - 路径常量与 LLM/Embedding/Vision 配置读取
+  - 模型列表的缓存与 DashScope 拉取
+  - LLM 调用（call_llm）与回答生成（generate_answer）、多查询改写（generate_multi_queries）
+
+相关职责已按单一职责拆分到独立模块：
+  - FAISS 向量库读写与缓存            -> vector_store.py
+  - 源文档加载与检索上下文拼装        -> context_builder.py
+  - 提问历史记录读写                  -> chat_history.py
 
 三条检索流程分别见 entity_retrieval.py / vector_retrieval.py / hybrid_retrieval.py。
 """
 
 import json
-import os
 import re
-import sys
 import threading
 import time
-from pathlib import Path
 
 import dashscope
 from dashscope import Generation
-from langchain_community.embeddings import DashScopeEmbeddings
-from langchain_community.vectorstores import FAISS
 
 from sources.core import app_config
 from sources.core import prompts
@@ -253,192 +250,25 @@ def auto_refresh_model_lists_on_startup():
     threading.Thread(target=_job, name="model-lists-refresh", daemon=True).start()
 
 
-def get_embeddings():
-    """按当前配置创建 Embedding 实例（LangChain Embeddings 接口）。
-
-    所有向量库读写方（检索 / 重建 / 删除 / pipeline）统一走此工厂，
-    保证 DashScope 与本地 OpenAI 兼容服务之间自由切换。
-    """
-    ec = get_embedding_config()
-    if ec["provider"] == "local":
-        from langchain_openai import OpenAIEmbeddings
-
-        return OpenAIEmbeddings(
-            model=ec["model"],
-            base_url=ec["base_url"],
-            api_key=ec["api_key"],
-            # 本地模型无对应 tiktoken 词表，跳过客户端长度预估直接切分发送
-            check_embedding_ctx_length=False,
-        )
-    return DashScopeEmbeddings(model=ec["model"], dashscope_api_key=ec["api_key"])
-
-
 def apply_api_key():
     """配置变更后把最新的 API Key / 模型名同步到运行时，并清空向量库缓存。"""
-    global _vector_store, MODEL, EMBEDDING_MODEL
+    global MODEL, EMBEDDING_MODEL
     dashscope.api_key = get_dashscope_key()
     MODEL = app_config.get("llm_model")
     EMBEDDING_MODEL = app_config.get("embedding_model")
-    _vector_store = None
+    # 函数内导入避免模块级循环依赖（vector_store 读取本模块的配置函数）
+    from sources.core import vector_store
+
+    vector_store.reset_cache()
 
 # ===== 召回参数（实体检索）=====
 TOP_K_PER_ENTITY = 5        # 每个实体最多召回的文档数
 MAX_FINAL_DOCS = 8          # 最终交给大模型的文档数上限
-MAX_DOC_CHARS = 1500        # 单篇文档截断字符数
-MAX_TOTAL_CONTEXT = 12000   # 上下文总字符数上限
 
 # ===== 向量检索参数 =====
 EMBEDDING_MODEL = app_config.get("embedding_model")
 NUM_VARIANT_QUERIES = 3     # LLM 改写的变体问题数量（原始问题另算）
 VECTOR_K = 3                # 每个问题在向量库中取回的切片数
-
-BRACKET_RE = re.compile(r"\[\[([^\[\]]+?)\]\]")
-
-
-# ---------- 文档内容 ----------
-
-def strip_links(text: str) -> str:
-    """将 [[X]] 还原为 X"""
-    return BRACKET_RE.sub(r"\1", text)
-
-
-def load_doc_content(doc_name: str) -> str:
-    """加载源文档内容，去除 wiki 链接标记并截断"""
-    p = SOURCE_DIR / doc_name
-    if not p.exists():
-        return ""
-    text = p.read_text(encoding="utf-8")
-    text = strip_links(text)
-    return text[:MAX_DOC_CHARS]
-
-
-def build_context(doc_names: list) -> str:
-    """拼接选中文档的内容作为上下文"""
-    parts = []
-    total = 0
-    for name in doc_names:
-        content = load_doc_content(name)
-        if not content:
-            continue
-        block = f"--- 文档：{name} ---\n{content}\n"
-        if total + len(block) > MAX_TOTAL_CONTEXT:
-            remaining = MAX_TOTAL_CONTEXT - total
-            block = block[:remaining]
-        parts.append(block)
-        total += len(block)
-        if total >= MAX_TOTAL_CONTEXT:
-            break
-    return "\n".join(parts)
-
-
-# ---------- 证据感知的上下文构建 ----------
-# 解决"检索命中、截断丢失"问题：长文档中相关段落可能靠近文末，
-# 若统一取文档头部 MAX_DOC_CHARS 字会把命中段落切掉（如视频分镜稿第8节）。
-# 对有召回切片的模式，改为以命中切片在原文中的位置为中心取窗口。
-
-def _locate_spans(text: str, anchors: list):
-    """在 text 中定位各 anchor，返回合并后的原始坐标区间列表 [(s,e), ...]。
-
-    通过去除空白后做包含匹配来消除换行/空格差异，并记录"归一化下标→原始下标"映射，
-    从而把命中位置还原成可切窗口的原始坐标。anchor 匹配失败时逐步缩短前缀再试。
-    """
-    orig_index = [i for i, ch in enumerate(text) if not ch.isspace()]
-    norm = "".join(text[i] for i in orig_index)
-
-    found = []
-    for anchor in anchors:
-        na = re.sub(r"\s+", "", anchor)
-        if len(na) < 8:
-            continue
-        k, used_len = -1, len(na)
-        while used_len >= 12 and k == -1:
-            k = norm.find(na[:used_len])
-            if k == -1:
-                used_len -= 20  # 缩短前缀重试
-        if k != -1:
-            s = orig_index[k]
-            e = orig_index[k + used_len - 1]
-            found.append((s, e))
-
-    if not found:
-        return []
-    found.sort()
-    merged = [list(found[0])]
-    for s, e in found[1:]:
-        if s <= merged[-1][1] + 1:
-            merged[-1][1] = max(merged[-1][1], e)
-        else:
-            merged.append([s, e])
-    return [(s, e) for s, e in merged]
-
-
-def _windows_within_budget(spans, text_len, budget):
-    """把命中区间向两侧扩展为窗口，逐步加大半径直到合计长度达到 budget 或覆盖全文。"""
-    radius = 0
-    while True:
-        windows = []
-        for s, e in spans:
-            windows.append((max(0, s - radius), min(text_len, e + radius)))
-        windows.sort()
-        merged = [list(windows[0])]
-        for s, e in windows[1:]:
-            if s <= merged[-1][1]:
-                merged[-1][1] = max(merged[-1][1], e)
-            else:
-                merged.append([s, e])
-        total_len = sum(e - s for s, e in merged)
-        if total_len >= budget or (merged[0][0] == 0 and merged[-1][1] == text_len):
-            return [(s, min(e, s + budget)) for s, e in merged]
-        radius += 120
-
-
-def build_context_with_evidence(doc_names: list, chunks: list) -> str:
-    """证据感知版上下文：对有召回切片的文档，以命中切片位置为中心取窗口。
-
-    chunks: 召回切片列表，每项至少含 source 与 snippet（均已去 wiki 链接）。
-    - 命中可定位：围绕命中位置取窗口，保证相关段落进入上下文；
-    - 命中无法定位：直接把切片文本作为证据纳入，再补文档头部；
-    - 无切片证据的文档：退化为文档头部（与 build_context 一致）。
-    """
-    # 按来源归组证据，保持出现顺序
-    evidence = {}
-    for c in chunks or []:
-        src = c.get("source")
-        snip = c.get("snippet")
-        if not src or not snip:
-            continue
-        evidence.setdefault(src, []).append(snip)
-
-    parts, total = [], 0
-    for name in doc_names:
-        p = SOURCE_DIR / name
-        text = strip_links(p.read_text(encoding="utf-8")) if p.exists() else ""
-        if not text:
-            continue
-
-        anchors = evidence.get(name, [])
-        body_parts = []
-        if anchors:
-            spans = _locate_spans(text, anchors)
-            if spans:
-                windows = _windows_within_budget(spans, len(text), MAX_DOC_CHARS)
-                body_parts = [text[s:e] for s, e in windows]
-            else:
-                # 定位失败：切片文本本身即为有效证据
-                body_parts = list(dict.fromkeys(anchors))
-
-        body = "\n…\n".join(body_parts) if body_parts else text[:MAX_DOC_CHARS]
-        if len(body) > MAX_DOC_CHARS:
-            body = body[:MAX_DOC_CHARS]
-
-        block = f"--- 文档：{name} ---\n{body}\n"
-        if total + len(block) > MAX_TOTAL_CONTEXT:
-            block = block[:MAX_TOTAL_CONTEXT - total]
-        parts.append(block)
-        total += len(block)
-        if total >= MAX_TOTAL_CONTEXT:
-            break
-    return "\n".join(parts)
 
 
 # ---------- LLM 调用 ----------
@@ -483,72 +313,6 @@ def generate_answer(query: str, context: str) -> str:
     return answer or "（大模型调用失败，无法生成回答）"
 
 
-# ---------- 向量库加载（向量检索 / 混合检索共用）----------
-
-_vector_store = None
-
-
-def faiss_save_local(store, folder, index_name="index"):
-    """保存 FAISS 库（与 store.save_local 产物格式完全一致）。
-
-    Windows 上 faiss 原生层走 ANSI fopen，无法打开含中文等非 ASCII 字符的
-    路径（macOS/Linux 无此问题），因此 Windows 改用「内存序列化 + Python
-    字节落盘」，含中文目录名/UNC 路径下同样可靠；非 Windows 保持官方实现。
-    """
-    folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
-    if sys.platform != "win32":
-        store.save_local(str(folder), index_name)
-        return
-    import pickle as _pickle
-
-    import faiss
-    import numpy as np
-
-    buf = faiss.serialize_index(store.index)
-    (folder / f"{index_name}.faiss").write_bytes(
-        np.ascontiguousarray(buf).tobytes())
-    with open(folder / f"{index_name}.pkl", "wb") as f:
-        _pickle.dump((store.docstore, store.index_to_docstore_id), f)
-
-
-def faiss_load_local(folder, embeddings, index_name="index"):
-    """加载 FAISS 库（等价 FAISS.load_local(..., allow_dangerous_deserialization=True)）。
-
-    Windows 下以 Python 读取字节 + faiss 内存反序列化，绕开原生 fopen 不支持
-    非 ASCII 路径的问题；非 Windows 保持官方实现。
-    """
-    folder = Path(folder)
-    if sys.platform != "win32":
-        return FAISS.load_local(
-            str(folder), embeddings, index_name=index_name,
-            allow_dangerous_deserialization=True
-        )
-    import pickle as _pickle
-
-    import faiss
-    import numpy as np
-
-    raw = (folder / f"{index_name}.faiss").read_bytes()
-    index = faiss.deserialize_index(np.frombuffer(raw, dtype="uint8"))
-    with open(folder / f"{index_name}.pkl", "rb") as f:
-        docstore, index_to_docstore_id = _pickle.load(f)
-    return FAISS(embeddings, index, docstore, index_to_docstore_id)
-
-
-def get_vector_store():
-    """懒加载并缓存 FAISS 向量库"""
-    global _vector_store
-    if _vector_store is None:
-        if not VECTOR_DB_DIR.is_dir():
-            raise FileNotFoundError(
-                f"未找到向量数据库目录: {VECTOR_DB_DIR}，请先运行 pipeline.py --step vector"
-            )
-        embeddings = get_embeddings()
-        _vector_store = faiss_load_local(str(VECTOR_DB_DIR), embeddings)
-    return _vector_store
-
-
 # ---------- LLM 多查询改写（向量检索 / 混合检索共用）----------
 
 def generate_multi_queries(query: str, num: int = NUM_VARIANT_QUERIES) -> list:
@@ -574,49 +338,3 @@ def generate_multi_queries(query: str, num: int = NUM_VARIANT_QUERIES) -> list:
                 variants.append(line)
     return [query] + variants[:num]
 
-
-# ---------- 历史记录 ----------
-
-HISTORY_FILE = WIKI_DIR / "query_history.json"
-MAX_HISTORY = 30
-
-
-def load_history() -> list:
-    """加载历史提问列表（去重，最近在前）"""
-    if not HISTORY_FILE.exists():
-        return []
-    try:
-        data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return [str(x) for x in data if str(x).strip()]
-    except Exception:
-        pass
-    return []
-
-
-def save_history(history: list):
-    """保存历史提问列表到 JSON 文件"""
-    HISTORY_FILE.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def add_history(query: str) -> list:
-    """添加一条提问到历史（去重，最近在前，保留最近 MAX_HISTORY 条）"""
-    query = query.strip()
-    if not query:
-        return load_history()
-    history = load_history()
-    # 去重：移除已有的相同提问
-    history = [q for q in history if q != query]
-    history.insert(0, query)
-    history = history[:MAX_HISTORY]
-    save_history(history)
-    return history
-
-
-def delete_history(index: int) -> list:
-    """删除指定索引的历史提问，返回更新后的列表"""
-    history = load_history()
-    if 0 <= index < len(history):
-        del history[index]
-        save_history(history)
-    return history

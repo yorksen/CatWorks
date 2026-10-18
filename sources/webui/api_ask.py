@@ -8,15 +8,16 @@ import threading
 import time
 from pathlib import Path
 
-from sources.core import app_core
+from sources.core import chat_history
 from sources.agents import react_agent
 
 from .assets import _assets_root
+from .multipart import parse_multipart
 from .sessions import _persist_session_messages, append_session_log
 from .uploads import (
     CONTEXT_EXTENSIONS, CONTEXT_MAX_DOCS, CONTEXT_MAX_TEXT_CHARS,
     CONTEXT_MAX_UPLOAD_BYTES, _extract_context_file_text,
-    _parse_external_docs, _parse_multipart, _parse_pinned_files,
+    _parse_external_docs, _parse_pinned_files,
     resolve_ref_docs, save_session_ext_file, store_session_docs,
 )
 
@@ -57,7 +58,7 @@ class AskApiMixin:
             docs, skipped = [], []
             seen = set()
             # session_id 由前端随 FormData 附带：解析文本落盘到会话临时目录
-            pairs, mfields = _parse_multipart(body, ctype)
+            pairs, mfields = parse_multipart(body, ctype)
             session_id = (mfields.get("session_id") or "").strip() or None
             work_root = tempfile.mkdtemp(prefix="wiki_ctx_")
             try:
@@ -142,7 +143,7 @@ class AskApiMixin:
             print(f"[完成] 耗时 {time.time()-t0:.1f}s，调用工具 {result['tool_calls']}")
             # 存入历史
             if query.strip():
-                app_core.add_history(query)
+                chat_history.add_history(query)
             self._send_json(result)
         elif path == "/api/ask/stream":
             # SSE 流式问答：逐 token 推送推理/回答 + 工具调用事件
@@ -186,7 +187,7 @@ class AskApiMixin:
             if mode not in ("entity", "vector", "hybrid", "auto", "none"):
                 mode = "auto"
             if query.strip():
-                app_core.add_history(query)
+                chat_history.add_history(query)
             print(f"\n[提问·流式] ({mode}) {query}" + (f" 附文件: {pinned_files}" if pinned_files else "")
                   + (f" 外部文档: {[d['name'] for d in external_docs]}" if external_docs else "")
                   + (f" 联网搜索: 开" if web_search else "")

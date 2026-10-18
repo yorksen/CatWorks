@@ -30,6 +30,10 @@ else:
 os.chdir(BASE_DIR)
 sys.path.insert(0, BASE_DIR)
 
+# 窗口状态持久化与屏幕校验（独立职责模块；save_window_state 需留在本模块
+# 命名空间，供退出流程调用与测试 monkeypatch）
+from sources.entry.window_state import load_window_state, save_window_state, set_maximized
+
 # ---------- 查找可用端口 ----------
 def find_free_port(start: int = 8765, count: int = 20) -> int:
     for port in range(start, start + count):
@@ -122,12 +126,6 @@ _force_close = [False]
 # 退出确认中标志：True 表示已拦截关闭、前端确认框正在展示，
 # 期间重复点击关闭按钮直接吞掉，避免重复弹框/重入
 _close_confirming = [False]
-
-# Windows 窗口最大化状态缓存：pywebview WinForms backend 在 closing 事件
-# 触发前会把 Form.WindowState 自动复位成 Normal，读 .gui.WindowState 永远
-# 拿到 0。改用 pywebview 原生 events.maximized / events.restored 在用户操作
-# 瞬间记录状态，closing 时直接读此缓存值（仅 Windows 用）。
-_win_maximized = [False]
 
 # 确认退出后，留给 JS bridge 回传 Promise 结果（evaluate_js）的宽限秒数：
 # 必须在 WebView 被销毁前让回传 JS 在主线程执行完毕
@@ -368,164 +366,6 @@ def _native_localized_strings():
 
 # ---------- 窗口位置与大小记忆 ----------
 # 把上次的窗口位置/大小存在 Workspace/window_state.json，下次启动恢复。
-# 轻量级：无额外依赖，仅读写一个 JSON 文件。
-def _window_state_path():
-    from sources.core.paths import BASE
-    return BASE / "Workspace" / "window_state.json"
-
-
-def _is_on_screen_macos(x, y, w, h):
-    """macOS：用 NSScreen 判断窗口中心点是否落在任一屏幕内。"""
-    try:
-        import AppKit
-        cx, cy = x + w / 2, y + h / 2
-        for screen in AppKit.NSScreen.screens():
-            f = screen.visibleFrame()
-            # NSScreen 坐标系原点在左下角，y 向上为正；
-            # pywebview 的 y 是窗口左上角 y，向下为正，需换算。
-            screen_bottom = f.origin.y
-            screen_top = f.origin.y + f.size.height
-            screen_left = f.origin.x
-            screen_right = f.origin.x + f.size.width
-            # 把窗口中心 y（左上角+y偏移）换算成屏幕坐标系
-            # 简单处理：只要中心 x 在屏幕横向范围内，且窗口在屏幕纵向范围内即可
-            if screen_left <= cx <= screen_right:
-                win_bottom_in_screen = screen_top - (y + h)
-                win_top_in_screen = screen_top - y
-                if win_bottom_in_screen <= screen_top and win_top_in_screen >= screen_bottom:
-                    return True
-        return False
-    except Exception:
-        return True  # 无法检测时默认通过，避免误判
-
-
-def _is_on_screen_windows(x, y, w, h):
-    """Windows：用 Win32 枚举显示器判断窗口中心是否落在任一显示器工作区内。
-
-    防止换显示器/拔掉外接屏后窗口落在屏幕外（表现为窗口"打不开"）。
-    仅用标准库 ctypes 调用系统 API（与 mac 的 NSScreen 对应），不新增依赖。
-    """
-    try:
-        import ctypes
-
-        class RECT(ctypes.Structure):
-            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
-                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
-
-        class MONITORINFO(ctypes.Structure):
-            _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT),
-                        ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
-
-        user32 = ctypes.windll.user32
-
-        # 与 pywebview(winforms) 一致：窗口坐标上报的是缩放前的逻辑值，
-        # 需乘以系统缩放比例换算到显示器物理坐标后再比较。
-        try:
-            scale = ctypes.windll.shcore.GetScaleFactorForDevice(0) / 100.0
-        except Exception:
-            scale = 1.0
-        if not scale or scale <= 0:
-            scale = 1.0
-        cx = (x + w / 2) * scale
-        cy = (y + h / 2) * scale
-
-        hit = []
-        MONITORENUMPROC = ctypes.WINFUNCTYPE(
-            ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
-            ctypes.POINTER(RECT), ctypes.c_void_p)
-
-        def _cb(hmon, hdc, lprc, lparam):
-            mi = MONITORINFO()
-            mi.cbSize = ctypes.sizeof(MONITORINFO)
-            if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
-                r = mi.rcWork
-                if r.left <= cx <= r.right and r.top <= cy <= r.bottom:
-                    hit.append(True)
-            return 1
-
-        user32.EnumDisplayMonitors(None, None, MONITORENUMPROC(_cb), None)
-        return bool(hit)
-    except Exception:
-        return True  # 无法检测时默认通过，避免误判
-
-
-def _is_on_screen(x, y, w, h):
-    """按操作系统分别判断窗口中心点是否落在屏幕内（防止换显示器后窗口在屏幕外）。"""
-    if sys.platform == "darwin":
-        return _is_on_screen_macos(x, y, w, h)
-    if sys.platform.startswith("win"):
-        return _is_on_screen_windows(x, y, w, h)
-    return True
-
-
-def load_window_state():
-    """读取上次窗口状态；不存在或异常时返回 None（用默认值）。
-
-    Windows 额外返回 maximized 字段：上次关闭时窗口若处于最大化，
-    下次打开直接 maximize() 恢复，忽略坐标校验（最大化窗口必然在屏幕内）。
-    """
-    p = _window_state_path()
-    try:
-        if not p.is_file():
-            return None
-        d = json.loads(p.read_text(encoding="utf-8"))
-        x = int(d.get("x"))
-        y = int(d.get("y"))
-        w = int(d.get("width"))
-        h = int(d.get("height"))
-        # 基本合理性校验
-        if w < 400 or h < 300:
-            return None
-        maximized = bool(d.get("maximized", False)) if sys.platform.startswith("win") else False
-        # 最大化窗口必然在屏幕内，跳过屏幕外检测
-        if not maximized and not _is_on_screen(x, y, w, h):
-            return None
-        state = {"x": x, "y": y, "width": w, "height": h}
-        if sys.platform.startswith("win"):
-            state["maximized"] = maximized
-        return state
-    except Exception:
-        return None
-
-
-def save_window_state(window):
-    """保存当前窗口位置、大小及最大化状态（Windows 专属最大化）。
-
-    Windows 下用 _win_maximized 缓存判断最大化（由 events.maximized /
-    events.restored 实时维护），避免 closing 回调里读 WinForms Form 时
-    WindowState 已被自动复位成 Normal 的时机问题。
-
-    关闭时若窗口处于最大化，x/y/width/height 保留「上次非最大化时的值」，
-    只新增 maximized=true 字段——因为最大化状态下读取的坐标是屏幕工作区
-    坐标，下次打开用这个坐标恢复会出现怪位置。下次非最大化关闭时再刷新
-    这四个字段。macOS 路径不存 maximized（系统 NSWindow 自己维护）。
-    """
-    try:
-        # Windows 专属：读缓存的最大化状态，而不是读 WinForms Form
-        is_max = _win_maximized[0] if sys.platform.startswith("win") else False
-
-        prev = load_window_state() or {}
-        if is_max and prev.get("maximized"):
-            # 还在最大化：保留上次非最大化时的 x/y/w/h
-            x = int(prev.get("x", window.x))
-            y = int(prev.get("y", window.y))
-            w = int(prev.get("width", window.width))
-            h = int(prev.get("height", window.height))
-        else:
-            x = int(window.x)
-            y = int(window.y)
-            w = int(window.width)
-            h = int(window.height)
-
-        d = {"x": x, "y": y, "width": w, "height": h}
-        if sys.platform.startswith("win"):
-            d["maximized"] = is_max
-        _window_state_path().write_text(
-            json.dumps(d, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass  # 保存失败不影响退出
-
-
 # ---------- 主入口 ----------
 def main():
     global _port
@@ -602,8 +442,8 @@ def main():
     # events.maximized 可能因 Resize 事件时序被跳过，轮询 window.native（真正
     # 的 BrowserForm）的 WindowState 能覆盖所有情况。
     if sys.platform.startswith("win"):
-        def _on_maximized(): _win_maximized[0] = True
-        def _on_restored():  _win_maximized[0] = False
+        def _on_maximized(): set_maximized(True)
+        def _on_restored():  set_maximized(False)
         window.events.maximized += _on_maximized
         window.events.restored  += _on_restored
 
@@ -619,7 +459,7 @@ def main():
                         if native is None:
                             continue
                         st = int(getattr(native, "WindowState", 0))
-                        _win_maximized[0] = (st == 2)
+                        set_maximized(st == 2)
                     except Exception:
                         pass
             import threading as _tmod

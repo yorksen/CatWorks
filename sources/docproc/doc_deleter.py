@@ -32,7 +32,7 @@ import threading
 from pathlib import Path
 
 from sources.core import app_core
-from sources.core.app_core import BRACKET_RE
+from sources.core.context_builder import BRACKET_RE
 from langchain_community.vectorstores import FAISS
 
 # 默认路径（可在调用时覆盖以做沙箱测试）
@@ -79,7 +79,9 @@ def _validate_raw_name(raw_name):
 def _invalidate_runtime_caches():
     """删除落盘后，重置问答进程内缓存的旧向量库/BM25 索引，
     使下一次请求重新从磁盘加载（否则进程仍会召回已删切片）。"""
-    app_core._vector_store = None
+    from sources.core import vector_store
+
+    vector_store.reset_cache()
     hybrid = sys.modules.get("sources.retrieval.hybrid_retrieval")
     if hybrid is not None:
         hybrid._bm25 = None
@@ -184,8 +186,10 @@ def _clean_faiss(doc_names, vector_db_dir, embedding_model, api_key):
     if not vector_db_dir.is_dir() or not (vector_db_dir / "index.faiss").exists():
         return 0
 
-    embeddings = app_core.get_embeddings()  # 由配置决定 DashScope 或本地模型
-    store = app_core.faiss_load_local(str(vector_db_dir), embeddings)
+    from sources.core import vector_store
+
+    embeddings = vector_store.get_embeddings()  # 由配置决定 DashScope 或本地模型
+    store = vector_store.faiss_load_local(str(vector_db_dir), embeddings)
 
     # 收集 metadata.source 命中的 docstore id
     ids_to_delete = []
@@ -201,7 +205,9 @@ def _clean_faiss(doc_names, vector_db_dir, embedding_model, api_key):
     for row_idx, ds_id in store.index_to_docstore_id.items():
         doc = store.docstore.search(ds_id)
         doc_map[row_idx] = doc.metadata.get("source", "")
-    app_core.faiss_save_local(store, str(vector_db_dir))
+    from sources.core import vector_store
+
+    vector_store.faiss_save_local(store, str(vector_db_dir))
     with open(vector_db_dir / "doc_map.pkl", "wb") as f:
         pickle.dump(doc_map, f)
 

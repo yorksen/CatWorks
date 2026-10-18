@@ -47,7 +47,7 @@ from sources.kb import extract_terms
 from sources.kb import link_terms
 from sources.kb import build_index_db
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from sources.core.app_core import get_embeddings, faiss_load_local, faiss_save_local
+from sources.core.vector_store import get_embeddings, faiss_load_local, faiss_save_local
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
 from sources.core.paths import BASE
