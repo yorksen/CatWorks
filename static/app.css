@@ -195,6 +195,7 @@
   .sb-item.st-running { background: #e8f0fe; }
   .sb-item.st-done { background: #f0f9eb; }
   .sb-item.st-failed { background: #fdecea; }
+  .sb-item.st-failed .sb-name { color: #d93025; }
   .sb-item.st-skipped { opacity: .5; }
   .sb-item.selected { background: #eaf2fe; }
   /* 当前正在文档查看页浏览的文件（置于状态色之后，浏览态优先显示） */

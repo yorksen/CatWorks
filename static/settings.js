@@ -485,7 +485,7 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
         if (goRebuild) {
           hideSettingsView();
           if (!rawFiles.length) await loadRawFiles();  // 兜底：设置页打开较早时文件列表可能未加载
-          if (rawFiles.length && !rebuilding) {
+          if (rawFiles.length) {
             selected.clear();
             rawFiles.forEach(f => selected.add(f));
             updateToolbar();
@@ -505,10 +505,6 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
             } catch (err) {
               showToast('无法启动重建：' + err.message, true);
             }
-          } else if (!rawFiles.length) {
-            showToast('设置已保存；知识库为空，无需重建');
-          } else {
-            showToast('已有重建任务进行中，完成后请再全量重建一次', true);
           }
         } else {
           showToast('设置已保存；检索前请先重建知识库', true);
@@ -584,7 +580,6 @@ document.getElementById('btnEdit').addEventListener('click', () => {
 // 全选/反选：选中全部；再次点击取消全选（圆框保留，可继续重选）
 // 有搜索筛选时，只作用于当前可见（匹配关键词）的文件
 document.getElementById('btnSelectAll').addEventListener('click', () => {
-  if (rebuilding) return;
   const visible = fileFilter
     ? rawFiles.filter(n => n.toLowerCase().includes(fileFilter))
     : rawFiles;
@@ -602,7 +597,7 @@ document.getElementById('btnSelectAll').addEventListener('click', () => {
 // 添加：弹出本机文件选择框，真实 HTTP 上传到服务端 Raw，随后立即触发索引重建
 const fileInput = document.getElementById('fileInput');
 document.getElementById('btnAdd').addEventListener('click', () => {
-  if (!rebuilding) fileInput.click();
+  fileInput.click();
 });
 fileInput.addEventListener('change', async () => {
   const files = [...fileInput.files];
@@ -678,12 +673,12 @@ async function uploadFiles(fileList) {
     if (!hasFiles(e)) return;
     e.preventDefault();
     dragDepth++;
-    if (!rebuilding) sidebar.classList.add('drag-over');
+    sidebar.classList.add('drag-over');
   });
   sidebar.addEventListener('dragover', (e) => {
     if (!hasFiles(e)) return;
     e.preventDefault();  // 必须阻止默认行为，否则不触发 drop
-    e.dataTransfer.dropEffect = rebuilding ? 'none' : 'copy';
+    e.dataTransfer.dropEffect = 'copy';
   });
   sidebar.addEventListener('dragleave', (e) => {
     if (!hasFiles(e)) return;
@@ -695,10 +690,6 @@ async function uploadFiles(fileList) {
     e.preventDefault();
     dragDepth = 0;
     sidebar.classList.remove('drag-over');
-    if (rebuilding) {
-      showToast('正在建立索引，请等待当前任务完成后再添加文件', true);
-      return;
-    }
     const files = [...(e.dataTransfer.files || [])];
     if (files.length) await uploadFiles(files);
   });
@@ -751,7 +742,6 @@ document.getElementById('btnDelete').addEventListener('click', async () => {
 
 // 重建：对选中文件重建 pipeline 数据（全选时等价于完整 pipeline）
 document.getElementById('btnRebuild').addEventListener('click', async () => {
-  if (rebuilding) { showToast('重建任务正在进行中', true); return; }
   if (!selected.size) { showToast('请先勾选要重建的文件', true); return; }
   const names = [...selected];
   const all = names.length === rawFiles.length;
@@ -780,12 +770,24 @@ document.getElementById('btnRebuild').addEventListener('click', async () => {
   }
 });
 
-// 停止：当前文件处理完后停止
+// 停止：仅停止选中的文件（按钮在无选中或选中无 running/queued 时被禁用）
 document.getElementById('btnStop').addEventListener('click', async () => {
+  if (!selected.size) return;
   try {
-    const resp = await fetch('/api/rebuild/stop', {method: 'POST'});
+    const resp = await fetch('/api/rebuild/stop', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ files: [...selected] }),
+    });
     const data = await resp.json().catch(() => ({}));
-    showToast(data.ok ? '已请求停止：当前文件处理完后停止，已处理部分数据保持完整' : '当前没有进行中的重建任务');
+    const stopped = data.stopped || [];
+    if (stopped.length) {
+      showToast(`已请求停止 ${stopped.length} 个文件（当前处理完后停止）`);
+    } else if (data.not_found && data.not_found.length) {
+      showToast(`以下文件不在重建中：${data.not_found.join('、')}`, true);
+    } else {
+      showToast('当前没有进行中的重建任务');
+    }
   } catch (err) {
     showToast('停止请求失败：' + err.message, true);
   }
@@ -807,21 +809,26 @@ async function pollRebuildStatus() {
   }
   rebuildFiles = s.files || {};
   renderRawFiles();
-  if (s.running) {
+  const activeCount = s.running_count || 0;  // queued + running
+  if (activeCount > 0) {
     setRebuildingUI(true);
+    // running_count 覆盖 queued+running；done 为已完成数
     setStatus(
-      `重建中 ${s.done}/${s.total}` +
-      (s.stop_requested ? ' · <b>停止请求已收到，当前文件完成后停止</b>' : '')
+      `重建中 ${s.done || 0}/${s.total || 0}` +
+      (s.stopped > 0 ? ` · <b>${s.stopped} 个已请求停止</b>` : '')
     );
     pollTimer = setTimeout(pollRebuildStatus, 1500);
   } else {
     setRebuildingUI(false);
-    const failed = Object.entries(s.files || {}).filter(([, f]) => f.status === 'failed');
-    const skipped = Object.values(s.files || {}).filter(f => f.status === 'skipped').length;
-    // 重建可能改变了文件的索引状态（灰色/黑色），重新拉取文件列表：
-    // 解析成功的文件依据最新索引状态立即从灰色恢复黑色
+    // 最终态处理：保留 failed/stopped 条目做红色标记，其余清空
+    const files = s.files || {};
+    const failed = Object.entries(files).filter(([, f]) => f.status === 'failed');
+    const stopped = Object.values(files).filter(f => f.status === 'stopped').length;
+    const done = Object.values(files).filter(f => f.status === 'done').length;
+    // 轮询期间可能改变了文件的索引状态（灰色/黑色），重新拉取列表
     await loadRawFiles();
-    // 失败文件保留红色高亮与失败原因（悬停文件名查看），直到下次重建
+    // 仅保留 failed 条目用于红色标记；done 恢复黑色由 loadRawFiles 处理，
+    // stopped 是用户主动停止不标红（状态条目随重建结束清空）
     rebuildFiles = Object.fromEntries(failed);
     baseStatus();
     if (failed.length) {
@@ -829,18 +836,12 @@ async function pollRebuildStatus() {
       setStatus(document.getElementById('sbStatusText').innerHTML +
         ` · <span style="color:#d93025">解析失败 ${failed.length} 个（红色标记，悬停查看原因）</span>`);
     }
-    // 阶段B全局收尾（向量库/SQLite 写入）失败：逐文件状态仍为 done，
-    // 需依据 fatal_error 单独红字告警，否则会被误认为重建成功
-    if (s.fatal_error) {
-      setStatus(document.getElementById('sbStatusText').innerHTML +
-        ` · <span style="color:#d93025">索引/向量库写入失败：${escapeHtml(s.fatal_error)}</span>`);
-    }
-    if (s.started_at && s.finished_at) {
-      let msg = `重建结束：成功 ${s.succeeded} 个`;
-      if (failed.length) msg += `，失败 ${failed.length} 个（列表中红色标记，悬停查看原因；多为接口限流，重新重建即可）`;
-      if (skipped) msg += `，未处理 ${skipped} 个（已停止）`;
-      showToast(s.fatal_error ? `重建收尾失败：${s.fatal_error}` : msg,
-        failed.length > 0 || !!s.fatal_error);
+    // 汇总 toast：重建批次中所有文件都进了终态
+    if (s.total > 0) {
+      let msg = `重建结束：成功 ${done} 个`;
+      if (failed.length) msg += `，失败 ${failed.length} 个（红色标记，悬停查看原因；多为接口限流，重新重建即可）`;
+      if (stopped) msg += `，已停止 ${stopped} 个`;
+      showToast(msg, failed.length > 0);
     }
     pollTimer = null;
   }

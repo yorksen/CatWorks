@@ -223,108 +223,125 @@ def _clean_faiss(doc_names, vector_db_dir, embedding_model, api_key):
 
 # ---------- 主入口 ----------
 
+def _clear_derived(raw_name, raw_dir, wiki_dir):
+    """清理 Raw 文件的全部派生产物（source/SQLite/FAISS/images/转换临时文件），
+    但不删除 Raw 文件本体。返回统计字典（不含 raw_file 键）。
+
+    供两处复用：
+    - delete_raw_file：级联删除时清理派生 + 再删 Raw 本体
+    - doc_rebuilder.start_rebuild：重建前置清理，仅删派生，保留 Raw 供重新解析
+    """
+    _validate_raw_name(raw_name)
+    raw_dir = Path(raw_dir)
+    wiki_dir = Path(wiki_dir)
+    source_dir = wiki_dir / "source"
+    entity_dir = wiki_dir / "entity"
+    concept_dir = wiki_dir / "concept"
+    db_path = wiki_dir / "wiki_index.db"
+    vector_db_dir = wiki_dir / "vector_db"
+    images_root = wiki_dir / "images"
+    doc_convert_dir = wiki_dir / ".doc_converted"
+
+    raw_path = raw_dir / raw_name
+    if not raw_path.is_file() or raw_path.parent.resolve() != raw_dir.resolve():
+        raise FileNotFoundError(f"Raw 文件不存在: {raw_name}")
+
+    stem = Path(raw_name).stem
+    suffix = Path(raw_name).suffix.lower()
+
+    # 1) 定位派生产物 source
+    derived = _derive_source_files(raw_name, source_dir)
+    doc_names = [f.name for f in derived]
+
+    # 2) 删除前收集这些 source 引用的术语（链接文本 → 规范术语）
+    link_map = _link_canonical_map(entity_dir, concept_dir)
+    candidate_terms = set()
+    for f in derived:
+        for m in BRACKET_RE.finditer(f.read_text(encoding="utf-8")):
+            canonical = link_map.get(m.group(1))
+            if canonical:
+                candidate_terms.add(canonical)
+
+    # 3) 删除派生产物 source md
+    for f in derived:
+        f.unlink()
+
+    # 4) SQLite：删 documents（级联关联），再删无引用术语
+    n_removed_links = 0
+    removed_terms = []
+    if db_path.exists() and doc_names:
+        conn = _connect(db_path)
+        try:
+            n_removed_links, removed_terms = _clean_sqlite(
+                conn, doc_names, candidate_terms
+            )
+            conn.commit()
+            conn.execute("VACUUM")
+        finally:
+            conn.close()
+
+    # 5) 删除无引用术语对应的 entity/concept .md 文件
+    term_files_removed = []
+    for canonical, ttype in removed_terms:
+        for sub in ("entity", "concept"):
+            tf = wiki_dir / sub / f"{canonical}.md"
+            if tf.exists():
+                tf.unlink()
+                term_files_removed.append(f"{sub}/{canonical}")
+                break
+
+    # 6) FAISS：删除这些文档的向量切片
+    n_vectors_removed = 0
+    if doc_names:
+        n_vectors_removed = _clean_faiss(
+            doc_names, vector_db_dir,
+            app_core.EMBEDDING_MODEL, app_core.dashscope.api_key,
+        )
+
+    # 7) Word/PDF 文档：删提取图片目录；.doc 另删转换临时文件
+    images_removed = False
+    if suffix in IMAGE_SUFFIXES:
+        img_dir = images_root / stem
+        if img_dir.is_dir():
+            shutil.rmtree(img_dir)
+            images_removed = True
+    if suffix in (".doc", ".docx"):
+        converted = doc_convert_dir / f"{stem}.docx"
+        if converted.exists():
+            converted.unlink()
+
+    return {
+        "source_files_removed": doc_names,
+        "term_document_links_removed": n_removed_links,
+        "terms_removed": term_files_removed,
+        "terms_kept": sorted(candidate_terms - {c for c, _ in removed_terms}),
+        "vectors_removed": n_vectors_removed,
+        "images_removed": images_removed,
+    }
+
+
+def clear_derived_for_rebuild(raw_name, *, raw_dir=RAW_DIR, wiki_dir=WIKI_DIR):
+    """重建前置清理：删除该文件的全部派生产物，保留 Raw 文件本体。返回统计字典。
+
+    线程安全：模块级锁串行化。
+    """
+    with _delete_lock:
+        stats = _clear_derived(raw_name, raw_dir, wiki_dir)
+        _invalidate_runtime_caches()
+        return stats
+
+
 def delete_raw_file(raw_name, *, raw_dir=RAW_DIR, wiki_dir=WIKI_DIR):
     """删除单个 Raw 文件并级联清理其全部派生产物。返回统计字典。
 
     线程安全：模块级锁串行化整个删除流程。文件不存在时抛 FileNotFoundError。
     """
     with _delete_lock:
-        _validate_raw_name(raw_name)
-        raw_dir = Path(raw_dir)
-        wiki_dir = Path(wiki_dir)
-        source_dir = wiki_dir / "source"
-        entity_dir = wiki_dir / "entity"
-        concept_dir = wiki_dir / "concept"
-        db_path = wiki_dir / "wiki_index.db"
-        vector_db_dir = wiki_dir / "vector_db"
-        images_root = wiki_dir / "images"
-        doc_convert_dir = wiki_dir / ".doc_converted"
-
-        raw_path = raw_dir / raw_name
-        if not raw_path.is_file() or raw_path.parent.resolve() != raw_dir.resolve():
-            raise FileNotFoundError(f"Raw 文件不存在: {raw_name}")
-
-        stem = Path(raw_name).stem
-        suffix = Path(raw_name).suffix.lower()
-
-        # 1) 定位派生产物 source
-        derived = _derive_source_files(raw_name, source_dir)
-        doc_names = [f.name for f in derived]
-
-        # 2) 删除前收集这些 source 引用的术语（链接文本 → 规范术语）
-        link_map = _link_canonical_map(entity_dir, concept_dir)
-        candidate_terms = set()
-        for f in derived:
-            for m in BRACKET_RE.finditer(f.read_text(encoding="utf-8")):
-                canonical = link_map.get(m.group(1))
-                if canonical:
-                    candidate_terms.add(canonical)
-
-        # 3) 删除派生产物 source md
-        for f in derived:
-            f.unlink()
-
-        # 4) SQLite：删 documents（级联关联），再删无引用术语
-        n_removed_links = 0
-        removed_terms = []
-        if db_path.exists() and doc_names:
-            conn = _connect(db_path)
-            try:
-                n_removed_links, removed_terms = _clean_sqlite(
-                    conn, doc_names, candidate_terms
-                )
-                conn.commit()
-                # 回收已释放的页空间
-                conn.execute("VACUUM")
-            finally:
-                conn.close()
-
-        # 5) 删除无引用术语对应的 entity/concept .md 文件。
-        # 目录按磁盘存在性定位（DB 中的 type 万一与磁盘不一致也能删准）。
-        term_files_removed = []
-        for canonical, ttype in removed_terms:
-            for sub in ("entity", "concept"):
-                tf = wiki_dir / sub / f"{canonical}.md"
-                if tf.exists():
-                    tf.unlink()
-                    term_files_removed.append(f"{sub}/{canonical}")
-                    break
-
-        # 6) FAISS：删除这些文档的向量切片（无派生源文档时跳过，避免无谓重写）
-        n_vectors_removed = 0
-        if doc_names:
-            n_vectors_removed = _clean_faiss(
-                doc_names, vector_db_dir,
-                app_core.EMBEDDING_MODEL, app_core.dashscope.api_key,
-            )
-
-        # 7) Word/PDF 文档：删提取图片目录；.doc 另删转换临时文件
-        images_removed = False
-        if suffix in IMAGE_SUFFIXES:
-            img_dir = images_root / stem
-            if img_dir.is_dir():
-                shutil.rmtree(img_dir)
-                images_removed = True
-        if suffix in (".doc", ".docx"):
-            converted = doc_convert_dir / f"{stem}.docx"
-            if converted.exists():
-                converted.unlink()
-
-        # 8) 最后删除 Raw 文件本体
+        stats = _clear_derived(raw_name, raw_dir, wiki_dir)
+        # 最后删除 Raw 文件本体
+        raw_path = Path(raw_dir) / raw_name
         raw_path.unlink()
-
-        # 9) 失效问答进程内缓存的旧向量库/BM25（正在处理中的请求仍用旧引用，
-        #    下一次请求起读到的就是删除后的状态）
+        # 失效问答进程内缓存的旧向量库/BM25（正在处理中的请求仍用旧引用，
+        # 下一次请求起读到的就是删除后的状态）
         _invalidate_runtime_caches()
-
-        return {
-            "raw_file": raw_name,
-            "source_files_removed": doc_names,
-            "term_document_links_removed": n_removed_links,
-            "terms_removed": term_files_removed,
-            "terms_kept": sorted(
-                candidate_terms - {c for c, _ in removed_terms}
-            ),
-            "vectors_removed": n_vectors_removed,
-            "images_removed": images_removed,
-        }
+        return {"raw_file": raw_name, **stats}
