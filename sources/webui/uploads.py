@@ -14,12 +14,13 @@ from sources.core.paths import BASE
 
 from sources.docproc import doc_rebuilder
 from sources.docproc import doc_to_md
+from sources.docproc import pdf_to_md
 from sources.docproc import word_to_md
 
 # ============================== 上传允许的扩展名与临时上下文限制 ==============================
 
 # 上传允许的扩展名（与 Raw 支持的文件类型一致）
-UPLOAD_EXTENSIONS = {".md", ".doc", ".docx"}
+UPLOAD_EXTENSIONS = {".md", ".doc", ".docx", ".pdf"}
 
 
 def _parse_pinned_files(data):
@@ -42,7 +43,7 @@ def _parse_pinned_files(data):
 
 
 # 临时上下文文件（外部拖入/选择，不入库不建索引）的限制
-CONTEXT_EXTENSIONS = {".md", ".doc", ".docx"}
+CONTEXT_EXTENSIONS = {".md", ".doc", ".docx", ".pdf"}
 CONTEXT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024   # 单文件上传大小上限 20MB
 CONTEXT_MAX_TEXT_CHARS = 20000                # 单篇解析文本回传上限
 CONTEXT_MAX_DOCS = 10
@@ -431,27 +432,36 @@ def _extract_context_file_text(name, payload, work_dir):
 
     - .md：直接按 UTF-8 读取；
     - .doc/.docx：复用 word_to_md 的解析逻辑（doc→docx→块→分页 md），
-      但输出到临时目录、enhance=False（跳过图片 LLM 描述/翻译），再拼回文本。
+      但输出到临时目录、enhance=False（跳过图片 LLM 描述/翻译），再拼回文本；
+    - .pdf：复用 pdf_to_md 的同一解析模块（enhance=False，图片仅占位），
+      拼回各物理页文本。
     解析产物全部落在 work_dir，调用方负责整体删除。
     """
     suffix = Path(name).suffix.lower()
     if suffix == ".md":
         return payload.decode("utf-8", errors="replace")
 
-    if suffix not in (".doc", ".docx"):
+    if suffix in pdf_to_md.SUPPORTED_EXTENSIONS:
+        raw_path = work_dir / Path(name).name
+        raw_path.write_bytes(payload)
+        md_files = pdf_to_md.convert_pdf_to_md(
+            raw_path,
+            out_dir=work_dir / "md",
+            images_root=work_dir / "images",
+            enhance=False,
+        )
+    elif suffix in word_to_md.SUPPORTED_EXTENSIONS:
+        raw_path = work_dir / Path(name).name
+        raw_path.write_bytes(payload)
+        md_files = word_to_md.convert_word_to_md(
+            raw_path,
+            out_dir=work_dir / "md",
+            images_root=work_dir / "images",
+            convert_dir=work_dir / "convert",
+            enhance=False,
+        )
+    else:
         raise ValueError("不支持的扩展名")
-
-    raw_path = work_dir / Path(name).name
-    raw_path.write_bytes(payload)
-    md_dir = work_dir / "md"
-    convert_dir = work_dir / "convert"
-    md_files = word_to_md.convert_word_to_md(
-        raw_path,
-        out_dir=md_dir,
-        images_root=work_dir / "images",
-        convert_dir=convert_dir,
-        enhance=False,
-    )
 
     def _page_no(p):
         m = re.search(r"page_(\d+)", p.name)
@@ -525,10 +535,11 @@ def _safe_zip_member_path(member_name, dest_dir):
 
 
 def _process_zip_upload(zip_data, dest_dir, skipped):
-    """递归解压 zip 到 dest_dir，转换 doc/docx 为 md，嵌套 zip 继续解压。
+    """递归解压 zip 到 dest_dir，转换 doc/docx/pdf 为 md，嵌套 zip 继续解压。
 
     - .md       直接写入
     - .doc/.docx 转换为 .md 写入
+    - .pdf      按物理页解析后拼接为单个 .md 写入
     - .zip      递归解压到同名子目录
     - 其他文件   加入 skipped 列表，不写入
 
@@ -577,6 +588,18 @@ def _process_zip_upload(zip_data, dest_dir, skipped):
                         os.unlink(tmp_path)
                     except Exception:
                         pass
+            elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS:
+                # 转换为 .md（复用外部文件解析链路：分页解析后拼为单篇）
+                md_target = _unique_path(target.parent, target.stem + ".md")
+                try:
+                    with tempfile.TemporaryDirectory(prefix="wiki_zip_") as work:
+                        md_text = _extract_context_file_text(
+                            target.name, data, Path(work))
+                    md_target.parent.mkdir(parents=True, exist_ok=True)
+                    md_target.write_text(md_text, encoding="utf-8")
+                except Exception as e:
+                    skipped.append({"name": member,
+                                    "reason": f"转换失败：{type(e).__name__}: {e}"})
             elif suffix == ".zip":
                 # 嵌套 zip：解压到同名子目录（去掉 .zip 后缀）
                 sub_dest = target.with_suffix("")

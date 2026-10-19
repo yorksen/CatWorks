@@ -73,7 +73,7 @@ class AskApiMixin:
                     ext = Path(safe).suffix.lower()
                     if ext not in CONTEXT_EXTENSIONS:
                         skipped.append({"file": safe,
-                                        "reason": "不支持的扩展名（仅 .md/.doc/.docx）"})
+                                        "reason": "不支持的扩展名（仅 .md/.doc/.docx/.pdf）"})
                         continue
                     if not payload:
                         skipped.append({"file": safe, "reason": "空文件"})

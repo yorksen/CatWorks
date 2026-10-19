@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from sources.docproc import doc_to_md
+from sources.docproc import pdf_to_md
 from sources.core import editor_state
 from sources.docproc import md_to_word
 
@@ -24,13 +25,18 @@ from .assets import (
     move_asset_paths,
 )
 from .multipart import parse_multipart
-from .uploads import _process_zip_upload, _safe_upload_rel_path, _unique_path
+from .uploads import (
+    _extract_context_file_text,
+    _process_zip_upload,
+    _safe_upload_rel_path,
+    _unique_path,
+)
 
 
 def _read_asset_content(path, suffix):
     """读取会话资产文件的文本内容。
 
-    支持：.md 直接读；.docx/.doc 用 doc_to_md 转 md；.pdf 用 pdfminer.six 抽文本。
+    支持：.md 直接读；.docx/.doc 用 doc_to_md 转 md；.pdf 用 pdf_to_md 抽文本。
     其它后缀（.txt、.json 等可读纯文本）回退到 read_text；完全不可读的二进制则抛异常。
     该接口不写盘，纯读取转换结果返回。
     """
@@ -60,11 +66,8 @@ def _read_asset_content(path, suffix):
         return doc_to_md.extract_ole_doc_text(path)
 
     if suffix == ".pdf":
-        try:
-            from pdfminer.high_level import extract_text
-            return extract_text(str(path)) or ""
-        except ImportError:
-            raise RuntimeError("读取 .pdf 需要安装 pdfminer.six（pip install pdfminer.six）")
+        # 复用 pdf_to_md 的统一解析入口（魔数校验 + 明确错误提示）
+        return pdf_to_md.extract_pdf_text(path)
 
     # 其他纯文本类（.txt / .json / .yaml / .csv 等）——用 mimetype + 后缀简单兜底
     try:
@@ -461,7 +464,7 @@ class AssetsApiMixin:
                                  "error": f"下载失败：{type(e).__name__}: {e}"}, 500)
             elif action == "upload":
                 # 资产上传：multipart/form-data，字段 target_dir（目标相对目录，空=根）
-                # 支持 .md（直存）、.doc/.docx（转 .md）、.zip（递归解压+转换）；
+                # 支持 .md（直存）、.doc/.docx/.pdf（转 .md）、.zip（递归解压+转换）；
                 # 不支持的文件收集到 skipped，最后一并告知用户。
                 ctype = self.headers.get("Content-Type", "")
                 if not ctype.startswith("multipart/form-data"):
@@ -492,6 +495,20 @@ class AssetsApiMixin:
                         target.parent.mkdir(parents=True, exist_ok=True)
                         out = _unique_path(target.parent, target.name)
                         out.write_bytes(data)
+                        uploaded.append(out.relative_to(root).as_posix())
+                    elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS:
+                        # 轻量解析为同名 .md（按物理页解析后拼接，不落盘图片、不调用模型）
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        out = _unique_path(target.parent, target.stem + ".md")
+                        try:
+                            with tempfile.TemporaryDirectory(prefix="wiki_pdf_") as tmp:
+                                md_text = _extract_context_file_text(
+                                    target.name, data, Path(tmp))
+                            out.write_text(md_text, encoding="utf-8")
+                        except Exception as e:
+                            skipped.append({"name": fname,
+                                            "reason": f"转换失败：{type(e).__name__}: {e}"})
+                            continue
                         uploaded.append(out.relative_to(root).as_posix())
                     elif suffix in (".doc", ".docx"):
                         # 转换为同名 .md，保留在原子目录内

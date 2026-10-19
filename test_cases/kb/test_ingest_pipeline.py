@@ -102,6 +102,86 @@ def test_build_ext_map_parsers(fake_raw_dir, monkeypatch):
     assert m[".docx"] == M2.g
 
 
+def test_real_registry_includes_pdf():
+    """真实注册表中 .pdf 由 pdf_to_md 处理。"""
+    from sources.docproc import pdf_to_md
+
+    assert ingest_raw.build_ext_map()[".pdf"] is pdf_to_md.process_file
+
+
+# ---- PDF 摄入（spec《PDF 文档解析.md》AC-1、AC-9）----
+
+@pytest.fixture()
+def pdf_ingest_env(tmp_path, monkeypatch):
+    """把 pdf_to_md 的输出目录指向临时工作区，并替换视觉模型与翻译器。"""
+    from sources.docproc import pdf_to_md
+
+    source = tmp_path / "Wiki" / "source"
+    images = tmp_path / "Wiki" / "images"
+    monkeypatch.setattr(pdf_to_md, "SOURCE_DIR", source)
+    monkeypatch.setattr(pdf_to_md, "IMAGES_ROOT", images)
+
+    class _D:
+        def describe(self, image_path, blob, prompt=None):
+            return "图片描述"
+
+    class _T:
+        def translate_all(self, texts):
+            return {}
+
+    monkeypatch.setattr(pdf_to_md, "get_image_describer", lambda: _D())
+    monkeypatch.setattr(pdf_to_md, "get_translator", lambda: _T())
+    return source, images
+
+
+def test_pdf_ingested(fake_raw_dir, pdf_ingest_env, make_pdf):
+    """.pdf 进入真实摄入流程：解析为分页 source md，不报失败。"""
+    source, _images = pdf_ingest_env
+    pdf = make_pdf([{"texts": [(72, 700, 10, "Page one body")]},
+                    {"texts": [(72, 700, 10, "Page two body")]}])
+    (fake_raw_dir / pdf.name).write_bytes(pdf.read_bytes())
+
+    assert ingest_raw.ingest(fake_raw_dir) == []
+    assert (source / f"{pdf.stem}_page_001.md").is_file()
+    assert (source / f"{pdf.stem}_page_002.md").is_file()
+    assert "Page one body" in (source / f"{pdf.stem}_page_001.md").read_text(
+        encoding="utf-8")
+
+
+def test_pdf_partial_failure_reported(fake_raw_dir, pdf_ingest_env, make_pdf,
+                                      monkeypatch):
+    """存在失败页的 PDF 计入 ingest 失败清单（不静默成功），其余页仍产出。"""
+    from sources.docproc import pdf_to_md
+
+    source, _images = pdf_ingest_env
+    pdf = make_pdf([{"texts": [(72, 700, 10, "Page one body")]},
+                    {"texts": [(72, 700, 10, "Page two body")]}])
+    (fake_raw_dir / pdf.name).write_bytes(pdf.read_bytes())
+
+    original = pdf_to_md._page_blocks
+    seen = {"n": 0}
+
+    def flaky(page, *args, **kwargs):
+        seen["n"] += 1
+        if seen["n"] == 2:
+            raise ValueError("模拟第二页失败")
+        return original(page, *args, **kwargs)
+
+    monkeypatch.setattr(pdf_to_md, "_page_blocks", flaky)
+    assert ingest_raw.ingest(fake_raw_dir) == [pdf.name]
+    # 失败页输出占位提示，成功页照常入库
+    assert "Page one body" in (source / f"{pdf.stem}_page_001.md").read_text(
+        encoding="utf-8")
+    assert "解析失败" in (source / f"{pdf.stem}_page_002.md").read_text(
+        encoding="utf-8")
+
+
+def test_pdf_fake_content_reported_failed(fake_raw_dir, pdf_ingest_env):
+    """伪装 .pdf（非 %PDF- 内容）整体失败并计入失败清单。"""
+    (fake_raw_dir / "bad.pdf").write_bytes(b"plain text, not a pdf")
+    assert ingest_raw.ingest(fake_raw_dir) == ["bad.pdf"]
+
+
 # ---- word_to_md.split_pages：尾页合并与分页符 ----
 
 def test_split_pages_tail_under_30_percent_merged():

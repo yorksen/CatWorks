@@ -15,6 +15,7 @@
 现有解析器：
   - md_parser.py   .md        process_one   清洗社交抓取噪声
   - word_to_md.py  .doc/.docx convert_word_to_md 解析为多个 md
+  - pdf_to_md.py   .pdf       process_file  按物理页解析为多个 md
 
 用法:
   python ingest_raw.py             # 解析默认 Raw 目录
@@ -25,6 +26,7 @@ import sys
 from pathlib import Path
 
 from sources.docproc import md_parser
+from sources.docproc import pdf_to_md
 from sources.docproc import word_to_md
 from sources.core.parallel_utils import run_ordered
 from sources.core.paths import BASE
@@ -36,6 +38,7 @@ RAW_DIR = BASE / "Workspace" / "Raw"
 PARSERS = [
     (md_parser, md_parser.process_one),        # .md
     (word_to_md, word_to_md.convert_word_to_md),  # .doc / .docx
+    (pdf_to_md, pdf_to_md.process_file),       # .pdf（按物理页分页）
 ]
 
 

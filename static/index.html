@@ -48,15 +48,15 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       <span class="sb-status-text" id="sbStatusText">共 <span id="sbCount">0</span> 个文件(双击打开)</span>
       <div class="sb-status-actions">
         <a id="btnSelectAll" class="sb-link-btn" href="javascript:void(0)">全选</a>
-        <a id="btnAdd" class="sb-link-btn sb-link-add" href="javascript:void(0)" title="上传本机文件到 Raw 并自动建立索引（.md/.doc/.docx）">+ 添加</a>
+        <a id="btnAdd" class="sb-link-btn sb-link-add" href="javascript:void(0)" title="上传本机文件到 Raw 并自动建立索引（.md/.doc/.docx/.pdf）">+ 添加</a>
         <a id="btnDelete" class="sb-link-btn sb-link-del disabled" href="javascript:void(0)" title="删除选中文件及 pipeline 为其建立的全部数据">删除</a>
         <a id="btnRebuild" class="sb-link-btn sb-link-rebuild disabled" href="javascript:void(0)" title="对选中文件重建 pipeline 各环节数据">重建</a>
         <a id="btnStop" class="sb-link-btn sb-link-stop disabled" href="javascript:void(0)" title="在当前文件处理完后停止重建">停止</a>
       </div>
     </div>
     <div id="sbList" class="sb-list"></div>
-    <input type="file" id="fileInput" accept=".md,.doc,.docx" multiple hidden>
-    <div class="sb-drop-overlay"><div class="sb-drop-tip">松开鼠标即可上传文件<span class="sb-drop-sub">支持 .md / .doc / .docx</span></div></div>
+    <input type="file" id="fileInput" accept=".md,.doc,.docx,.pdf" multiple hidden>
+    <div class="sb-drop-overlay"><div class="sb-drop-tip">松开鼠标即可上传文件<span class="sb-drop-sub">支持 .md / .doc / .docx / .pdf</span></div></div>
   </div>
 </aside>
 <div class="sb-resizer" id="sbResizer" title="拖动调整宽度，双击折叠/展开"></div>
@@ -114,7 +114,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       </div>
       <!-- ＋ 弹出菜单：附件 + 检索模式（互斥勾选） -->
       <div class="plus-menu" id="plusMenu" hidden>
-        <button type="button" class="plus-menu-item" id="attachUploadBtn" title="选择本地 .md/.doc/.docx 作为临时上下文（不入库、不建索引）">
+        <button type="button" class="plus-menu-item" id="attachUploadBtn" title="选择本地 .md/.doc/.docx/.pdf 作为临时上下文（不入库、不建索引）">
           <span class="pm-icon">📎</span><span class="pm-label">附件</span>
         </button>
         <div class="plus-menu-sep"></div>
@@ -136,7 +136,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       </div>
     </div>
   </div>
-  <input type="file" id="ctxFileInput" hidden multiple accept=".md,.doc,.docx">
+  <input type="file" id="ctxFileInput" hidden multiple accept=".md,.doc,.docx,.pdf">
 </div>
 </div><!-- /#qaView -->
 <div id="docView" class="doc-view" hidden>
@@ -494,7 +494,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   <button data-action="delete" id="ctxDelete" class="danger">🗑️ 删除</button>
 </div>
 <!-- 资产上传文件选择器 -->
-<input type="file" id="assetsUploadInput" accept=".md,.doc,.docx,.zip" multiple hidden>
+<input type="file" id="assetsUploadInput" accept=".md,.doc,.docx,.pdf,.zip" multiple hidden>
 <div id="toast" class="toast"></div>
 
 <script src="/static/app-core.js?v=__ASSET_VER__"></script>

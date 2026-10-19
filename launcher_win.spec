@@ -40,6 +40,13 @@ COLLECT_PACKAGES = [
     "rank_bm25",
     "docx",
     "openai",
+    # pdfminer.six：纯 Python PDF 解析，其 cmap 数据（CJK 编码映射表）必须一并收集，
+    # 否则打包后解析含中日韩文字的 PDF 会失败。
+    "pdfminer",
+    # pypdfium2：PDF 版面栅格化（矢量图形 / 扫描页渲染为图片），必须收集其
+    # pypdfium2_raw 内的 pdfium.dll，否则打包后图形与扫描页无法渲染。
+    "pypdfium2",
+    "pypdfium2_raw",
     # ── Windows 原生 WebView 后端 ─────────────────────────────────────
     # webview：含 webview/lib 下的 WebView2 交互 DLL 与 js 资源
     "webview",
@@ -88,6 +95,7 @@ project_modules = [
     "sources.core.prompts", "sources.core.prompt_enhancers",
     # docproc 包（已迁移至 sources/docproc/）
     "sources.docproc.doc_to_md", "sources.docproc.word_to_md",
+    "sources.docproc.pdf_to_md", "sources.docproc.pdf_render",
     "sources.docproc.image_describer", "sources.docproc.batch_translator",
     "sources.docproc.md_to_word", "sources.docproc.md_parser",
     "sources.docproc.doc_rebuilder", "sources.docproc.doc_deleter",
