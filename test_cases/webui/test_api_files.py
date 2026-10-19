@@ -3,8 +3,8 @@
 覆盖 spec《PDF 文档解析.md》AC-13：知识库列表双击 PDF 查看内容，展示为分页源
 文档按页码顺序拼接的结果；同时回归 doc/docx 的既有拼接行为与不支持类型。
 
-覆盖 spec《知识库文件管理.md》4. 删除：重建进行中只放行"已处理结束"的文件
-（failed/skipped/不在本批次内），其余逐文件给出原因，避免删除与重建交错产生脏数据。
+覆盖 spec《知识库文件操作重构.md》：删除路由使用 doc_rebuilder.delete_file
+（永不硬拒绝，内部协作式停止 + 级联清理）。
 """
 
 import json
@@ -110,7 +110,7 @@ def test_source_view_pdf_page(files_api_env):
     assert obj["md"] == "第一页内容"
 
 
-# ---- 删除路由：重建进行中的放行范围 ----
+# ---- 删除路由：使用 doc_rebuilder.delete_file（永不硬拒绝）----
 
 def _deleter_stats():
     """delete_raw_file 的返回值形状（删除成功日志会读取这些字段）。"""
@@ -118,12 +118,18 @@ def _deleter_stats():
             "term_document_links_removed": 0, "vectors_removed": 0}
 
 
-def _rebuilding_state(monkeypatch, files):
-    """构造"重建进行中 + 逐文件状态表"的模块级状态。"""
-    monkeypatch.setattr(doc_rebuilder, "_state", {
-        "running": True,
-        "files": {n: {"status": s} for n, s in files.items()},
-    })
+def _patch_delete_file(monkeypatch, results_by_name):
+    """按文件名返回预设结果的 delete_file mock。"""
+    calls = []
+
+    def fake_delete(name):
+        calls.append(name)
+        if name in results_by_name:
+            return results_by_name[name]
+        return {"ok": True, "stats": _deleter_stats(), "error": None}
+
+    monkeypatch.setattr(doc_rebuilder, "delete_file", fake_delete)
+    return calls
 
 
 def _post_delete_batch(Handler, names):
@@ -133,86 +139,83 @@ def _post_delete_batch(Handler, names):
     return h.responses[-1]
 
 
-def test_delete_batch_allows_failed_file_while_rebuilding(files_api_env, monkeypatch):
-    """重建进行中：解析已失败的文件可立即删除，无需等其余文件构建完。"""
+def test_delete_batch_running_file_still_deletable(files_api_env, monkeypatch):
+    """running 的文件 delete_file 内部会协作式停止再清理——路由层不再硬拒绝。"""
     _raw, _source, Handler = files_api_env
-    _rebuilding_state(monkeypatch, {"加密.pdf": "failed"})
-    monkeypatch.setattr(doc_deleter, "delete_raw_file", lambda n: _deleter_stats())
+    calls = _patch_delete_file(monkeypatch, {})
+
+    obj, status = _post_delete_batch(Handler, ["大文件.pdf"])
+    assert status == 200
+    assert obj["succeeded"] == 1
+    assert calls == ["大文件.pdf"]
+
+
+def test_delete_batch_allows_failed_file(files_api_env, monkeypatch):
+    """failed 的文件可立即删除。"""
+    _raw, _source, Handler = files_api_env
+    _patch_delete_file(monkeypatch, {})
 
     obj, status = _post_delete_batch(Handler, ["加密.pdf"])
     assert status == 200
     assert obj["succeeded"] == 1 and obj["failed"] == 0
-    assert obj["results"][0]["ok"] is True
-
-
-def test_delete_batch_blocks_running_file_while_rebuilding(files_api_env, monkeypatch):
-    """重建进行中：仍在校验/解析中的文件不放行，逐文件给出原因且不触碰级联删除。"""
-    _raw, _source, Handler = files_api_env
-    _rebuilding_state(monkeypatch, {"大文件.pdf": "running"})
-    calls = []
-
-    def _spy(name):
-        calls.append(name)
-        return _deleter_stats()
-
-    monkeypatch.setattr(doc_deleter, "delete_raw_file", _spy)
-
-    obj, status = _post_delete_batch(Handler, ["大文件.pdf"])
-    assert status == 200
-    assert obj["succeeded"] == 0 and obj["failed"] == 1
-    assert "正在解析中" in obj["results"][0]["error"]
-    assert calls == []
-
-
-def test_delete_batch_allows_untracked_file_while_rebuilding(files_api_env, monkeypatch):
-    """重建进行中：不在本批次内的文件可删（本次任务不会触碰它）。"""
-    _raw, _source, Handler = files_api_env
-    _rebuilding_state(monkeypatch, {"在批.pdf": "running"})
-    monkeypatch.setattr(doc_deleter, "delete_raw_file", lambda n: _deleter_stats())
-
-    obj, status = _post_delete_batch(Handler, ["批外.md"])
-    assert status == 200 and obj["succeeded"] == 1
 
 
 def test_delete_batch_mixed_batch_reports_per_file(files_api_env, monkeypatch):
-    """混合批次：失败文件立即删除，处理中文件单独报原因，互不影响。"""
+    """混合批次：每个文件独立调用 delete_file，结果逐文件报告。"""
     _raw, _source, Handler = files_api_env
-    _rebuilding_state(monkeypatch, {"坏.pdf": "failed", "好.md": "pending"})
-    monkeypatch.setattr(doc_deleter, "delete_raw_file", lambda n: _deleter_stats())
+    results = {
+        "坏.pdf": {"ok": True, "stats": _deleter_stats(), "error": None},
+        "好.md": {"ok": False, "stats": None, "error": "文件不存在"},
+    }
+    calls = _patch_delete_file(monkeypatch, results)
 
     obj, _status = _post_delete_batch(Handler, ["坏.pdf", "好.md"])
     assert obj["succeeded"] == 1 and obj["failed"] == 1
+    assert calls == ["坏.pdf", "好.md"]
     by_file = {r["file"]: r for r in obj["results"]}
     assert by_file["坏.pdf"]["ok"] is True
-    assert "尚未开始解析" in by_file["好.md"]["error"]
+    assert by_file["好.md"]["ok"] is False
 
 
 def test_delete_batch_idle_deletes_normally(files_api_env, monkeypatch):
     """回归：非重建期间批量删除不受任何额外限制。"""
     _raw, _source, Handler = files_api_env
-    monkeypatch.setattr(doc_rebuilder, "_state",
-                        {"running": False, "files": {"a.md": {"status": "done"}}})
-    monkeypatch.setattr(doc_deleter, "delete_raw_file", lambda n: _deleter_stats())
+    calls = _patch_delete_file(monkeypatch, {})
 
     obj, status = _post_delete_batch(Handler, ["a.md"])
     assert status == 200 and obj["succeeded"] == 1
 
 
-def test_delete_single_rejected_with_reason_while_rebuilding(files_api_env, monkeypatch):
-    """DELETE 单文件：重建中且该文件尚未处理完时 409，错误文案说明原因。"""
+def test_delete_single_running_no_longer_rejected(files_api_env, monkeypatch):
+    """DELETE 单文件：running 的文件不再 409 硬拒绝——delete_file 内部处理停止。"""
     _raw, _source, Handler = files_api_env
-    _rebuilding_state(monkeypatch, {"排队中.md": "pending"})
+    _patch_delete_file(monkeypatch, {})
+
     h = Handler("/api/raw_files/排队中.md")
     assert h._route_delete_files("/api/raw_files/排队中.md") is True
     obj, status = h.responses[-1]
-    assert status == 409 and "尚未开始解析" in obj["error"]
+    assert status == 200
+    assert obj["ok"] is True
 
 
-def test_delete_single_allows_failed_file_while_rebuilding(files_api_env, monkeypatch):
-    """DELETE 单文件：重建中已失败的文件直接删除成功。"""
+def test_delete_single_unknown_returns_404(files_api_env, monkeypatch):
+    """DELETE 不存在的文件：delete_file 返回 ok=False + "不存在" → 404。"""
     _raw, _source, Handler = files_api_env
-    _rebuilding_state(monkeypatch, {"加密.pdf": "failed"})
-    monkeypatch.setattr(doc_deleter, "delete_raw_file", lambda n: _deleter_stats())
+    _patch_delete_file(monkeypatch, {
+        "幽灵.md": {"ok": False, "stats": None, "error": "Raw 文件不存在: 幽灵.md"},
+    })
+
+    h = Handler("/api/raw_files/幽灵.md")
+    assert h._route_delete_files("/api/raw_files/幽灵.md") is True
+    obj, status = h.responses[-1]
+    assert status == 404
+
+
+def test_delete_single_failed_file_deletable(files_api_env, monkeypatch):
+    """DELETE 单文件：已失败的文件直接删除成功。"""
+    _raw, _source, Handler = files_api_env
+    _patch_delete_file(monkeypatch, {})
+
     h = Handler("/api/raw_files/加密.pdf")
     assert h._route_delete_files("/api/raw_files/加密.pdf") is True
     obj, status = h.responses[-1]

@@ -31,10 +31,17 @@ class MiscApiMixin:
             print(f"[重建] {msg}")
             self._send_json({"ok": ok, "message": msg}, 200 if ok else 409)
         elif path == "/api/rebuild/stop":
-            ok = doc_rebuilder.request_stop()
-            if ok:
-                print("[重建] 收到停止请求，将在当前文件处理完后停止")
-            self._send_json({"ok": ok})
+            try:
+                data = json.loads(body.decode("utf-8"))
+                files = data.get("files")  # None / [] / [name, ...]
+            except Exception:
+                files = None
+            resp = doc_rebuilder.request_stop(files)
+            stopped = resp.get("stopped", [])
+            if stopped:
+                print(f"[重建] 收到停止请求，目标: {stopped}")
+            self._send_json({"ok": True, "stopped": stopped,
+                             "not_found": resp.get("not_found", [])})
         elif path == "/api/knowledge_base/clean":
             # 清空知识库：进程内调用 pipeline.clean_wiki，删除 Raw 之外的全部派生产物
             # （source/entity/concept md、index.md、SQLite 索引、FAISS 向量库、
@@ -42,7 +49,7 @@ class MiscApiMixin:
             # 采用进程内调用而非子进程：打包后 sys.executable 是 app 本体、
             # pipeline.py 也不是松散脚本文件，子进程方式无法工作。
             # 重建进行中拒绝：避免清理与并行重建交错产生脏数据
-            if doc_rebuilder.get_status()["running"]:
+            if doc_rebuilder.get_status()["running_count"] > 0:
                 self._send_json(
                     {"ok": False, "error": "重建任务进行中，请等待完成或先停止"}, 409)
                 return True

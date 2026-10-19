@@ -185,18 +185,13 @@ class FilesApiMixin:
                 files = []
             results = []
             for name in files:
-                reason = doc_rebuilder.delete_block_reason(name)
-                if reason:
-                    results.append({"file": name, "ok": False, "error": reason})
-                    continue
-                try:
-                    stats = doc_deleter.delete_raw_file(name)
+                resp = doc_rebuilder.delete_file(name)
+                if resp["ok"]:
+                    stats = resp.get("stats") or {}
                     results.append({"file": name, "ok": True, "stats": stats})
                     safe_print(f"[批量删除] {name} 完成")
-                except (FileNotFoundError, ValueError) as e:
-                    results.append({"file": name, "ok": False, "error": str(e)})
-                except Exception as e:
-                    results.append({"file": name, "ok": False, "error": f"{type(e).__name__}: {e}"})
+                else:
+                    results.append({"file": name, "ok": False, "error": resp.get("error")})
             self._send_json({
                 "ok": True,
                 "results": results,
@@ -210,26 +205,21 @@ class FilesApiMixin:
         """DELETE /api/raw_files/<name>：删除单个 Raw 文件（级联清理）"""
         if path.startswith("/api/raw_files/"):
             name = unquote(path[len("/api/raw_files/"):])
-            # 重建进行中只放行"已处理结束"的文件（失败/停止跳过/不在本批次内）
-            reason = doc_rebuilder.delete_block_reason(name)
-            if reason:
-                self._send_json({"ok": False, "error": reason}, 409)
+            resp = doc_rebuilder.delete_file(name)
+            if not resp["ok"]:
+                err = resp.get("error", "删除失败")
+                status = 404 if "不存在" in err else 400
+                self._send_json({"error": err}, status)
                 return True
-            try:
-                stats = doc_deleter.delete_raw_file(name)
-            except FileNotFoundError:
-                self._send_json({"error": f"Raw 文件不存在: {name}"}, 404)
-            except ValueError as e:
-                self._send_json({"error": str(e)}, 400)
-            else:
-                safe_print(
-                    f"[删除] {name}：派生源文档 {len(stats['source_files_removed'])} 个，"
-                    f"独占术语 {len(stats['terms_removed'])} 个，"
-                    f"保留共享术语 {len(stats['terms_kept'])} 个，"
-                    f"关联记录 {stats['term_document_links_removed']} 条，"
-                    f"向量切片 {stats['vectors_removed']} 个"
-                )
-                self._send_json({"ok": True, **stats})
+            stats = resp.get("stats") or {}
+            safe_print(
+                f"[删除] {name}：派生源文档 {len(stats.get('source_files_removed', []))} 个，"
+                f"独占术语 {len(stats.get('terms_removed', []))} 个，"
+                f"保留共享术语 {len(stats.get('terms_kept', []))} 个，"
+                f"关联记录 {stats.get('term_document_links_removed', 0)} 条，"
+                f"向量切片 {stats.get('vectors_removed', 0)} 个"
+            )
+            self._send_json({"ok": True, **stats})
         else:
             return False
         return True

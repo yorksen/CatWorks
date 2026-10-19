@@ -3,8 +3,8 @@
 覆盖重建管理路由：
 - GET /api/rebuild/status
 - POST /api/rebuild
-- POST /api/rebuild/stop
-- POST /api/knowledge_base/clean
+- POST /api/rebuild/stop（per-file 停止）
+- POST /api/knowledge_base/clean（running_count 阻塞）
 - 404 兜底
 """
 
@@ -38,9 +38,12 @@ class Handler(mod.MiscApiMixin):
 @pytest.fixture()
 def misc_mocks(monkeypatch):
     """mock doc_rebuilder / pipeline / doc_deleter。"""
-    fake_status = {"running": False, "total": 0, "done": 0}
+    fake_status = {
+        "running_count": 0, "total": 0, "queued": 0, "running": 0,
+        "done": 0, "failed": 0, "stopped": 0, "files": {},
+    }
     started = []
-    stopped = []
+    stopped_calls = []
 
     def fake_get_status():
         return dict(fake_status)
@@ -49,26 +52,32 @@ def misc_mocks(monkeypatch):
         started.append(files)
         return True, "已开始重建 0 个文件"
 
-    def fake_request_stop():
-        stopped.append(True)
-        return True
+    def fake_request_stop(files=None):
+        stopped_calls.append(files)
+        if files is None:
+            return {"stopped": ["a.md", "b.md"], "not_found": []}
+        return {"stopped": list(files), "not_found": []}
 
     monkeypatch.setattr(mod.doc_rebuilder, "get_status", fake_get_status)
     monkeypatch.setattr(mod.doc_rebuilder, "start_rebuild", fake_start_rebuild)
     monkeypatch.setattr(mod.doc_rebuilder, "request_stop", fake_request_stop)
-    return {"status": fake_status, "started": started, "stopped": stopped}
+    return {"status": fake_status, "started": started, "stopped": stopped_calls}
 
 
 # ---- GET /api/rebuild/status ----
 
 def test_get_rebuild_status(misc_mocks):
-    """GET /api/rebuild/status 返回当前状态快照。"""
-    misc_mocks["status"]["running"] = True
+    """GET /api/rebuild/status 返回当前状态快照（per-file + totals）。"""
+    misc_mocks["status"]["running_count"] = 1
+    misc_mocks["status"]["files"] = {
+        "a.md": {"status": "running", "detail": "", "started_at": None, "finished_at": None},
+    }
     h = Handler("/api/rebuild/status")
     assert h._route_get_misc("/api/rebuild/status") is True
     obj, status = h.responses[-1]
     assert status == 200
-    assert obj["running"] is True
+    assert obj["running_count"] == 1
+    assert "a.md" in obj["files"]
 
 
 def test_get_unknown_returns_404(misc_mocks):
@@ -99,22 +108,34 @@ def test_post_rebuild_invalid_body(misc_mocks):
     assert obj["ok"] is True
 
 
-# ---- POST /api/rebuild/stop ----
+# ---- POST /api/rebuild/stop（per-file 停止）----
 
-def test_post_rebuild_stop(misc_mocks):
-    """POST /api/rebuild/stop 请求停止。"""
+def test_post_rebuild_stop_global(misc_mocks):
+    """POST /api/rebuild/stop 无参数 → 全局停止。"""
     h = Handler()
     h._route_post_misc("/api/rebuild/stop", b"")
     obj = h.responses[-1][0]
     assert obj["ok"] is True
-    assert misc_mocks["stopped"]
+    assert obj["stopped"] == ["a.md", "b.md"]
+    assert misc_mocks["stopped"][0] is None  # files=None → 全局
+
+
+def test_post_rebuild_stop_targeted(misc_mocks):
+    """POST /api/rebuild/stop 指定 files → 仅停止这些文件。"""
+    h = Handler()
+    body = json.dumps({"files": ["a.md"]}).encode("utf-8")
+    h._route_post_misc("/api/rebuild/stop", body)
+    obj = h.responses[-1][0]
+    assert obj["stopped"] == ["a.md"]
+    assert misc_mocks["stopped"][0] == ["a.md"]
 
 
 # ---- POST /api/knowledge_base/clean ----
 
 def test_post_kb_clean_success(misc_mocks, monkeypatch):
     """POST /api/knowledge_base/clean 成功返回删除文件数。"""
-    monkeypatch.setattr(mod.doc_rebuilder, "get_status", lambda: {"running": False})
+    monkeypatch.setattr(mod.doc_rebuilder, "get_status",
+                        lambda: {"running_count": 0, "files": {}})
     monkeypatch.setattr(mod.pipeline, "clean_wiki", lambda assume_yes: True)
     monkeypatch.setattr(mod.doc_deleter, "_delete_lock", __import__('threading').Lock())
     monkeypatch.setattr(mod.doc_deleter, "_invalidate_runtime_caches", lambda: None)
@@ -128,8 +149,9 @@ def test_post_kb_clean_success(misc_mocks, monkeypatch):
 
 
 def test_post_kb_clean_running_rejected(misc_mocks, monkeypatch):
-    """重建进行中时拒绝清空知识库请求。"""
-    monkeypatch.setattr(mod.doc_rebuilder, "get_status", lambda: {"running": True})
+    """重建进行中时拒绝清空知识库请求（running_count > 0）。"""
+    monkeypatch.setattr(mod.doc_rebuilder, "get_status",
+                        lambda: {"running_count": 2, "files": {}})
     h = Handler()
     h._route_post_misc("/api/knowledge_base/clean", b"")
     obj, status = h.responses[-1]
@@ -139,7 +161,8 @@ def test_post_kb_clean_running_rejected(misc_mocks, monkeypatch):
 
 def test_post_kb_clean_failure(misc_mocks, monkeypatch):
     """clean_wiki 返回 False 时返回 500。"""
-    monkeypatch.setattr(mod.doc_rebuilder, "get_status", lambda: {"running": False})
+    monkeypatch.setattr(mod.doc_rebuilder, "get_status",
+                        lambda: {"running_count": 0, "files": {}})
     monkeypatch.setattr(mod.pipeline, "clean_wiki", lambda assume_yes: False)
     monkeypatch.setattr(mod.doc_deleter, "_delete_lock", __import__('threading').Lock())
     monkeypatch.setattr(mod.doc_deleter, "_invalidate_runtime_caches", lambda: None)
@@ -153,8 +176,10 @@ def test_post_kb_clean_failure(misc_mocks, monkeypatch):
 
 def test_post_kb_clean_exception(misc_mocks, monkeypatch):
     """clean_wiki 抛异常时返回 500 错误信息。"""
-    monkeypatch.setattr(mod.doc_rebuilder, "get_status", lambda: {"running": False})
-    monkeypatch.setattr(mod.pipeline, "clean_wiki", lambda assume_yes: (_ for _ in ()).throw(RuntimeError("disk error")))
+    monkeypatch.setattr(mod.doc_rebuilder, "get_status",
+                        lambda: {"running_count": 0, "files": {}})
+    monkeypatch.setattr(mod.pipeline, "clean_wiki",
+                        lambda assume_yes: (_ for _ in ()).throw(RuntimeError("disk error")))
     monkeypatch.setattr(mod.doc_deleter, "_delete_lock", __import__('threading').Lock())
     monkeypatch.setattr(mod.doc_deleter, "_invalidate_runtime_caches", lambda: None)
 

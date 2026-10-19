@@ -160,11 +160,11 @@ function renderRawFiles() {
     if (selected.has(name)) cls.push('selected');
     if (name === activeDocName) cls.push('active');
     const st = rebuildFiles[name] && rebuildFiles[name].status;
-    if (st && st !== 'pending') cls.push('st-' + st);
-    // 重建批次内尚未完成（排队/处理中/失败）的文件索引视为未就绪 → 灰色；
-    // done 后恢复黑色（阶段B落盘前旧索引仍可查询），skipped 按实际状态显示
+    if (st && st !== 'queued') cls.push('st-' + st);
+    // 重建批次内尚未完成（排队/处理中/失败/停止）的文件索引视为未就绪 → 灰色；
+    // done 后恢复黑色（阶段B落盘前旧索引仍可查询）
     const inFlight = rebuilding && st &&
-      (st === 'pending' || st === 'running' || st === 'failed');
+      (st === 'queued' || st === 'running' || st === 'failed' || st === 'stopped');
     const unindexed = indexedMap[name] === false || inFlight;
     // 悬停提示：失败原因（重建后仍保留红色标记时可见）> 未索引说明
     let nameTitle = escapeHtml(name);
@@ -246,26 +246,33 @@ function baseStatus() {
 // 界面状态统一收口：
 // - 工具条（全选/添加/删除/重建/停止）仅在编辑模式显示
 // - 编辑按钮文字在 编辑/完成 间切换；全选链接文字在 全选/反选 间切换
-// - 删除/重建 在未选中任何文件时禁用；重建中禁用除停止外的所有按钮，
-//   但删除例外：已解析失败/停止跳过的文件可立即删除，其余仍置灰
+// - 删除永不硬拒绝（后端协作式停止 + 级联清理）
+// - 重建按钮：选中中至少一个非 running/queued 时可用（已在跑的后端会自动先停）
+// - 停止按钮：无选中时无效；选中中至少一个 running/queued 时可用（仅停选中文件）
 function updateToolbar() {
-  const on = selectMode || rebuilding;
+  const activeRunning = Object.values(rebuildFiles).some(
+    f => f.status === 'running' || f.status === 'queued');
+  const on = selectMode || activeRunning;
   document.getElementById('sidebar').classList.toggle('editing', on);
   const btnEdit = document.getElementById('btnEdit');
   btnEdit.textContent = selectMode ? '完成' : '编辑';
   btnEdit.classList.toggle('active', selectMode);
-  btnEdit.disabled = rebuilding;
   const btnAll = document.getElementById('btnSelectAll');
   const visible = fileFilter
     ? rawFiles.filter(n => n.toLowerCase().includes(fileFilter))
     : rawFiles;
   btnAll.textContent = (visible.length > 0 && visible.every(n => selected.has(n))) ? '反选' : '全选';
-  btnAll.classList.toggle('disabled', rebuilding);
-  document.getElementById('btnAdd').classList.toggle('disabled', rebuilding);
-  document.getElementById('btnDelete').classList.toggle(
-    'disabled', selected.size === 0 || ![...selected].every(deletableDuringRebuild));
-  document.getElementById('btnRebuild').classList.toggle('disabled', rebuilding || selected.size === 0);
-  document.getElementById('btnStop').classList.toggle('disabled', !rebuilding);
+  const btnDelete = document.getElementById('btnDelete');
+  btnDelete.classList.toggle('disabled', selected.size === 0);
+  const btnRebuild = document.getElementById('btnRebuild');
+  const hasNonRunning = [...selected].some(
+    n => !(rebuildFiles[n] && (rebuildFiles[n].status === 'running' || rebuildFiles[n].status === 'queued')));
+  btnRebuild.classList.toggle('disabled', selected.size === 0 || !hasNonRunning);
+  const btnStop = document.getElementById('btnStop');
+  const hasRunningInSelection = [...selected].some(
+    n => rebuildFiles[n] && (rebuildFiles[n].status === 'running' || rebuildFiles[n].status === 'queued'));
+  // 无选中时停止按钮无效；有选中时需选中中至少一个 running/queued
+  btnStop.classList.toggle('disabled', selected.size === 0 || !hasRunningInSelection);
 }
 
 // 文件行点击：编辑模式下单击切换选中；非编辑模式下不响应（双击才打开文档）
@@ -302,26 +309,21 @@ document.getElementById('sbList').addEventListener('dblclick', e => {
 });
 
 // ===== 知识库列表行内菜单按钮（打开 / 删除 / 重建 / 停止）=====
-// 重建进行中能否立即删除某个文件（须与后端 doc_rebuilder.delete_block_reason 保持一致）：
-// failed（解析已失败，本任务不再触碰）与不在本批次内的文件可删；
-// pending/running 尚未处理完、done 的向量仍在内存阶段B才落盘，均须等重建结束
-function deletableDuringRebuild(name) {
-  if (!rebuilding) return true;
-  const st = rebuildFiles[name] && rebuildFiles[name].status;
-  return !st || st === 'failed' || st === 'skipped';
-}
-
+// 重构后：单文件操作独立于全局状态
+// - 删除：永不硬拒绝（后端协作式停止 + 级联清理）
+// - 重建：该文件若正在 running/queued 则显示「停止」而非「重建」，否则反之
+// - 停止：仅当该文件正在 running/queued 时可用
 let _sbMenuName = null;
 const sbCtxMenu = document.getElementById('sbCtxMenu');
 function showSbMenu(name, x, y) {
   _sbMenuName = name;
-  // 重建/停止互斥：重建进行中显示「停止」，否则显示「重建」
-  const showStop = rebuilding;
-  sbCtxMenu.querySelector('[data-action="rebuild"]').style.display = showStop ? 'none' : '';
-  sbCtxMenu.querySelector('[data-action="stop"]').style.display = showStop ? '' : 'none';
-  // 解析已失败的文件不必等整个重建结束即可删除，其余处理中的文件置灰
+  const st = rebuildFiles[name] && rebuildFiles[name].status;
+  const isActive = st === 'running' || st === 'queued';
+  sbCtxMenu.querySelector('[data-action="rebuild"]').style.display = isActive ? 'none' : '';
+  sbCtxMenu.querySelector('[data-action="stop"]').style.display = isActive ? '' : 'none';
+  // 删除永不硬拒绝
   const delBtn = sbCtxMenu.querySelector('[data-action="delete"]');
-  delBtn.disabled = !deletableDuringRebuild(name);
+  delBtn.disabled = false;
   const mp = window.menuPosFromRect ? window.menuPosFromRect(x, y) : { x: x, y: y };
   sbCtxMenu.style.left = mp.x + 'px';
   sbCtxMenu.style.top = mp.y + 'px';
@@ -358,7 +360,6 @@ sbCtxMenu.querySelectorAll('button').forEach(btn => {
         baseStatus();
       } catch (err) { showToast('删除失败：' + err.message, true); }
     } else if (action === 'rebuild') {
-      if (rebuilding) { showToast('重建任务正在进行中', true); return; }
       const ok = await appConfirm(
         `将为文件「${name}」重建数据（解析 → 提取实体/概念 → 链接 → 索引库 → 向量库）。\n\n确认开始？`,
         { okText: '开始重建' }
@@ -376,9 +377,13 @@ sbCtxMenu.querySelectorAll('button').forEach(btn => {
       } catch (err) { showToast('无法启动重建：' + err.message, true); }
     } else if (action === 'stop') {
       try {
-        const resp = await fetch('/api/rebuild/stop', {method: 'POST'});
+        const resp = await fetch('/api/rebuild/stop', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({files: [name]}),
+        });
         const data = await resp.json().catch(() => ({}));
-        showToast(data.ok ? '已请求停止：当前文件处理完后停止' : '当前没有进行中的重建任务');
+        const stopped = (data.stopped || []).length;
+        showToast(stopped > 0 ? `已请求停止「${name}」（当前处理完后停止）` : '该文件不在重建中');
       } catch (err) { showToast('停止请求失败：' + err.message, true); }
     }
   });
