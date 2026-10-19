@@ -55,9 +55,9 @@ class FilesApiMixin:
                              "ambiguous": ambiguous})
         elif path == "/api/raw_file/content":
             # 文档查看。两种来源：
-            #  - src=1（召回文档双击）：文件名是 .doc/.docx 转换分页后入向量库的
+            #  - src=1（召回文档双击）：文件名是 .doc/.docx/.pdf 转换分页后入向量库的
             #    source md（如「必玩项目_page_001.md」），直接在 SOURCE_DIR 读取；
-            #  - 默认（知识库文件列表双击）：.md 显示 Raw 原文；.doc/.docx 显示其
+            #  - 默认（知识库文件列表双击）：.md 显示 Raw 原文；.doc/.docx/.pdf 显示其
             #    转换后的分页 source md 拼接。
             qs = parse_qs(urlparse(self.path).query)
             name = unquote(qs.get("name", [""])[0])
@@ -85,7 +85,7 @@ class FilesApiMixin:
                     "ok": True, "name": name, "type": "md",
                     "md": raw.read_text(encoding="utf-8", errors="replace"),
                 })
-            elif suffix in (".doc", ".docx"):
+            elif suffix in doc_deleter.PAGED_SUFFIXES:
                 pages = doc_deleter._derive_source_files(name, doc_rebuilder.SOURCE_DIR)
                 if not pages:
                     self._send_json({
@@ -152,7 +152,7 @@ class FilesApiMixin:
                     continue
                 if Path(safe).suffix.lower() not in UPLOAD_EXTENSIONS:
                     skipped.append({"file": fname,
-                                    "reason": "不支持的扩展名（仅 .md/.doc/.docx）"})
+                                    "reason": "不支持的扩展名（仅 .md/.doc/.docx/.pdf）"})
                     continue
                 if not payload:
                     skipped.append({"file": safe, "reason": "空文件"})
@@ -176,11 +176,8 @@ class FilesApiMixin:
             self._send_json({"ok": True, "saved": saved, "skipped": skipped})
         elif path == "/api/raw_files/delete_batch":
             # 批量删除选中的 Raw 文件（逐个级联清理，单文件失败不影响其余）
-            # 重建进行中拒绝删除：避免删除与并行重建交错产生脏数据
-            if doc_rebuilder.get_status()["running"]:
-                self._send_json(
-                    {"ok": False, "error": "重建任务进行中，请等待完成或先停止"}, 409)
-                return True
+            # 重建进行中只放行"已处理结束"的文件（失败/停止跳过/不在本批次内）；
+            # 其余返回逐文件原因，避免删除与并行重建交错产生脏数据
             try:
                 data = json.loads(body.decode("utf-8"))
                 files = data.get("files", [])
@@ -188,6 +185,10 @@ class FilesApiMixin:
                 files = []
             results = []
             for name in files:
+                reason = doc_rebuilder.delete_block_reason(name)
+                if reason:
+                    results.append({"file": name, "ok": False, "error": reason})
+                    continue
                 try:
                     stats = doc_deleter.delete_raw_file(name)
                     results.append({"file": name, "ok": True, "stats": stats})
@@ -209,10 +210,10 @@ class FilesApiMixin:
         """DELETE /api/raw_files/<name>：删除单个 Raw 文件（级联清理）"""
         if path.startswith("/api/raw_files/"):
             name = unquote(path[len("/api/raw_files/"):])
-            # 重建进行中拒绝删除：避免删除与并行重建交错产生脏数据
-            if doc_rebuilder.get_status()["running"]:
-                self._send_json(
-                    {"ok": False, "error": "重建任务进行中，请等待完成或先停止"}, 409)
+            # 重建进行中只放行"已处理结束"的文件（失败/停止跳过/不在本批次内）
+            reason = doc_rebuilder.delete_block_reason(name)
+            if reason:
+                self._send_json({"ok": False, "error": reason}, 409)
                 return True
             try:
                 stats = doc_deleter.delete_raw_file(name)

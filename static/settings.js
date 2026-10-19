@@ -614,9 +614,9 @@ fileInput.addEventListener('change', async () => {
 // 统一的文件上传入口（文件选择框 & 拖拽共用）：
 // 上传 → 展示冲突/跳过信息 → 对成功保存的文件触发索引重建
 async function uploadFiles(fileList) {
-  const files = [...fileList].filter(f => /\.(md|doc|docx)$/i.test(f.name));
+  const files = [...fileList].filter(f => /\.(md|doc|docx|pdf)$/i.test(f.name));
   if (!files.length) {
-    showToast('没有可上传的文件（仅支持 .md/.doc/.docx）', true);
+    showToast('没有可上传的文件（仅支持 .md/.doc/.docx/.pdf）', true);
     return;
   }
   const fd = new FormData();
@@ -734,9 +734,13 @@ document.getElementById('btnDelete').addEventListener('click', async () => {
     });
     const data = await resp.json().catch(() => ({}));
     const failed = (data.results || []).filter(r => !r.ok);
-    let msg = `删除完成：成功 ${data.succeeded} 个`;
-    if (failed.length) msg += `，失败 ${failed.length} 个（${failed.map(f => f.file).join('、')}）`;
-    showToast(msg, failed.length > 0);
+    if (!data.succeeded && failed.length) {
+      showToast('删除失败：' + (failed[0].error || '未知原因'), true);
+    } else {
+      let msg = `删除完成：成功 ${data.succeeded} 个`;
+      if (failed.length) msg += `，失败 ${failed.length} 个（${failed.map(f => f.file).join('、')}）`;
+      showToast(msg, failed.length > 0);
+    }
     selected.clear();
     loadRawFiles();
     baseStatus();

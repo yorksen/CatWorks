@@ -176,12 +176,11 @@ def test_content_doc_via_libreoffice_fallback(assets_api_env, monkeypatch):
 
 
 def test_content_pdf_via_pdfminer(assets_api_env, monkeypatch):
+    """PDF 读取复用 pdf_to_md.extract_pdf_text（魔数校验 + 统一错误提示）。"""
     root, Handler = assets_api_env
-    (root / "d.pdf").write_bytes(b"%PDF")
-    fake = MagicMock()
-    fake.extract_text = lambda p: "pdf文本"
-    monkeypatch.setitem(sys.modules, "pdfminer", MagicMock())
-    monkeypatch.setitem(sys.modules, "pdfminer.high_level", fake)
+    (root / "d.pdf").write_bytes(b"%PDF-1.4\n")
+    monkeypatch.setattr(api_assets.pdf_to_md, "extract_pdf_text",
+                        lambda p: "pdf文本")
     h = Handler("/api/assets/s1/content?path=d.pdf")
     h._route_get_assets("/api/assets/s1/content")
     assert h.responses[-1][0]["md"] == "pdf文本"
@@ -348,6 +347,36 @@ def test_upload_docx_converted_to_md(assets_api_env, monkeypatch):
     obj = h.responses[-1][0]
     assert "report.md" in obj["uploaded"]
     assert (root / "report.md").read_text(encoding="utf-8") == "docx文本"
+
+
+def test_asset_upload_pdf(assets_api_env, make_pdf):
+    """资产上传 .pdf：接受并按物理页轻量解析为同名 .md（不落盘图片、不调用模型）。"""
+    root, Handler = assets_api_env
+    pdf = make_pdf([{"texts": [(72, 700, 10, "First page body")]},
+                    {"texts": [(72, 700, 10, "Second page body")]}])
+    body, ctype = _multipart(files=[(pdf.name, pdf.read_bytes())])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.responses[-1][0]
+
+    assert pdf.stem + ".md" in obj["uploaded"]
+    text = (root / (pdf.stem + ".md")).read_text(encoding="utf-8")
+    assert "First page body" in text and "Second page body" in text
+    # 轻量档位：不在资产目录下产生图片文件
+    assert list(root.rglob("*.png")) == []
+
+
+def test_asset_upload_fake_pdf_skipped(assets_api_env):
+    """伪装 .pdf（非 %PDF- 内容）：明确失败并告知原因，不产出空文档。"""
+    _, Handler = assets_api_env
+    body, ctype = _multipart(files=[("fake.pdf", b"not a pdf")])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.responses[-1][0]
+    assert obj["uploaded"] == []
+    assert any("%PDF-" in s["reason"] for s in obj["skipped"])
 
 
 def test_upload_unsupported_type_skipped(assets_api_env):

@@ -8,7 +8,7 @@ let refDocs = [];   // 引用型附件 [{name, orig, size?}]——只按名引�
 const extTextCache = {};   // name -> {text, size}：外部文件文本的页面级缓存（发送/移除后仍可双击查看）
 function fileTypeIcon(name) {
   const ext = (name.split('.').pop() || '').toLowerCase();
-  return ext === 'md' ? '📄' : '📘';  // .md 文本图标；.doc/.docx Word 文档图标
+  return ext === 'md' ? '📄' : (ext === 'pdf' ? '📕' : '📘');  // .md 文本；.pdf 文档；.doc/.docx Word
 }
 function fmtSize(b) {
   if (typeof b !== 'number' || !isFinite(b) || b < 0) return '';
@@ -142,13 +142,13 @@ function removeExternal(btn) {
   }
 }
 
-// 外部本地文件：上传到 /api/context/parse 解析为文本（doc/docx 复用 word_to_md 逻辑，
-// 产物仅存临时目录），返回文本随问答发送，绝不落 Raw、不建索引
+// 外部本地文件：上传到 /api/context/parse 解析为文本（doc/docx 复用 word_to_md、
+// pdf 复用 pdf_to_md 逻辑，产物仅存临时目录），返回文本随问答发送，绝不落 Raw、不建索引
 let _ctxParsing = 0;  // 在途解析计数，防止 change 重入导致按钮状态互相覆盖
 async function parseContextFiles(fileList) {
-  const files = [...fileList].filter(f => /\.(md|doc|docx)$/i.test(f.name));
+  const files = [...fileList].filter(f => /\.(md|doc|docx|pdf)$/i.test(f.name));
   if (!files.length) {
-    showToast('没有可用的文件（仅支持 .md/.doc/.docx）', true);
+    showToast('没有可用的文件（仅支持 .md/.doc/.docx/.pdf）', true);
     return;
   }
   const btn = document.getElementById('attachUploadBtn');

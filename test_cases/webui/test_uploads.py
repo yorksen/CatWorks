@@ -3,8 +3,8 @@
 覆盖以下两份 spec 的验收标准：
 
 《附件与引用上下文》：
-- doc/docx 轻量转换链路（_extract_context_file_text，enhance=False）；
-- context/parse 拒绝非 .md/.doc/.docx、超过 20MB 的文件，并在响应中给出 error；
+- doc/docx/pdf 轻量转换链路（_extract_context_file_text，enhance=False）；
+- context/parse 拒绝非 .md/.doc/.docx/.pdf、超过 20MB 的文件，并在响应中给出 error；
 - 正文超 20000 字符截断（外部附件落盘 spec 沿用此既有约束）；
 - 落盘重名文件自动追加 (N) 后缀（_unique_path）。
 
@@ -67,6 +67,29 @@ def test_extract_docx_calls_convert_with_enhance_false(tmp_path, monkeypatch):
     assert captured["out_dir"] == d / "md"
     assert captured["images_root"] == d / "images"
     assert captured["convert_dir"] == d / "convert"
+
+
+def test_extract_pdf_light_conversion(tmp_path, monkeypatch):
+    """AC-10：.pdf 走 pdf_to_md.convert_pdf_to_md，enhance=False，按页序拼接。"""
+    d = tmp_path / "w"
+    d.mkdir()
+    captured = {}
+
+    def fake_convert(raw_path, out_dir, images_root, enhance):
+        captured.update(enhance=enhance, out_dir=out_dir, images_root=images_root)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "x_page_002.md").write_text("第二页", encoding="utf-8")
+        (out_dir / "x_page_001.md").write_text("第一页", encoding="utf-8")
+        # 故意乱序返回，验证按页码排序拼接
+        return [out_dir / "x_page_002.md", out_dir / "x_page_001.md"]
+
+    monkeypatch.setattr(uploads.pdf_to_md, "convert_pdf_to_md", fake_convert)
+    text = uploads._extract_context_file_text("报告.pdf", b"%PDF-1.4", d)
+
+    assert text == "第一页\n\n第二页"
+    assert captured["enhance"] is False
+    assert captured["out_dir"] == d / "md"
+    assert captured["images_root"] == d / "images"
 
 
 def test_extract_unsupported_extension_raises(tmp_path):
@@ -193,6 +216,27 @@ def test_process_zip_docx_converted_to_md(tmp_path, monkeypatch):
     uploads._process_zip_upload(buf.getvalue(), dest, skipped)
     assert skipped == []
     assert (dest / "report.md").read_text(encoding="utf-8") == "转换后的md"
+
+
+def test_process_zip_pdf_converted_to_md(tmp_path, monkeypatch):
+    """zip 中的 pdf 按物理页解析后拼接为单个 .md 写入。"""
+    skipped = []
+    dest = tmp_path / "dest"
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("manual.pdf", b"%PDF-1.4")
+
+    def fake_convert(raw_path, out_dir, images_root, enhance):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "manual_page_001.md").write_text("第一页", encoding="utf-8")
+        (out_dir / "manual_page_002.md").write_text("第二页", encoding="utf-8")
+        return [out_dir / "manual_page_001.md", out_dir / "manual_page_002.md"]
+
+    monkeypatch.setattr(uploads.pdf_to_md, "convert_pdf_to_md", fake_convert)
+    uploads._process_zip_upload(buf.getvalue(), dest, skipped)
+
+    assert skipped == []
+    assert (dest / "manual.md").read_text(encoding="utf-8") == "第一页\n\n第二页"
 
 
 # ---- sanitize_upload_name_for_os：平台净化
@@ -390,6 +434,30 @@ def test_parse_save_failure_returns_doc_without_key(parse_env, monkeypatch):
     doc = obj["docs"][0]
     assert doc["name"] == "note.md"
     assert "key" not in doc
+
+
+def test_upload_accepts_pdf(parse_env, make_pdf, monkeypatch):
+    """AC-1：外部拖入 / 「+」菜单选择的 .pdf 被接受并解析为文本。"""
+    mod, uploads_mod, Handler = parse_env
+    monkeypatch.setattr(mod, "CONTEXT_MAX_UPLOAD_BYTES", 20 * 1024 * 1024)
+    monkeypatch.setattr(mod, "CONTEXT_MAX_TEXT_CHARS", 20000)
+    assert ".pdf" in uploads_mod.UPLOAD_EXTENSIONS
+    assert ".pdf" in uploads_mod.CONTEXT_EXTENSIONS
+
+    pdf = make_pdf([{"texts": [(72, 700, 10, "First page body")]},
+                    {"texts": [(72, 700, 10, "Second page body")]}])
+    h = Handler()
+    body, ctype = _multipart(files=[(pdf.name, pdf.read_bytes())])
+    h.headers["Content-Type"] = ctype
+    h._route_post_ask("/api/context/parse", body)
+    obj = h.responses[-1][0]
+
+    assert obj["ok"] is True
+    assert obj["skipped"] == []
+    doc = obj["docs"][0]
+    assert doc["name"] == pdf.name
+    assert "First page body" in doc["text"]
+    assert "Second page body" in doc["text"]
 
 
 def test_parse_max_docs_limit(parse_env):

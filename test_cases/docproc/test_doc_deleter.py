@@ -3,7 +3,7 @@
 
 在临时目录构造迷你 Wiki（Raw + source + entity/concept + SQLite + FAISS +
 Word 派生图片/转换文件），验证删除单个 Raw 文件时：
-  1. .md Raw → 同名 source 1:1 删除；.docx Raw → 分页 md 1:N 删除
+  1. .md Raw → 同名 source 1:1 删除；.docx/.pdf Raw → 分页 md 1:N 删除
   2. SQLite documents/term_document 记录删除，仅被删文档引用的术语一并删除，
      仍被其他文档引用的术语保留
   3. 独占的 entity/concept .md 删除，共享的保留
@@ -317,6 +317,51 @@ class TestDocDeleter(unittest.TestCase):
         ntotal, sources, _ = _load_faiss_sources(sb.vector)
         self.assertEqual(ntotal, 3)
         self.assertEqual(sources, {"A.md", "B.md"})
+
+    def test_delete_pdf_cleans_pages_images_vectors(self):
+        """删除 Raw 中的 PDF：分页源文档、图片目录、索引与向量记录全部级联清理。"""
+        sb = self.sb
+        sb.add_raw("白皮书.pdf", b"%PDF-1.4 fake")
+        sb.add_source("白皮书_page_001.md", "[[特斯拉]]开篇，提及[[特斯拉]]")
+        sb.add_source("白皮书_page_002.md", "[[云栖大会]]的补充说明")
+        # 同 stem 的其他文档分页不应被误删
+        sb.add_source("白皮书附录_page_001.md", "无关文档")
+        sb.add_term("entity", "特斯拉")
+        sb.add_term("concept", "云栖大会")
+        sb.build_db(
+            ["白皮书_page_001.md", "白皮书_page_002.md", "白皮书附录_page_001.md"],
+            {"白皮书_page_001.md": {"特斯拉": 2},
+             "白皮书_page_002.md": {"云栖大会": 1}},
+        )
+        _build_faiss(sb.vector, [
+            {"text": "白皮书分页一", "source": "白皮书_page_001.md"},
+            {"text": "白皮书分页二", "source": "白皮书_page_002.md"},
+            {"text": "附录", "source": "白皮书附录_page_001.md"},
+        ])
+        img_dir = sb.wiki / "images" / "白皮书"
+        img_dir.mkdir(parents=True)
+        (img_dir / "image_1.png").write_bytes(b"png")
+
+        stats = doc_deleter.delete_raw_file(
+            "白皮书.pdf", raw_dir=sb.raw, wiki_dir=sb.wiki)
+
+        self.assertFalse((sb.raw / "白皮书.pdf").exists())
+        self.assertEqual(stats["source_files_removed"],
+                         ["白皮书_page_001.md", "白皮书_page_002.md"])
+        self.assertFalse((sb.source / "白皮书_page_001.md").exists())
+        self.assertFalse((sb.source / "白皮书_page_002.md").exists())
+        self.assertTrue((sb.source / "白皮书附录_page_001.md").exists())
+        self.assertTrue(stats["images_removed"])
+        self.assertFalse(img_dir.exists())
+        self.assertIn("entity/特斯拉", stats["terms_removed"])
+        self.assertIn("concept/云栖大会", stats["terms_removed"])
+        self.assertEqual(stats["vectors_removed"], 2)
+
+        counts = sb.db_counts()
+        self.assertEqual(counts["doc_names"], {"白皮书附录_page_001.md"})
+        ntotal, sources, _ = _load_faiss_sources(sb.vector)
+        self.assertEqual(ntotal, 1)
+        self.assertEqual(sources, {"白皮书附录_page_001.md"})
 
     def test_delete_everything_leaves_empty_reloadable_store(self):
         """全部文件删完后，空向量库仍可加载，doc_map 为空。"""

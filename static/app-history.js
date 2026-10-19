@@ -246,7 +246,8 @@ function baseStatus() {
 // 界面状态统一收口：
 // - 工具条（全选/添加/删除/重建/停止）仅在编辑模式显示
 // - 编辑按钮文字在 编辑/完成 间切换；全选链接文字在 全选/反选 间切换
-// - 删除/重建 在未选中任何文件时禁用；重建中禁用除停止外的所有按钮
+// - 删除/重建 在未选中任何文件时禁用；重建中禁用除停止外的所有按钮，
+//   但删除例外：已解析失败/停止跳过的文件可立即删除，其余仍置灰
 function updateToolbar() {
   const on = selectMode || rebuilding;
   document.getElementById('sidebar').classList.toggle('editing', on);
@@ -261,7 +262,8 @@ function updateToolbar() {
   btnAll.textContent = (visible.length > 0 && visible.every(n => selected.has(n))) ? '反选' : '全选';
   btnAll.classList.toggle('disabled', rebuilding);
   document.getElementById('btnAdd').classList.toggle('disabled', rebuilding);
-  document.getElementById('btnDelete').classList.toggle('disabled', rebuilding || selected.size === 0);
+  document.getElementById('btnDelete').classList.toggle(
+    'disabled', selected.size === 0 || ![...selected].every(deletableDuringRebuild));
   document.getElementById('btnRebuild').classList.toggle('disabled', rebuilding || selected.size === 0);
   document.getElementById('btnStop').classList.toggle('disabled', !rebuilding);
 }
@@ -300,6 +302,15 @@ document.getElementById('sbList').addEventListener('dblclick', e => {
 });
 
 // ===== 知识库列表行内菜单按钮（打开 / 删除 / 重建 / 停止）=====
+// 重建进行中能否立即删除某个文件（须与后端 doc_rebuilder.delete_block_reason 保持一致）：
+// failed（解析已失败，本任务不再触碰）与不在本批次内的文件可删；
+// pending/running 尚未处理完、done 的向量仍在内存阶段B才落盘，均须等重建结束
+function deletableDuringRebuild(name) {
+  if (!rebuilding) return true;
+  const st = rebuildFiles[name] && rebuildFiles[name].status;
+  return !st || st === 'failed' || st === 'skipped';
+}
+
 let _sbMenuName = null;
 const sbCtxMenu = document.getElementById('sbCtxMenu');
 function showSbMenu(name, x, y) {
@@ -308,12 +319,9 @@ function showSbMenu(name, x, y) {
   const showStop = rebuilding;
   sbCtxMenu.querySelector('[data-action="rebuild"]').style.display = showStop ? 'none' : '';
   sbCtxMenu.querySelector('[data-action="stop"]').style.display = showStop ? '' : 'none';
-  // 文档在构建过程中时禁用删除按钮（灰色）
-  const st = rebuildFiles[name] && rebuildFiles[name].status;
-  const inFlight = rebuilding && st &&
-    (st === 'pending' || st === 'running' || st === 'failed');
+  // 解析已失败的文件不必等整个重建结束即可删除，其余处理中的文件置灰
   const delBtn = sbCtxMenu.querySelector('[data-action="delete"]');
-  delBtn.disabled = !!inFlight;
+  delBtn.disabled = !deletableDuringRebuild(name);
   const mp = window.menuPosFromRect ? window.menuPosFromRect(x, y) : { x: x, y: y };
   sbCtxMenu.style.left = mp.x + 'px';
   sbCtxMenu.style.top = mp.y + 'px';
@@ -343,7 +351,8 @@ sbCtxMenu.querySelectorAll('button').forEach(btn => {
           body: JSON.stringify({files: [name]}),
         });
         const data = await resp.json().catch(() => ({}));
-        if (data.succeeded) showToast(`删除完成`); else showToast('删除失败', true);
+        if (data.succeeded) showToast('删除完成');
+        else showToast('删除失败：' + ((data.results || [{}])[0].error || '未知原因'), true);
         selected.delete(name);
         loadRawFiles();
         baseStatus();

@@ -27,7 +27,10 @@
     word_to_md 的缓存类自带锁。
   - 阶段B（SQLite / FAISS / 全局重链）只在所有阶段A完成后单线程执行一次，
     天然无写竞争；期间持有 doc_deleter._delete_lock。
-  - 重建进行中删除 API 返回 409，避免删除与重建交错产生脏数据。
+  - 重建进行中只放行"已处理结束"的文件删除（delete_block_reason）：
+    failed（解析失败，本任务不再触碰）与 skipped（停止后未提交）可立即删除，
+    pending / running（尚未处理完）与 done（向量仍在内存、阶段B才落盘）
+    一律禁止，避免删除与重建交错产生脏数据。
 """
 
 import pickle
@@ -42,6 +45,7 @@ from sources.core import app_core
 from sources.core import app_config
 from sources.docproc import doc_deleter
 from sources.docproc import md_parser
+from sources.docproc import pdf_to_md
 from sources.docproc import word_to_md
 from sources.kb import extract_terms
 from sources.kb import link_terms
@@ -96,6 +100,34 @@ def get_status():
             **{k: v for k, v in _state.items() if k != "files"},
             "files": {k: dict(v) for k, v in _state["files"].items()},
         }
+
+
+# 重建进行中仍可立即删除的文件状态：
+#   failed  — 本文件解析已结束（失败），后续不会再被本次任务触碰；
+#   skipped — 停止请求后未提交的文件，本次任务不会再处理。
+# pending / running 尚未处理完；done 的切片向量仍留在内存、阶段B才落盘，
+# 此时删除会留下"索引指向已删除源文档"的脏数据，因此都禁止。
+DELETABLE_WHILE_RUNNING = ("failed", "skipped")
+
+
+def delete_block_reason(name):
+    """重建进行中判断单个 Raw 文件能否立即删除。
+
+    返回 None 表示可立即删除；否则返回给用户看的原因文案。
+    未在本次重建批次内的文件始终可删（本次任务不会触碰它）。
+    非重建期间不做任何限制。
+    """
+    with _state_lock:
+        if not _state["running"]:
+            return None
+        status = _state["files"].get(name, {}).get("status")
+    if status is None or status in DELETABLE_WHILE_RUNNING:
+        return None
+    if status == "running":
+        return "该文件正在解析中，完成后即可删除"
+    if status == "pending":
+        return "该文件尚未开始解析，完成后即可删除"
+    return "该文件已解析完成、正在写入索引，请稍候再删除"
 
 
 def _set_state(**kwargs):
@@ -179,6 +211,8 @@ def _ingest_one(raw_name):
         md_parser.process_one(raw_path)
     elif suffix in word_to_md.SUPPORTED_EXTENSIONS:
         word_to_md.convert_word_to_md(raw_path)
+    elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS:
+        pdf_to_md.convert_pdf_to_md(raw_path)
     else:
         raise RuntimeError(f"不支持的文件类型: {suffix}")
     return [p.name for p in doc_deleter._derive_source_files(raw_name, SOURCE_DIR)]

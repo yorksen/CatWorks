@@ -605,7 +605,7 @@ function _bindDocPreviewBtn(ctx) {
 _bindDocPreviewBtn('main');
 _bindDocPreviewBtn('editor');
 
-// 打开文档查看页：.md 显示原文；.doc/.docx 显示转换后的分页内容（知识库文件，固定在主面板）
+// 打开文档查看页：.md 显示原文；.doc/.docx/.pdf 显示转换后的分页内容（知识库文件，固定在主面板）
 async function openDocView(name, fromSource) {
   if (!name) return;
   // 主面板正显示资产文件时，知识库文件将其替换：通知后端清除「当前打开文件」
@@ -630,7 +630,7 @@ async function openDocView(name, fromSource) {
   dv.hidden = false;
   window.scrollTo(0, 0);
   try {
-    // fromSource：召回文档名是 .doc/.docx 转换分页后入向量库的 source md，
+    // fromSource：召回文档名是 .doc/.docx/.pdf 转换分页后入向量库的 source md，
     // 直接到 SOURCE_DIR 查找；列表双击的原始文件仍走 Raw
     const resp = await fetch('/api/raw_file/content?name=' + encodeURIComponent(name) +
                              (fromSource ? '&src=1' : ''));

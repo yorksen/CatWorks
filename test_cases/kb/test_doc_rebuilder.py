@@ -28,6 +28,16 @@ from sources.docproc import doc_deleter, doc_rebuilder
 from sources.kb import extract_terms
 
 
+class _PdfFakeDescriber:
+    def describe(self, image_path, blob, prompt=None):
+        return "图片描述"
+
+
+class _PdfFakeTranslator:
+    def translate_all(self, texts):
+        return {}
+
+
 # ---- 路径隔离 fixture ----
 
 @pytest.fixture()
@@ -86,6 +96,40 @@ def test_request_stop_only_when_running():
     doc_rebuilder._state["running"] = True
     assert doc_rebuilder.request_stop() is True
     assert doc_rebuilder._state["stop_requested"] is True
+
+
+# ---- delete_block_reason：重建进行中的删除放行范围 ----
+
+def test_delete_block_reason_idle_always_allows():
+    """非重建期间不限制任何文件（含不存在于状态表中的名字）。"""
+    assert doc_rebuilder.delete_block_reason("任意.md") is None
+    doc_rebuilder._state["files"] = {"a.md": {"status": "running"}}
+    assert doc_rebuilder.delete_block_reason("a.md") is None
+
+
+def test_delete_block_reason_allows_finished_failures():
+    """重建中：解析已失败 / 停止跳过 / 不在本批次内的文件可立即删除。"""
+    doc_rebuilder._state["running"] = True
+    doc_rebuilder._state["files"] = {
+        "加密.pdf": {"status": "failed"},
+        "待处理.md": {"status": "skipped"},
+    }
+    assert doc_rebuilder.delete_block_reason("加密.pdf") is None
+    assert doc_rebuilder.delete_block_reason("待处理.md") is None
+    assert doc_rebuilder.delete_block_reason("未参与本次重建.md") is None
+
+
+def test_delete_block_reason_blocks_in_flight_and_done():
+    """重建中：pending/running（未处理完）与 done（向量未落盘）一律给原因。"""
+    doc_rebuilder._state["running"] = True
+    doc_rebuilder._state["files"] = {
+        "排队中.md": {"status": "pending"},
+        "解析中.md": {"status": "running"},
+        "已完成.md": {"status": "done"},
+    }
+    assert "尚未开始解析" in doc_rebuilder.delete_block_reason("排队中.md")
+    assert "正在解析中" in doc_rebuilder.delete_block_reason("解析中.md")
+    assert "请稍候再删除" in doc_rebuilder.delete_block_reason("已完成.md")
 
 
 # ---- start_rebuild：校验与重复启动拒绝 ----
@@ -354,6 +398,36 @@ def test_extract_one_skips_existing_term_file(rb, monkeypatch):
     n = module._extract_one(["a.md"])
     assert n == 0
     assert (entity / "华为.md").read_text(encoding="utf-8") == "已存在"
+
+
+# ---- _ingest_one：PDF 重建（spec《PDF 文档解析.md》AC-14） ----
+
+def test_rebuild_pdf_regenerates_pages(rb, make_pdf, monkeypatch):
+    """Raw 中的 PDF 重建：重新生成分页源文档，不产生重复或残留分页文件。"""
+    from sources.docproc import pdf_to_md
+
+    module, raw, source, *_ = rb
+    monkeypatch.setattr(pdf_to_md, "SOURCE_DIR", source)
+    monkeypatch.setattr(pdf_to_md, "IMAGES_ROOT", source.parent / "images")
+    monkeypatch.setattr(pdf_to_md, "get_image_describer",
+                        lambda: _PdfFakeDescriber())
+    monkeypatch.setattr(pdf_to_md, "get_translator",
+                        lambda: _PdfFakeTranslator())
+
+    make_pdf([{"texts": [(72, 700, 10, "Page one body")]},
+              {"texts": [(72, 700, 10, "Page two body")]}],
+             path=raw / "手册.pdf")
+
+    names = module._ingest_one("手册.pdf")
+    assert names == ["手册_page_001.md", "手册_page_002.md"]
+    # 重复重建：同名分页被覆盖，不产生 "(1)" 之类的重复文件
+    assert module._ingest_one("手册.pdf") == names
+    assert sorted(p.name for p in source.glob("手册*.md")) == names
+    # 页数变少时旧分页不残留
+    make_pdf([{"texts": [(72, 700, 10, "Only page")]}],
+             path=raw / "手册.pdf")
+    assert module._ingest_one("手册.pdf") == ["手册_page_001.md"]
+    assert (source / "手册_page_002.md").exists() is False
 
 
 # ---- _empty_source_names ----

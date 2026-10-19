@@ -8,6 +8,7 @@
   1. 定位其派生产物 source md：
        - .md        Raw X.md      → source/X.md（同名，1:1）
        - .doc/.docx Raw X.docx    → source/X_page_*.md（1:N，分页产物）
+       - .pdf       Raw X.pdf     → source/X_page_*.md（1:N，按物理页分页产物）
   2. 从这些 source 中收集它们引用的 [[链接]] 术语（删除前先记录）。
   3. 删除派生产物 source md。
   4. SQLite：删除对应 documents 行（外键 ON DELETE CASCADE 自动清掉
@@ -16,7 +17,7 @@
        · 若全库已无任何文档引用：删除 terms 行（级联）并删除其 entity/concept .md。
   5. FAISS：按切片 metadata.source 删除该文件的全部向量切片，重建 doc_map.pkl
      并重新持久化（删除/保存不调用嵌入接口，无 API 开销）。
-  6. Word 文档额外删除提取图片目录 images/{stem}/ 与 .doc 转换临时文件。
+  6. Word/PDF 文档额外删除提取图片目录 images/{stem}/；.doc 还删除转换临时文件。
   7. 最后删除 Raw 文件本体。
 
 所有路径参数化（默认取 app_core 常量），便于对沙箱副本做验证；delete 用
@@ -45,6 +46,12 @@ DB_PATH = app_core.DB_PATH
 VECTOR_DB_DIR = app_core.VECTOR_DB_DIR
 IMAGES_ROOT = WIKI_DIR / "images"
 DOC_CONVERT_DIR = WIKI_DIR / ".doc_converted"
+
+# 会产生 {stem}_page_*.md 分页产物的原始文件扩展名
+PAGED_SUFFIXES = (".doc", ".docx", ".pdf")
+
+# 会在 images/{stem}/ 下留下提取图片的原始文件扩展名
+IMAGE_SUFFIXES = (".doc", ".docx", ".pdf")
 
 _delete_lock = threading.Lock()
 
@@ -94,7 +101,7 @@ def _invalidate_runtime_caches():
 def _derive_source_files(raw_name, source_dir):
     """按 Raw 扩展名精确定位其派生产物 source md 的 Path 列表。
 
-    .md → 同名文件；.doc/.docx → 文件名严格匹配 {stem}_page_数字.md
+    .md → 同名文件；.doc/.docx/.pdf → 文件名严格匹配 {stem}_page_数字.md
     （用 re.escape + 正则精确匹配，避免 stem 中的 glob 魔术字符与短词前缀误匹配）。
     """
     source_dir = Path(source_dir)
@@ -105,7 +112,7 @@ def _derive_source_files(raw_name, source_dir):
         f = source_dir / raw_name
         return [f] if f.exists() else []
 
-    if suffix in (".doc", ".docx"):
+    if suffix in PAGED_SUFFIXES:
         pat = re.compile(r"^" + re.escape(stem) + r"_page_\d+\.md$")
         return sorted(f for f in source_dir.glob("*.md") if pat.match(f.name))
 
@@ -291,13 +298,14 @@ def delete_raw_file(raw_name, *, raw_dir=RAW_DIR, wiki_dir=WIKI_DIR):
                 app_core.EMBEDDING_MODEL, app_core.dashscope.api_key,
             )
 
-        # 7) Word 文档：删提取图片目录与 .doc 转换临时文件
+        # 7) Word/PDF 文档：删提取图片目录；.doc 另删转换临时文件
         images_removed = False
-        if suffix in (".doc", ".docx"):
+        if suffix in IMAGE_SUFFIXES:
             img_dir = images_root / stem
             if img_dir.is_dir():
                 shutil.rmtree(img_dir)
                 images_removed = True
+        if suffix in (".doc", ".docx"):
             converted = doc_convert_dir / f"{stem}.docx"
             if converted.exists():
                 converted.unlink()
