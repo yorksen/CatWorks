@@ -409,15 +409,34 @@ function appendAiBubble(msgId) {
   return wrap.querySelector('.msg-bubble');
 }
 
-// 工具中文名映射
+// 工具中文名映射（调用工具气泡与检索结果块共用；未映射的工具回退显示原始工具名）
 const TOOL_LABELS = {
+  // 检索 / 联网 / 通用
   entity_retrieve: '实体检索',
   vector_retrieve: '向量检索', hybrid_retrieve: 'BM25向量检索',
+  tavily_search: '联网搜索', get_current_datetime: '获取当前时间',
+  mermaid_syntax: 'Mermaid 语法', file_ops_guide: '文件操作说明',
+  // 目录操作
   create_directory: '创建目录', delete_directory: '删除目录',
-  rename_directory: '重命名目录', create_file: '创建文件',
-  delete_file: '删除文件', write_file_content: '写入文件',
-  rename_file: '重命名文件', list_directory: '列目录',
-  read_file: '读取文件'
+  rename_directory: '重命名目录', list_directory: '列目录',
+  // 文件增删改移
+  create_file: '创建文件', delete_file: '删除文件',
+  write_file_content: '写入文件', append_file_content: '追加写入文件',
+  rename_file: '重命名文件',
+  copy_file: '复制文件', copy_directory: '复制目录',
+  move_file: '移动文件', move_directory: '移动目录',
+  // 读取（三类来源需区分显示）
+  read_file: '读取资产文件',
+  read_ext_file: '读取外部文件',
+  read_kb_file: '读取知识库文件',
+  // 统计字符数（三类来源需区分显示）
+  count_file_chars: '统计资产文件字数',
+  count_ext_file_chars: '统计外部文件字数',
+  count_kb_file_chars: '统计知识库文件字数',
+  // 编辑态资产文件
+  get_current_asset_file: '获取当前文件',
+  list_unsaved_files: '列出未保存文件',
+  save_asset_file: '保存文件'
 };
 
 // 渲染工具结果元数据（改写问题 / 实体 / 关系图 / 召回&选用文档）
@@ -659,9 +678,12 @@ async function ask() {
   const sid = currentSessionId || '__nosession__';
 
   // 对话历史绑定 msgId，供删除气泡时同步移除
-  // 历史中只保存文本（外部文件全文不入库）；纯附件提问时补一条文档提示
-  const allNames = files.concat(docs.map(d => d.name), refs.map(r => r.name));
-  const histContent = query || `（用户发送了文档：${allNames.join('、')}，请基于其内容作答）`;
+  // 历史里必须写明每个附件的**来源**：用户下一轮用「该文档」间接指代时，模型只看得到历史，
+  // 若历史不含来源就分不清它属于知识库/外部拖入/资产库，只能把三套读取与统计工具逐个试一遍。
+  const attHint = attSourceHint(fileAtts.concat(docAtts));
+  const histContent = query
+    ? query + attHint
+    : `（用户发送了以下附件：${attSourceList(fileAtts.concat(docAtts))}，请基于其内容作答）`;
   chatHistory.push({mid: thisMid, role: 'user', content: histContent});
   if (chatHistory.length > 40) chatHistory.splice(0, chatHistory.length - 40);
 

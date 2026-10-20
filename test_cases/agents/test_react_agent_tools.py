@@ -112,6 +112,22 @@ def test_editing_update_is_memory_only(agent):
     assert cur == {"filename": "a.md", "path": "a.md", "editing": True, "dirty": True}
 
 
+def test_editing_append_is_memory_only(agent):
+    """编辑态下 append_file_content 只写内存：磁盘不变、标记未保存、pending 为累计内容。"""
+    ra, tf, tmp_path = agent
+    es = ra.editor_state.EditorState
+    f = _make_file(tmp_path, text="old")
+    es.set_current("s1", "a.md", "a.md", True, f)
+    ra._set_session_id("s1")
+
+    msg = tf.append_file_content.func("a.md", "追加")
+    assert "已追加写入" in msg and "累计 5 字符" in msg
+    assert f.read_text(encoding="utf-8") == "old"           # 未落盘
+    assert es.get_dirty("s1", "a.md") == "old追加"           # 以磁盘内容为基准追加
+    assert es.pop_pending("s1") == {"path": "a.md", "content": "old追加"}
+    assert ra._file_ops_flagged() is True
+
+
 # ---------------------------------------------------------------- 存档工具
 
 def test_save_asset_file_writes_memory_to_disk(agent):

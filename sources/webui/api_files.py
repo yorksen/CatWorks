@@ -76,30 +76,39 @@ class FilesApiMixin:
                 self._send_json({"ok": True, "name": name, "type": "source", "md": md})
                 return True
             raw = doc_rebuilder.RAW_DIR / name
+            suffix = raw.suffix.lower()
             if not raw.is_file():
+                # 方案 C：.doc/.docx/.pdf 分支之前也要先检查 Raw 是否存在，
+                # 避免"后缀决定分支、Raw 已被删除"时还能读回 source 残留
+                if suffix in doc_deleter.PAGED_SUFFIXES:
+                    # source 残留不再对外暴露——让它跟 Raw 一起消失
+                    self._send_json({"error": f"文件已删除: {name}"}, 404)
+                    return True
                 self._send_json({"error": f"Raw 文件不存在: {name}"}, 404)
                 return True
-            suffix = raw.suffix.lower()
             if suffix == ".md":
                 self._send_json({
                     "ok": True, "name": name, "type": "md",
                     "md": raw.read_text(encoding="utf-8", errors="replace"),
                 })
             elif suffix in doc_deleter.PAGED_SUFFIXES:
-                pages = doc_deleter._derive_source_files(name, doc_rebuilder.SOURCE_DIR)
-                if not pages:
-                    self._send_json({
-                        "ok": True, "name": name, "type": "docx", "md": "", "empty": True,
-                    })
-                    return True
-                # 按页码数字排序（文件名 page_ 前缀相同，直接字典序在补零宽度一致时也正确）
-                def _page_no(p):
-                    m = re.search(r"page_(\d+)", p.name)
-                    return int(m.group(1)) if m else 0
-                md = "\n\n".join(
-                    p.read_text(encoding="utf-8", errors="replace")
-                    for p in sorted(pages, key=_page_no)
-                )
+                # 方案 A：读 source 时持 _delete_lock，与 clear_derived / delete_raw_file
+                # 用同一把锁，避免读到半删/半重建的分页
+                with doc_deleter._delete_lock:
+                    pages = doc_deleter._derive_source_files(name, doc_rebuilder.SOURCE_DIR)
+                    if not pages:
+                        self._send_json({
+                            "ok": True, "name": name, "type": "docx", "md": "", "empty": True,
+                        })
+                        return True
+                    # 按页码数字排序（文件名 page_ 前缀相同，直接字典序在补零宽度一致时也正确）
+                    def _page_no(p):
+                        m = re.search(r"page_(\d+)", p.name)
+                        return int(m.group(1)) if m else 0
+                    md = "\n\n".join(
+                        p.read_text(encoding="utf-8", errors="replace")
+                        for p in sorted(pages, key=_page_no)
+                    )
                 # 转换 md 中图片相对路径 ../images/... → 静态路由 /wiki_images/...
                 md = md.replace("](../images/", "](/wiki_images/")
                 self._send_json({"ok": True, "name": name, "type": "docx", "md": md})

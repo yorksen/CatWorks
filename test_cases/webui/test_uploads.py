@@ -266,19 +266,21 @@ def test_chinese_filename_with_spaces_roundtrip(sess_files):
 
 
 def test_chinese_filename_with_brackets_roundtrip(sess_files):
-    """含全角括号的文件名：落盘成功但按 key 回读返回 None（已知实现不一致）。
+    """含全角括号的文件名：落盘后按 key 与按名均可正常回读。
 
-    spec《外部附件落盘与文档标题标识》§1.8：key 校验正则 ^[\\w.-]{1,160}$ 不匹配
-    全角括号等 Unicode 标点，导致此类文件名落盘成功但 key 被视为非法，回读返回 None。
-    该用例固定当前实现行为，供后续修复后翻绿。
+    回归：旧 key 校验正则 ^[\\w.-]{1,160}$ 不匹配全角括号等 Unicode 标点，导致此类
+    文件名落盘成功但 key 被视为非法、回读返回 None。已放宽校验使其与文件名净化
+    保持同一字符集，本用例固定修复后的行为。
     """
     key = uploads.save_session_ext_file("s1", "报告（终稿）.md", "内容")
     assert key is not None
     assert key.startswith("报告（终稿）.") and key.endswith(".md")
-    # 文件实际已写盘
+    # 文件已写盘且可按 key 回读
     assert (uploads.SESSION_FILES_DIR / "s1" / key).is_file()
-    # 但按 key 回读因校验失败返回 None
-    assert uploads.load_session_ext_file("s1", key) is None
+    assert uploads.load_session_ext_file("s1", key) == "内容"
+    # 按名兜底同样可回读
+    text, matched_key, ambiguous = uploads.load_session_ext_by_name("s1", "报告（终稿）.md")
+    assert (text, matched_key, ambiguous) == ("内容", key, False)
 
 
 # ---- context/parse 路由契约

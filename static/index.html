@@ -390,6 +390,15 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       </div>
     </div>
     <div class="settings-card">
+      <h2>单轮输出上限</h2>
+      <p class="card-sub">模型单次回答（含单轮工具调用）允许输出的最大 token 数。值越大，单次能写入或读取的内容越多，但生成更慢、更耗 token；且并非所有模型都支持高值，请按所选模型的实际能力选择（可选 4k / 8k / 16k / 32k / 64k / 128k）。</p>
+      <div class="form-row">
+        <label for="cfgMaxTokens">输出上限</label>
+        <select id="cfgMaxTokens"></select>
+        <div class="form-hint">超过所选模型上限的高值可能被服务端截断或报错（默认 8192）。</div>
+      </div>
+    </div>
+    <div class="settings-card">
       <h2>系统提示词</h2>
       <p class="card-sub">输入的内容将追加到内置系统提示词之后；留空则仅使用内置提示词；修改后点击「应用」立即生效。</p>
       <div class="form-row">

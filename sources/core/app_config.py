@@ -45,6 +45,9 @@ DEFAULTS = {
     # 单次问答中 Agent（模型 与 工具）循环允许的最大轮数，作为 LangGraph 的
     # recursion_limit 传入；越高越能处理需多次检索的复杂问题，但更慢、更耗 token
     "agent_max_rounds": 30,
+    # 单轮 LLM 输出上限（max_tokens）：控制模型单次回复最多生成的 token 数，
+    # 越大单次能写入/读出的内容越多，但更慢、更耗 token，且需模型本身支持该上限
+    "llm_max_tokens": 8192,
     # 模型提供方：dashscope（云端）| local（本地部署，OpenAI 兼容接口）
     # LLM 与 Embedding 各自独立，可自由组合（如本地 LLM + 云端 Embedding）
     "llm_provider": "dashscope",
@@ -83,6 +86,9 @@ REBUILD_WORKERS_MIN, REBUILD_WORKERS_MAX = 1, 100
 
 # 问答最大轮数：固定档位 25、30、…、100（步进 5），与设置页下拉一致
 AGENT_MAX_ROUNDS_CHOICES = tuple(range(25, 101, 5))
+
+# 单轮 LLM 输出上限：固定档位 4k/8k/16k/32k/64k/128k，与设置页下拉一致
+LLM_MAX_TOKENS_CHOICES = (4096, 8192, 16384, 32768, 65536, 131072)
 
 # 设置页下拉推荐的模型（仅作候选提示，允许用户输入任意自定义模型名）
 LLM_MODEL_CHOICES = (
@@ -184,6 +190,14 @@ def _coerce(values: dict) -> dict:
         )
     except (TypeError, ValueError):
         out["agent_max_rounds"] = DEFAULTS["agent_max_rounds"]
+    # 单轮 LLM 输出上限：仅接受下拉固定档位（4k~128k），非法值回退默认
+    try:
+        mt = int(float(values.get("llm_max_tokens", DEFAULTS["llm_max_tokens"])))
+        out["llm_max_tokens"] = (
+            mt if mt in LLM_MAX_TOKENS_CHOICES else DEFAULTS["llm_max_tokens"]
+        )
+    except (TypeError, ValueError):
+        out["llm_max_tokens"] = DEFAULTS["llm_max_tokens"]
     # 检索相似度阈值：0~1 的浮点数，非法值回退默认
     try:
         thr = float(values.get("retrieval_threshold", DEFAULTS["retrieval_threshold"]))

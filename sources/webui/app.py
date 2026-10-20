@@ -1,6 +1,9 @@
 """webui.app — 服务启动入口（gui_main.main()）。"""
 
 import argparse
+import sys
+import threading
+import traceback
 
 from http.server import ThreadingHTTPServer
 
@@ -11,7 +14,25 @@ from .handler import Handler
 from .network import _lan_ip, _server_serve_loop
 from .version import APP_VERSION
 
+
+def _install_excepthooks():
+    """捕获主线程与子线程的未处理异常，打印到 stderr 供排查（避免进程静默崩溃）。"""
+    def _on_exc(args):
+        sys.stderr.write("[未捕获异常] " + "".join(
+            traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)))
+        sys.stderr.flush()
+    if hasattr(threading, "excepthook"):
+        threading.excepthook = _on_exc
+
+    def _on_sys_exc(exc_type, exc_value, exc_tb):
+        sys.stderr.write("[未捕获异常] " + "".join(
+            traceback.format_exception(exc_type, exc_value, exc_tb)))
+        sys.stderr.flush()
+    sys.excepthook = _on_sys_exc
+
+
 def main():
+    _install_excepthooks()
     if not app_core.dashscope.api_key:
         raise SystemExit("未检测到 DASHSCOPE_API_KEY 环境变量，请先设置。")
     if not app_core.DB_PATH.exists():

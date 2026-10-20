@@ -67,6 +67,51 @@ def test_load_rejects_traversal_and_missing(sess_files):
     assert uploads.load_session_ext_file(None, "a.md") is None
 
 
+# 回归：文件名净化会保留全角标点（如（）），旧 key 校验 ^[\w.-]{1,160}$ 却拒绝它，
+# 造成「能落盘却读不回」——落盘 key 必须能被同一套规则读回。
+
+_FULLWIDTH_NAME = "基于USB接口的卫星云图接收板上层应用的集成与开发（Last）.docx"
+
+
+def test_save_fullwidth_punct_name_key_is_readable(sess_files):
+    """带全角括号的文件名：落盘后能按 key 与按名回读（回归「读不回」）。"""
+    key = uploads.save_session_ext_file("sid1", _FULLWIDTH_NAME, "正文" * 500)
+    assert "（Last）" in key
+    assert uploads.load_session_ext_file("sid1", key) == "正文" * 500
+    text, matched_key, ambiguous = uploads.load_session_ext_by_name("sid1", _FULLWIDTH_NAME)
+    assert text == "正文" * 500 and matched_key == key and ambiguous is False
+
+
+def test_fullwidth_key_can_be_deleted(sess_files):
+    """带全角括号的 key 也能被正常删除（否则点 x 移除会产生孤儿文件）。"""
+    key = uploads.save_session_ext_file("sid1", _FULLWIDTH_NAME, "正文")
+    assert uploads.load_session_ext_file("sid1", key) == "正文"
+    assert uploads.delete_session_ext_file("sid1", key) is True
+    assert uploads.load_session_ext_file("sid1", key) is None
+
+
+def test_relaxed_key_regex_still_rejects_unsafe(sess_files):
+    """放宽 key 校验后仍拒绝含路径分隔符/穿越/空白的 key。"""
+    for bad in ("报告/段.md", "报告\\段.md", "../报告.md", "报告 ..md", "报告 稿.md", ""):
+        assert uploads.load_session_ext_file("sid1", bad) is None
+
+
+def test_parse_external_docs_keeps_fullwidth_key(sess_files):
+    """请求体里带全角标点的 key 不再被丢弃（旧校验会丢弃 → 引用解析退回内存缓存）。"""
+    key = "报告（终稿）.abcd1234.md"
+    out = uploads._parse_external_docs({"external_docs": [
+        {"name": "报告（终稿）.docx", "text": "x", "key": key}]})
+    assert out[0].get("key") == key
+
+
+def test_resolve_fullwidth_key_falls_back_to_disk(sess_files):
+    """带全角标点的引用：内存缓存为空时仍能按 key 从落盘文件回读。"""
+    key = uploads.save_session_ext_file("sid1", _FULLWIDTH_NAME, "磁盘全角内容")
+    out = uploads.resolve_ref_docs("sid1", [
+        {"name": _FULLWIDTH_NAME, "ref": True, "kind": "ext", "key": key}])
+    assert out[0]["text"] == "磁盘全角内容"
+
+
 def test_drop_session_ext_dir(sess_files):
     uploads.save_session_ext_file("sid1", "a.md", "x")
     assert (uploads.SESSION_FILES_DIR / "sid1").is_dir()

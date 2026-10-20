@@ -36,7 +36,7 @@ def test_same_name_diff_key_both_injected():
     assert "短码aaaaaaaa" in ctx and "短码bbbbbbbb" in ctx
     # 外部临时附件引导：禁止再调文件工具查找、同名须按编号区分
     assert "外部临时文件" in ctx
-    assert "严禁调用 read_file" in ctx
+    assert "read_ext_file" in ctx
     assert "严禁把多份同名文件当作同一份" in ctx
 
 
@@ -91,7 +91,7 @@ def test_asset_and_ext_mixed():
     assert "资产正文AAA" in ctx and "临时正文BBB" in ctx
     assert "read_file(完整路径)" in ctx          # 资产引导保留
     assert "资产.md" in ctx.split("文件路径列表")[1].split("】")[0]
-    assert "严禁调用 read_file" in ctx           # ext 禁令存在
+    assert "read_ext_file" in ctx           # ext 引导改用 read_ext_file 分段读全
     assert "外部临时附件" in ctx                 # ext 文档块标签
 
 
@@ -174,7 +174,7 @@ def test_asset_and_keyed_ext_same_basename_coexist():
     # asset 仍拿到 read_file 引导，ext 仍被禁止文件查找
     paths = ctx.split("文件路径列表")[1].split("】")[0]
     assert "report.md" in paths
-    assert "严禁调用 read_file" in ctx
+    assert "read_ext_file" in ctx
 
 
 def test_asset_complete_and_ref_same_path_dedup():

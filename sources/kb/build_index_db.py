@@ -68,8 +68,9 @@ CREATE INDEX IF NOT EXISTS idx_td_doc_id  ON term_document(document_id);
 
 
 def connect_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = sqlite3.connect(str(DB_PATH), timeout=5.0)
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 5000;")
     return conn
 
 

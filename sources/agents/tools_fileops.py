@@ -1,16 +1,18 @@
 #!/usr/bin/env python
 """tools_fileops.py — agent 的文件资产管理与协同编辑工具
 
-职责单一：定义 LLM 可调用的会话资产文件操作工具（16 个）与操作指南工具，
-操作范围锁死在当前会话的资产目录内：
+职责单一：定义 LLM 可调用的文件操作工具（23 个）与操作指南工具：
   - 目录：create_directory / delete_directory / rename_directory
   - 文件：create_file / delete_file / write_file_content / rename_file
   - 复制/移动：copy_file / copy_directory / move_file / move_directory
-  - 查看：list_directory / read_file
+  - 查看：list_directory / read_file / read_ext_file / read_kb_file
+  - 统计：count_file_chars / count_ext_file_chars / count_kb_file_chars
   - 协同编辑：get_current_asset_file / list_unsaved_files / save_asset_file
   - 指南：file_ops_guide（改动文件系统前必须先调用）
 
-会话资产根目录与会话 ID 由 agent_context 的 contextvars 注入（按请求隔离），
+资产类工具（read_file / count_file_chars 等）作用范围锁死在当前会话资产目录内；
+`read_ext_file` / `count_ext_file_chars` 限本会话 SessionFiles，
+`read_kb_file` / `count_kb_file_chars` 限知识库 Raw 目录。会话资产根目录与会话 ID 由 agent_context 的 contextvars 注入（按请求隔离），
 编辑器状态读写统一交给 editor_state（RLock 保护），供前端 HTTP 轮询接口同步读取。
 """
 
@@ -20,8 +22,11 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
+from sources.core import context_builder
 from sources.core import editor_state
 from sources.core import prompt_enhancers
+from sources.docproc import doc_deleter
+from sources.docproc import doc_rebuilder
 from sources.webui.assets import copy_asset_paths, move_asset_paths
 from sources.agents.agent_context import (
     _flag_file_ops,
@@ -202,16 +207,13 @@ def delete_file(path: str) -> str:
     return f"已删除文件：{path}"
 
 
-@tool
-def write_file_content(path: str, content: str) -> str:
-    """向当前会话资产目录下的文件写入内容（覆盖原有内容）。
-    path：文件的**完整相对路径**（如 "docs/notes.md"）。若覆盖已打开的文件，
-      必须使用 get_current_asset_file 返回的 path 字段，不要只传文件名。
-      文件扩展名始终为 .md（自动补全）。content 为 Markdown 格式。
-    文件不存在时自动创建；父目录不存在时自动创建。
-    写入位置由系统自动判断：若目标正是当前打开的**编辑态**文件，则只更新内存
-    （标记未保存，等待 save_asset_file 或用户点「完成」才落盘）；否则直接写入磁盘。
-    你无需关心最终写入内存还是磁盘。"""
+def _write_asset_file(path: str, content: str, append: bool) -> str:
+    """写入/追加资产文件的公共实现（write_file_content 与 append_file_content 共用）。
+
+    append=False 为覆盖写入，append=True 为在末尾追加。路径安全（_safe_resolve）、
+    .md 补全、编辑态联动（dirty + pending）与 _flag_file_ops 记录在此统一处理，
+    避免两处重复实现。
+    """
     if _get_assets_root() is None:
         return "错误：未指定当前会话资产目录，无法操作。"
     target = _safe_resolve(path)
@@ -219,7 +221,7 @@ def write_file_content(path: str, content: str) -> str:
         return f"错误：路径「{path}」不合法或越出资产目录范围。"
     target = _ensure_md(target)
     # 若精确路径不存在，但资产树中已有同名文件（LLM 可能只传了文件名），
-    # 则覆盖那个已有文件，避免在根目录误建同名文件。
+    # 则操作那个已有文件，避免在根目录误建同名文件。
     if not target.exists():
         root = _get_assets_root().resolve()
         matches = [p for p in root.rglob(target.name) if p.is_file()]
@@ -228,25 +230,71 @@ def write_file_content(path: str, content: str) -> str:
     try:
         root = _get_assets_root().resolve()
         rel = target.relative_to(root).as_posix()
-        # 若目标恰好是当前处于**编辑态**的文件：只写内存（dirty + pending），
-        # 不写磁盘——编辑态下内存内容优先，由用户点"完成"或 save_asset_file 落盘。
         sid = _get_session_id()
         cur = editor_state.get_current(sid) if sid else None
-        if cur and cur.get("path") == rel and cur.get("editing"):
-            editor_state.mark_dirty(sid, rel, content, target)
-            editor_state.set_pending(sid, rel, content)
-            _flag_file_ops({"tool": "write_file_content", "path": rel})
-            return f"已更新当前编辑中的文件：{rel}（{len(content)} 字符，未保存）"
+        # 目标是否恰为当前处于**编辑态**的文件：命中则只写内存（dirty + pending），
+        # 不写磁盘——编辑态下内存内容优先，由用户点"完成"或 save_asset_file 落盘。
+        editing = bool(cur and cur.get("path") == rel and cur.get("editing"))
+        tool_name = "append_file_content" if append else "write_file_content"
+        if append:
+            # 追加：以「内存未保存内容 → 磁盘内容」为基准，保证编辑态下仍基于最新内容
+            if editing:
+                base = editor_state.get_dirty(sid, rel)
+                if base is None:
+                    base = target.read_text(encoding="utf-8") if target.is_file() else ""
+            else:
+                base = target.read_text(encoding="utf-8") if target.is_file() else ""
+            new_content = base + content
+            result = f"已追加写入：{rel}（本次 {len(content)} 字符，累计 {len(new_content)} 字符）"
+        else:
+            new_content = content
+            result = f"已写入文件：{rel}（{len(content)} 字符）"
+        if editing:
+            editor_state.mark_dirty(sid, rel, new_content, target)
+            editor_state.set_pending(sid, rel, new_content)
+            _flag_file_ops({"tool": tool_name, "path": rel})
+            if not append:
+                return f"已更新当前编辑中的文件：{rel}（{len(content)} 字符，未保存）"
+            return result
         # 非当前编辑文件或非编辑态：直接写入磁盘
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
+        target.write_text(new_content, encoding="utf-8")
         # 若写入的是当前打开但非编辑态的文件，也设 pending 让 UI 刷新（非编辑态无未保存标记）
         if cur and cur.get("path") == rel and not cur.get("editing"):
-            editor_state.set_pending(sid, rel, content)
-        _flag_file_ops({"tool": "write_file_content", "path": rel})
-        return f"已写入文件：{rel}（{len(content)} 字符）"
+            editor_state.set_pending(sid, rel, new_content)
+        _flag_file_ops({"tool": tool_name, "path": rel})
+        return result
     except Exception as e:
-        return f"写入文件失败：{type(e).__name__}: {e}"
+        return f"{'追加写入' if append else '写入文件'}失败：{type(e).__name__}: {e}"
+
+
+@tool
+def write_file_content(path: str, content: str) -> str:
+    """向当前会话资产目录下的文件写入内容（覆盖原有内容）。
+    path：文件的**完整相对路径**（如 "docs/notes.md"）。若覆盖已打开的文件，
+      必须使用 get_current_asset_file 返回的 path 字段，不要只传文件名。
+      文件扩展名始终为 .md（自动补全）。content 为 Markdown 格式。
+    文件不存在时自动创建；父目录不存在时自动创建。
+    本工具为**覆盖**语义，第二次调用会冲掉第一次内容；写长文档请改用
+    「先 create_file 写首段，再逐段 append_file_content 追加」，切勿重复调用本工具追加。
+    写入位置由系统自动判断：若目标正是当前打开的**编辑态**文件，则只更新内存
+    （标记未保存，等待 save_asset_file 或用户点「完成」才落盘）；否则直接写入磁盘。
+    你无需关心最终写入内存还是磁盘。"""
+    return _write_asset_file(path, content, append=False)
+
+
+@tool
+def append_file_content(path: str, content: str) -> str:
+    """在当前会话资产目录下的**文件末尾追加**内容（不覆盖原有内容）。
+    path：文件的**完整相对路径**（如 "docs/notes.md"）。若追加到已打开的文件，
+      必须使用 get_current_asset_file 返回的 path 字段，不要只传文件名。
+      文件扩展名始终为 .md（自动补全）。content 为 Markdown 格式。
+    文件或父目录不存在时自动创建。与 write_file_content 的覆盖写入互补：
+    写长文档时用「先 create_file 写首段，再用本工具逐段追加」，禁止用省略标记代替正文。
+    写入位置由系统自动判断：若目标正是当前打开的**编辑态**文件，则只更新内存
+    （标记未保存，等待 save_asset_file 或用户点「完成」才落盘）；否则直接追加到磁盘。
+    返回本次追加与累计字符数。"""
+    return _write_asset_file(path, content, append=True)
 
 
 @tool
@@ -438,12 +486,50 @@ def list_directory(path: str = "") -> str:
         return f"列目录失败：{type(e).__name__}: {e}"
 
 
+def _to_int(value, default: int) -> int:
+    """把可能的字符串/None 分页参数安全转为 int，失败回退 default。"""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _paginated_read(body: str, offset, limit, legacy_short: bool = False) -> str:
+    """按字符区间分页截取正文并附加分页元信息（三个读取工具共用）。
+
+    返回：本次区间正文 + 末尾元信息（总字符数、本次区间 [off, end)、是否读完、
+    下一步 offset 建议）。legacy_short=True 时，从头一次读得完的短正文原样返回，
+    以保持 read_file 的默认行为与旧版一致（短文件不带元信息）。
+    """
+    total = len(body)
+    off = _to_int(offset, 0)
+    lim = _to_int(limit, 8000)
+    if lim <= 0:
+        lim = 8000
+    if off < 0:
+        off = 0
+    if off > total:
+        off = total
+    if legacy_short and off == 0 and total <= lim:
+        return body
+    chunk = body[off:off + lim]
+    end = off + len(chunk)
+    if end >= total:
+        tail = f"\n\n（共 {total} 字符，本次读取区间 [{off}, {end})，已读完。）"
+    else:
+        tail = (f"\n\n（共 {total} 字符，本次读取区间 [{off}, {end})，已截断，尚未读完；"
+                f"剩余可用 offset={end} 继续读取。）")
+    return chunk + tail
+
+
 @tool
-def read_file(path: str) -> str:
-    """读取当前会话资产目录下指定文件的内容。
+def read_file(path: str, offset: int = 0, limit: int = 8000) -> str:
+    """读取当前会话**资产目录**下指定文件的内容（支持 offset/limit 分段）。
     path：文件的**完整相对路径**（如 "docs/notes.md"），必须来自
       get_current_asset_file 返回的 path 字段，不要只传文件名。
-    用于查看已有文件的内容，以便基于其内容回答问题、修改文件或创建新文件。"""
+    offset：起始字符位置（默认 0，从头读）；limit：本次最多读取的字符数（默认 8000）。
+    用于查看已有文件的内容，以便基于其内容回答问题、修改文件或创建新文件。
+    若返回末尾提示「尚未读完 / 剩余可用 offset=xxx」，请用该 offset 继续分段读取直到读全。"""
     if _get_assets_root() is None:
         return "错误：未指定当前会话资产目录，无法操作。"
     target = _safe_resolve(path, must_exist=True)
@@ -453,12 +539,144 @@ def read_file(path: str) -> str:
         return f"错误：「{path}」不是文件。"
     try:
         content = target.read_text(encoding="utf-8")
-        max_chars = 8000
-        if len(content) > max_chars:
-            return content[:max_chars] + f"\n\n（文件内容超过 {max_chars} 字符，已截断显示前 {max_chars} 字符。如需完整内容请分段读取或直接基于已有内容操作。）"
-        return content
+        return _paginated_read(content, offset, limit, legacy_short=True)
     except Exception as e:
         return f"读取文件失败：{type(e).__name__}: {e}"
+
+
+def _load_ext_text(name: str, key=None):
+    """定位并读取本会话外部拖入附件的完整正文（不截断）。
+
+    返回 `(text, used_key, ambiguous, err)`：`text` 为 None 时 `err` 说明原因。
+    定位逻辑（key 精确 → name 兜底取最新）与 read_ext_file / count_ext_file_chars 共用，
+    避免两处重复实现。
+    """
+    sid = _get_session_id()
+    if not sid:
+        return None, "", False, "错误：当前问答没有会话上下文，无法读取外部附件。"
+    # 延迟导入：webui 包的 __init__ 会引入 handler 链路（api_ask → react_agent），
+    # 若在本模块顶层导入会与 react_agent 导入本模块形成循环，故改为调用期导入。
+    from sources.webui import uploads
+    text, used_key, ambiguous = None, "", False
+    if isinstance(key, str) and key:
+        text = uploads.load_session_ext_file(sid, key)
+        if text is not None:
+            used_key = key
+    if text is None:
+        # key 非法/缺失或未命中：按 name 兜底（同名多份取最新）
+        text, used_key, ambiguous = uploads.load_session_ext_by_name(sid, name)
+    if text is None:
+        return None, "", False, f"错误：本会话中找不到外部附件「{name}」（key 或文件名均未匹配）。"
+    return text, used_key, ambiguous, ""
+
+
+def _load_kb_text(name: str):
+    """定位并读取知识库附件（Raw 原始文档的派生正文）的完整文本（不截断）。
+
+    返回 `(body, err)`：`body` 为 None 时 `err` 说明原因。
+    定位逻辑（白名单校验 + 派生 source md 拼接）与 read_kb_file / count_kb_file_chars 共用。
+    """
+    try:
+        doc_deleter._validate_raw_name(name)
+    except Exception:
+        return None, f"错误：文件名「{name}」非法。"
+    existing = {p.name for p in doc_rebuilder.RAW_DIR.glob("*") if p.is_file()}
+    if name not in existing:
+        return None, f"错误：「{name}」不在知识库 Raw 目录的白名单中。"
+    pages = doc_deleter._derive_source_files(name, doc_rebuilder.SOURCE_DIR)
+    texts = []
+    for p in pages:
+        try:
+            texts.append(p.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            pass
+    body = context_builder.strip_links("\n".join(texts)).strip() if texts else ""
+    if not body:
+        return None, f"提示：知识库附件「{name}」暂无可读取的派生正文（可能尚未完成解析转换）。"
+    return body, ""
+
+
+@tool
+def read_ext_file(name: str, key: str = None, offset: int = 0, limit: int = 8000) -> str:
+    """读取**当前会话外部拖入附件**的完整正文（支持 offset/limit 分段，作用域仅限本会话）。
+    与 read_file（资产文件）不同：外部临时附件不在资产目录内，只能用本工具读取。
+    name：附件原名（如 "报告.pdf"）；key：落盘定位名（可选，来自上下文标注的短码），
+      缺省或非法时按 name 兜底取最新一份。
+    offset/limit 语义同 read_file（起始字符 / 本次字符数，默认 0 / 8000）。
+    同名多份时取最新一份并在返回中标注。"""
+    text, used_key, ambiguous, err = _load_ext_text(name, key)
+    if err:
+        return err
+    note = ""
+    if ambiguous:
+        note = f"（本会话存在多份同名附件，已取最新一份 key={used_key}。）"
+    body = _paginated_read(text, offset, limit)
+    return f"--- 外部附件：{name}{note} ---\n{body}"
+
+
+@tool
+def read_kb_file(name: str, offset: int = 0, limit: int = 8000) -> str:
+    """读取**知识库附件**（Raw 原始文档的派生正文）的完整内容（支持 offset/limit 分段）。
+    与 read_file（资产文件）、read_ext_file（外部拖入）不同：知识库附件位于 Raw 目录。
+    name：Raw 目录中的文件基名（如 "报告.docx"），须为白名单内真实存在的文件。
+    offset/limit 语义同 read_file（起始字符 / 本次字符数，默认 0 / 8000）。
+    读取的是由原始文档解析转换而来的派生 md；无派生文本时返回明确提示。"""
+    body, err = _load_kb_text(name)
+    if err:
+        return err
+    return f"--- 知识库附件：{name} ---\n" + _paginated_read(body, offset, limit)
+
+
+@tool
+def count_file_chars(path: str) -> str:
+    """统计**当前会话资产目录**下某个文件的**总字符数（字数）**。
+    path：文件的**完整相对路径**（如 "docs/notes.md"），须来自 list_directory /
+      get_current_asset_file 返回的 path，不要只传文件名。
+    当用户询问某个资产文件「有多少字 / 共多少字符」时使用；本工具只统计、不返回正文，
+      也不分段——需要正文请改用 read_file。"""
+    if _get_assets_root() is None:
+        return "错误：未指定当前会话资产目录，无法操作。"
+    target = _safe_resolve(path, must_exist=True)
+    if target is None:
+        return f"错误：文件「{path}」不存在或路径越界。"
+    if not target.is_file():
+        return f"错误：「{path}」不是文件。"
+    try:
+        text = target.read_text(encoding="utf-8")
+    except Exception as e:
+        return f"统计文件字符数失败：{type(e).__name__}: {e}"
+    return f"资产文件「{path}」共 {len(text)} 字符。"
+
+
+@tool
+def count_ext_file_chars(name: str, key: str = None) -> str:
+    """统计**当前会话外部拖入附件**的**总字符数（字数）**（作用域仅限本会话）。
+    与 count_file_chars（资产文件）、count_kb_file_chars（知识库）不同：外部临时附件不在
+      资产目录内，只能用本工具统计。
+    name：附件原名（如 "报告.pdf"）；key：落盘定位名（可选，来自上下文标注的短码），
+      缺省或非法时按 name 兜底取最新一份；同名多份时取最新一份并在返回中标注。
+    当用户询问某个外部附件「有多少字 / 共多少字符」时使用；本工具只统计、不返回正文，
+      需要正文请改用 read_ext_file。"""
+    text, used_key, ambiguous, err = _load_ext_text(name, key)
+    if err:
+        return err
+    note = "（本会话存在多份同名附件，已取最新一份。）" if ambiguous else ""
+    return f"外部附件「{name}」共 {len(text)} 字符。{note}"
+
+
+@tool
+def count_kb_file_chars(name: str) -> str:
+    """统计**知识库附件**（Raw 原始文档的派生正文）的**总字符数（字数）**。
+    与 count_file_chars（资产文件）、count_ext_file_chars（外部拖入）不同：知识库附件
+      位于 Raw 目录。
+    name：Raw 目录中的文件基名（如 "报告.docx"），须为白名单内真实存在的文件。
+    统计的是由原始文档解析转换而来的派生 md；无派生文本时返回明确提示。
+    当用户询问某个知识库文件「有多少字 / 共多少字符」时使用；本工具只统计、不返回正文，
+      需要正文请改用 read_kb_file。"""
+    body, err = _load_kb_text(name)
+    if err:
+        return err
+    return f"知识库附件「{name}」共 {len(body)} 字符。"
 
 
 @tool
@@ -534,8 +752,9 @@ def save_asset_file(path: str) -> str:
 FILEOPS_TOOLS = [
     file_ops_guide,
     create_directory, delete_directory, rename_directory,
-    create_file, delete_file, write_file_content, rename_file,
+    create_file, delete_file, write_file_content, append_file_content, rename_file,
     copy_file, copy_directory, move_file, move_directory,
-    list_directory, read_file,
+    list_directory, read_file, read_ext_file, read_kb_file,
+    count_file_chars, count_ext_file_chars, count_kb_file_chars,
     get_current_asset_file, list_unsaved_files, save_asset_file,
 ]

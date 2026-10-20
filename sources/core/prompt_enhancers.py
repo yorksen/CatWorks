@@ -255,7 +255,7 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
 
 - 工具一览
 - 目录类：create_directory(path)｜delete_directory(path)｜rename_directory(path,new_name)｜copy_directory(path,target_dir="")｜move_directory(path,target_dir="")｜list_directory(path="")
-- 文件类：create_file(path,content)（新建，已存在则报错）｜write_file_content(path,content)（按路径覆盖，不存在则创建；**若目标是当前打开的编辑态文件则只写内存**）｜read_file(path)｜rename_file(path,new_name)｜copy_file(path,target_dir="")｜move_file(path,target_dir="")｜delete_file(path)
+- 文件类：create_file(path,content)（新建，已存在则报错）｜write_file_content(path,content)（按路径覆盖，不存在则创建；**若目标是当前打开的编辑态文件则只写内存**）｜append_file_content(path,content)（在文件末尾追加，不存在则创建；**长文档分段写入用**）｜read_file(path,offset=0,limit=8000)（可分页读取，长文件按 offset 续读）｜count_file_chars(path)（只统计资产文件的总字符数/字数，不返回正文）｜rename_file(path,new_name)｜copy_file(path,target_dir="")｜move_file(path,target_dir="")｜delete_file(path)
 - 协同编辑/当前文件：get_current_asset_file()（返回 path/filename/editing/dirty，**不含内容**）｜list_unsaved_files()（列出当前会话所有已编辑未保存文件的相对路径）｜save_asset_file(path)（存档**指定文件**：该文件有未保存内容才写盘，否则什么都不做；可存档任意文件）
 
 - 复制 / 移动规则（copy_*、move_*）
@@ -272,6 +272,13 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
 4. 重命名/删除文件用 rename_file / delete_file；目录操作同理。复制/移动到其他目录用 copy_file/copy_directory/move_file/move_directory（见上方规则，不要用 read+create 变通处理文件夹或非 Markdown 文件）。
 5. 用户要求「保存/存档当前文件」时：先 get_current_asset_file 取 **path**，再 save_asset_file(path)。
 6. 用户要求「保存所有文件」时：先 list_unsaved_files() 取全部未保存路径，再**逐个**调用 save_asset_file(path)（逐个调用，勿与 list_unsaved_files 同批并发发出）。
+7. 用户询问某个文件「有多少字 / 共多少字符」时：资产文件用 count_file_chars(path)；外部附件用 count_ext_file_chars(名称)；知识库文件用 count_kb_file_chars(名称)。只统计、不要为拿数字而整篇读取。
+
+- 长文档分段读写（内容较长时必读）
+1. 写入：预计正文超过阈值（约 3000 字符 / 2500 汉字）时**禁止在单次工具调用里写完**。先用 create_file 写入首段，再对**同一路径**多次调用 append_file_content 追加后续段落，按章节/段落等语义边界切分。注意 write_file_content 是**覆盖**语义，重复调用会冲掉前面内容，追加务必用 append_file_content。
+2. 绝对不得用「……（略）」「此处省略」等省略正文；再长也必须逐段写完，不得遗漏任何条目。
+3. 读取：read_file 或读取外部/知识库附件时，若返回「共 N 字符、未读完」，按提示的 offset 继续读取，直到读全；不要只读一段就作答。
+4. 完成后自查：累计写入的字符数是否与预期一致；读取的区间是否已覆盖全文；需要给出精确字数时用 count_file_chars / count_ext_file_chars / count_kb_file_chars 核对，不要估算。
 
 - 高频错误
 × 只调 get_current_asset_file 或 file_ops_guide 就回复"已完成"——实际没写任何内容

@@ -27,6 +27,7 @@ cancel_event，收到即立即返回。停止延迟上限 = 当前步骤耗时�
 import pickle
 import queue
 import re
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
@@ -74,12 +75,130 @@ _executor = None
 # Phase B 串行队列（_phase_b_thread 单消费者，持有 _delete_lock）
 _phase_b_queue = None
 _phase_b_thread = None
+# 启动恢复：是否已经从 DB 加载过遗留的终态条目（stopped/failed）
+_persist_loaded = False
+
+
+# -------------- 持久化层（跨进程保留 stopped/failed 标记）--------------
+
+def _state_db_connect():
+    """打开 wiki_index.db 连接，带 busy_timeout 避免与 build_index_db 并发写时立即失败。"""
+    conn = sqlite3.connect(str(WIKI_DIR / "wiki_index.db"), timeout=5.0)
+    conn.execute("PRAGMA busy_timeout = 5000;")
+    return conn
+
+
+def _persist_state_table(conn=None):
+    """惰性建表。复用 wiki_index.db，加一张 file_build_state 表。"""
+    own_conn = conn is None
+    if own_conn:
+        conn = _state_db_connect()
+    try:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS file_build_state (
+                name       TEXT PRIMARY KEY,          -- Raw 文件名
+                status     TEXT NOT NULL,              -- stopped / failed / done（只存终态）
+                detail     TEXT DEFAULT '',            -- 失败原因 / 停止原因
+                updated_at REAL NOT NULL               -- 最后更新时间戳
+            );
+        """)
+        conn.commit()
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def _persist_file_state(name, status, detail=""):
+    """把一个文件的终态（stopped/failed/done）持久化到 wiki_index.db。
+
+    进程重启后，get_status() 会调 _load_persisted_states 把这些条目灌回
+    _state，让前端能继续显示灰色/红色标记。
+    """
+    if status not in ("stopped", "failed", "done"):
+        return  # 只存终态
+    try:
+        _persist_state_table()
+        conn = _state_db_connect()
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO file_build_state (name, status, detail, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (name, status, detail or "", time.time()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        print(f"[重建] 持久化状态失败 {name}: {e}", flush=True)
+
+
+def _clear_persisted_state(name):
+    """删掉一个文件的持久化状态记录。
+
+    调用时机：start_rebuild 对该文件重新排队 / delete_raw_file 删除文件本体。
+    """
+    try:
+        _persist_state_table()
+        conn = _state_db_connect()
+        try:
+            conn.execute("DELETE FROM file_build_state WHERE name = ?", (name,))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        print(f"[重建] 清理持久化状态失败 {name}: {e}", flush=True)
+
+
+def _load_persisted_states():
+    """启动时从 DB 加载 stopped/failed 遗留条目，merge 进 _state。
+
+    只加载 stopped/failed——done 不需要持久化（文件存在 = 默认可用），
+    queued/running 进程已死不可能是真的。幂等：_persist_loaded 标志位保证
+    只加载一次。
+    """
+    global _persist_loaded
+    if _persist_loaded:
+        return
+    _persist_loaded = True
+    try:
+        _persist_state_table()
+        conn = _state_db_connect()
+        try:
+            rows = conn.execute(
+                "SELECT name, status, detail FROM file_build_state "
+                "WHERE status IN ('stopped', 'failed')"
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as e:
+        print(f"[重建] 加载持久化状态失败: {e}", flush=True)
+        return
+
+    if not rows:
+        return
+    # 只合并当前内存里没有的条目（避免覆盖正在运行的任务状态）
+    with _state_lock:
+        for name, status, detail in rows:
+            if name in _state:
+                continue  # 进程内有活的任务，以它为准
+            cancel_event = threading.Event()
+            _state[name] = {
+                "status": status,
+                "detail": detail or "",
+                "cancel_event": cancel_event,
+                "future": None,
+                "phase_b": False,
+                "started_at": None,
+                "finished_at": None,
+            }
 
 
 # -------------- 状态查询 --------------
 
 def get_status():
     """返回状态快照：per-file 字典 + 聚合 totals。"""
+    # 首次调用时从 DB 恢复遗留的 stopped/failed，让重启后的前端仍能看到灰色/红色
+    _load_persisted_states()
     with _state_lock:
         files = {}
         for name, v in _state.items():
@@ -171,6 +290,8 @@ def start_rebuild(files):
                 pass
 
         cancel_event = threading.Event()
+        # 同一个文件马上要重建：先清掉旧的持久化终态记录（done/failed/stopped）
+        _clear_persisted_state(name)
         # 先登记状态，再提交任务——避免 executor 线程先跑起来时状态表还没条目
         with _state_lock:
             _state[name] = {
@@ -218,6 +339,7 @@ def request_stop(files=None):
                     stopped.append(name)
                 else:
                     not_found.append(name)
+    print(f"[重建] request_stop files={files} stopped={stopped} not_found={not_found}", flush=True)
     return {"stopped": stopped, "not_found": not_found}
 
 
@@ -238,6 +360,8 @@ def delete_file(name):
 
     try:
         stats = doc_deleter.delete_raw_file(name)
+        # 同步清掉持久化的终态记录（文件都没了，不需要标记了）
+        _clear_persisted_state(name)
         # 从状态表移除（若存在）
         with _state_lock:
             _state.pop(name, None)
@@ -262,6 +386,9 @@ def _set_file_state(name, status, detail="", phase_b=False, finished=False):
             v["started_at"] = time.time()
         if finished:
             v["finished_at"] = time.time()
+    # 终态持久化：让重启后的前端仍能看到灰色/红色标记
+    if finished:
+        _persist_file_state(name, status, detail)
 
 
 # -------------- per-file 任务主体 --------------
@@ -269,18 +396,23 @@ def _set_file_state(name, status, detail="", phase_b=False, finished=False):
 def _task_per_file(raw_name, cancel_event):
     """一个文件的完整生命周期：Phase A +（若未取消则入队 Phase B）。"""
     _set_file_state(raw_name, "running")
-    splitter = _make_splitter()
-    embeddings = get_embeddings()
     try:
-        # ---- 阶段 A：ingest → extract → compute_vectors ----
+        splitter = _make_splitter()
+        embeddings = get_embeddings()
         if cancel_event.is_set():
-            raise RuntimeError("已停止")
+            # 未开始处理即被停止：直接收敛为 stopped，不留 running 残影
+            _set_file_state(raw_name, "stopped", "已停止（未开始处理）", finished=True)
+            return
 
         old_names = {p.name for p in doc_deleter._derive_source_files(raw_name, SOURCE_DIR)}
 
-        # 步骤 1：ingest
-        source_names = _ingest_one(raw_name)
+        # 步骤 1：ingest（内部也会在前后检查 cancel_event）
+        source_names = _ingest_one(raw_name, cancel_event)
         if not source_names:
+            if cancel_event.is_set():
+                _set_file_state(raw_name, "stopped", "已停止（ingest 阶段被取消）",
+                                finished=True)
+                return
             raise RuntimeError("解析后没有产生源文档")
 
         if cancel_event.is_set():
@@ -304,18 +436,24 @@ def _task_per_file(raw_name, cancel_event):
             return
 
         # ---- 阶段 B：提交串行队列（持有 _delete_lock 批量落盘）----
+        # 先置状态再入队：否则 Phase B 可能先落盘并置 done，随后这行又把状态
+        # 覆盖回 running，造成"任务已完成却永远停在排队中"的假象
+        _set_file_state(raw_name, "running", "Phase B 排队中…", phase_b=True)
         _phase_b_queue.put({
             "raw_name": raw_name,
+            "cancel_event": cancel_event,  # Phase B 落盘前据此剔除已取消项
             "old_names": old_names | set(source_names),
             "source_names": source_names,
             "n_terms": n_terms,
             "items": items,
         })
-        _set_file_state(raw_name, "running", "Phase B 排队中…", phase_b=True)
 
     except Exception as e:
-        if cancel_event.is_set() and "已停止" in str(e):
-            return  # 已在上面处理
+        if cancel_event.is_set():
+            # 用户已请求停止：统一收敛为 stopped 让状态机闭环。compute 阶段在批次
+            # 边界抛出的"已停止"也走这里，否则状态会永远停在 running
+            _set_file_state(raw_name, "stopped", "已停止", finished=True)
+            return
         print(f"[重建] {raw_name} 失败：{type(e).__name__}: {e}", flush=True)
         _set_file_state(raw_name, "failed", f"{type(e).__name__}: {e}", finished=True)
 
@@ -346,42 +484,74 @@ def _phase_b_loop():
                 batch.append(more)
             except queue.Empty:
                 break
+        dropped = []
         try:
-            _phase_b_commit_batch(batch)
+            # commit_batch 在 _delete_lock 内剔除已失效项（已停止 / 文件已被删除），
+            # 返回这些项的 raw_name，避免删除完成后又被写回形成脏数据
+            dropped = _phase_b_commit_batch(batch) or []
         except Exception as e:
             print(f"[重建] Phase B 批量落盘失败：{type(e).__name__}: {e}", flush=True)
         finally:
+            dropped_names = set(dropped)
             for it in batch:
+                if it["raw_name"] in dropped_names:
+                    continue
                 raw_name = it["raw_name"]
                 _set_file_state(raw_name, "done",
                                 f"源文档 {len(it['source_names'])} 个，"
                                 f"新增术语 {it['n_terms']} 个，"
                                 f"向量 {len(it['items'])} 条",
                                 phase_b=False, finished=True)
+            # 已失效项收敛为 stopped（若文件已被删除，_state 已弹出，这里是空操作）
+            for name in dropped:
+                _set_file_state(name, "stopped", "已停止（未落盘）", finished=True)
+
+
+def _phase_b_alive_items(items):
+    """在 _delete_lock 内调用：把批次拆成"仍然有效"与"已失效"两组。
+
+    失效判定（任一命中即失效）：
+      - cancel_event 已置位：用户对该文件发出停止或删除；
+      - Raw 文件已不在磁盘上：该文件已被删除。
+    返回 (alive_items, dropped_names)。删除操作同样需要 _delete_lock，因此在锁内
+    判定不会出现"判定通过后才被删除"的窗口，杜绝删除后又被写回的脏数据。
+    """
+    alive, dropped = [], []
+    for it in items:
+        if it["cancel_event"].is_set() or not (RAW_DIR / it["raw_name"]).is_file():
+            dropped.append(it["raw_name"])
+        else:
+            alive.append(it)
+    return alive, dropped
 
 
 def _phase_b_commit_batch(items):
     """持有 _delete_lock，对多个文件的 Phase B 结果一次性落盘。
 
     流程：
-      1. 加载 FAISS（若维度变更则废弃旧库）
-      2. 对每个 item：按 old_names 删除旧切片 → 按 new_items 写入新切片
-      3. 落盘 FAISS + 更新 doc_map.pkl
-      4. 重建 SQLite 索引（按"向量库覆盖 + 无正文"收敛）
-      5. 术语重链 + 清理死链（全局一次性）
+      1. 在锁内剔除已失效项（已停止 / 文件已被删除），返回其 raw_name
+      2. 加载 FAISS（若维度变更则废弃旧库）
+      3. 对每个 item：按 old_names 删除旧切片 → 按 new_items 写入新切片
+      4. 落盘 FAISS + 更新 doc_map.pkl
+      5. 重建 SQLite 索引（按"向量库覆盖 + 无正文"收敛）
+      6. 术语重链 + 清理死链（全局一次性）
     """
     if not items:
-        return
+        return []
     with doc_deleter._delete_lock:
+        alive, dropped = _phase_b_alive_items(items)
+        if not alive:
+            return dropped
+
         VECTOR_DB_DIR.mkdir(parents=True, exist_ok=True)
         embeddings = get_embeddings()
         store = None
-        any_items = any(it["items"] for it in items)
+        any_items = any(it["items"] for it in alive)
 
         if (VECTOR_DB_DIR / "index.faiss").exists():
             store = faiss_load_local(str(VECTOR_DB_DIR), embeddings)
             if store is not None and any_items:
-                new_dim = len(items[0]["items"][0][1])
+                new_dim = len(alive[0]["items"][0][1])
                 if store.index.d != new_dim:
                     print(
                         f"[重建] 向量维度变更（{store.index.d} → {new_dim}），"
@@ -391,7 +561,7 @@ def _phase_b_commit_batch(items):
         all_old_names = set()
         all_new_items = []
         all_source_names = set()
-        for item in items:
+        for item in alive:
             old_names = item["old_names"]
             new_items = item["items"]
             all_old_names |= old_names
@@ -435,11 +605,19 @@ def _phase_b_commit_batch(items):
         # 术语重链 + 清理死链（全局一次性）
         _relink_all()
 
+        return dropped
+
 
 # -------------- Phase A 各步骤（与原实现一致，不做破坏性改动）--------------
 
-def _ingest_one(raw_name):
-    """步骤 1：重新解析 Raw 文件到 source/，返回派生源文档文件名列表。"""
+def _ingest_one(raw_name, cancel_event=None):
+    """步骤 1：重新解析 Raw 文件到 source/，返回派生源文档文件名列表。
+
+    cancel_event 若已置位，在耗时步骤前后立即返回空列表（表示"已取消"），
+    让调用方收敛为 stopped 而非等待完整解析结束。
+    """
+    if cancel_event and cancel_event.is_set():
+        return []
     raw_path = RAW_DIR / raw_name
     suffix = raw_path.suffix.lower()
     if suffix == ".md":
@@ -450,6 +628,8 @@ def _ingest_one(raw_name):
         pdf_to_md.convert_pdf_to_md(raw_path)
     else:
         raise RuntimeError(f"不支持的文件类型: {suffix}")
+    if cancel_event and cancel_event.is_set():
+        return []
     return [p.name for p in doc_deleter._derive_source_files(raw_name, SOURCE_DIR)]
 
 
@@ -648,13 +828,20 @@ def shutdown():
     允许在调度器尚未初始化时调用（幂等）。
     """
     global _executor, _phase_b_queue, _phase_b_thread
+    # 先发哨兵给 Phase B 线程，再等它退出（最多 5s），避免旧线程和新
+    # 测试的 _state / queue 竞争
     if _phase_b_queue is not None:
         try:
             _phase_b_queue.put(None)
         except Exception:
             pass
+    if _phase_b_thread is not None:
+        try:
+            _phase_b_thread.join(timeout=5)
+        except Exception:
+            pass
     if _executor is not None:
-        _executor.shutdown(wait=False)
+        _executor.shutdown(wait=True)
         _executor = None
     _phase_b_queue = None
     _phase_b_thread = None
