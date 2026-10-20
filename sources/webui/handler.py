@@ -68,45 +68,69 @@ class Handler(
 
     def do_GET(self):
         path = urlparse(self.path).path
-        if self._route_get_pages(path):
-            return
-        if self._route_get_sessions(path):
-            return
-        if self._route_get_config(path):
-            return
-        if self._route_get_assets(path):
-            return
-        if self._route_get_editor(path):
-            return
-        if self._route_get_files(path):
-            return
-        if self._route_get_wiki(path):
-            return
-        self._route_get_misc(path)
+        try:
+            if self._route_get_pages(path):
+                return
+            if self._route_get_sessions(path):
+                return
+            if self._route_get_config(path):
+                return
+            if self._route_get_assets(path):
+                return
+            if self._route_get_editor(path):
+                return
+            if self._route_get_files(path):
+                return
+            if self._route_get_wiki(path):
+                return
+            self._route_get_misc(path)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            try:
+                self._send_json({"ok": False, "error": "服务器内部错误"}, 500)
+            except Exception:
+                pass  # 连接可能已断
 
     def do_POST(self):
         path = urlparse(self.path).path
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length) if length else b""
-        if self._route_post_sessions(path, body):
-            return
-        if self._route_post_config(path, body):
-            return
-        if self._route_post_assets(path, body):
-            return
-        if self._route_post_editor(path, body):
-            return
-        if self._route_post_ask(path, body):
-            return
-        if self._route_post_files(path, body):
-            return
-        self._route_post_misc(path, body)
+        try:
+            if self._route_post_sessions(path, body):
+                return
+            if self._route_post_config(path, body):
+                return
+            if self._route_post_assets(path, body):
+                return
+            if self._route_post_editor(path, body):
+                return
+            if self._route_post_ask(path, body):
+                return
+            if self._route_post_files(path, body):
+                return
+            self._route_post_misc(path, body)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            try:
+                self._send_json({"ok": False, "error": "服务器内部错误"}, 500)
+            except Exception:
+                pass  # 连接可能已断
 
     def do_DELETE(self):
         path = urlparse(self.path).path
-        if self._route_delete_files(path):
-            return
-        if self._route_delete_history(path):
-            return
-        self.send_response(404)
-        self.end_headers()
+        try:
+            if self._route_delete_files(path):
+                return
+            if self._route_delete_history(path):
+                return
+            self.send_response(404)
+            self.end_headers()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            try:
+                self._send_json({"ok": False, "error": "服务器内部错误"}, 500)
+            except Exception:
+                pass

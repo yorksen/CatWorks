@@ -154,8 +154,12 @@ def drop_session_docs(sid):
 # - 会话删除时整目录清除；应用重启后仍可按 key 回读（双击预览/引用解析）。
 SESSION_FILES_DIR = BASE / "Workspace" / "SessionFiles"
 
-# key 合法字符：Unicode 词字符（含中文）+ 点/连字符，防路径分隔符；".." 另行排除
-_EXT_KEY_RE = re.compile(r'^[\w.-]{1,160}$', re.UNICODE)
+# key 合法字符：须与 _BAD_STEM_CHARS 保持同一字符集——即「文件名净化后可能保留的
+# 任何字符」（中文、字母数字、点、连字符，以及全角括号等标点）都应接受，仅禁止
+# Windows 非法字符 \/:*?"<>| 、控制符与空白。旧规则 ^[\w.-]{1,160}$ 只允许 \w，
+# 会拒绝净化后仍保留的全角标点（如（）），造成「能落盘却读不回」的不对称 bug；
+# ".." 由各调用方另行排除，防路径穿越。
+_EXT_KEY_RE = re.compile(r'^[^\\/:*?"<>|\x00-\x1f\s]{1,160}$')
 _SID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 _BAD_STEM_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f\s]')
 

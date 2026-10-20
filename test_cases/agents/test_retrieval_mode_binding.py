@@ -3,7 +3,7 @@
 覆盖验收标准：
 - 选择 vector/hybrid/entity 模式时，模型可用工具中只出现对应的一个检索工具；
 - none 模式（无知识库）下工具列表不含任何检索工具；auto 模式包含全部三个；
-- 无论何种模式，get_current_datetime、mermaid_syntax、17 个文件操作工具均可用；
+- 无论何种模式，get_current_datetime、mermaid_syntax、23 个文件操作工具均可用；
 - 未知模式回退为 auto；
 - agent 缓存键包含 (web_search, mode)：同一组合复用已构建 agent，
   切换任一条件即重建（切换模式后首次问答使用新模式的工具集合）；
@@ -20,13 +20,14 @@ import pytest
 
 from sources.agents import react_agent as ra
 
-# 17 个资产文件操作工具（specs/大模型资产文件操作工具.md 工具清单）
+# 23 个文件操作工具（specs/大模型资产文件操作工具.md 与 specs/附件与引用上下文.md 工具清单）
 _FILEOPS_TOOL_NAMES = {
     "file_ops_guide",
     "create_directory", "delete_directory", "rename_directory",
-    "create_file", "delete_file", "write_file_content", "rename_file",
+    "create_file", "delete_file", "write_file_content", "append_file_content", "rename_file",
     "copy_file", "copy_directory", "move_file", "move_directory",
-    "list_directory", "read_file",
+    "list_directory", "read_file", "read_ext_file", "read_kb_file",
+    "count_file_chars", "count_ext_file_chars", "count_kb_file_chars",
     "get_current_asset_file", "list_unsaved_files", "save_asset_file",
 }
 # 与检索模式无关、任何模式下都必须暴露的工具
@@ -82,10 +83,10 @@ def test_auto_mode_has_all_retrieval_tools():
 
 @pytest.mark.parametrize("mode", ["none", "auto", "vector", "hybrid", "entity"])
 def test_non_retrieval_tools_always_available(mode):
-    """任何模式下时间/mermaid/17 个文件操作工具均可用。"""
+    """任何模式下时间/mermaid/23 个文件操作工具均可用。"""
     names = _tool_names(ra._build_tools(web_search=False, mode=mode))
     assert _ALWAYS_TOOLS <= names
-    # 非检索工具恰好是这 19 个，不多不少
+    # 非检索工具恰好是这 25 个，不多不少
     assert names - _RETRIEVAL == _ALWAYS_TOOLS
 
 

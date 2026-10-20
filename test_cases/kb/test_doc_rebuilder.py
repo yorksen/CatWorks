@@ -13,6 +13,8 @@
 - AC-9 重新构建 stopped 文件前置清理旧派生产物
 - AC-10 Phase B 串行队列与级联删除通过 _delete_lock 互斥
 - AC-11 get_status 返回 per-file 状态 + 聚合 totals（不再有全局 running）
+- AC-12 Phase B 落盘前剔除已取消/已删除项，删除后不被写回脏数据
+- AC-13 取消后状态机闭环：未开始或 compute 阶段被停止均收敛为 stopped
 
 保留的既有测试：
 - _merge_vectors 维度变更 / 旧切片删除（纯数据层，无架构依赖）
@@ -23,6 +25,7 @@
 - PDF rebuild 分页生成
 """
 
+import queue
 import threading
 import time
 from pathlib import Path
@@ -35,6 +38,10 @@ from langchain_community.vectorstores import FAISS
 from sources.core import vector_store
 from sources.docproc import doc_deleter, doc_rebuilder
 from sources.kb import extract_terms
+
+# fixture 会把 _phase_b_commit_batch 替换成旁路 stub，这里留存真实实现引用，
+# 供"全部失效项时不做任何落盘 I/O"的早期返回用例直接调用（该分支不触及 FAISS）。
+_REAL_PHASE_B_COMMIT = doc_rebuilder._phase_b_commit_batch
 
 
 # ---- 路径隔离 fixture（与旧版一致） ----
@@ -56,19 +63,21 @@ def rb(tmp_path, monkeypatch):
     concept = wiki / "concept"
     vector = wiki / "vector_db"
     images = wiki / "images"
-    for d in (raw, source, entity, concept, images):
+    for d in (raw, wiki, source, entity, concept, vector, images):
         d.mkdir(parents=True, exist_ok=True)
 
     from sources.docproc import md_parser as mp
     from sources.docproc import word_to_md as wm
     from sources.docproc import pdf_to_md as pm
     from sources.docproc import doc_deleter as dd
+    from sources.docproc import image_describer as idesc
     from sources.kb import build_index_db as bidb
     from sources.kb import link_terms as lt
     from sources.kb import extract_terms as et
 
     # 调度器自己
     monkeypatch.setattr(doc_rebuilder, "RAW_DIR", raw)
+    monkeypatch.setattr(doc_rebuilder, "WIKI_DIR", wiki)
     monkeypatch.setattr(doc_rebuilder, "SOURCE_DIR", source)
     monkeypatch.setattr(doc_rebuilder, "ENTITY_DIR", entity)
     monkeypatch.setattr(doc_rebuilder, "CONCEPT_DIR", concept)
@@ -108,8 +117,19 @@ def rb(tmp_path, monkeypatch):
     # Phase B 落盘：真实 commit_batch 硬依赖 BASE UNC 路径，旁路
     monkeypatch.setattr(doc_rebuilder, "_phase_b_commit_batch",
                         lambda items: None)
+    # image_describer：共享单例带锁，旧测试残留线程可能持有锁导致新测试卡死，
+    # 在 fixture 里 mock 成一个无锁空描述器
+    monkeypatch.setattr(idesc, "get_image_describer", lambda: MagicMock())
+    # word_to_md / pdf_to_md 用 from ... import get_image_describer，也得 patch
+    monkeypatch.setattr(wm, "get_image_describer", lambda: MagicMock())
+    monkeypatch.setattr(pm, "get_image_describer", lambda: MagicMock())
+    # _extract_one 内部会调 jieba 分词（Windows 上首次加载词典几秒），
+    # 在 fixture 里 mock 成零术语返回值，避免 CPU 调度抖动导致竞态
+    # 存原始函数让需要真实 _extract_one 的测试可以恢复
+    _orig_extract_one = doc_rebuilder._extract_one
+    monkeypatch.setattr(doc_rebuilder, "_extract_one", lambda source_names: 0)
 
-    yield doc_rebuilder, raw, source, entity, concept, vector
+    yield doc_rebuilder, raw, source, entity, concept, vector, _orig_extract_one
 
 
 @pytest.fixture(autouse=True)
@@ -118,14 +138,16 @@ def _reset_scheduler():
     doc_rebuilder.shutdown()
     with doc_rebuilder._state_lock:
         doc_rebuilder._state.clear()
-    # 强制重建 executor / phase_b_queue / phase_b_thread
+    doc_rebuilder._persist_loaded = False  # 让 get_status 重新从 DB 加载（tmp_path 独立）
+    # 短暂等待旧线程彻底退出，避免残留 executor 任务与新测试竞争 _state
+    import time; time.sleep(0.2)
     import gc; gc.collect()
     yield
 
 
 # ---- get_status：per-file 快照 + 聚合 totals ----
 
-def test_get_status_shapes_per_file_and_totals():
+def test_get_status_shapes_per_file_and_totals(rb):
     """get_status 不再返回全局 running/stop_requested，改为 per-file 状态 + 聚合。"""
     doc_rebuilder._state.clear()
     doc_rebuilder._state["a.md"] = {
@@ -147,7 +169,7 @@ def test_get_status_shapes_per_file_and_totals():
     assert doc_rebuilder._state["a.md"]["status"] == "running"
 
 
-def test_get_status_no_longer_has_global_running():
+def test_get_status_no_longer_has_global_running(rb):
     """旧全局 running / stop_requested 字段已移除。"""
     snap = doc_rebuilder.get_status()
     assert "running" in snap      # 现在是聚合计数
@@ -264,11 +286,21 @@ def test_start_rebuild_cleans_previous_stopped_residuals(rb, monkeypatch):
 
 # ---- request_stop_all_when_files_none ----
 
-def test_request_stop_all_when_files_none(rb):
+def test_request_stop_all_when_files_none(rb, monkeypatch):
     """files=None 停止全部 queued/running 任务。"""
     module, raw, *_ = rb
     (raw / "a.md").write_text("a", encoding="utf-8")
     (raw / "b.md").write_text("b", encoding="utf-8")
+    # mock 一个慢的 ingest（支持 cancel_event），让 request_stop 在 running 阶段能抓到取消窗口
+    import time
+    def _slow_ingest(name, cancel_event=None):
+        if cancel_event and cancel_event.is_set():
+            return []
+        time.sleep(0.3)
+        if cancel_event and cancel_event.is_set():
+            return []
+        return [name]
+    monkeypatch.setattr(module, "_ingest_one", _slow_ingest)
     module.start_rebuild(["a.md", "b.md"])
     _wait_until(module, lambda s: s["running_count"] >= 2)
     resp = module.request_stop()
@@ -365,6 +397,153 @@ def test_cancel_event_checked_in_compute_vectors(rb, monkeypatch):
                                 MagicMock(), cancel_event=ev)
 
 
+def _register_state(module, name, status, cancel_event):
+    """把一个文件的调度状态登记进 _state（供直接调 _task_per_file 的用例）。"""
+    module._state[name] = {
+        "status": status, "detail": "", "cancel_event": cancel_event,
+        "future": None, "phase_b": False,
+        "started_at": None, "finished_at": None,
+    }
+
+
+def test_cancel_before_start_converges_to_stopped(rb):
+    """未开始处理就被停止的文件必须收敛为 stopped，不能停在 running。
+
+    回归：先前前置取消检查直接 raise，except 分支不置状态，导致该文件永远停在
+    running，running_count 不归零、前端轮询永不停止。
+    """
+    module, raw, *_ = rb
+    (raw / "a.md").write_text("正文", encoding="utf-8")
+    ev = threading.Event()
+    ev.set()
+    _register_state(module, "a.md", "queued", ev)
+
+    module._task_per_file("a.md", ev)
+
+    st = module.get_status()
+    assert st["files"]["a.md"]["status"] == "stopped"
+    assert st["running_count"] == 0
+
+
+def test_cancel_during_compute_converges_to_stopped(rb, monkeypatch):
+    """compute 阶段抛出的"已停止"必须收敛为 stopped（走 except 分支）。
+
+    回归：先前 except 分支对已取消项直接 return 不置状态，状态永远停在 running。
+    """
+    module, raw, *_ = rb
+    (raw / "a.md").write_text("正文", encoding="utf-8")
+    ev = threading.Event()
+    _register_state(module, "a.md", "queued", ev)
+
+    monkeypatch.setattr(module, "_ingest_one", lambda name, cancel_event=None: ["a.md"])
+    monkeypatch.setattr(module, "_extract_one", lambda names: 0)
+
+    def _boom(*a, **kw):
+        ev.set()  # 模拟 compute 中途用户点了停止
+        raise RuntimeError("已停止")
+
+    monkeypatch.setattr(module, "_compute_vectors", _boom)
+
+    module._task_per_file("a.md", ev)
+
+    st = module.get_status()
+    assert st["files"]["a.md"]["status"] == "stopped"
+    assert st["running_count"] == 0
+
+
+# ---- Phase B 失效项剔除（删除/停止后不得写回）----
+
+def _phase_b_item(raw_name, cancel_event):
+    return {"raw_name": raw_name, "cancel_event": cancel_event,
+            "old_names": {raw_name}, "source_names": [raw_name],
+            "n_terms": 0, "items": []}
+
+
+def test_phase_b_filters_cancelled_items(rb):
+    """已发出停止/删除信号（cancel_event 置位）的项不落盘。"""
+    module, raw, *_ = rb
+    (raw / "alive.md").write_text("a", encoding="utf-8")
+    (raw / "stopped.md").write_text("b", encoding="utf-8")
+    ev_ok = threading.Event()
+    ev_stop = threading.Event()
+    ev_stop.set()
+
+    alive, dropped = module._phase_b_alive_items([
+        _phase_b_item("alive.md", ev_ok),
+        _phase_b_item("stopped.md", ev_stop),
+    ])
+    assert [it["raw_name"] for it in alive] == ["alive.md"]
+    assert dropped == ["stopped.md"]
+
+
+def test_phase_b_filters_deleted_items(rb):
+    """Raw 文件已从磁盘删除的项不落盘（防止删除后被重新写回脏数据）。"""
+    module, raw, *_ = rb
+    (raw / "exists.md").write_text("a", encoding="utf-8")
+
+    alive, dropped = module._phase_b_alive_items([
+        _phase_b_item("exists.md", threading.Event()),
+        _phase_b_item("gone.md", threading.Event()),  # 未在 raw 目录创建
+    ])
+    assert [it["raw_name"] for it in alive] == ["exists.md"]
+    assert dropped == ["gone.md"]
+
+
+def test_phase_b_commit_drops_all_invalid_items(rb):
+    """批次内全部项失效时直接返回其名字，不做任何落盘 I/O。"""
+    module, raw, *_ = rb
+    (raw / "gone.md").write_text("a", encoding="utf-8")
+    (raw / "gone.md").unlink()  # 模拟删除
+    ev = threading.Event()
+
+    dropped = _REAL_PHASE_B_COMMIT([_phase_b_item("gone.md", ev)])
+    assert dropped == ["gone.md"]
+
+
+def test_phase_b_loop_marks_dropped_stopped(rb, monkeypatch):
+    """_phase_b_loop 把失效项收敛为 stopped，把有效项置 done。"""
+    module, raw, *_ = rb
+    (raw / "alive.md").write_text("a", encoding="utf-8")
+    (raw / "stopped.md").write_text("b", encoding="utf-8")
+    ev_stop = threading.Event()
+    ev_stop.set()
+    _register_state(module, "alive.md", "running", threading.Event())
+    _register_state(module, "stopped.md", "running", ev_stop)
+
+    committed = []
+    # 真实的 commit_batch 依赖 BASE UNC 路径，这里只验证 loop 的收敛分支
+    def _stub_commit(items):
+        committed.append([it["raw_name"] for it in items])
+        return ["stopped.md"]
+
+    monkeypatch.setattr(module, "_phase_b_commit_batch", _stub_commit)
+
+    # 手动先建 queue、put 两个 item，再启动 Phase B 线程——避开 _ensure_scheduler
+    # 里"启动线程后才 put item"的竞态（线程可能在主线程 put 第二个之前就开始处理）
+    module._phase_b_queue = queue.Queue()
+    module._phase_b_queue.put(_phase_b_item("alive.md", threading.Event()))
+    module._phase_b_queue.put(_phase_b_item("stopped.md", ev_stop))
+    module._phase_b_thread = threading.Thread(target=module._phase_b_loop, daemon=True)
+    module._phase_b_thread.start()
+
+    import time as _t
+    deadline = _t.time() + 10
+    # 等两个文件都收敛：done + stopped（Phase B finally 块里先 done 后 stopped，
+    # 中间有 sqlite3 I/O 释放 GIL，主线程只等 alive.md 可能先 break）
+    while _t.time() < deadline:
+        st = module.get_status()
+        s = st["files"]
+        if (s.get("alive.md", {}).get("status") == "done" and
+            s.get("stopped.md", {}).get("status") == "stopped"):
+            break
+        _t.sleep(0.1)
+
+    st = module.get_status()
+    assert committed == [["alive.md", "stopped.md"]]
+    assert st["files"]["alive.md"]["status"] == "done"
+    assert st["files"]["stopped.md"]["status"] == "stopped"
+
+
 # ---- Phase B 串行队列：持有 _delete_lock ----
 
 def test_phase_b_holds_delete_lock(rb, monkeypatch):
@@ -411,7 +590,7 @@ def _build_store(vector_dir, chunks, dim):
 
 def test_merge_vectors_dimension_change_rebuilds(rb, monkeypatch):
     """旧库维度 4，新向量维度 8 → 旧库作废，新库仅含新数据。"""
-    module, _, source, _, _, vector = rb
+    module, _, source, _, _, vector, _ = rb
     _build_store(vector, [{"text": "旧内容", "source": "old.md"}], dim=4)
 
     monkeypatch.setattr(module, "get_embeddings", lambda: MagicMock())
@@ -432,7 +611,7 @@ def test_merge_vectors_dimension_change_rebuilds(rb, monkeypatch):
 
 def test_merge_vectors_deletes_old_chunks(rb, monkeypatch):
     """同名 source 的旧切片被删除，新切片写入。"""
-    module, _, source, _, _, vector = rb
+    module, _, source, _, _, vector, _ = rb
     _build_store(vector, [
         {"text": "旧切片1", "source": "a.md"},
         {"text": "旧切片2", "source": "a.md"},
@@ -457,7 +636,8 @@ def test_merge_vectors_deletes_old_chunks(rb, monkeypatch):
 # ---- _extract_one / _empty_source_names / _norm / _embed_batches（与旧版一致，保留）----
 
 def test_extract_one_creates_terms_and_filters_hallucination(rb, monkeypatch):
-    module, _, source, entity, concept, _ = rb
+    module, _, source, entity, concept, _, _orig_extract_one = rb
+    monkeypatch.setattr(module, "_extract_one", _orig_extract_one)
     (source / "a.md").write_text("华为发布了新产品，云栖大会在杭州举办。", encoding="utf-8")
 
     def fake_extract(text, cands):
@@ -474,7 +654,8 @@ def test_extract_one_creates_terms_and_filters_hallucination(rb, monkeypatch):
 
 
 def test_extract_one_skips_existing_term_file(rb, monkeypatch):
-    module, _, source, entity, concept, _ = rb
+    module, _, source, entity, concept, _, _orig_extract_one = rb
+    monkeypatch.setattr(module, "_extract_one", _orig_extract_one)
     (source / "a.md").write_text("华为", encoding="utf-8")
     (entity / "华为.md").write_text("已存在", encoding="utf-8")
 

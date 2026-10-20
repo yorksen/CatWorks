@@ -162,16 +162,21 @@ function renderRawFiles() {
     const st = rebuildFiles[name] && rebuildFiles[name].status;
     if (st && st !== 'queued') cls.push('st-' + st);
     // 重建批次内尚未完成（排队/处理中/失败/停止）的文件索引视为未就绪 → 灰色；
-    // done 后恢复黑色（阶段B落盘前旧索引仍可查询）
-    const inFlight = rebuilding && st &&
+    // 注意：不依赖 rebuilding 全局布尔，只要状态表里还有 stopped/failed 条目就应
+    // 保持灰色——running_count 归零后这些条目的半成品知识依然不完整
+    const inFlight = st &&
       (st === 'queued' || st === 'running' || st === 'failed' || st === 'stopped');
     const unindexed = indexedMap[name] === false || inFlight;
-    // 悬停提示：失败原因（重建后仍保留红色标记时可见）> 未索引说明
+    // 悬停提示：失败原因（重建后仍保留红色标记时可见）> 停止提示 > 未索引说明
     let nameTitle = escapeHtml(name);
     if (st === 'failed') {
       const d = (rebuildFiles[name].detail || '').trim();
       nameTitle += '&#10;解析失败' + (d ? '：' + escapeHtml(d) : '') +
         '&#10;可重新勾选该文件重建';
+    } else if (st === 'stopped') {
+      const d = (rebuildFiles[name].detail || '').trim();
+      nameTitle += '&#10;已停止构建' + (d ? '：' + escapeHtml(d) : '') +
+        '&#10;知识库中该文件内容不完整，可重新勾选后重建';
     } else if (unindexed) {
       nameTitle += '&#10;索引未建立，重建后可恢复';
     }
@@ -305,6 +310,13 @@ document.getElementById('sbList').addEventListener('dblclick', e => {
   const item = e.target.closest('.sb-item');
   if (!item) return;
   const name = rawFiles[Number(item.dataset.i)];
+  // 方案 B：queued/running 时不打开——后台正在解析/重写 source，
+  // 打开大概率读到残缺分页（PDF/Word 逐页写）
+  const st = rebuildFiles[name] && rebuildFiles[name].status;
+  if (st === 'running' || st === 'queued') {
+    showToast('文件正在解析中，请稍候再查看', true);
+    return;
+  }
   if (name) openDocView(name);
 });
 
@@ -321,6 +333,9 @@ function showSbMenu(name, x, y) {
   const isActive = st === 'running' || st === 'queued';
   sbCtxMenu.querySelector('[data-action="rebuild"]').style.display = isActive ? 'none' : '';
   sbCtxMenu.querySelector('[data-action="stop"]').style.display = isActive ? '' : 'none';
+  // 方案 B：queued/running 时禁用打开按钮——后台正在解析/重写 source，
+  // 打开大概率读到残缺分页（PDF/Word 逐页写）
+  sbCtxMenu.querySelector('[data-action="open"]').disabled = isActive;
   // 删除永不硬拒绝
   const delBtn = sbCtxMenu.querySelector('[data-action="delete"]');
   delBtn.disabled = false;
@@ -376,12 +391,22 @@ sbCtxMenu.querySelectorAll('button').forEach(btn => {
         startPolling();
       } catch (err) { showToast('无法启动重建：' + err.message, true); }
     } else if (action === 'stop') {
-      try {
+      const payload = JSON.stringify({files: [name]});
+      const doStop = async () => {
         const resp = await fetch('/api/rebuild/stop', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({files: [name]}),
+          body: payload,
         });
-        const data = await resp.json().catch(() => ({}));
+        return await resp.json().catch(() => ({}));
+      };
+      try {
+        let data;
+        try {
+          data = await doStop();
+        } catch (err) {
+          await new Promise(r => setTimeout(r, 300));
+          data = await doStop();
+        }
         const stopped = (data.stopped || []).length;
         showToast(stopped > 0 ? `已请求停止「${name}」（当前处理完后停止）` : '该文件不在重建中');
       } catch (err) { showToast('停止请求失败：' + err.message, true); }

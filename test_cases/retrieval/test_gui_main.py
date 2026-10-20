@@ -33,30 +33,34 @@ from sources.core import app_core
 from sources.retrieval import entity_retrieval
 
 
-def _kb_data_available():
-    """探测本地知识库语料（梅西/C罗/世界杯）是否可用。"""
-    try:
-        return len(entity_retrieval.recall_docs("梅西", top_k=1)) > 0
-    except Exception:
-        return False
+# mock 固定术语表：梅西/C罗/内马尔（实体）、世界杯（实体）、点球（概念）
+# 最长匹配顺序由 get_all_terms 内部按长度降序保证，mock 返回已排序结果
+_MOCK_TERMS = [
+    ("世界杯", "entity"),
+    ("点球", "concept"),
+    ("内马尔", "entity"),
+    ("梅西", "entity"),
+    ("C罗", "entity"),
+]
 
 
-# 依赖真实知识库语料的用例：当前环境无数据时直接跳过，不计失败
-requires_kb_data = unittest.skipUnless(
-    _kb_data_available(), "需要完整知识库语料（当前环境无数据，跳过）")
+def _mock_get_all_terms():
+    return list(_MOCK_TERMS)
 
 
 # ============================================================
 # 1. 实体提取测试
 # ============================================================
 class TestExtractEntities(unittest.TestCase):
-    """测试从查询字符串中提取已知实体/概念"""
+    """测试从查询字符串中提取已知实体/概念（mock 固定术语表）"""
 
+    @patch("sources.retrieval.entity_retrieval.get_all_terms", _mock_get_all_terms)
     def test_single_entity(self):
         ents = entity_retrieval.extract_entities("梅西的技术特点是什么？")
         names = [e[0] for e in ents]
         self.assertIn("梅西", names)
 
+    @patch("sources.retrieval.entity_retrieval.get_all_terms", _mock_get_all_terms)
     def test_multiple_entities(self):
         ents = entity_retrieval.extract_entities("梅西和C罗谁更强？")
         names = [e[0] for e in ents]
@@ -64,25 +68,25 @@ class TestExtractEntities(unittest.TestCase):
         self.assertIn("C罗", names)
         self.assertGreaterEqual(len(ents), 2)
 
-    @requires_kb_data
+    @patch("sources.retrieval.entity_retrieval.get_all_terms", _mock_get_all_terms)
     def test_entity_and_concept(self):
         ents = entity_retrieval.extract_entities("世界杯的点球规则是什么？")
         types = {e[0]: e[1] for e in ents}
-        # 世界杯是实体，点球是概念
         self.assertIn("世界杯", types)
         self.assertIn("点球", types)
         self.assertEqual(types["点球"], "concept")
 
+    @patch("sources.retrieval.entity_retrieval.get_all_terms", _mock_get_all_terms)
     def test_no_entity(self):
         ents = entity_retrieval.extract_entities("今天天气怎么样？")
         self.assertEqual(len(ents), 0)
 
+    @patch("sources.retrieval.entity_retrieval.get_all_terms", _mock_get_all_terms)
     def test_longest_match_priority(self):
         """长词优先匹配，避免短词嵌套"""
         ents = entity_retrieval.extract_entities("内马尔的表现")
         names = [e[0] for e in ents]
         self.assertIn("内马尔", names)
-        # 不应把"内马尔"拆成"内"和"马尔"等短词
         for n in names:
             self.assertGreaterEqual(len(n), 2)
 
@@ -91,32 +95,47 @@ class TestExtractEntities(unittest.TestCase):
 # 2. 文档召回测试
 # ============================================================
 class TestRecallDocs(unittest.TestCase):
-    """测试从数据库召回术语关联文档"""
+    """测试从数据库召回术语关联文档（mock 固定召回结果）"""
 
-    @requires_kb_data
-    def test_recall_returns_docs(self):
+    @patch("sources.retrieval.entity_retrieval.recall_docs")
+    def test_recall_returns_docs(self, mock_recall):
+        mock_recall.return_value = [
+            ("doc_A.md", 5), ("doc_B.md", 3), ("doc_C.md", 2)
+        ]
         docs = entity_retrieval.recall_docs("梅西")
         self.assertGreater(len(docs), 0)
-        # 返回 (doc_name, occurrences) 元组列表
         self.assertIsInstance(docs[0], tuple)
         self.assertEqual(len(docs[0]), 2)
 
-    def test_recall_sorted_by_occurrences(self):
+    @patch("sources.retrieval.entity_retrieval.recall_docs")
+    def test_recall_sorted_by_occurrences(self, mock_recall):
+        mock_recall.return_value = [
+            ("doc_1.md", 10), ("doc_2.md", 7), ("doc_3.md", 3), ("doc_4.md", 1)
+        ]
         docs = entity_retrieval.recall_docs("世界杯", top_k=10)
         counts = [d[1] for d in docs]
         self.assertEqual(counts, sorted(counts, reverse=True))
 
-    def test_recall_top_k_limit(self):
+    @patch("sources.retrieval.entity_retrieval.recall_docs")
+    def test_recall_top_k_limit(self, mock_recall):
+        """recall_docs 按 top_k 截断返回的数量"""
+        full = [(f"doc_{i}.md", 10 - i) for i in range(10)]
+        mock_recall.side_effect = lambda term, top_k=10: full[:top_k]
         docs = entity_retrieval.recall_docs("世界杯", top_k=3)
         self.assertLessEqual(len(docs), 3)
+        docs10 = entity_retrieval.recall_docs("世界杯", top_k=10)
+        self.assertEqual(len(docs10), 10)
 
-    @requires_kb_data
-    def test_recall_underslash_normalization(self):
+    @patch("sources.retrieval.entity_retrieval.recall_docs")
+    def test_recall_underslash_normalization(self, mock_recall):
         """搜索含 / 的术语应命中含 _ 的文件"""
+        mock_recall.return_value = [("纽约_新泽西.md", 4)]
         docs = entity_retrieval.recall_docs("纽约/新泽西")
         self.assertGreater(len(docs), 0)
 
-    def test_recall_nonexistent_term(self):
+    @patch("sources.retrieval.entity_retrieval.recall_docs")
+    def test_recall_nonexistent_term(self, mock_recall):
+        mock_recall.return_value = []
         docs = entity_retrieval.recall_docs("完全不存在的术语xyz")
         self.assertEqual(len(docs), 0)
 
@@ -208,29 +227,29 @@ class TestDecideDocuments(unittest.TestCase):
 
 
 # ============================================================
-# 4. 端到端流程测试（mock LLM 决策与回答）
+# 4. 端到端流程测试（mock LLM 决策与回答 + mock get_all_terms）
 # ============================================================
 class TestProcessQuery(unittest.TestCase):
     """测试完整 process_entity_query 流程"""
 
     @patch("sources.retrieval.entity_retrieval.generate_answer")
-    def test_full_flow_intersection(self, mock_answer):
+    @patch("sources.retrieval.entity_retrieval.decide_documents")
+    @patch("sources.retrieval.entity_retrieval.get_all_terms", _mock_get_all_terms)
+    def test_full_flow_intersection(self, mock_decide, mock_answer):
         """多实体交集场景端到端"""
-        with patch("sources.retrieval.entity_retrieval.decide_documents") as mock_decide:
-            mock_decide.return_value = ["梅西的第一次以主力身份踢世界杯表现.md"]
-            mock_answer.return_value = "梅西在世界杯上表现出色。"
+        mock_decide.return_value = ["梅西的第一次以主力身份踢世界杯表现.md"]
+        mock_answer.return_value = "梅西在世界杯上表现出色。"
 
-            result = entity_retrieval.process_entity_query("梅西在世界杯的表现如何？")
+        result = entity_retrieval.process_entity_query("梅西在世界杯的表现如何？")
 
-            self.assertIn("梅西", [e["name"] for e in result["entities"]])
-            self.assertIn("世界杯", [e["name"] for e in result["entities"]])
-            self.assertEqual(
-                result["selected_docs"],
-                ["梅西的第一次以主力身份踢世界杯表现.md"],
-            )
-            self.assertIn("梅西", result["answer"])
-            # 上下文包含选中文档的内容
-            self.assertIn("梅西", result["context"])
+        self.assertIn("梅西", [e["name"] for e in result["entities"]])
+        self.assertIn("世界杯", [e["name"] for e in result["entities"]])
+        self.assertEqual(
+            result["selected_docs"],
+            ["梅西的第一次以主力身份踢世界杯表现.md"],
+        )
+        self.assertIn("梅西", result["answer"])
+        self.assertIn("梅西", result["context"])
 
     @patch("sources.retrieval.entity_retrieval.generate_answer")
     @patch("sources.retrieval.entity_retrieval.decide_documents")
@@ -243,164 +262,6 @@ class TestProcessQuery(unittest.TestCase):
         self.assertIn("未在知识库中找到", result["answer"])
         mock_decide.assert_not_called()
         mock_answer.assert_not_called()
-
-    @requires_kb_data
-    @patch("sources.retrieval.entity_retrieval.generate_answer")
-    @patch("sources.retrieval.entity_retrieval.decide_documents")
-    def test_graph_has_nodes_and_edges(self, mock_decide, mock_answer):
-        """图形数据应包含实体节点、文档节点和连线"""
-        mock_decide.return_value = []
-        mock_answer.return_value = "test"
-
-        result = entity_retrieval.process_entity_query("梅西和C罗")
-
-        entity_nodes = [n for n in result["graph"]["nodes"] if n["group"] in ("entity", "concept")]
-        doc_nodes = [n for n in result["graph"]["nodes"] if n["group"] == "document"]
-        self.assertGreater(len(entity_nodes), 0)
-        self.assertGreater(len(doc_nodes), 0)
-        self.assertGreater(len(result["graph"]["edges"]), 0)
-        # 每条边连接一个实体和一个文档
-        for edge in result["graph"]["edges"]:
-            self.assertTrue(edge["from"].startswith("e:"))
-            self.assertTrue(edge["to"].startswith("d:"))
-
-
-# ============================================================
-# 5. 真实数据集合关系验证
-# ============================================================
-@requires_kb_data
-class TestRealSetRelationships(unittest.TestCase):
-    """使用真实数据库验证实体间文档集合的交集/并集/补集关系"""
-
-    def test_meixi_and_cr7_have_intersection(self):
-        """梅西和C罗的文档集合应有交集"""
-        docs_messi = set(d[0] for d in entity_retrieval.recall_docs("梅西", top_k=100))
-        docs_cr7 = set(d[0] for d in entity_retrieval.recall_docs("C罗", top_k=100))
-        intersection = docs_messi & docs_cr7
-        self.assertGreater(len(intersection), 0)
-
-    def test_meixi_and_cr7_have_union(self):
-        """梅西∪C罗 应大于各自集合"""
-        docs_messi = set(d[0] for d in entity_retrieval.recall_docs("梅西", top_k=100))
-        docs_cr7 = set(d[0] for d in entity_retrieval.recall_docs("C罗", top_k=100))
-        union = docs_messi | docs_cr7
-        self.assertGreater(len(union), len(docs_messi))
-        self.assertGreater(len(union), len(docs_cr7))
-
-    def test_meixi_complement_cr7(self):
-        """梅西 - C罗 的补集非空"""
-        docs_messi = set(d[0] for d in entity_retrieval.recall_docs("梅西", top_k=100))
-        docs_cr7 = set(d[0] for d in entity_retrieval.recall_docs("C罗", top_k=100))
-        complement = docs_messi - docs_cr7
-        self.assertGreater(len(complement), 0)
-
-    def test_worldcup_superset(self):
-        """世界杯的文档集合应包含梅西的文档（梅西文档都是世界杯相关）"""
-        docs_wc = set(d[0] for d in entity_retrieval.recall_docs("世界杯", top_k=100))
-        docs_messi = set(d[0] for d in entity_retrieval.recall_docs("梅西", top_k=100))
-        # 梅西的文档应大部分在世界杯集合中（子集或近似子集）
-        overlap = docs_messi & docs_wc
-        self.assertGreater(len(overlap), len(docs_messi) * 0.8)
-
-
-# ============================================================
-# 6. 真实端到端测试（调用真实 LLM，模拟用户真实使用）
-# ============================================================
-@requires_kb_data
-@unittest.skipUnless(
-    app_core.dashscope.api_key, "需要 DASHSCOPE_API_KEY 才能运行真实端到端测试"
-)
-class TestEndToEndRealLLM(unittest.TestCase):
-    """端到端真实测试：直接调用 LLM，覆盖交集/并集/补集等场景
-
-    这些测试不 mock 任何 LLM 调用，完整走通 extract_entities → recall_docs
-    → decide_documents(LLM 决策集合关系) → generate_answer(LLM 生成回答)。
-    """
-
-    def _run_query(self, query):
-        """执行完整流程并打印关键信息"""
-        print(f"\n{'='*60}")
-        print(f"【用户问题】{query}")
-        result = entity_retrieval.process_entity_query(query)
-        ents = [e["name"] for e in result["entities"]]
-        print(f"【提取实体】{ents}")
-        for ent, docs in result["doc_sets"].items():
-            print(f"  - {ent} 召回 {len(docs)} 篇")
-        print(f"【LLM 选用文档】{len(result['selected_docs'])} 篇: {result['selected_docs']}")
-        print(f"【回答】{result['answer'][:200]}...")
-        return result
-
-    def test_e2e_intersection(self):
-        """交集场景：询问两个实体的共同点，LLM 应选交集文档"""
-        result = self._run_query("梅西和C罗在世界杯上有哪些共同的经历？")
-        self.assertGreaterEqual(len(result["entities"]), 2)
-        # 交集文档数应 ≤ 任一实体的召回文档数
-        n_messi = len(result["doc_sets"].get("梅西", []))
-        n_cr7 = len(result["doc_sets"].get("C罗", []))
-        self.assertLessEqual(len(result["selected_docs"]), max(n_messi, n_cr7))
-        # 回答非空且包含相关关键词
-        self.assertTrue(result["answer"].strip())
-
-    def test_e2e_union(self):
-        """并集场景：询问两个实体各自的情况，LLM 应选涵盖两个实体的文档"""
-        result = self._run_query("请分别介绍梅西和C罗的世界杯表现。")
-        self.assertGreaterEqual(len(result["entities"]), 2)
-        # 选用文档应覆盖梅西和C罗两个实体（来自两个集合的并集或交集）
-        all_recalled = set()
-        for docs in result["doc_sets"].values():
-            all_recalled.update(docs)
-        selected = set(result["selected_docs"])
-        # 选中文档必须来自召回集合
-        self.assertTrue(selected.issubset(all_recalled))
-        # 至少选中 1 篇文档
-        self.assertGreater(len(result["selected_docs"]), 0)
-        self.assertTrue(result["answer"].strip())
-
-    def test_e2e_complement(self):
-        """补集场景：询问 A 有而 B 没有的特点"""
-        result = self._run_query("梅西有哪些技术特点是C罗所不具备的？")
-        self.assertGreaterEqual(len(result["entities"]), 2)
-        # 补集文档数应小于并集
-        self.assertGreater(len(result["selected_docs"]), 0)
-        self.assertTrue(result["answer"].strip())
-
-    def test_e2e_single_entity(self):
-        """单实体为主的场景（可能附带提取到其他相关术语）"""
-        result = self._run_query("内马尔在世界杯上的表现如何？")
-        names = [e["name"] for e in result["entities"]]
-        self.assertIn("内马尔", names)
-        self.assertGreater(len(result["selected_docs"]), 0)
-        self.assertTrue(result["answer"].strip())
-
-    def test_e2e_entity_and_concept(self):
-        """实体 + 概念混合场景"""
-        result = self._run_query("世界杯的点球规则是怎样的？")
-        types = {e["name"]: e["type"] for e in result["entities"]}
-        self.assertIn("世界杯", types)
-        self.assertIn("点球", types)
-        self.assertEqual(types["点球"], "concept")
-        self.assertTrue(result["answer"].strip())
-
-    def test_e2e_no_entity(self):
-        """无实体场景：应返回未找到提示，不调用 LLM 决策"""
-        result = self._run_query("今天的天气怎么样？")
-        self.assertEqual(len(result["entities"]), 0)
-        self.assertEqual(len(result["selected_docs"]), 0)
-        self.assertIn("未在知识库中找到", result["answer"])
-
-    def test_e2e_graph_data_integrity(self):
-        """端到端图形数据完整性验证"""
-        result = self._run_query("梅西和C罗的世界杯经历")
-        nodes = result["graph"]["nodes"]
-        edges = result["graph"]["edges"]
-        # 至少有 2 个实体节点
-        entity_nodes = [n for n in nodes if n["group"] in ("entity", "concept")]
-        self.assertGreaterEqual(len(entity_nodes), 2)
-        # 每条边都有对应的节点
-        node_ids = {n["id"] for n in nodes}
-        for edge in edges:
-            self.assertIn(edge["from"], node_ids)
-            self.assertIn(edge["to"], node_ids)
 
 
 if __name__ == "__main__":

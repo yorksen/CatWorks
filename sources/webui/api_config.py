@@ -31,6 +31,7 @@ class ConfigApiMixin:
                     "embedding_model": cfg.get("embedding_model", ""),
                     "rebuild_max_workers": cfg.get("rebuild_max_workers", 4),
                     "agent_max_rounds": cfg.get("agent_max_rounds", 30),
+                    "llm_max_tokens": cfg.get("llm_max_tokens", 8192),
                     "llm_provider": cfg.get("llm_provider", "dashscope"),
                     "llm_local_base_url": cfg.get("llm_local_base_url", ""),
                     "llm_local_api_key": cfg.get("llm_local_api_key", ""),
@@ -55,6 +56,7 @@ class ConfigApiMixin:
                 "vision_model_choices": ml.get("vision") or list(app_config.VISION_MODEL_CHOICES),
                 "rebuild_worker_choices": list(app_config.REBUILD_WORKER_CHOICES),
                 "agent_max_rounds_choices": list(app_config.AGENT_MAX_ROUNDS_CHOICES),
+                "llm_max_tokens_choices": list(app_config.LLM_MAX_TOKENS_CHOICES),
             })
         else:
             return False
@@ -106,6 +108,7 @@ class ConfigApiMixin:
                 "embedding_model": payload.get("embedding_model", ""),
                 "rebuild_max_workers": payload.get("rebuild_max_workers", 4),
                 "agent_max_rounds": payload.get("agent_max_rounds", 30),
+                "llm_max_tokens": payload.get("llm_max_tokens", 8192),
                 "llm_provider": payload.get("llm_provider", "dashscope"),
                 "llm_local_base_url": payload.get("llm_local_base_url", ""),
                 "llm_local_api_key": payload.get("llm_local_api_key", ""),
@@ -150,6 +153,7 @@ class ConfigApiMixin:
                 "embedding_model": saved["embedding_model"],
                 "rebuild_max_workers": saved["rebuild_max_workers"],
                 "agent_max_rounds": saved["agent_max_rounds"],
+                "llm_max_tokens": saved["llm_max_tokens"],
                 "llm_provider": saved["llm_provider"],
                 "llm_local_base_url": saved["llm_local_base_url"],
                 "llm_local_api_key": saved["llm_local_api_key"],

@@ -1,0 +1,38 @@
+"""附件「来源」显式化（static/app-attach.js / app-core.js / sessions.js）测试。
+
+覆盖 specs/附件与引用上下文.md：
+- 附件 chip 元信息须显示来源中文名（知识库文件/临时附件/资产文件/资产文件夹），
+  不再只显示扩展名；
+- 对话历史与会话恢复须附带附件来源标注，供模型在「该文档」间接指代时判断该用
+  哪一类读取/统计工具，避免把三套工具逐个试一遍。
+"""
+
+from sources.core.paths import STATIC_DIR
+
+
+def _read(name):
+    return (STATIC_DIR / name).read_text(encoding="utf-8")
+
+
+def test_attach_has_kind_source_label_map():
+    """来源中文名映射与共用函数存在。"""
+    src = _read("app-attach.js")
+    for label in ("知识库文件", "临时附件", "资产文件", "资产文件夹"):
+        assert label in src
+    assert "function attSourceLabel" in src
+
+
+def test_chip_meta_uses_source_label():
+    """chip 元信息行以来源开头，而非仅显示文件扩展名。"""
+    src = _read("app-attach.js")
+    assert "const typeLabel = attSourceLabel(kind, orig);" in src
+    assert "（知识库文件，随本条消息注入正文）" in src  # in 类型也有来源悬浮提示
+
+
+def test_history_carries_attachment_source():
+    """对话历史与会话恢复重建的历史都带附件来源标注。"""
+    core = _read("app-core.js")
+    assert "attSourceHint(" in core
+    assert "'（本条消息附件：'" not in core or "attSource" in core  # 复用共用函数，不各自拼串
+    sess = _read("sessions.js")
+    assert "attSourceHint(m.attachments)" in sess

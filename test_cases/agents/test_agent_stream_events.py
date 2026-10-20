@@ -269,7 +269,7 @@ def test_stream_tool_result_metadata_only_for_retrieval_tools(monkeypatch):
 
 
 def test_stream_tool_call_input_summary(monkeypatch):
-    """tool_call 输入摘要：query / path+内容字符数 / new_name 箭头 / 非 dict 截断。"""
+    """tool_call 输入摘要：query / path+内容字符数 / name / offset / new_name 箭头 / 非 dict 截断。"""
 
     async def _events():
         yield {"event": "on_tool_start", "name": "vector_retrieve",
@@ -278,6 +278,10 @@ def test_stream_tool_call_input_summary(monkeypatch):
                "data": {"input": {"path": "a.md", "content": "甲乙丙"}}}
         yield {"event": "on_tool_start", "name": "rename_file",
                "data": {"input": {"path": "a.md", "new_name": "b.md"}}}
+        yield {"event": "on_tool_start", "name": "read_ext_file",
+               "data": {"input": {"name": "报告（终稿）.docx", "limit": 8000}}}
+        yield {"event": "on_tool_start", "name": "read_kb_file",
+               "data": {"input": {"name": "标准.pdf", "offset": 8000}}}
         yield {"event": "on_tool_start", "name": "odd_tool",
                "data": {"input": "x" * 150}}
 
@@ -287,7 +291,9 @@ def test_stream_tool_call_input_summary(monkeypatch):
     assert inputs[0] == "查一下"
     assert inputs[1] == "a.md（3 字符）"
     assert inputs[2] == "a.md → b.md"
-    assert inputs[3] == "x" * 100  # 非 dict 输入截断至 100 字符
+    assert inputs[3] == "报告（终稿）.docx"          # 文件读取工具取 name（不再显示空串）
+    assert inputs[4] == "标准.pdf offset=8000"        # 分页读取附起始偏移
+    assert inputs[5] == "x" * 100  # 非 dict 输入截断至 100 字符
 
 
 def test_stream_tool_result_output_truncated_and_blocks_joined(monkeypatch):
@@ -323,6 +329,52 @@ def test_stream_error_event_then_done(monkeypatch):
     assert [e["type"] for e in events] == ["thinking_token", "error", "done"]
     assert events[1]["message"] == "ValueError: 爆炸"
     assert events[2]["type"] == "done"
+
+
+# ---- 工具参数被截断的错误提示（spec 长文档读写不截断 AC-12）
+
+def test_stream_invalid_tool_calls_emits_error_not_finalize(monkeypatch):
+    """工具参数解析失败（疑似被截断）时下发 error 事件，不当作空回答 finalize。"""
+
+    async def _events():
+        yield {"event": "on_chat_model_end",
+               "data": {"output": SimpleNamespace(
+                   tool_calls=[], invalid_tool_calls=[{"name": "write_file_content"}],
+                   content="")}}
+
+    agent = _FakeStreamAgent(_events)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    events = _run_stream(agent)
+    types = [e["type"] for e in events]
+    assert "error" in types
+    assert "finalize_answer" not in types
+    err = [e for e in events if e["type"] == "error"][0]
+    assert "截断" in err["message"] and "append_file_content" in err["message"]
+
+
+def test_run_query_invalid_tool_calls_surfaces_hint(monkeypatch):
+    """run_query：无有效回答且存在 invalid_tool_calls 时，返回截断提示而非空回答。"""
+    messages = [
+        _msg("human", "问题"),
+        SimpleNamespace(type="ai", content="", tool_calls=[],
+                        invalid_tool_calls=[{"name": "write_file_content"}]),
+    ]
+    agent = _FakeInvokeAgent(result={"messages": messages})
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    out = ra.run_query("问题")
+    assert "截断" in out["answer"] and "append_file_content" in out["answer"]
+
+
+def test_run_query_valid_answer_not_overridden(monkeypatch):
+    """存在正常回答时，即使消息中有 invalid_tool_calls 也不覆盖回答。"""
+    messages = [
+        _msg("ai", "", tool_calls=[{"name": "write_file_content"}]),
+        SimpleNamespace(type="ai", content="最终答案", tool_calls=[],
+                        invalid_tool_calls=[{"name": "write_file_content"}]),
+    ]
+    agent = _FakeInvokeAgent(result={"messages": messages})
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    assert ra.run_query("问题")["answer"] == "最终答案"
 
 
 def test_stream_done_carries_file_ops_flag(monkeypatch):

@@ -21,6 +21,22 @@ function fmtSize(b) {
 //       'ref' 引用（紫色卡片，只按名引用此前发送过的文件，不重复传入内容）
 // orig: kind='ref' 时的原始来源（in/ext/asset/asset-folder），供双击打开与拖拽判断
 const _REF_ORIG_LABEL = { 'in': '知识库文件', 'ext': '临时附件', 'asset': '资产文件', 'asset-folder': '资产文件夹' };
+// 附件来源中文名（chip 元信息与历史附件标注共用）：
+// kind='ref' 时取原始来源 orig，其余直接按 kind 映射，保证「来源」始终显式可见
+const _KIND_SRC_LABEL = { 'in': '知识库文件', 'ext': '临时附件', 'asset': '资产文件', 'asset-folder': '资产文件夹' };
+function attSourceLabel(kind, orig) {
+  return kind === 'ref' ? (_REF_ORIG_LABEL[orig] || '文件') : (_KIND_SRC_LABEL[kind] || '文件');
+}
+// 附件来源标注（「知识库文件《a.md》、临时附件《b.pdf》」），供对话历史与会话恢复共用：
+// 历史里写明来源，模型在后续轮次被间接指代（如「该文档」）时才知道该用哪一类读取/统计工具。
+function attSourceList(attachments) {
+  return (attachments || []).filter(a => a && a.name)
+    .map(a => attSourceLabel(a.kind, a.orig) + '《' + a.name + '》').join('、');
+}
+function attSourceHint(attachments) {
+  const s = attSourceList(attachments);
+  return s ? '（本条消息附件：' + s + '）' : '';
+}
 // 条目唯一标识：落盘 key（内容哈希）优先，兼容无 key 条目退回文件名
 // ——同名不同内容的外部文件因此可以在同一会话中共存
 function _attIdent(it) { return (it && it.key) || it.name; }
@@ -36,12 +52,13 @@ function chipHtml(name, removable, kind, size, orig, key) {
   // 同名不同父目录的资产（如 A/report.md 与 B/report.md）：元信息行补显所属目录以便区分
   const slash = name.lastIndexOf('/');
   const parent = (slash > 0 && kind !== 'in') ? name.slice(0, slash) : '';
-  const typeLabel = kind === 'asset-folder' ? '文件夹'
-    : kind === 'ref' ? (_REF_ORIG_LABEL[orig] || '文件')
-    : ((name.split('.').pop() || '').toUpperCase() || '文件');
+  // 元信息行统一以「来源」开头（知识库文件/临时附件/资产文件/资产文件夹），
+  // 不再只显示扩展名——否则用户与模型都难以判断该附件来自哪里
+  const typeLabel = attSourceLabel(kind, orig);
   const sizeStr = kind === 'ref' ? '' : fmtSize(size);
   const meta = (parent ? parent + ' · ' : '') + typeLabel + (sizeStr ? ' · ' + sizeStr : '');
   const tips = kind === 'ref' ? '（引用此前发送的文件，不重复传入内容；双击查看）'
+    : kind === 'in' ? '（知识库文件，随本条消息注入正文）'
     : kind === 'ext' ? '（临时附件，不会入库）'
     : kind === 'asset' ? '（资产文件，作为上下文）'
     : kind === 'asset-folder' ? '（资产文件夹，内含所有文件作为上下文）' : '';

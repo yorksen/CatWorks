@@ -187,9 +187,14 @@ async function openSession(sid) {
     saveUiPrefs();  // 记住本次选中的会话，供下次启动恢复
     clearChat();
     const msgs = (j.session.messages || []);
-    // 优先使用缓存的历史（含进行中问答尚未持久化的本轮 user 消息）
+    // 优先使用缓存的历史（含进行中问答尚未持久化的本轮 user 消息）。
+    // 从持久化消息重建时补上附件来源标注：否则切换/重启会话后，
+    // 模型在后续轮次被「该文档」间接指代时将无从判断附件来自哪一类来源。
     chatHistory = sessionHistories.get(sid)
-      || msgs.map(m => ({ mid: m.mid, role: m.role, content: m.content }));
+      || msgs.map(m => ({
+        mid: m.mid, role: m.role,
+        content: m.role === 'user' ? (m.content + attSourceHint(m.attachments)) : m.content,
+      }));
     // _msgSeq 只能增不能减：进行中的问答已占用了较大的 mid
     if (msgs.length) _msgSeq = Math.max(_msgSeq, ...msgs.map(m => m.mid));
     for (const m of msgs) {

@@ -96,7 +96,7 @@ def _build_llm():
         api_key=api_key,
         temperature=0.1,
         timeout=120,
-        max_tokens=4096,  # 需支持文件内容生成（工具参数可能较长）
+        max_tokens=int(app_config.get("llm_max_tokens") or 8192),  # 单轮输出上限，设置页可配（默认 8k）
         streaming=True,
         # 禁止并行工具调用：模型每轮只发出一个 tool_call，避免"有依赖的文件操作
         # （如先创建后重命名/写入）被放进同一批而被框架并行执行导致竞态失败"。
@@ -511,6 +511,19 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
     per_budget = max(2000, MAX_TOTAL_CONTEXT // len(items))
     parts, total = [], 0
 
+    # 知识库文档：正文来自派生 source md，可能因总量被截断；需要全文时用 read_kb_file 分段读
+    kb_items = [it for it in items if it[3] == "kb"]
+    if kb_items:
+        lines = "\n".join(f"  - {titles[(it[3], it[0])]}" for it in kb_items)
+        header = (
+            "【以下是用户指定的知识库文档，其正文已在下方「文档：」区块给出（可能因总长度被截断）。\n"
+            "下方若为节选、需要完整内容时，用 read_kb_file(名称) 读取（可带 offset/limit 分段读全）：\n"
+            "需要其总字符数（字数）时用 count_kb_file_chars(名称) 统计，不要估算：\n"
+            f"{lines}\n】\n"
+        )
+        parts.append(header)
+        total += len(header)
+
     # 会话资产文件（磁盘上真实存在）：保留 read_file/write_file_content 引导，
     # 路径必须用真实 name（资产相对路径），不得用消歧标题
     asset_paths = [it[1] for it in items if it[3] == "asset"]
@@ -519,9 +532,10 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
         header = (
             "【以下是用户拖入的资产文件，均为工作区中已存在的文件。\n"
             "若用户要求修改/刷新/更新这些文件，必须：\n"
-            "1) 用 read_file(完整路径) 读取\n"
+            "1) 用 read_file(完整路径) 读取（文件较长时带 offset/limit 分段读全，不要只读一处）\n"
             "2) 用 write_file_content(完整路径, 新内容) 写回同一路径\n"
             "3) 绝对禁止用 create_file 创建新文件\n"
+            "4) 需要某文件的总字符数（字数）时用 count_file_chars(完整路径) 统计，不要估算\n"
             f"文件路径列表：\n{paths}\n】\n"
         )
         parts.append(header)
@@ -535,19 +549,21 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
         lines = "\n".join(f"  - {titles[(it[3], it[0])]}" for it in ext_items)
         dup_rule = ""
         if any(name_total[it[1]] > 1 for it in ext_items):
-            dup_rule = ("5) 上方若存在同名文件，系统已按「第N份/共M份，短码」分别编号，"
+            dup_rule = ("6) 上方若存在同名文件，系统已按「第N份/共M份，短码」分别编号，"
                         "它们是内容不同的独立文件；逐份对比或引用时必须带上编号/短码指明指向，"
                         "严禁把多份同名文件当作同一份。\n")
         header = (
             "【用户本条消息还附带了以下外部临时文件，它们仅随本条消息提供、"
-            "不属于工作区文件系统（read_file/list_directory/get_current_asset_file "
-            "等任何文件工具都访问不到）：\n"
+            "不属于工作区资产目录（read_file/list_directory/get_current_asset_file "
+            "等资产文件工具访问不到）：\n"
             f"{lines}\n"
             "规则：\n"
-            "1) 每个文件的完整内容已在下方「文档：」区块逐一给出，直接基于所附内容作答；\n"
-            "2) 严禁调用 read_file/list_directory 等文件工具查找或确认这些文件，调用必然失败；\n"
-            "3) 严禁用 create_file 重建这些文件；\n"
-            "4) 回答中提及具体文件时使用下方区块中的完整标题（含编号/短码）；\n"
+            "1) 每个文件的完整内容已在下方「文档：」区块逐一给出（可能因总长度被截断），优先基于所附内容作答；\n"
+            "2) 若下方内容为节选、需要全文时，用 read_ext_file(名称) 读取（可带 offset/limit 分段读全）；"
+            "需要某附件总字符数（字数）时用 count_ext_file_chars(名称) 统计，不要估算；\n"
+            "3) 严禁用 read_file/list_directory 等资产文件工具查找这些文件，调用必然失败；\n"
+            "4) 严禁用 create_file 重建这些文件；\n"
+            "5) 回答中提及具体文件时使用下方区块中的完整标题（含编号/短码）；\n"
             f"{dup_rule}】\n"
         )
         parts.append(header)
@@ -625,6 +641,19 @@ def _recursion_limit_hint() -> str:
             "回答可能不完整。可在设置页调高「问答最大轮数」后重新提问。）")
 
 
+def _tool_args_truncated_hint() -> str:
+    """工具写入参数因单轮输出上限被截断时的提示文案（spec 长文档读写不截断 AC-12）。
+
+    模型单轮生成的 content 参数超过 max_tokens 时，工具调用的 JSON 参数不完整、
+    无法解析，表现为 AIMessage 的 invalid_tool_calls。此时不得静默写入半截内容或
+    返回空回答，须向用户明确提示并引导改用分段写入。
+    """
+    return ("内容过长，工具写入参数在生成时被单轮输出上限截断，未能完整写入。"
+            "请改用分段写入：先用 create_file 写入第一段，再用 append_file_content "
+            "逐段追加后续内容（每段适当缩短），不要用省略标记代替正文。"
+            "也可在设置页调高「单轮输出上限」后重试。")
+
+
 def _extract_token_usage(msg):
     """从 LLM 消息中提取 token 用量，统一为 prompt/completion/total 三个键。
 
@@ -687,9 +716,14 @@ def run_query(query: str, mode: str = "auto", history: list = None, files: list 
     answer = ""
     for m in reversed(messages):
         ctype = getattr(m, "type", "")
-        if ctype not in ("tool", "function") and m.content:
+        if ctype in ("ai", "assistant") and m.content:
             answer = m.content
             break
+    # 工具参数因单轮输出上限被截断（invalid_tool_calls）：不得静默返回空回答或回显用户问题，
+    # 给出明确错误提示（spec 长文档读写不截断 AC-12）
+    if not answer and any(getattr(m, "invalid_tool_calls", None) for m in messages):
+        _safe_print("[react_agent] 工具参数解析失败（疑似被单轮输出上限截断），已提示分段写入")
+        answer = _tool_args_truncated_hint()
     if not answer:
         answer = "（未能生成回答）"
 
@@ -767,7 +801,17 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
                         if isinstance(v, int):
                             token_usage[k] += v
                 calls = getattr(msg, "tool_calls", None)
+                invalid = getattr(msg, "invalid_tool_calls", None) or []
                 if calls:
+                    cur_has_tools = True
+                elif invalid:
+                    # 工具参数 JSON 不完整/解析失败：多因单轮输出上限截断所致。
+                    # 不得当作最终回答（否则前端只显示空回答、用户无从知晓失败原因），
+                    # 下发 error 事件明示并记录日志（spec 长文档读写不截断 AC-12）。
+                    names = [c.get("name") for c in invalid if isinstance(c, dict)]
+                    _safe_print(
+                        f"[react_agent] 工具参数解析失败（疑似被单轮输出上限截断）：{names}")
+                    yield {"type": "error", "message": _tool_args_truncated_hint()}
                     cur_has_tools = True
                 else:
                     # 不带 tool_calls 的 LLM 消息 = 最终回答；把完整文本一并传出，供后端持久化到会话
@@ -779,9 +823,12 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
                 # 工具名在事件顶层 name 字段，不在 data 里
                 name = event.get("name") or ""
                 inp = data.get("input") or {}
-                # 提取工具输入摘要：检索工具用 query，文件工具用 path/content
+                # 提取工具输入摘要：检索工具用 query，文件工具用 path/name/content
                 if isinstance(inp, dict):
-                    q = inp.get("query") or inp.get("path") or ""
+                    q = inp.get("query") or inp.get("path") or inp.get("name") or ""
+                    # 分页读取类工具（read_file/read_ext_file/read_kb_file）附带起始偏移
+                    if inp.get("offset"):
+                        q = f"{q} offset={inp['offset']}"
                     # 文件写入类工具附带内容长度
                     content = inp.get("content", "")
                     if content:

@@ -86,6 +86,22 @@ def test_agent_max_rounds_invalid_falls_back_to_default(config_module, invalid):
     assert cfg["agent_max_rounds"] == config_module.DEFAULTS["agent_max_rounds"]
 
 
+# ---- 档位归一：llm_max_tokens ----
+
+@pytest.mark.parametrize("valid", [4096, 8192, 16384, 32768, 65536, 131072])
+def test_llm_max_tokens_valid_choices_kept(config_module, valid):
+    """合法 llm_max_tokens 档位（4k~128k）原样保留。"""
+    cfg = config_module.save_config({"llm_max_tokens": valid})
+    assert cfg["llm_max_tokens"] == valid
+
+
+@pytest.mark.parametrize("invalid", [0, 1024, 8000, 131073, "abc", None])
+def test_llm_max_tokens_invalid_falls_back_to_default(config_module, invalid):
+    """非法 llm_max_tokens 保存时归一到默认档位（默认 8192）。"""
+    cfg = config_module.save_config({"llm_max_tokens": invalid})
+    assert cfg["llm_max_tokens"] == config_module.DEFAULTS["llm_max_tokens"]
+
+
 @pytest.mark.parametrize("value,expected", [(0, 4), (101, 4), ("abc", 4), (8, 8), (100, 100)])
 def test_rebuild_max_workers_range(config_module, value, expected):
     """rebuild_max_workers 限定 1~100，越界/非法回退默认 4。"""

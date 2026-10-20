@@ -21,6 +21,9 @@
 
 from .version import APP_VERSION
 from .handler import Handler
-from .app import main
+from .app import main, _install_excepthooks
+
+# 导入 webui 包时即安装全局异常钩子（覆盖 launcher / app.py 两种启动方式）
+_install_excepthooks()
 
 __all__ = ["APP_VERSION", "Handler", "main"]

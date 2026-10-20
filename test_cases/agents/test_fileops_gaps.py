@@ -3,14 +3,19 @@
 已有 test_react_agent_tools.py / test_agent_copy_move.py 覆盖了协同编辑、复制/移动、
 重命名与删除等条目；本文件只补差距：
 
-- 17 个工具全部注册并可经 .func 调用；file_ops_guide 返回使用说明文本；
+- 23 个工具全部注册并可经 .func 调用；file_ops_guide 返回使用说明文本；
 - create_directory：多级创建、已存在幂等、越界拒绝；
 - create_file：自动补 .md 后缀、父目录自动创建、覆盖已存在文件、越界拒绝且
   不产生文件系统变更；
 - list_directory：根目录/子目录列表（目录在前）、空目录、目录不存在、
   目标是文件、越界；
-- read_file：正常读取、超长内容截断至 8000 字符并带截断标注、文件不存在、
-  目标是目录、越界（../ 与绝对路径）；
+- read_file：正常读取、分页元信息（总字符数/区间/下一步 offset）、多次分页可拼接全文、
+  短文件保持旧行为、文件不存在、目标是目录、越界（../ 与绝对路径）；
+- append_file_content：末尾追加、文件/父目录自动创建、越界拒绝；
+- read_ext_file：按 name/key 分段读当前会话外部附件、无会话报错、找不到报错；
+- read_kb_file：按 Raw 白名单基名分段读派生正文、非白名单报错；
+- count_file_chars / count_ext_file_chars / count_kb_file_chars：返回精确字符数（不返回
+  正文），越界/不存在/非白名单/无会话均报错；
 - 任何越界路径调用返回错误，不产生文件系统变更；
 - 纯读取类工具（list_directory/read_file）不触发本轮文件操作标记；
 - 未注入资产根目录时各工具返回明确错误。
@@ -34,22 +39,23 @@ def agent(editor_state_module, tmp_path):
     ra._reset_file_ops_ctx()
 
 
-# 17 个资产文件操作工具（spec 工具清单）
+# 23 个工具（spec 工具清单）
 _ALL_FILEOPS = {
     "file_ops_guide",
     "create_directory", "delete_directory", "rename_directory",
-    "create_file", "delete_file", "write_file_content", "rename_file",
+    "create_file", "delete_file", "write_file_content", "append_file_content", "rename_file",
     "copy_file", "copy_directory", "move_file", "move_directory",
-    "list_directory", "read_file",
+    "list_directory", "read_file", "read_ext_file", "read_kb_file",
+    "count_file_chars", "count_ext_file_chars", "count_kb_file_chars",
     "get_current_asset_file", "list_unsaved_files", "save_asset_file",
 }
 
 
 # ---- 工具注册与指南
 
-def test_all_17_fileops_tools_registered_and_callable():
-    """17 个工具全部注册进 TOOLS，且每个都可经 .func 直接调用。"""
-    assert len(_ALL_FILEOPS) == 17
+def test_all_23_fileops_tools_registered_and_callable():
+    """23 个工具全部注册进 TOOLS，且每个都可经 .func 直接调用。"""
+    assert len(_ALL_FILEOPS) == 23
     names = {t.name for t in ra.TOOLS}
     assert _ALL_FILEOPS <= names
     for t in ra.TOOLS:
@@ -242,6 +248,172 @@ def test_read_file_does_not_flag_file_ops(agent):
     assert ra_._file_ops_flagged() is False
 
 
+# ---- read_file 分页
+
+def test_read_file_pagination_meta_and_reassemble(agent):
+    """分页读取返回总字符数/区间/下一步 offset；多次分页可拼接出完整内容。"""
+    _, root = agent
+    body = "".join(str(i % 10) for i in range(9000))
+    (root / "big.md").write_text(body, encoding="utf-8")
+    out1 = tf.read_file.func("big.md", 0, 8000)
+    assert "共 9000 字符" in out1
+    assert "本次读取区间 [0, 8000)" in out1
+    assert "剩余可用 offset=8000" in out1
+    out2 = tf.read_file.func("big.md", 8000, 8000)
+    assert "已读完" in out2
+    part1 = out1.split("\n\n（共")[0]
+    part2 = out2.split("\n\n（共")[0]
+    assert part1 + part2 == body
+
+
+def test_read_file_short_keeps_legacy_format(agent):
+    """短文件（不传分页参数）保持旧行为：原样返回、不带分页元信息。"""
+    _, root = agent
+    (root / "s.md").write_text("短文内容", encoding="utf-8")
+    assert tf.read_file.func("s.md") == "短文内容"
+
+
+# ---- append_file_content
+
+def test_append_file_content_auto_create_and_accumulate(agent):
+    """文件不存在时自动创建；多次追加按顺序累积，返回值含本次与累计字符数。"""
+    _, root = agent
+    o1 = tf.append_file_content.func("draft.md", "第一段")
+    assert "已追加写入" in o1 and "本次 3 字符" in o1 and "累计 3 字符" in o1
+    tf.append_file_content.func("draft.md", "第二段")
+    assert (root / "draft.md").read_text(encoding="utf-8") == "第一段第二段"
+
+
+def test_append_file_content_creates_parent_dirs(agent):
+    """父目录不存在时自动创建。"""
+    _, root = agent
+    tf.append_file_content.func("a/b/c.md", "X")
+    assert (root / "a/b/c.md").read_text(encoding="utf-8") == "X"
+
+
+def test_append_file_content_out_of_root_rejected(agent):
+    """越界路径（../）返回错误，不产生文件系统变更。"""
+    _, root = agent
+    out = tf.append_file_content.func("../evil.md", "x")
+    assert out.startswith("错误")
+    assert not (root.parent / "evil.md").exists()
+
+
+# ---- read_ext_file
+
+def test_read_ext_file_by_name_and_key(agent, tmp_path, monkeypatch):
+    """按 name/key 分段读当前会话外部附件；作用域限本会话。"""
+    from sources.webui import uploads
+    monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
+    long_text = "外" * 9000
+    key = uploads.save_session_ext_file("s1", "报告.pdf", long_text)
+    assert key
+    out = tf.read_ext_file.func("报告.pdf", None, 0, 8000)
+    assert "外部附件：报告.pdf" in out and "共 9000 字符" in out
+    out2 = tf.read_ext_file.func("报告.pdf", key, 8000, 8000)
+    assert "已读完" in out2
+
+
+def test_read_ext_file_not_found(agent, tmp_path, monkeypatch):
+    """本会话无匹配附件时返回明确错误。"""
+    from sources.webui import uploads
+    monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
+    assert "找不到" in tf.read_ext_file.func("不存在.md")
+
+
+def test_read_ext_file_without_session(agent):
+    """无会话上下文时返回明确错误。"""
+    ra._set_session_id(None)
+    assert "错误" in tf.read_ext_file.func("x.md")
+
+
+# ---- read_kb_file
+
+def test_read_kb_file_pagination(agent, tmp_path, monkeypatch):
+    """按 Raw 白名单基名分段读派生正文。"""
+    from sources.docproc import doc_rebuilder
+    raw = tmp_path / "Raw"
+    src = tmp_path / "source"
+    raw.mkdir()
+    src.mkdir()
+    (raw / "报告.md").write_text("x", encoding="utf-8")
+    (src / "报告.md").write_text("知" * 9000, encoding="utf-8")
+    monkeypatch.setattr(doc_rebuilder, "RAW_DIR", raw)
+    monkeypatch.setattr(doc_rebuilder, "SOURCE_DIR", src)
+    out = tf.read_kb_file.func("报告.md", 0, 8000)
+    assert "知识库附件：报告.md" in out and "共 9000 字符" in out
+
+
+def test_read_kb_file_not_whitelisted(agent, tmp_path, monkeypatch):
+    """非 Raw 白名单基名返回错误。"""
+    from sources.docproc import doc_rebuilder
+    raw = tmp_path / "Raw"
+    raw.mkdir()
+    monkeypatch.setattr(doc_rebuilder, "RAW_DIR", raw)
+    assert "错误" in tf.read_kb_file.func("x.md")
+
+
+# ---- count_file_chars / count_ext_file_chars / count_kb_file_chars
+
+def test_count_file_chars_exact(agent, tmp_path):
+    """统计资产文件精确字符数，且不返回正文。"""
+    (tmp_path / "notes.md").write_text("字" * 1234, encoding="utf-8")
+    out = tf.count_file_chars.func("notes.md")
+    assert "共 1234 字符" in out
+    assert len(out) < 60  # 只回字数，不夹带正文
+
+
+def test_count_file_chars_not_exist_and_out_of_root(agent, tmp_path):
+    assert "错误" in tf.count_file_chars.func("nope.md")
+    assert "错误" in tf.count_file_chars.func("../outside.md")
+
+
+def test_count_file_chars_target_is_directory(agent, tmp_path):
+    (tmp_path / "d").mkdir()
+    assert "不是文件" in tf.count_file_chars.func("d")
+
+
+def test_count_ext_file_chars_by_name_and_key(agent, tmp_path, monkeypatch):
+    from sources.webui import uploads
+    monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
+    key = uploads.save_session_ext_file("s1", "报告.pdf", "外" * 9000)
+    assert key
+    assert "共 9000 字符" in tf.count_ext_file_chars.func("报告.pdf", None)
+    assert "共 9000 字符" in tf.count_ext_file_chars.func("报告.pdf", key)
+
+
+def test_count_ext_file_chars_not_found(agent, tmp_path, monkeypatch):
+    from sources.webui import uploads
+    monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
+    assert "找不到" in tf.count_ext_file_chars.func("不存在.md")
+
+
+def test_count_ext_file_chars_without_session(agent):
+    ra._set_session_id(None)
+    assert "错误" in tf.count_ext_file_chars.func("x.md")
+
+
+def test_count_kb_file_chars(agent, tmp_path, monkeypatch):
+    from sources.docproc import doc_rebuilder
+    raw = tmp_path / "Raw"
+    src = tmp_path / "source"
+    raw.mkdir()
+    src.mkdir()
+    (raw / "报告.md").write_text("x", encoding="utf-8")
+    (src / "报告.md").write_text("知" * 9000, encoding="utf-8")
+    monkeypatch.setattr(doc_rebuilder, "RAW_DIR", raw)
+    monkeypatch.setattr(doc_rebuilder, "SOURCE_DIR", src)
+    assert "共 9000 字符" in tf.count_kb_file_chars.func("报告.md")
+
+
+def test_count_kb_file_chars_not_whitelisted(agent, tmp_path, monkeypatch):
+    from sources.docproc import doc_rebuilder
+    raw = tmp_path / "Raw"
+    raw.mkdir()
+    monkeypatch.setattr(doc_rebuilder, "RAW_DIR", raw)
+    assert "错误" in tf.count_kb_file_chars.func("x.md")
+
+
 # ---- 未注入资产根目录
 
 def test_tools_report_missing_assets_root():
@@ -252,5 +424,6 @@ def test_tools_report_missing_assets_root():
         assert "未指定当前会话资产目录" in tf.create_file.func("a.md", "x")
         assert "未指定当前会话资产目录" in tf.list_directory.func("")
         assert "未指定当前会话资产目录" in tf.read_file.func("a.md")
+        assert "未指定当前会话资产目录" in tf.count_file_chars.func("a.md")
     finally:
         pass

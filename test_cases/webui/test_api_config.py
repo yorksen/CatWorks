@@ -4,7 +4,7 @@
 - GET /api/config 返回配置、模型 choices、版本、局域网 IP
 - POST /api/config 保存配置并热生效（refresh_clients、embedding_changed、rebind）
 - POST /api/models/refresh 按 category 刷新模型列表
-- 非法 chunk_size / chunk_overlap / agent_max_rounds 值保存时被归一
+- 非法 chunk_size / chunk_overlap / agent_max_rounds / llm_max_tokens 值保存时被归一
 - retrieval_threshold 越界 clip 到 [0,1]
 """
 
@@ -41,6 +41,7 @@ def cfg_mocks(monkeypatch, tmp_path):
         "embedding_model": "text-embedding-v1",
         "rebuild_max_workers": 4,
         "agent_max_rounds": 30,
+        "llm_max_tokens": 8192,
         "llm_provider": "dashscope",
         "llm_local_base_url": "",
         "llm_local_api_key": "",
@@ -69,6 +70,8 @@ def cfg_mocks(monkeypatch, tmp_path):
             merged["chunk_overlap_ratio"] = 0.1
         if merged["agent_max_rounds"] not in tuple(range(25, 101, 5)):
             merged["agent_max_rounds"] = 30
+        if merged["llm_max_tokens"] not in (4096, 8192, 16384, 32768, 65536, 131072):
+            merged["llm_max_tokens"] = 8192
         merged["retrieval_threshold"] = max(0.0, min(1.0, float(merged["retrieval_threshold"])))
         merged["hybrid_bm25_weight"] = max(0.0, min(1.0, float(merged["hybrid_bm25_weight"])))
         saved_configs.append(merged)
@@ -103,11 +106,13 @@ def test_get_config_returns_all_fields(cfg_mocks):
     cfg = obj["config"]
     assert cfg["chunk_size"] == 500
     assert cfg["agent_max_rounds"] == 30
+    assert cfg["llm_max_tokens"] == 8192
     assert cfg["retrieval_threshold"] == 0.3
     assert obj["version"] == mod.APP_VERSION
     assert obj["lan_ip"] == "192.168.1.100"
     assert "chunk_size_choices" in obj
     assert "agent_max_rounds_choices" in obj
+    assert "llm_max_tokens_choices" in obj
     assert "llm_model_choices" in obj
 
 
@@ -123,7 +128,8 @@ def test_get_config_unknown_path_not_handled(cfg_mocks):
 def test_post_config_saves_and_returns(cfg_mocks):
     """POST /api/config 保存配置并返回 ok/applied/embedding_changed/rebind。"""
     h = Handler()
-    body = json.dumps({"chunk_size": 1000, "agent_max_rounds": 50}).encode("utf-8")
+    body = json.dumps({"chunk_size": 1000, "agent_max_rounds": 50,
+                       "llm_max_tokens": 16384}).encode("utf-8")
     assert h._route_post_config("/api/config", body) is True
     obj, status = h.responses[-1]
     assert status == 200
@@ -131,6 +137,7 @@ def test_post_config_saves_and_returns(cfg_mocks):
     assert obj["applied"] is True
     assert obj["config"]["chunk_size"] == 1000
     assert obj["config"]["agent_max_rounds"] == 50
+    assert obj["config"]["llm_max_tokens"] == 16384
 
 
 def test_post_config_normalizes_invalid_chunk_size(cfg_mocks):
@@ -155,6 +162,22 @@ def test_post_config_normalizes_invalid_agent_rounds(cfg_mocks):
     body = json.dumps({"agent_max_rounds": 33}).encode("utf-8")
     h._route_post_config("/api/config", body)
     assert h.responses[-1][0]["config"]["agent_max_rounds"] == 30
+
+
+def test_post_config_normalizes_invalid_llm_max_tokens(cfg_mocks):
+    """非法 llm_max_tokens 保存时被归一到默认档位（8192）。"""
+    h = Handler()
+    body = json.dumps({"llm_max_tokens": 8000}).encode("utf-8")
+    h._route_post_config("/api/config", body)
+    assert h.responses[-1][0]["config"]["llm_max_tokens"] == 8192
+
+
+def test_post_config_normalizes_missing_llm_max_tokens(cfg_mocks):
+    """未携带 llm_max_tokens 时回退默认档位（8192），不报错。"""
+    h = Handler()
+    body = json.dumps({"chunk_size": 1000}).encode("utf-8")
+    h._route_post_config("/api/config", body)
+    assert h.responses[-1][0]["config"]["llm_max_tokens"] == 8192
 
 
 def test_post_config_clips_retrieval_threshold(cfg_mocks):

@@ -134,3 +134,30 @@ def test_do_delete_unknown_returns_404():
     h = FakeHandler("/api/nonexistent", "DELETE")
     h.do_DELETE()
     assert h.status == 404
+
+
+# ---- 全局异常兜底 ----
+
+def test_do_post_route_exception_returns_500_json(monkeypatch):
+    """路由方法抛异常时，do_POST 返回 500 JSON 而非断开连接（防 Failed to fetch）。"""
+    def boom(self, path, body):
+        raise RuntimeError("模拟路由内部崩溃")
+    monkeypatch.setattr(handler.Handler, "_route_post_misc", boom)
+    h = FakeHandler("/api/rebuild/stop", "POST", b"{}")
+    h.do_POST()
+    assert h.status == 500
+    data = json.loads(h.wfile.getvalue().decode("utf-8"))
+    assert data["ok"] is False
+    assert "error" in data
+
+
+def test_do_get_route_exception_returns_500_json(monkeypatch):
+    """GET 路由抛异常时同样返回 500 JSON。"""
+    def boom(self, path):
+        raise RuntimeError("模拟 GET 路由崩溃")
+    monkeypatch.setattr(handler.Handler, "_route_get_config", boom)
+    h = FakeHandler("/api/config", "GET")
+    h.do_GET()
+    assert h.status == 500
+    data = json.loads(h.wfile.getvalue().decode("utf-8"))
+    assert data["ok"] is False

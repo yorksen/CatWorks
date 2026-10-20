@@ -35,15 +35,22 @@ function getModelValue(sel, custom) {
   return sel.value === CUSTOM_OPT ? custom.value.trim() : sel.value;
 }
 // 纯档位下拉（无「自定义…」项）：用于问答最大轮数等固定候选
-function fillChoiceSelect(sel, choices, current) {
+// label 可选：把候选值格式化为显示文案（默认直接显示原值）
+function fillChoiceSelect(sel, choices, current, label) {
   sel.innerHTML = '';
+  const fmt = label || (v => String(v));
   (choices || []).forEach(v => {
     const o = document.createElement('option');
-    o.value = String(v); o.textContent = String(v);
+    o.value = String(v); o.textContent = fmt(v);
     sel.appendChild(o);
   });
   sel.value = String(current);
   if (sel.selectedIndex < 0 && sel.options.length) sel.selectedIndex = 0;
+}
+// token 档位显示文案：4096 -> 4k、8192 -> 8k、131072 -> 128k
+function fmtTokenChoice(v) {
+  const n = Number(v);
+  return n >= 1024 ? (n / 1024) + 'k' : String(v);
 }
 // 并发数取值 + 校验：必须是 1~100 的整数，非法返回 null
 function getWorkerValue() {
@@ -162,6 +169,7 @@ async function openSettings() {
   document.getElementById('cfgVersion').textContent = 'v1.0.0';
   fillModelSelect(lm, lmc, [], ''); fillModelSelect(em, emc, [], ''); fillModelSelect(vm, vmc, [], ''); fillModelSelect(wk, wkc, [], '');
   document.getElementById('cfgMaxRounds').innerHTML = '';
+  document.getElementById('cfgMaxTokens').innerHTML = '';
   try {
     const r = await fetch('/api/config');
     const j = await r.json();
@@ -177,6 +185,7 @@ async function openSettings() {
     fillModelSelect(vm, vmc, j.vision_model_choices || [], c.vision_model || '');
     fillModelSelect(wk, wkc, (j.rebuild_worker_choices || []).map(String), String(c.rebuild_max_workers || 4));
     fillChoiceSelect(document.getElementById('cfgMaxRounds'), j.agent_max_rounds_choices || [], c.agent_max_rounds || 30);
+    fillChoiceSelect(document.getElementById('cfgMaxTokens'), j.llm_max_tokens_choices || [], c.llm_max_tokens || 8192, fmtTokenChoice);
     // 提供方与本地连接信息
     document.getElementById('cfgLlmProvider').value = c.llm_provider || 'dashscope';
     document.getElementById('cfgEmbProvider').value = c.embedding_provider || 'dashscope';
@@ -225,6 +234,7 @@ async function openSettings() {
       vision_local_api_key: '',
       rebuild_max_workers: c.rebuild_max_workers || 4,
       agent_max_rounds: c.agent_max_rounds || 30,
+      llm_max_tokens: c.llm_max_tokens || 8192,
       retrieval_threshold: c.retrieval_threshold != null ? c.retrieval_threshold : 0.3,
       hybrid_bm25_weight: c.hybrid_bm25_weight != null ? c.hybrid_bm25_weight : 0.5,
       system_prompt: c.system_prompt || '',
@@ -234,6 +244,7 @@ async function openSettings() {
       vision_model_choices: j.vision_model_choices || [],
       rebuild_worker_choices: j.rebuild_worker_choices || [],
       agent_max_rounds_choices: j.agent_max_rounds_choices || [],
+      llm_max_tokens_choices: j.llm_max_tokens_choices || [],
     };
   } catch (e) {
     showToast('加载配置失败', 'error');
@@ -261,6 +272,7 @@ function resetToDefaultConfig() {
   fillModelSelect(vm, vmc, d.vision_model_choices, d.vision_model);
   fillModelSelect(wk, wkc, d.rebuild_worker_choices.map(String), String(d.rebuild_max_workers));
   fillChoiceSelect(document.getElementById('cfgMaxRounds'), d.agent_max_rounds_choices, d.agent_max_rounds);
+  fillChoiceSelect(document.getElementById('cfgMaxTokens'), d.llm_max_tokens_choices, d.llm_max_tokens, fmtTokenChoice);
   document.getElementById('cfgLlmProvider').value = d.llm_provider;
   document.getElementById('cfgEmbProvider').value = d.embedding_provider;
   document.getElementById('cfgLlmLocalModel').value = d.llm_local_model;
@@ -448,6 +460,7 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     embedding_model: embModel,
     rebuild_max_workers: workers,
     agent_max_rounds: Number(document.getElementById('cfgMaxRounds').value) || 30,
+    llm_max_tokens: Number(document.getElementById('cfgMaxTokens').value) || 8192,
     llm_provider: llmProvider,
     llm_local_base_url: document.getElementById('cfgLlmBaseUrl').value.trim(),
     llm_local_api_key: document.getElementById('cfgLlmLocalKey').value.trim(),
@@ -773,13 +786,24 @@ document.getElementById('btnRebuild').addEventListener('click', async () => {
 // 停止：仅停止选中的文件（按钮在无选中或选中无 running/queued 时被禁用）
 document.getElementById('btnStop').addEventListener('click', async () => {
   if (!selected.size) return;
-  try {
+  const payload = JSON.stringify({ files: [...selected] });
+  const doStop = async () => {
     const resp = await fetch('/api/rebuild/stop', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ files: [...selected] }),
+      body: payload,
     });
-    const data = await resp.json().catch(() => ({}));
+    return await resp.json().catch(() => ({}));
+  };
+  try {
+    let data;
+    try {
+      data = await doStop();
+    } catch (err) {
+      // 偶发网络抖动（如服务端重建期间瞬时连接重置）时自动重试一次
+      await new Promise(r => setTimeout(r, 300));
+      data = await doStop();
+    }
     const stopped = data.stopped || [];
     if (stopped.length) {
       showToast(`已请求停止 ${stopped.length} 个文件（当前处理完后停止）`);
@@ -827,14 +851,22 @@ async function pollRebuildStatus() {
     const done = Object.values(files).filter(f => f.status === 'done').length;
     // 轮询期间可能改变了文件的索引状态（灰色/黑色），重新拉取列表
     await loadRawFiles();
-    // 仅保留 failed 条目用于红色标记；done 恢复黑色由 loadRawFiles 处理，
-    // stopped 是用户主动停止不标红（状态条目随重建结束清空）
-    rebuildFiles = Object.fromEntries(failed);
+    // 仅保留 failed/stopped 条目：两者都代表知识不完整（失败需要重建、
+    // 停止后残留了半成品知识），done 的由 loadRawFiles 恢复黑色
+    const kept = Object.entries(files).filter(
+      ([, f]) => f.status === 'failed' || f.status === 'stopped'
+    );
+    rebuildFiles = Object.fromEntries(kept);
     baseStatus();
-    if (failed.length) {
+    if (kept.length) {
+      // 有 failed 或 stopped → 重新渲染以正确显示灰色/红色标记
       renderRawFiles();
-      setStatus(document.getElementById('sbStatusText').innerHTML +
-        ` · <span style="color:#d93025">解析失败 ${failed.length} 个（红色标记，悬停查看原因）</span>`);
+      const parts = [];
+      if (failed.length) parts.push(
+        `<span style="color:#d93025">解析失败 ${failed.length} 个（红色标记，悬停查看原因）</span>`);
+      if (stopped) parts.push(
+        `<span style="color:#e67e22">已停止 ${stopped} 个（橙色标记，知识不完整）</span>`);
+      setStatus(document.getElementById('sbStatusText').innerHTML + ' · ' + parts.join(' · '));
     }
     // 汇总 toast：重建批次中所有文件都进了终态
     if (s.total > 0) {

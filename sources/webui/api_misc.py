@@ -27,7 +27,13 @@ class MiscApiMixin:
                 files = data.get("files", [])
             except Exception:
                 files = []
-            ok, msg = doc_rebuilder.start_rebuild(files)
+            try:
+                ok, msg = doc_rebuilder.start_rebuild(files)
+            except Exception as e:
+                print(f"[重建] start_rebuild 异常：{type(e).__name__}: {e}", flush=True)
+                import traceback
+                traceback.print_exc()
+                ok, msg = False, f"启动重建失败：{type(e).__name__}"
             print(f"[重建] {msg}")
             self._send_json({"ok": ok, "message": msg}, 200 if ok else 409)
         elif path == "/api/rebuild/stop":
@@ -36,7 +42,15 @@ class MiscApiMixin:
                 files = data.get("files")  # None / [] / [name, ...]
             except Exception:
                 files = None
-            resp = doc_rebuilder.request_stop(files)
+            try:
+                resp = doc_rebuilder.request_stop(files)
+            except Exception as e:
+                # 停止请求本身不应抛异常；万一抛了也要返回 JSON 而非断开连接
+                # （否则前端 fetch 会收到 "Failed to fetch"）
+                print(f"[重建] request_stop 异常：{type(e).__name__}: {e}", flush=True)
+                import traceback
+                traceback.print_exc()
+                resp = {"stopped": [], "not_found": []}
             stopped = resp.get("stopped", [])
             if stopped:
                 print(f"[重建] 收到停止请求，目标: {stopped}")
