@@ -228,6 +228,14 @@
   /* 文档内容查看页：与问答页互斥显示（hidden 属性切换），随整页滚动 */
   .doc-view { height: 100%; overflow-y: auto; background: #fff; }
   .doc-header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px; padding: 10px 18px; background: rgba(255,255,255,.96); border-bottom: 1px solid #e5e7eb; backdrop-filter: blur(4px); }
+  /* macOS WKWebView：滚动条滑块会被 sticky 顶栏盖住，且 WebKit 自绘滚动条同样
+     在顶栏之后绘制（自绘滚动条不会覆盖在 sticky/backdrop-filter 元素之上），
+     CSS 层叠无法把滑块提到顶栏前。改从布局上规避：给 .doc-header 右缘留 8px
+     细条位，滚动条不再与顶栏重叠，自然不会“被顶栏挡住”。
+     说明：.doc-title 的 nowrap 会使标题过长时撑宽 doc-header，需允许其收缩
+     （min-width:0 + flex:1）否则 margin-right 会被挤出可视区导致滚动条仍被盖住。 */
+  html.is-mac .doc-header { margin-right: 8px; }
+  html.is-mac .doc-title { min-width: 0; flex: 1; }
   .btn-back { flex: none; padding: 6px 14px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; color: #374151; font-size: 13px; cursor: pointer; transition: background .15s; }
   .btn-back:hover { background: #f3f4f6; }
   .doc-title { font-size: 14px; font-weight: 600; color: #374151; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
