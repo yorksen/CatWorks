@@ -605,6 +605,12 @@ def _phase_b_commit_batch(items):
         # 术语重链 + 清理死链（全局一次性）
         _relink_all()
 
+        # 新切片已写入磁盘向量库、SQLite 索引也已重建，必须同步失效进程内缓存
+        # （FAISS 向量库 + BM25 分块）。否则进程仍持有重建前的旧向量库快照：
+        #   - /api/raw_files 的 indexed 判断查不到新切片，新文件被误标为「未建索引」（列表灰色字体）；
+        #   - 后续问答检索也走旧快照，新增文档的内容检索不到，直到重启进程才恢复。
+        doc_deleter._invalidate_runtime_caches()
+
         return dropped
 
 
@@ -671,6 +677,9 @@ def _extract_one(source_names):
                    (CONCEPT_DIR / f"{fname}.md").exists():
                     continue
                 f = (ENTITY_DIR if sub == "entity" else CONCEPT_DIR) / f"{fname}.md"
+                # 术语目录可能缺失（老版本工作区、用户误删、目录未随升级重建），
+                # 缺目录会让 write_text 抛 FileNotFoundError 并中断整个文件的重建
+                f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_text("", encoding="utf-8")
             created += 1
     return created

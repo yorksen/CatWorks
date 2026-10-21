@@ -20,7 +20,6 @@ import threading
 import time
 
 import dashscope
-from dashscope import Generation
 
 from sources.core import app_config
 from sources.core import prompts
@@ -273,32 +272,50 @@ VECTOR_K = 3                # 每个问题在向量库中取回的切片数
 
 # ---------- LLM 调用 ----------
 
+# 辅助链路（术语提取、翻译、标题生成、问题改写）的请求上限下限。推理型模型会先消耗
+# 隐藏推理 token，预算给小了会返回空正文；放大倍率用于在正文为空时逐步提高上限。
+MIN_LLM_TOKENS = 4096
+LLM_TOKEN_ESCALATE = 4
+MAX_LLM_ATTEMPTS = 3
+
+
 def call_llm(messages, max_tokens=2048):
     """调用 LLM，返回文本或 None。
 
-    按配置在 DashScope（原生 SDK）与本地部署模型（OpenAI 兼容接口）之间路由，
-    调用方无需感知提供方差异。
+    统一走 OpenAI 兼容协议（DashScope 兼容端点 / 本地部署），与问答链路的 ChatOpenAI
+    使用同一模型、同一端点，调用方无需感知提供方差异。
+
+    历史实现里 DashScope 分支走原生 SDK 的 Generation.call：原生接口只认其自有模型名，
+    对仅在兼容端点开放的模型（如 deepseek 系列）会返回 400「url error」，于是术语提取、
+    翻译、问题改写等辅助链路全部静默失败——表现为「构建成功，但一个实体/概念都没提取
+    出来」。改用兼容端点后与聊天模型一致，不会再出现这种能力割裂。
+
+    max_tokens 是调用方期望的「正文」预算。推理型模型（deepseek 等）在给出正文前会先
+    消耗大量隐藏推理 token，若请求上限给小了，会返回 finish_reason=length 且正文为空，
+    辅助链路同样静默失败。故实际请求上限不低于 MIN_LLM_TOKENS，并在正文为空时按
+    LLM_TOKEN_ESCALATE 倍率放大重试（最多 MAX_LLM_ATTEMPTS 次）。
     """
     lc = get_llm_config()
-    for attempt in range(1, 4):
+    api_key = lc["api_key"] or "EMPTY"  # 本地服务通常不校验 key，OpenAI 客户端要求非空
+    budget = max(max_tokens, MIN_LLM_TOKENS)
+    for attempt in range(1, MAX_LLM_ATTEMPTS + 1):
         try:
-            if lc["provider"] == "local":
-                from openai import OpenAI
+            from openai import OpenAI
 
-                client = OpenAI(base_url=lc["base_url"], api_key=lc["api_key"], timeout=120)
-                resp = client.chat.completions.create(
-                    model=lc["model"], messages=messages, max_tokens=max_tokens
-                )
-                return resp.choices[0].message.content
-            resp = Generation.call(
-                model=lc["model"], messages=messages, seed=42, max_tokens=max_tokens
+            client = OpenAI(base_url=lc["base_url"], api_key=api_key, timeout=180)
+            resp = client.chat.completions.create(
+                model=lc["model"], messages=messages, max_tokens=budget
             )
-            if resp.status_code == 200:
-                return resp.output.text
-            print(f"  LLM 返回 {resp.status_code}: {getattr(resp, 'message', '')}")
+            text = resp.choices[0].message.content
+            if text:
+                return text
+            # 正文为空：多为推理预算被耗尽，放大上限后再试
+            print(f"  LLM 正文为空（上限 {budget}），放大重试…")
         except Exception as e:
             print(f"  LLM 调用异常: {e}")
-        time.sleep(1)
+        if attempt < MAX_LLM_ATTEMPTS:
+            budget *= LLM_TOKEN_ESCALATE
+            time.sleep(1)
     return None
 
 

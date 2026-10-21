@@ -500,6 +500,34 @@ def test_phase_b_commit_drops_all_invalid_items(rb):
     assert dropped == ["gone.md"]
 
 
+def test_phase_b_commit_invalidates_runtime_vector_cache(rb, monkeypatch):
+    """Phase B 落盘后必须失效进程内向量库缓存。
+
+    否则进程继续持有重建前的旧 FAISS 快照：新文件在 /api/raw_files 中被误判为
+    「未建索引」（知识库列表灰色字体），问答检索也找不到新增内容，直到重启进程才恢复。
+    """
+    module, raw, source, *_ = rb
+    (raw / "a.md").write_text("x", encoding="utf-8")
+    (source / "a.md").write_text("内容" * 100, encoding="utf-8")
+    # build_index 内部把 source 路径相对 WIKI_DIR 计算，测试里指向 tmp 目录
+    import sources.kb.build_index_db as build_index_db
+    monkeypatch.setattr(build_index_db, "WIKI_DIR", source.parent)
+    # 模拟进程内已缓存旧向量库
+    sentinel = object()
+    vector_store._vector_store = sentinel
+
+    from langchain_core.documents import Document
+    dropped = _REAL_PHASE_B_COMMIT([{
+        "raw_name": "a.md", "cancel_event": threading.Event(),
+        "old_names": {"a.md"}, "source_names": {"a.md"}, "n_terms": 0,
+        "items": [(Document(page_content="内容", metadata={"source": "a.md"}),
+                   [0.1, 0.2, 0.3, 0.4])],
+    }])
+
+    assert dropped == []
+    assert vector_store._vector_store is None
+
+
 def test_phase_b_loop_marks_dropped_stopped(rb, monkeypatch):
     """_phase_b_loop 把失效项收敛为 stopped，把有效项置 done。"""
     module, raw, *_ = rb
@@ -665,6 +693,25 @@ def test_extract_one_skips_existing_term_file(rb, monkeypatch):
 
     n = module._extract_one(["a.md"])
     assert n == 0
+
+
+def test_extract_one_creates_missing_term_dirs(rb, monkeypatch):
+    """术语目录缺失时自动创建，不能让整篇文件的重建因 FileNotFoundError 中断。"""
+    module, _, source, entity, concept, _, _orig_extract_one = rb
+    monkeypatch.setattr(module, "_extract_one", _orig_extract_one)
+    import shutil
+    shutil.rmtree(entity)
+    shutil.rmtree(concept)
+    (source / "a.md").write_text("华为发布了新产品，云栖大会在杭州举办。", encoding="utf-8")
+
+    monkeypatch.setattr(module.extract_terms, "extract_from_doc",
+                        lambda t, c: ({"华为"}, {"云栖大会"}))
+    monkeypatch.setattr(module.extract_terms, "jieba_candidates", lambda t: set())
+
+    n = module._extract_one(["a.md"])
+    assert n == 2
+    assert (entity / "华为.md").exists()
+    assert (concept / "云栖大会.md").exists()
 
 
 def test_embed_batches_retries_then_fails():
