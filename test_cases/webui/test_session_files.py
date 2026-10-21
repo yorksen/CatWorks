@@ -96,6 +96,19 @@ def test_relaxed_key_regex_still_rejects_unsafe(sess_files):
         assert uploads.load_session_ext_file("sid1", bad) is None
 
 
+def test_long_ext_file_reads_full_text_not_context_copy(sess_files):
+    """长文档落盘的是完整正文，只有返回给前端的上下文副本按上限截断。
+
+    浏览预览必须按 key 回读完整副本，否则长文档只能看到前半段（回归用例）。
+    """
+    body = "".join(f"第{i}段内容。" for i in range(6000))
+    assert len(body) > uploads.CONTEXT_MAX_TEXT_CHARS
+    key = uploads.save_session_ext_file("sid1", "长文档.md", body)
+    full = uploads.load_session_ext_file("sid1", key)
+    assert full == body
+    assert len(full) > uploads.CONTEXT_MAX_TEXT_CHARS
+
+
 def test_parse_external_docs_keeps_fullwidth_key(sess_files):
     """请求体里带全角标点的 key 不再被丢弃（旧校验会丢弃 → 引用解析退回内存缓存）。"""
     key = "报告（终稿）.abcd1234.md"

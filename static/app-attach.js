@@ -394,29 +394,30 @@ function _attachChipDragStart(e) {
 document.getElementById('chatList').addEventListener('dragstart', _attachChipDragStart);
 document.getElementById('attachChips').addEventListener('dragstart', _attachChipDragStart);
 
-// 从会话临时目录（SessionFiles）回读外部附件文本并打开预览
-//（内存缓存已空时的跨启动回退；成功后写入 extTextCache 供后续秒开）
+// 从会话临时目录（SessionFiles）回读外部附件的完整正文；失败返回 null 由调用方决定回退。
+// 内存里的 externalDocs.text 是发给大模型的上下文副本（按 CONTEXT_MAX_TEXT_CHARS
+// 截断），只适合做兜底；浏览/预览必须用这里的落盘完整副本，否则长文档只显示前半段。
 // key 为精确匹配；key 缺失（修复前的历史引用卡片）时由后端按 name 兜底：
-// 唯一匹配正常打开，同名多份返回 409 提示重建引用
-async function openSessionExtFile(sid, key, name) {
+// 唯一匹配正常返回，同名多份返回明确提示
+async function readSessionExtFile(sid, key, name) {
   try {
     let url = '/api/session_ext_file?sid=' + encodeURIComponent(sid)
       + '&name=' + encodeURIComponent(name);
     if (key) url += '&key=' + encodeURIComponent(key);
     const resp = await fetch(url);
     const data = await resp.json();
-    if (!resp.ok || !data.ok) throw new Error(data.error || 'HTTP ' + resp.status);
+    if (!resp.ok || !data.ok) return null;
     const ident = key || data.name || name;
     extTextCache[ident] = { text: data.text, size: new Blob([data.text]).size };
-    openTextDocView(name, data.text);
+    return data.text;
   } catch (e) {
-    showToast('回读临时附件失败：' + e.message + '，请重新添加该文件', true);
+    return null;
   }
 }
 
 // 双击卡片打开内容：知识库→主面板文档视图；外部→主面板临时视图；
 // 资产→等同资产面板打开（普通模式替换聊天页，交互模式走文件预览编辑窗口）
-function openAttachChipContent(chip) {
+async function openAttachChipContent(chip) {
   if (!chip) return;
   const name = chip.getAttribute('data-name') || '';
   if (!name) return;
@@ -433,13 +434,18 @@ function openAttachChipContent(chip) {
   if (kind === 'ext') {
     const key = chip.getAttribute('data-key') || '';
     const ident = key || name;
+    // 优先回读会话目录里的完整落盘副本：内存 doc.text 是发给大模型的上下文副本
+    // （按 CONTEXT_MAX_TEXT_CHARS 截断），直接拿来浏览只能看到前半段。
+    // 回读失败（无落盘副本/会话已删）再退回内存，保证老数据仍可查看。
+    if (currentSessionId) {
+      const full = await readSessionExtFile(currentSessionId, key, name);
+      if (full !== null) { openTextDocView(name, full); return; }
+    }
     const doc = externalDocs.find(d => _attIdent(d) === ident);
     const cached = extTextCache[ident];
     const text = doc && typeof doc.text === 'string' && doc.text ? doc.text : (cached ? cached.text : null);
     if (!text) {
-      // 内存已空（页面刷新/应用重启）：优先按 key 精确回读；无 key 的历史卡片
-      // 由后端按 name 兜底（唯一匹配可打开，同名多份会返回明确提示重建引用）
-      if (currentSessionId) { openSessionExtFile(currentSessionId, key, name); return; }
+      // 内存已空（页面刷新/应用重启）：无落盘副本可回读，只能提示重新添加
       showToast('临时附件内容已不在内存，且无落盘副本可回读，请重新添加该文件查看', true);
       return;
     }
