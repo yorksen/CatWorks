@@ -8,6 +8,11 @@
 - 正文超 20000 字符截断（外部附件落盘 spec 沿用此既有约束）；
 - 落盘重名文件自动追加 (N) 后缀（_unique_path）。
 
+《附件上传解析进度反馈》：
+- context/parse 为 task_id 必填的流式 NDJSON：progress(15/30/50/70/90) + result/aborted/error；
+- 新增 context/parse/cancel：设置停止标记（幂等），删除已落盘半成品；
+- _extract_context_file_text 支持 progress 回调与 should_stop 停止检查点。
+
 《外部附件落盘与文档标题标识》：
 - zip 上传完整还原目录结构，嵌套 zip 被继续解压，恶意路径条目被拦截；
 - 同名不同内容共存（key 含哈希）；
@@ -283,11 +288,11 @@ def test_chinese_filename_with_brackets_roundtrip(sess_files):
     assert (text, matched_key, ambiguous) == ("内容", key, False)
 
 
-# ---- context/parse 路由契约
+# ---- context/parse 路由契约（task_id 必填的流式 NDJSON）
 
 @pytest.fixture()
 def parse_env(tmp_path, monkeypatch):
-    """AskApiMixin Handler 替身，限制调小便于测试。"""
+    """AskApiMixin Handler 替身（流式 NDJSON 响应），限制调小便于测试。"""
     import sources.webui.api_ask as mod
     monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
     monkeypatch.setattr(mod, "CONTEXT_MAX_UPLOAD_BYTES", 10)
@@ -298,10 +303,39 @@ def parse_env(tmp_path, monkeypatch):
         def __init__(self):
             self.path = "/api/context/parse"
             self.headers = {}
-            self.responses = []
+            self.responses = []        # 前置校验的 JSON 错误响应
+            self.wfile = BytesIO()     # 流式 NDJSON 响应体
+            self.status = None
+            self.headers_sent = {}
 
         def _send_json(self, obj, status=200):
             self.responses.append((obj, status))
+
+        def send_response(self, status):
+            self.status = status
+
+        def send_header(self, key, value):
+            self.headers_sent[key] = value
+
+        def end_headers(self):
+            pass
+
+        @property
+        def events(self):
+            out = []
+            for line in self.wfile.getvalue().decode("utf-8").splitlines():
+                line = line.strip()
+                if line:
+                    out.append(json.loads(line))
+            return out
+
+        @property
+        def result(self):
+            """流式响应中的 result 事件（业务结果载体，替代旧一次性 JSON）。"""
+            for ev in reversed(self.events):
+                if ev.get("type") == "result":
+                    return ev
+            return None
 
     return mod, uploads, Handler
 
@@ -333,13 +367,44 @@ def test_parse_rejects_non_multipart(parse_env):
     assert status == 400 and obj["ok"] is False
 
 
+def test_parse_requires_task_id(parse_env):
+    """task_id 必填：缺失或非法时返回 400，旧的一次性 JSON 调用方式不再接受。"""
+    _, _, Handler = parse_env
+    h = Handler()
+    body, ctype = _multipart(files=[("a.md", "hi")])
+    h.headers["Content-Type"] = ctype
+    h._route_post_ask("/api/context/parse", body)
+    obj, status = h.responses[-1]
+    assert status == 400 and obj["ok"] is False
+    assert "task_id" in obj["error"]
+    # 未进入流式响应
+    assert h.events == []
+
+
+def test_parse_progress_events_in_order(parse_env):
+    """A~E 检查点进度事件按序推送（15/30/50/70/90），随后 result 事件收尾。"""
+    _, _, Handler = parse_env
+    h = Handler()
+    body, ctype = _multipart(
+        fields={"task_id": "t1", "session_id": "s1"},
+        files=[("note.md", "hi")],
+    )
+    h.headers["Content-Type"] = ctype
+    h._route_post_ask("/api/context/parse", body)
+    assert h.headers_sent["Content-Type"].startswith("application/x-ndjson")
+    pcts = [e["pct"] for e in h.events if e["type"] == "progress"]
+    assert pcts == [15, 30, 50, 70, 90]
+    assert all(e["task_id"] == "t1" for e in h.events)
+    assert h.events[-1]["type"] == "result"
+
+
 def test_parse_rejects_bad_extension(parse_env):
     _, _, Handler = parse_env
     h = Handler()
-    body, ctype = _multipart(files=[("a.txt", "hi")])
+    body, ctype = _multipart(fields={"task_id": "t1"}, files=[("a.txt", "hi")])
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)
-    obj = h.responses[-1][0]
+    obj = h.result
     assert obj["ok"] is True
     assert len(obj["docs"]) == 0
     assert any("不支持" in s["reason"] for s in obj["skipped"])
@@ -348,20 +413,22 @@ def test_parse_rejects_bad_extension(parse_env):
 def test_parse_rejects_oversize(parse_env):
     mod, _, Handler = parse_env
     h = Handler()
-    body, ctype = _multipart(files=[("big.md", "x" * (mod.CONTEXT_MAX_UPLOAD_BYTES + 1))])
+    body, ctype = _multipart(
+        fields={"task_id": "t1"},
+        files=[("big.md", "x" * (mod.CONTEXT_MAX_UPLOAD_BYTES + 1))])
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)
-    obj = h.responses[-1][0]
+    obj = h.result
     assert any("超过 20MB" in s["reason"] for s in obj["skipped"])
 
 
 def test_parse_rejects_empty_file(parse_env):
     _, _, Handler = parse_env
     h = Handler()
-    body, ctype = _multipart(files=[("empty.md", "")])
+    body, ctype = _multipart(fields={"task_id": "t1"}, files=[("empty.md", "")])
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)
-    obj = h.responses[-1][0]
+    obj = h.result
     assert any("空文件" in s["reason"] for s in obj["skipped"])
 
 
@@ -369,10 +436,10 @@ def test_parse_truncates_long_text(parse_env):
     """正文超过 20000 字符时截断而非拒绝（沿用既有约束）。"""
     mod, _, Handler = parse_env
     h = Handler()
-    body, ctype = _multipart(files=[("long.md", "1234567890")])
+    body, ctype = _multipart(fields={"task_id": "t1"}, files=[("long.md", "1234567890")])
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)
-    doc = h.responses[-1][0]["docs"][0]
+    doc = h.result["docs"][0]
     assert len(doc["text"]) == mod.CONTEXT_MAX_TEXT_CHARS
     assert doc["text"] == "12345"
 
@@ -382,12 +449,12 @@ def test_parse_dedup_same_content(parse_env):
     _, _, Handler = parse_env
     h = Handler()
     body, ctype = _multipart(
-        fields={"session_id": "s1"},
+        fields={"task_id": "t1", "session_id": "s1"},
         files=[("a.md", "same"), ("a.md", "same")],
     )
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)
-    obj = h.responses[-1][0]
+    obj = h.result
     assert len(obj["docs"]) == 1
     assert any("与已添加的附件内容相同" in s["reason"] for s in obj["skipped"])
 
@@ -397,12 +464,12 @@ def test_parse_with_session_id_saves_key_and_file(parse_env):
     _, uploads_mod, Handler = parse_env
     h = Handler()
     body, ctype = _multipart(
-        fields={"session_id": "s1"},
+        fields={"task_id": "t1", "session_id": "s1"},
         files=[("note.md", "hello")],
     )
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)
-    doc = h.responses[-1][0]["docs"][0]
+    doc = h.result["docs"][0]
     assert doc["key"].startswith("note.") and doc["key"].endswith(".md")
     assert (uploads_mod.SESSION_FILES_DIR / "s1" / doc["key"]).is_file()
 
@@ -411,10 +478,12 @@ def test_parse_without_session_id_no_key(parse_env):
     """无 session_id：不落盘，不返回 key，退回按文件名去重。"""
     _, _, Handler = parse_env
     h = Handler()
-    body, ctype = _multipart(files=[("note.md", "hello"), ("note.md", "hello")])
+    body, ctype = _multipart(
+        fields={"task_id": "t1"},
+        files=[("note.md", "hello"), ("note.md", "hello")])
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)
-    obj = h.responses[-1][0]
+    obj = h.result
     assert len(obj["docs"]) == 1
     assert "key" not in obj["docs"][0]
     assert any("同名文件重复" in s["reason"] for s in obj["skipped"])
@@ -426,12 +495,12 @@ def test_parse_save_failure_returns_doc_without_key(parse_env, monkeypatch):
     monkeypatch.setattr(mod, "save_session_ext_file", lambda *a, **k: None)
     h = Handler()
     body, ctype = _multipart(
-        fields={"session_id": "s1"},
+        fields={"task_id": "t1", "session_id": "s1"},
         files=[("note.md", "hello")],
     )
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)
-    obj = h.responses[-1][0]
+    obj = h.result
     assert obj["ok"] is True
     doc = obj["docs"][0]
     assert doc["name"] == "note.md"
@@ -449,10 +518,12 @@ def test_upload_accepts_pdf(parse_env, make_pdf, monkeypatch):
     pdf = make_pdf([{"texts": [(72, 700, 10, "First page body")]},
                     {"texts": [(72, 700, 10, "Second page body")]}])
     h = Handler()
-    body, ctype = _multipart(files=[(pdf.name, pdf.read_bytes())])
+    body, ctype = _multipart(
+        fields={"task_id": "t1"},
+        files=[(pdf.name, pdf.read_bytes())])
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)
-    obj = h.responses[-1][0]
+    obj = h.result
 
     assert obj["ok"] is True
     assert obj["skipped"] == []
@@ -467,9 +538,357 @@ def test_parse_max_docs_limit(parse_env):
     mod, _, Handler = parse_env
     h = Handler()
     files = [(f"f{i}.md", str(i)) for i in range(mod.CONTEXT_MAX_DOCS + 1)]
-    body, ctype = _multipart(files=files)
+    body, ctype = _multipart(fields={"task_id": "t1"}, files=files)
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)
-    obj = h.responses[-1][0]
+    obj = h.result
     assert len(obj["docs"]) == mod.CONTEXT_MAX_DOCS
     assert any("最多" in s["reason"] for s in obj["skipped"])
+
+
+# ---- 取消与中止（task_id 机制）
+
+def test_cancel_idempotent(parse_env):
+    """cancel 对不存在/非法的 task_id 幂等返回 ok。"""
+    _, _, Handler = parse_env
+    h = Handler()
+    h._route_post_ask("/api/context/parse/cancel",
+                      json.dumps({"task_id": "nope"}).encode("utf-8"))
+    assert h.responses[-1][0] == {"ok": True}
+    # 非法请求体同样幂等
+    h._route_post_ask("/api/context/parse/cancel", b"not-json")
+    assert h.responses[-1][0] == {"ok": True}
+
+
+def test_parse_abort_via_cancel(parse_env, monkeypatch):
+    """解析中调用 cancel：停止标记在检查点命中，推送 aborted，不落盘不留 result。"""
+    mod, uploads_mod, Handler = parse_env
+
+    def fake_extract(name, payload, work_dir, progress=None, should_stop=None):
+        # 模拟解析到一半用户点 ×：通过 cancel 路由设置停止标记
+        h2 = Handler()
+        h2._route_post_ask("/api/context/parse/cancel",
+                           json.dumps({"task_id": "t1"}).encode("utf-8"))
+        assert h2.responses[-1][0]["ok"] is True
+        if should_stop is not None and should_stop():
+            raise uploads.ParseAborted(name)
+        raise AssertionError("停止标记未生效")
+
+    monkeypatch.setattr(mod, "_extract_context_file_text", fake_extract)
+    h = Handler()
+    body, ctype = _multipart(
+        fields={"task_id": "t1", "session_id": "s1"},
+        files=[("a.md", "hello")],
+    )
+    h.headers["Content-Type"] = ctype
+    h._route_post_ask("/api/context/parse", body)
+    types = [e["type"] for e in h.events]
+    assert types == ["aborted"]
+    assert h.events[0]["task_id"] == "t1"
+    # 半成品不落盘
+    assert not (uploads_mod.SESSION_FILES_DIR / "s1").exists()
+    # 任务结束后从注册表移除
+    assert "t1" not in mod._PARSE_TASKS
+
+
+def test_cancel_deletes_saved_partial(parse_env):
+    """任务已落盘的半成品 key 在 cancel 时被删除，停止标记被设置。"""
+    import threading
+    mod, uploads_mod, Handler = parse_env
+    key = uploads_mod.save_session_ext_file("s1", "a.md", "内容")
+    assert (uploads_mod.SESSION_FILES_DIR / "s1" / key).is_file()
+    with mod._parse_tasks_lock:
+        mod._PARSE_TASKS["t9"] = {"stop": threading.Event(), "keys": [key], "sid": "s1"}
+    h = Handler()
+    h._route_post_ask("/api/context/parse/cancel",
+                      json.dumps({"task_id": "t9"}).encode("utf-8"))
+    assert h.responses[-1][0]["ok"] is True
+    assert not (uploads_mod.SESSION_FILES_DIR / "s1" / key).exists()
+    assert mod._PARSE_TASKS["t9"]["stop"].is_set()
+    mod._PARSE_TASKS.pop("t9", None)
+
+
+def test_parse_all_files_skipped_still_returns_ok_true(parse_env):
+    """全部文件被跳过（空 + 不支持 + 超限）→ result 事件 ok=True，docs=[]，skipped 全有。"""
+    mod, _, Handler = parse_env
+    h = Handler()
+    body, ctype = _multipart(
+        fields={"task_id": "t-allskip"},
+        files=[("empty.md", b""), ("bad.txt", b"hi"), ("big.md", ("x" * (mod.CONTEXT_MAX_UPLOAD_BYTES + 1)).encode("utf-8"))],
+    )
+    h.headers["Content-Type"] = ctype
+    h._route_post_ask("/api/context/parse", body)
+    obj = h.result
+    assert obj["ok"] is True
+    assert obj["docs"] == []
+    assert len(obj["skipped"]) == 3
+    reasons = {s["reason"] for s in obj["skipped"]}
+    assert "空文件" in reasons
+    assert any("不支持" in r for r in reasons)
+    assert any("超过" in r for r in reasons)
+
+
+def test_parse_path_traversal_filename_rejected(parse_env):
+    """文件名含 `../` 穿越段 → 被 Path(...).name 安全化为合法文件名，正常解析。"""
+    mod, _, Handler = parse_env
+    h = Handler()
+    # fixture 的 CONTEXT_MAX_TEXT_CHARS=5，内容会被截断为前 5 字符
+    body, ctype = _multipart(
+        fields={"task_id": "t-safe"},
+        files=[("../../evil.md", b"hello")],  # 5 字节 < fixture 的 10 字节上限
+    )
+    h.headers["Content-Type"] = ctype
+    h._route_post_ask("/api/context/parse", body)
+    obj = h.result
+    # Path("../../evil.md").name == "evil.md"，安全化后应能正常处理
+    assert obj["ok"] is True
+    assert len(obj["docs"]) == 1, f"skipped={obj.get('skipped')}"
+    assert obj["docs"][0]["text"] == "hello"   # 刚好 5 字符，截断后还是自己
+
+
+def test_parse_mixed_valid_and_invalid_files(parse_env):
+    """多文件混合：1 个有效 md + 1 个 oversize + 1 个不支持扩展名 → 有效文件正常落盘。"""
+    mod, _, Handler = parse_env
+    h = Handler()
+    body, ctype = _multipart(
+        fields={"task_id": "t-mix", "session_id": "s1"},
+        files=[
+            ("good.md", b"ok"),                   # 2 字节 < 10 字节上限 → 通过
+            ("big.md", ("x" * (mod.CONTEXT_MAX_UPLOAD_BYTES + 1)).encode("utf-8")),
+            ("bad.exe", b"\x00\x01\x02"),
+        ],
+    )
+    h.headers["Content-Type"] = ctype
+    h._route_post_ask("/api/context/parse", body)
+    obj = h.result
+    assert obj["ok"] is True
+    assert len(obj["docs"]) == 1, f"skipped={obj.get('skipped')}"
+    assert obj["docs"][0]["text"] == "ok"
+    assert len(obj["skipped"]) == 2
+
+
+def test_parse_error_event_format(parse_env, monkeypatch):
+    """最外层异常（work_root 创建失败）→ 发 NDJSON error 事件而非崩溃。"""
+    mod, _, Handler = parse_env
+
+    # 单文件异常会被 except Exception 捕获并转为 skipped（L148），
+    # 要触发全局 error 事件必须 mock 循环外的代码。
+    # 直接 mock tempfile.mkdtemp 会炸掉 pytest fixture 本身（fixture 初始化也会调用），
+    # 所以用 prefix 判断只拦截 api_ask.py 里 "wiki_ctx_" 前缀的那次调用
+    import tempfile as tf
+
+    orig_mkdtemp = tf.mkdtemp
+
+    def guarded_mkdtemp(suffix=None, prefix=None, dir=None):
+        if prefix and "wiki_ctx" in str(prefix):
+            raise OSError("临时目录创建失败")
+        return orig_mkdtemp(suffix=suffix, prefix=prefix, dir=dir)
+
+    monkeypatch.setattr(tf, "mkdtemp", guarded_mkdtemp)
+
+    h = Handler()
+    body, ctype = _multipart(
+        fields={"task_id": "t-err", "session_id": "s1"},
+        files=[("note.md", b"hi")],
+    )
+    h.headers["Content-Type"] = ctype
+    h._route_post_ask("/api/context/parse", body)
+
+    ev_types = [e["type"] for e in h.events]
+    assert "error" in ev_types, f"events={h.events}"
+    err_ev = next(e for e in h.events if e["type"] == "error")
+    assert err_ev["task_id"] == "t-err"
+    assert "OSError" in err_ev["error"]
+    # error 事件不应伴随 result
+    assert "result" not in ev_types
+
+
+def test_extract_progress_checkpoints_and_stop(tmp_path):
+    """_extract_context_file_text 的 progress 回调与 should_stop 检查点行为。"""
+    pcts = []
+    text = uploads._extract_context_file_text(
+        "a.md", "你好".encode("utf-8"), tmp_path, progress=pcts.append)
+    assert text == "你好"
+    assert pcts == [15, 30, 50, 70]
+    # 停止标记命中即抛 ParseAborted
+    with pytest.raises(uploads.ParseAborted):
+        uploads._extract_context_file_text(
+            "a.md", b"hi", tmp_path, should_stop=lambda: True)
+
+
+# ---- 中断安全落盘（spec《上传中断安全与残留清理》AC-1/2）
+
+def test_atomic_write_bytes_creates_file_without_part(tmp_path):
+    """原子写入成功：目标内容完整，同目录不残留 .part。"""
+    target = tmp_path / "note.md"
+    uploads.atomic_write_bytes(target, b"hello")
+    assert target.read_bytes() == b"hello"
+    assert not list(tmp_path.glob("*.part"))
+    assert [p.name for p in tmp_path.iterdir()] == ["note.md"]
+
+
+def test_atomic_write_text_replaces_existing_atomically(tmp_path):
+    """原子写入覆盖旧文件：旧内容整体被替换，不产生 .part 残留。"""
+    target = tmp_path / "note.md"
+    target.write_text("旧内容", encoding="utf-8")
+    uploads.atomic_write_text(target, "新内容")
+    assert target.read_text(encoding="utf-8") == "新内容"
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_atomic_write_failure_leaves_no_part_and_keeps_old(tmp_path, monkeypatch):
+    """写入途中失败：目标保持旧内容，临时 .part 被清理，异常原样抛出。"""
+    target = tmp_path / "note.md"
+    target.write_text("旧内容", encoding="utf-8")
+
+    def boom(src, dst):
+        raise OSError("磁盘已满")
+
+    monkeypatch.setattr(uploads.os, "replace", boom)
+    with pytest.raises(OSError):
+        uploads.atomic_write_text(target, "新内容")
+    assert target.read_text(encoding="utf-8") == "旧内容"
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_atomic_write_failure_on_new_file_leaves_nothing(tmp_path, monkeypatch):
+    """写新文件时失败：目标文件不存在，也不留 .part。"""
+    monkeypatch.setattr(uploads.os, "replace",
+                        lambda src, dst: (_ for _ in ()).throw(OSError("失败")))
+    target = tmp_path / "new.md"
+    with pytest.raises(OSError):
+        uploads.atomic_write_bytes(target, b"data")
+    assert not target.exists()
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_save_session_ext_file_atomic(tmp_path, monkeypatch):
+    """会话扩展上下文落盘无 .part 残留（AC-3）。"""
+    monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
+    key = uploads.save_session_ext_file("s1", "笔记.md", "正文内容")
+    p = uploads.session_ext_dir("s1") / key
+    assert p.read_text(encoding="utf-8") == "正文内容"
+    assert not list(uploads.SESSION_FILES_DIR.rglob("*.part"))
+
+
+def test_zip_extract_members_atomic(tmp_path):
+    """zip 解压产物原子落盘，目录中无 .part 残留（AC-5）。"""
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("docs/a.md", "甲")
+        zf.writestr("docs/b.md", "乙")
+    out = tmp_path / "out"
+    out.mkdir()
+    skipped = []
+    uploads._process_zip_upload(buf.getvalue(), out, skipped)
+    assert skipped == []
+    assert not list(out.rglob("*.part"))
+    assert (out / "docs" / "a.md").read_text(encoding="utf-8") == "甲"
+
+
+# ---- 启动残留清理（spec AC-6/7/8/12）
+
+@pytest.fixture()
+def cleanup_env(tmp_path, monkeypatch):
+    """隔离三类扫描根：系统临时目录、资产库、SessionFiles。"""
+    import time
+
+    temp_root = tmp_path / "temp"
+    assets_root = tmp_path / "assets"
+    sess_root = tmp_path / "SessionFiles"
+    for d in (temp_root, assets_root, sess_root):
+        d.mkdir()
+    monkeypatch.setattr(uploads.tempfile, "gettempdir", lambda: str(temp_root))
+    monkeypatch.setattr(uploads, "ASSETS_DIR", assets_root)
+    monkeypatch.setattr(uploads, "SESSION_FILES_DIR", sess_root)
+    return uploads, temp_root, assets_root, sess_root, time
+
+
+def test_cleanup_removes_stale_parse_temp_dirs(cleanup_env):
+    """超过年龄阈值的 wiki_ctx_* / wiki_asset_* 目录被删除（AC-6）。"""
+    mod, temp_root, _, _, time = cleanup_env
+    old = temp_root / "wiki_ctx_abc"
+    old2 = temp_root / "wiki_asset_xyz"
+    keep = temp_root / "unrelated_dir"
+    for d in (old, old2, keep):
+        d.mkdir()
+        (d / "x.png").write_bytes(b"1")
+    past = time.time() - 7200
+    for d in (old, old2, keep):
+        os.utime(d, (past, past))
+
+    removed = mod.cleanup_stale_artifacts()
+    assert removed == 2
+    assert not old.exists() and not old2.exists()
+    assert keep.exists()
+
+
+def test_cleanup_keeps_fresh_parse_temp_dirs(cleanup_env):
+    """未超过阈值的目录保留（可能是另一实例正在使用，AC-7）。"""
+    mod, temp_root, _, _, _ = cleanup_env
+    fresh = temp_root / "wiki_ctx_new"
+    fresh.mkdir()
+    (fresh / "x.png").write_bytes(b"1")
+
+    assert mod.cleanup_stale_artifacts() == 0
+    assert fresh.exists()
+
+
+def test_cleanup_removes_stale_part_files(cleanup_env):
+    """资产库与 SessionFiles 中过期的隐藏 .part 被删除（AC-8）。"""
+    mod, _, assets_root, sess_root, time = cleanup_env
+    a_part = assets_root / "sub" / ".note.md.part"
+    s_part = sess_root / "s1" / ".ext.md.part"
+    fresh_part = assets_root / ".fresh.md.part"
+    normal = assets_root / "sub" / "note.md"
+    for p in (a_part, s_part, fresh_part, normal):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+    past = time.time() - 7200
+    for p in (a_part, s_part):
+        os.utime(p, (past, past))
+
+    removed = mod.cleanup_stale_artifacts()
+    assert removed == 2
+    assert not a_part.exists() and not s_part.exists()
+    assert fresh_part.exists()          # 阈值内保留
+    assert normal.exists()              # 正常资产不受影响
+
+
+def test_cleanup_ignores_non_hidden_part(cleanup_env):
+    """非隐藏的 *.part（用户自己命名的文件）不被当残留删除。"""
+    mod, _, assets_root, _, time = cleanup_env
+    keep = assets_root / "manual.part"
+    keep.write_bytes("用户文件".encode("utf-8"))
+    past = time.time() - 7200
+    os.utime(keep, (past, past))
+
+    assert mod.cleanup_stale_artifacts() == 0
+    assert keep.exists()
+
+
+def test_cleanup_is_idempotent_and_tolerant(cleanup_env, monkeypatch):
+    """重复调用不抛异常；单个条目删除失败不影响其他条目（AC-12）。"""
+    mod, temp_root, assets_root, _, time = cleanup_env
+    bad = temp_root / "wiki_ctx_bad"
+    good = temp_root / "wiki_ctx_good"
+    for d in (bad, good):
+        d.mkdir()
+    past = time.time() - 7200
+    for d in (bad, good):
+        os.utime(d, (past, past))
+
+    real_rmtree = mod.shutil.rmtree
+
+    def flaky_rmtree(path, *args, **kwargs):
+        if Path(path).name == "wiki_ctx_bad":
+            raise OSError("占用中")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(mod.shutil, "rmtree", flaky_rmtree)
+    removed = mod.cleanup_stale_artifacts()
+    assert removed == 1                  # good 被删，bad 失败但不影响
+    assert good.exists() is False
+    assert bad.exists() is True
+    # 再跑一次不抛异常
+    mod.cleanup_stale_artifacts() is not None

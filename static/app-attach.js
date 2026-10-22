@@ -5,6 +5,10 @@
 let attachedFiles = [];
 let externalDocs = [];
 let refDocs = [];   // 引用型附件 [{name, orig, size?}]——只按名引用此前发送过的文件，发送时不重复携带内容
+// 解析中占位附件 [{taskId, name, size, pct, done, xhr}]：灰字 + 底部进度条，
+// 计入附件总数与按名去重；点 × 立即移除并后台取消后端任务
+let parsingDocs = [];
+window.hasParsingAttach = function () { return parsingDocs.length > 0; };
 const extTextCache = {};   // name -> {text, size}：外部文件文本的页面级缓存（发送/移除后仍可双击查看）
 function fileTypeIcon(name) {
   const ext = (name.split('.').pop() || '').toLowerCase();
@@ -74,14 +78,32 @@ function chipHtml(name, removable, kind, size, orig, key) {
     (removable ? '<button class="aic-x" type="button" onclick="' + xFn + '" title="移除">×</button>' : '') +
     '</span>';
 }
+// 解析中占位 chip：复用 ext 卡片结构，追加 parsing 态（灰字 + 底部直线进度条）
+function parsingChipHtml(d) {
+  const display = d.name.split('/').pop() || d.name;
+  const meta = '临时附件' + (d.size ? ' · ' + fmtSize(d.size) : '');
+  return '<span class="attach-chip ext parsing" data-task-id="' + escapeHtml(d.taskId) + '"' +
+    ' data-name="' + escapeHtml(d.name) + '"' +
+    ' title="' + escapeHtml(d.name) + '（正在上传解析，点 × 可取消）">' +
+    '<span class="aic-icon">' + fileTypeIcon(d.name) + '</span>' +
+    '<span class="aic-text">' +
+      '<span class="aic-name">' + escapeHtml(display) + '</span>' +
+      '<span class="aic-meta">' + escapeHtml(meta) + '</span>' +
+      '<span class="aic-prog"><i style="width:' + (d.pct || 0) + '%"></i></span>' +
+    '</span>' +
+    '<button class="aic-x" type="button" onclick="removeParsing(this)" title="移除">×</button>' +
+    '</span>';
+}
 function renderAttachedChips() {
   const box = document.getElementById('attachChips');
   const html = attachedFiles.map(n => chipHtml(n, true, 'in', rawFileSizes[n]))
     .concat(externalDocs.map(d => chipHtml(d.name, true, d.kind || 'ext', d.size, null, d.key)))
-    .concat(refDocs.map(r => chipHtml(r.name, true, 'ref', r.size, r.orig, r.key))).join('');
+    .concat(refDocs.map(r => chipHtml(r.name, true, 'ref', r.size, r.orig, r.key)))
+    .concat(parsingDocs.map(d => parsingChipHtml(d))).join('');
   box.innerHTML = html;
 }
-function _attTotal() { return attachedFiles.length + externalDocs.length + refDocs.length; }
+// 占位 chip 计入附件总数（防止解析中突破 10 个上限）
+function _attTotal() { return attachedFiles.length + externalDocs.length + refDocs.length + parsingDocs.length; }
 // 加入引用型附件（气泡卡片重新拖入时调用）。
 // 身份模型：去重/互斥只在「同一来源身份」内生效——
 //   知识库引用（orig='in'，无 key）按文件名与 attachedFiles 冲突；
@@ -159,61 +181,173 @@ function removeExternal(btn) {
   }
 }
 
-// 外部本地文件：上传到 /api/context/parse 解析为文本（doc/docx 复用 word_to_md、
-// pdf 复用 pdf_to_md 逻辑，产物仅存临时目录），返回文本随问答发送，绝不落 Raw、不建索引
-let _ctxParsing = 0;  // 在途解析计数，防止 change 重入导致按钮状态互相覆盖
+// 外部本地文件：逐文件上传到 /api/context/parse（task_id 必填的流式 NDJSON）解析为文本
+// （doc/docx 复用 word_to_md、pdf 复用 pdf_to_md 逻辑，产物仅存临时目录），
+// 返回文本随问答发送，绝不落 Raw、不建索引。
+// 每个文件先渲染占位 chip（灰字+进度条），再各自独立上传解析，逐文件推进进度：
+// 上传占总进度 30%（XHR upload.onprogress），解析占 70%（后端 A~F 检查点上报）。
 async function parseContextFiles(fileList) {
   const files = [...fileList].filter(f => /\.(md|doc|docx|pdf)$/i.test(f.name));
   if (!files.length) {
     showToast('没有可用的文件（仅支持 .md/.doc/.docx/.pdf）', true);
     return;
   }
-  const btn = document.getElementById('attachUploadBtn');
-  _ctxParsing++;
-  if (btn) btn.disabled = true;  // 解析中禁用菜单项（重新打开菜单时呈灰态）
-  try {
-    const fd = new FormData();
-    for (const f of files) fd.append('files', f);
-    // 会话上下文：后端把解析文本落盘到会话临时目录（跨启动可回读）
-    if (currentSessionId) fd.append('session_id', currentSessionId);
-    showToast(`正在解析 ${files.length} 个文件（Word 文档可能需要几秒）…`);
-    const resp = await fetch('/api/context/parse', { method: 'POST', body: fd });
-    const data = await resp.json();
-    if (!data.ok) {
-      showToast('解析失败：' + (data.error || '未知错误'), true);
-      return;
+  let started = 0;
+  for (const f of files) {
+    // 解析中按文件名去重：同一文件解析中再次拖入不产生第二个 chip
+    if (parsingDocs.some(d => d.name === f.name)) {
+      showToast(`「${f.name}」正在解析中，请勿重复添加`, true);
+      continue;
     }
-    let added = 0;
-    const sizeOf = name => { const f = files.find(x => x.name === name); return f ? f.size : undefined; };
-    (data.docs || []).forEach(d => {
-      // 文本入页面级缓存（key 优先）：发送/移除后仍可双击查看与重新引用
-      extTextCache[d.key || d.name] = { text: d.text, size: sizeOf(d.name) };
-      const ident = d.key || d.name;
-      // 仅与已存在的外部临时附件去重（同 ext 来源）；资产附件按相对路径识别，互不影响
-      if (externalDocs.some(x => x.kind !== 'asset' && x.kind !== 'asset-folder' && (x.key || x.name) === ident)) return;
-      // 带内容哈希 key 的外部附件与知识库同名文件是不同来源的独立文档，允许共存；
-      // 仅无 key（无会话时的旧路径）保持与知识库附件按名互斥
-      if (!d.key && attachedFiles.includes(d.name)) return;
-      if (_attTotal() >= 10) return;
-      // 仅升级同身份的外部引用（orig='ext'）；知识库引用（in）与资产引用（asset*）不触碰
-      refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'ext' && (r.key || r.name) === ident));
-      externalDocs.push({ name: d.name, text: d.text, kind: 'ext', size: sizeOf(d.name), key: d.key });
-      added++;
-    });
-    if (added) renderAttachedChips();
-    const skipped = data.skipped || [];
-    let msg = added ? `已添加 ${added} 个临时附件（仅作上下文，不会入库）` : '没有新增附件';
-    if (skipped.length) {
-      msg += '；跳过：' + skipped.map(s => `${s.file}（${s.reason}）`).join('、');
-    }
-    showToast(msg, skipped.length > 0 || added === 0);
-  } catch (e) {
-    showToast('解析失败：' + e.message, true);
-  } finally {
-    // 全部在途解析结束后才恢复菜单项，避免并发批次互相覆盖状态
-    _ctxParsing = Math.max(0, _ctxParsing - 1);
-    if (_ctxParsing === 0 && btn) btn.disabled = false;
+    if (_attTotal() >= 10) { showToast('上下文附件已达上限（10个）', true); break; }
+    _startContextParse(f);
+    started++;
   }
+  if (started > 1) showToast(`开始上传解析 ${started} 个文件…`);
+}
+
+// 单个文件的上传+解析任务：占位 chip 立即渲染，随后 XHR 流式推进
+function _startContextParse(file) {
+  const taskId = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+  const doc = { taskId, name: file.name, size: file.size, pct: 0, done: false, xhr: null };
+  parsingDocs.push(doc);
+  renderAttachedChips();
+  _syncParsingUi();
+  const fd = new FormData();
+  fd.append('files', file);
+  fd.append('task_id', taskId);
+  // 会话上下文：后端把解析文本落盘到会话临时目录（跨启动可回读）
+  if (currentSessionId) fd.append('session_id', currentSessionId);
+  const xhr = new XMLHttpRequest();
+  doc.xhr = xhr;
+  xhr.open('POST', '/api/context/parse');
+  // 上传阶段：进度 = loaded/total × 30%
+  xhr.upload.onprogress = e => {
+    if (!e.lengthComputable || doc.done) return;
+    doc.pct = Math.min(30, Math.round(e.loaded / e.total * 30));
+    _updateParsingChip(doc);
+  };
+  // 流式读取 NDJSON 响应（解析阶段进度/结果/中止/错误逐行到达）
+  let readLen = 0;
+  const drain = () => {
+    const text = xhr.responseText || '';
+    const chunk = text.slice(readLen);
+    readLen = text.length;
+    chunk.split('\n').forEach(line => {
+      line = line.trim();
+      if (line) _handleParseEvent(doc, line);
+    });
+  };
+  xhr.onprogress = drain;
+  xhr.onload = () => {
+    drain();
+    if (doc.done) return;
+    if (xhr.status !== 200) {
+      let msg = 'HTTP ' + xhr.status;
+      try { const j = JSON.parse(xhr.responseText); if (j && j.error) msg = j.error; } catch (_) {}
+      _failContextParse(doc, msg);
+    } else {
+      _failContextParse(doc, '连接中断，未收到解析结果');
+    }
+  };
+  xhr.onerror = () => { if (!doc.done) _failContextParse(doc, '网络错误'); };
+  xhr.send(fd);
+}
+
+// 解析任务事件分发：一律按 task_id 匹配，已移除任务的迟到事件直接丢弃
+function _handleParseEvent(doc, line) {
+  let ev;
+  try { ev = JSON.parse(line); } catch (_) { return; }
+  if (!ev || ev.task_id !== doc.taskId) return;
+  if (!parsingDocs.includes(doc)) return;  // 已取消：迟到事件丢弃
+  if (ev.type === 'progress') {
+    // 解析进度占 70%：总进度 = 30% + 解析进度 × 70%
+    doc.pct = 30 + Math.round((ev.pct || 0) * 0.7);
+    _updateParsingChip(doc);
+  } else if (ev.type === 'result') {
+    doc.done = true;
+    _finishContextParse(doc, ev);
+  } else if (ev.type === 'error') {
+    doc.done = true;
+    _failContextParse(doc, ev.error || '解析失败');
+  } else if (ev.type === 'aborted') {
+    doc.done = true;
+    _removeParsingDoc(doc);  // 正常点 × 时已移除；此处兜底
+  }
+}
+
+// 进度条就地更新（不整行重绘，避免输入区抖动）
+function _updateParsingChip(doc) {
+  const chip = document.querySelector('#attachChips .attach-chip.parsing[data-task-id="' + doc.taskId + '"]');
+  if (!chip) return;
+  const bar = chip.querySelector('.aic-prog i');
+  if (bar) bar.style.width = doc.pct + '%';
+}
+
+// 解析成功：写入 externalDocs 与文本缓存，chip 转正常态
+function _finishContextParse(doc, ev) {
+  const d = (ev.docs || [])[0];
+  const sk = (ev.skipped || [])[0];
+  if (!d) {
+    _removeParsingDoc(doc);
+    showToast(`「${doc.name}」已跳过：${sk ? sk.reason : '未知原因'}`, true);
+    return;
+  }
+  // 文本入页面级缓存（key 优先）：发送/移除后仍可双击查看与重新引用
+  extTextCache[d.key || d.name] = { text: d.text, size: doc.size };
+  const ident = d.key || d.name;
+  // 仅与已存在的外部临时附件去重（同 ext 来源）；资产附件按相对路径识别，互不影响
+  if (externalDocs.some(x => x.kind !== 'asset' && x.kind !== 'asset-folder' && (x.key || x.name) === ident)) {
+    _removeParsingDoc(doc);
+    showToast(`「${doc.name}」与已添加的附件内容相同，未重复添加`, true);
+    return;
+  }
+  // 带内容哈希 key 的外部附件与知识库同名文件是不同来源的独立文档，允许共存；
+  // 仅无 key（无会话时的旧路径）保持与知识库附件按名互斥
+  if (!d.key && attachedFiles.includes(d.name)) {
+    _removeParsingDoc(doc);
+    showToast(`「${doc.name}」与知识库附件同名，未重复添加`, true);
+    return;
+  }
+  // 仅升级同身份的外部引用（orig='ext'）；知识库引用（in）与资产引用（asset*）不触碰
+  refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'ext' && (r.key || r.name) === ident));
+  externalDocs.push({ name: d.name, text: d.text, kind: 'ext', size: doc.size, key: d.key });
+  _removeParsingDoc(doc);
+  showToast(`已添加临时附件「${d.name}」（仅作上下文，不会入库）`);
+}
+
+// 失败/跳过：自动移除占位 chip 并提示（不留残留灰态）
+function _failContextParse(doc, msg) {
+  _removeParsingDoc(doc);
+  showToast(`「${doc.name}」解析失败：${msg}`, true);
+}
+
+function _removeParsingDoc(doc) {
+  const i = parsingDocs.indexOf(doc);
+  if (i >= 0) parsingDocs.splice(i, 1);
+  renderAttachedChips();
+  _syncParsingUi();
+}
+
+// 解析中计数变化时刷新发送按钮禁用态（app-core.js 的 updateAskBtn）
+function _syncParsingUi() {
+  if (typeof updateAskBtn === 'function') updateAskBtn();
+}
+
+// 点 × 移除占位 chip：UI 立即移除；停止解析、删除半成品等操作异步在后台进行
+function removeParsing(btn) {
+  const chip = btn.closest('.attach-chip');
+  const taskId = chip ? chip.getAttribute('data-task-id') || '' : '';
+  const doc = parsingDocs.find(d => d.taskId === taskId);
+  if (!doc) return;
+  _removeParsingDoc(doc);
+  doc.done = true;
+  try { doc.xhr && doc.xhr.abort(); } catch (_) {}
+  fetch('/api/context/parse/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ task_id: taskId })
+  }).catch(() => {});
 }
 
 // 上传附件按钮（＋菜单中的「附件」项）→ 隐藏 file input → 选择后解析

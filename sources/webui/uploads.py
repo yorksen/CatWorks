@@ -3,8 +3,10 @@
 import hashlib
 import os
 import re
+import shutil
 import sys
 import tempfile
+import threading
 import zipfile
 from io import BytesIO
 from pathlib import Path
@@ -17,10 +19,106 @@ from sources.docproc import doc_to_md
 from sources.docproc import pdf_to_md
 from sources.docproc import word_to_md
 
+from .sessions import ASSETS_DIR
+
 # ============================== 上传允许的扩展名与临时上下文限制 ==============================
 
 # 上传允许的扩展名（与 Raw 支持的文件类型一致）
 UPLOAD_EXTENSIONS = {".md", ".doc", ".docx", ".pdf"}
+
+
+# ============================== 中断安全落盘与残留清理 ==============================
+
+_PART_SUFFIX = ".part"
+
+
+def atomic_write_bytes(path, data):
+    """原子写入字节：先写同目录隐藏临时文件，再 os.replace 覆盖目标。
+
+    桌面壳关闭窗口等于直接退出进程（无 finally、无 atexit），写入途中被杀时
+    目录里只会残留 ``.<name>.part`` 隐藏文件：目标文件要么是完整旧内容、
+    要么不存在，不会出现「文件名正常但内容为空/被截断」的静默损坏。
+    残留 .part 由 cleanup_stale_artifacts() 在下次启动时清理。
+    """
+    path = Path(path)
+    tmp = path.with_name("." + path.name + _PART_SUFFIX)
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def atomic_write_text(path, text, encoding="utf-8"):
+    """原子写入文本：编码后复用 atomic_write_bytes。"""
+    return atomic_write_bytes(path, text.encode(encoding))
+
+
+# 解析工作目录前缀（api_ask 的 wiki_ctx_、api_assets 的 wiki_asset_）
+_STALE_TEMP_PREFIXES = ("wiki_ctx_", "wiki_asset_")
+# 残留清理的年龄阈值：太新的目录可能属于另一个正在运行的实例，跳过
+_STALE_MIN_AGE = 3600.0
+
+
+def cleanup_stale_artifacts(min_age=_STALE_MIN_AGE):
+    """清理上次进程被强杀时遗留的中间产物（启动时调用，幂等）。
+
+    覆盖两类残留：
+      1. 系统临时目录下 wiki_ctx_* / wiki_asset_* 解析工作目录；
+      2. 资产库与 SessionFiles 目录下原子写残留的隐藏 ``*.part`` 文件。
+    单条失败不影响其余条目；返回成功清理的条目数。
+    """
+    import time
+
+    now = time.time()
+    removed = 0
+
+    tmp_root = Path(tempfile.gettempdir())
+    try:
+        entries = list(tmp_root.iterdir())
+    except OSError:
+        entries = []
+    for entry in entries:
+        try:
+            if not entry.is_dir() or not entry.name.startswith(_STALE_TEMP_PREFIXES):
+                continue
+            if now - entry.stat().st_mtime < min_age:
+                continue
+            shutil.rmtree(entry, ignore_errors=True)
+            removed += 1
+        except OSError:
+            continue
+
+    for root in (ASSETS_DIR, SESSION_FILES_DIR):
+        if not root.is_dir():
+            continue
+        try:
+            for part in root.rglob("*" + _PART_SUFFIX):
+                if not part.name.startswith("."):
+                    continue
+                try:
+                    if now - part.stat().st_mtime < min_age:
+                        continue
+                    part.unlink()
+                    removed += 1
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return removed
+
+
+def cleanup_stale_artifacts_async():
+    """后台线程执行残留清理，不阻塞服务启动。"""
+    threading.Thread(target=cleanup_stale_artifacts, daemon=True).start()
 
 
 def _parse_pinned_files(data):
@@ -242,7 +340,7 @@ def save_session_ext_file(sid, name, text):
         d = session_ext_dir(sid)
         p = d / key
         if not p.exists():
-            p.write_text(text, encoding='utf-8')
+            atomic_write_text(p, text)
         return key
     except Exception:
         return None
@@ -431,7 +529,11 @@ def resolve_ref_docs(sid, docs, assets_root=None):
     return out
 
 
-def _extract_context_file_text(name, payload, work_dir):
+class ParseAborted(Exception):
+    """解析任务被用户取消（前端移除占位 chip / 连接中断）时抛出，中止解析流程。"""
+
+
+def _extract_context_file_text(name, payload, work_dir, progress=None, should_stop=None):
     """把单个外部文件解析为纯文本（Markdown 形式）。
 
     - .md：直接按 UTF-8 读取；
@@ -440,14 +542,30 @@ def _extract_context_file_text(name, payload, work_dir):
     - .pdf：复用 pdf_to_md 的同一解析模块（enhance=False，图片仅占位），
       拼回各物理页文本。
     解析产物全部落在 work_dir，调用方负责整体删除。
+
+    progress(pct)：可选进度回调，在 A~D 检查点分别上报解析进度 15/30/50/70
+    （E=90 落盘、F=100 结果就绪由调用方负责）；should_stop()：可选停止标记
+    检查，任一检查点命中即抛 ParseAborted，保证用户点 × 后能尽快中止。
     """
+    def _ckpt(pct):
+        if should_stop is not None and should_stop():
+            raise ParseAborted(name)
+        if progress is not None:
+            progress(pct)
+
     suffix = Path(name).suffix.lower()
+    _ckpt(15)   # A：文件字节读取完成（payload 已随请求体读入内存）
     if suffix == ".md":
-        return payload.decode("utf-8", errors="replace")
+        text = payload.decode("utf-8", errors="replace")
+        _ckpt(30)   # B：格式识别完成（纯文本无需转换）
+        _ckpt(50)   # C：正文转换完成
+        _ckpt(70)   # D：后处理与拼接完成
+        return text
 
     if suffix in pdf_to_md.SUPPORTED_EXTENSIONS:
         raw_path = work_dir / Path(name).name
         raw_path.write_bytes(payload)
+        _ckpt(30)   # B：格式识别完成、开始转换
         md_files = pdf_to_md.convert_pdf_to_md(
             raw_path,
             out_dir=work_dir / "md",
@@ -457,6 +575,7 @@ def _extract_context_file_text(name, payload, work_dir):
     elif suffix in word_to_md.SUPPORTED_EXTENSIONS:
         raw_path = work_dir / Path(name).name
         raw_path.write_bytes(payload)
+        _ckpt(30)   # B：格式识别完成、开始转换
         md_files = word_to_md.convert_word_to_md(
             raw_path,
             out_dir=work_dir / "md",
@@ -466,6 +585,7 @@ def _extract_context_file_text(name, payload, work_dir):
         )
     else:
         raise ValueError("不支持的扩展名")
+    _ckpt(50)   # C：正文/分页转换完成
 
     def _page_no(p):
         m = re.search(r"page_(\d+)", p.name)
@@ -473,7 +593,9 @@ def _extract_context_file_text(name, payload, work_dir):
 
     parts = [p.read_text(encoding="utf-8", errors="replace")
              for p in sorted(md_files, key=_page_no)]
-    return "\n\n".join(parts)
+    text = "\n\n".join(parts)
+    _ckpt(70)   # D：文本后处理与拼接完成
+    return text
 
 
 def _unique_path(dest_dir, name):
@@ -568,7 +690,7 @@ def _process_zip_upload(zip_data, dest_dir, skipped):
             data = zf.read(member)
             if suffix == ".md":
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
+                atomic_write_bytes(target, data)
             elif suffix in (".doc", ".docx"):
                 # 转换为 .md，用唯一路径避免与已有 .md 重名覆盖
                 md_target = _unique_path(target.parent, target.stem + ".md")
@@ -583,7 +705,7 @@ def _process_zip_upload(zip_data, dest_dir, skipped):
                     # convert_doc_to_md 会写文件；convert_docx_to_md 返回文本
                     if suffix == ".docx":
                         md_target.parent.mkdir(parents=True, exist_ok=True)
-                        md_target.write_text(md_text, encoding="utf-8")
+                        atomic_write_text(md_target, md_text)
                 except Exception as e:
                     skipped.append({"name": member,
                                     "reason": f"转换失败：{type(e).__name__}: {e}"})

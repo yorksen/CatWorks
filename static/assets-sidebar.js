@@ -177,7 +177,7 @@ function renderAssetsTree() {
   }
 
   if (!_assetsTree.length) {
-    // 根目录为空时显示空提示
+    // 根目录为空时显示空提示（上传中占位行仍会追加在提示之后）
     empty.style.display = '';
     const childWrap = document.createElement('div');
     childWrap.className = 'tree-children';
@@ -185,6 +185,7 @@ function renderAssetsTree() {
     hint.style.cssText = 'padding:6px 8px;color:#9ca3af;font-size:11px;font-style:italic;';
     hint.textContent = '（空目录，右键新建文件/目录）';
     childWrap.appendChild(hint);
+    _appendUploadPlaceholders(childWrap, '');
     container.appendChild(childWrap);
   } else {
     empty.style.display = 'none';
@@ -327,6 +328,8 @@ function _renderTreeNodes(nodes, parentPath, dirtyDirs) {
       frag.appendChild(childWrap);
     }
   }
+  // 末尾追加该目录的上传中占位行（各文件独立，完成即移除）
+  _appendUploadPlaceholders(frag, parentPath);
   return frag;
 }
 
@@ -579,36 +582,152 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
   });
 });
 
+// 资产上传占位行：key = 目标目录内相对路径（dir/base）→ {dir, base, pct}。
+// 占位行文件名灰色 + 括号文字进度，各文件独立刷新、独立收尾，完成后移除。
+const _assetsUploads = new Map();
+
 // 资产上传统一提交入口（右键菜单文件选择 & 外部拖拽共用）：
 // entries: [{file: File, name: 上传用文件名（拖拽时可能含相对目录）}]
-// POST 到 /api/assets/{sid}/upload，成功后刷新资产树；有失败/跳过项则弹框告知。
+// 每个文件独立 POST /api/assets/{sid}/upload（XHR 拿上传进度），
+// 成功后应用返回的资产树并移除占位行；失败/跳过项汇总弹框告知。
 async function _submitAssetsUpload(targetDir, entries) {
   if (!entries.length) { showToast('没有可上传的文件', true); return; }
   if (!currentSessionId) { showToast('请先选择会话', true); return; }
-  const sid = encodeURIComponent(currentSessionId);
-  showToast(`正在上传 ${entries.length} 个文件…`);
-  const fd = new FormData();
-  fd.append('target_dir', targetDir);
-  entries.forEach(({file, name}) => fd.append('files', file, name));
-  try {
-    const resp = await fetch(`/api/assets/${sid}/upload`, { method: 'POST', body: fd });
-    const j = await resp.json();
-    if (!j.ok) { showToast(j.error || '上传失败', true); return; }
-    _assetsTree = j.tree;
-    renderAssetsTree();
-    const nUp = j.uploaded.length;
+  const results = await Promise.all(
+    entries.map(({file, name}) => _uploadOneAsset(targetDir, file, name)));
+  const nUp = results.reduce((s, r) => s + r.uploaded, 0);
+  const skipped = results.flatMap(r => r.skipped);
+  if (nUp) {
     let msg = `已上传 ${nUp} 个文件`;
     if (targetDir) msg += ` 到「${targetDir.split('/').pop()}」`;
     showToast(msg);
-    // 有上传失败 / 不支持的文件时用页内确认框逐一告知
-    if (j.skipped && j.skipped.length) {
-      const lines = j.skipped.map(s => `• ${s.name}：${s.reason}`).join('\n');
-      setTimeout(() => {
-        appConfirm(`以下文件上传失败/不支持，已跳过：\n\n${lines}`, { okText: '知道了' });
-      }, 300);
+  }
+  // 有上传失败 / 不支持的文件时用页内确认框逐一告知
+  if (skipped.length) {
+    const lines = skipped.map(s => `• ${s.name}：${s.reason}`).join('\n');
+    setTimeout(() => {
+      appConfirm(`以下文件上传失败/不支持，已跳过：\n\n${lines}`, { okText: '知道了' });
+    }, 300);
+  }
+}
+
+// 单文件上传：先在目标目录渲染灰色占位行（文件名+「（处理中: N%）」），再 XHR 上传+解析。
+// 合并进度：上传占 30%（真实 XHR upload.onprogress），解析占 70%（后端 NDJSON progress 事件
+// 按多文件份额折算），onload 到达时立即收尾。
+function _uploadOneAsset(targetDir, file, name) {
+  // 占位行定位：拖拽的 name 可能含相对子目录，占位行落在其最终所在目录
+  const rel = String(name || file.name);
+  const i = rel.lastIndexOf('/');
+  const sub = i > 0 ? rel.slice(0, i) : '';
+  const dir = targetDir ? (sub ? targetDir + '/' + sub : targetDir) : sub;
+  const base = i > 0 ? rel.slice(i + 1) : rel;
+  const upKey = (dir ? dir + '/' : '') + base;
+  if (_assetsUploads.has(upKey)) {
+    return Promise.resolve({uploaded: 0, skipped: [{name: rel, reason: '同名文件正在上传中'}]});
+  }
+  const up = {dir, base, pct: 0};
+  _assetsUploads.set(upKey, up);
+  renderAssetsTree();
+  const sid = encodeURIComponent(currentSessionId);
+  const taskId = 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  return new Promise(resolve => {
+    const fd = new FormData();
+    fd.append('target_dir', targetDir);
+    fd.append('files', file, rel);
+    fd.append('task_id', taskId);
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api/assets/${sid}/upload`);
+    xhr.upload.onprogress = e => {
+      if (!e.lengthComputable) return;
+      up.pct = Math.min(30, Math.round(e.loaded / e.total * 30));
+      _updateAssetUploadRow(upKey);
+    };
+    // 流式读取后端 NDJSON 进度（解析阶段 30-100%）
+    let readLen = 0, done = false, resultEv = null, errEv = null;
+    const drain = () => {
+      const text = xhr.responseText || '';
+      const chunk = text.slice(readLen);
+      readLen = text.length;
+      chunk.split('\n').forEach(line => {
+        line = line.trim();
+        if (!line) return;
+        let ev; try { ev = JSON.parse(line); } catch (_) { return; }
+        if (!ev || ev.task_id !== taskId) return;
+        if (ev.type === 'progress') {
+          up.pct = Math.max(up.pct, Math.min(100, ev.pct));
+          _updateAssetUploadRow(upKey);
+        } else if (ev.type === 'result') {
+          done = true; resultEv = ev;
+        } else if (ev.type === 'file_result') { /* 留作扩展 */ }
+        else if (ev.type === 'aborted' || ev.type === 'error') {
+          done = true; errEv = ev;
+        }
+      });
+    };
+    xhr.onprogress = drain;
+    xhr.onload = () => {
+      drain();
+      if (!done) {
+        // 收尾：兜底（后端没推 result/aborted/error 事件时按 HTTP 状态处理）
+        if (xhr.status === 200) {
+          _assetsUploads.delete(upKey);
+          _assetsTree = resultEv ? resultEv.tree : null;
+          if (_assetsTree) renderAssetsTree();
+          resolve({uploaded: (resultEv?.uploaded || []).length,
+                   skipped: resultEv?.skipped || []});
+        } else {
+          _assetsUploads.delete(upKey);
+          renderAssetsTree();
+          resolve({uploaded: 0, skipped: [{name: rel, reason: errEv?.error || ('HTTP ' + xhr.status)}]});
+        }
+      } else if (resultEv) {
+        _assetsUploads.delete(upKey);
+        _assetsTree = resultEv.tree;
+        renderAssetsTree();
+        resolve({uploaded: (resultEv.uploaded || []).length, skipped: resultEv.skipped || []});
+      } else {
+        _assetsUploads.delete(upKey);
+        renderAssetsTree();
+        resolve({uploaded: 0, skipped: [{name: rel, reason: errEv?.error || '上传中断'}]});
+      }
+    };
+    xhr.onerror = () => { _assetsUploads.delete(upKey); renderAssetsTree(); resolve({uploaded: 0, skipped: [{name: rel, reason: '网络错误'}]}); };
+    xhr.send(fd);
+  });
+}
+
+// 占位行进度就地更新（不整树重绘）
+function _updateAssetUploadRow(upKey) {
+  const up = _assetsUploads.get(upKey);
+  if (!up) return;
+  const rows = document.querySelectorAll('#assetsTree .tree-row.asset-uploading');
+  for (const row of rows) {
+    if (row.dataset.upKey === upKey) {
+      row.querySelector('.tree-label').textContent = `${up.base}（处理中: ${up.pct}%）`;
+      return;
     }
-  } catch (err) {
-    showToast('上传失败：网络错误', true);
+  }
+}
+
+// 向指定目录的子节点片段末尾追加上传中占位行（灰色文件名 + 括号进度）
+function _appendUploadPlaceholders(frag, parentPath) {
+  for (const [key, up] of _assetsUploads) {
+    if (up.dir !== parentPath) continue;
+    const row = document.createElement('div');
+    row.className = 'tree-row asset-uploading';
+    row.dataset.upKey = key;
+    const toggle = document.createElement('span');
+    toggle.className = 'tree-toggle';
+    row.appendChild(toggle);
+    const icon = document.createElement('span');
+    icon.className = 'tree-icon';
+    icon.textContent = '📄';
+    row.appendChild(icon);
+    const label = document.createElement('span');
+    label.className = 'tree-label';
+    label.textContent = `${up.base}（处理中: ${up.pct}%）`;
+    row.appendChild(label);
+    frag.appendChild(row);
   }
 }
 

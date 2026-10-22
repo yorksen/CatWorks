@@ -44,12 +44,40 @@ def assets_api_env(tmp_path, monkeypatch):
             self.headers = {}
             self.responses = []
             self.downloads = []
+            self.wfile = BytesIO()     # 流式 NDJSON 响应体
+            self.status = None
+            self.headers_sent = {}
 
         def _send_json(self, obj, status=200):
             self.responses.append((obj, status))
 
         def _send_download(self, payload, name, ctype):
             self.downloads.append((payload, name, ctype))
+
+        def send_response(self, status):
+            self.status = status
+
+        def send_header(self, key, value):
+            self.headers_sent[key] = value
+
+        def end_headers(self):
+            pass
+
+        @property
+        def events(self):
+            out = []
+            for line in self.wfile.getvalue().decode("utf-8").splitlines():
+                line = line.strip()
+                if line:
+                    out.append(json.loads(line))
+            return out
+
+        @property
+        def result(self):
+            for ev in reversed(self.events):
+                if ev.get("type") == "result":
+                    return ev
+            return None
 
     return root, Handler
 
@@ -141,6 +169,37 @@ def test_checksum_changes_on_create_modify_delete(assets_api_env):
     h4 = Handler("/api/assets/s1/checksum")
     h4._route_get_assets("/api/assets/s1/checksum")
     assert h4.responses[-1][0]["checksum"] == c0
+
+
+def test_checksum_ignores_part_residue(assets_api_env):
+    """原子写残留的隐藏 .part 不影响指纹（spec《上传中断安全与残留清理》AC-10）。"""
+    root, Handler = assets_api_env
+    (root / "a.md").write_text("v1", encoding="utf-8")
+    h1 = Handler("/api/assets/s1/checksum")
+    h1._route_get_assets("/api/assets/s1/checksum")
+    c0 = h1.responses[-1][0]["checksum"]
+
+    (root / ".a.md.part").write_text("半成品", encoding="utf-8")
+    h2 = Handler("/api/assets/s1/checksum")
+    h2._route_get_assets("/api/assets/s1/checksum")
+    assert h2.responses[-1][0]["checksum"] == c0
+
+    (root / ".a.md.part").unlink()
+    h3 = Handler("/api/assets/s1/checksum")
+    h3._route_get_assets("/api/assets/s1/checksum")
+    assert h3.responses[-1][0]["checksum"] == c0
+
+
+def test_tree_ignores_part_residue(assets_api_env):
+    """资产树不列出 .part 残留，只显示正常资产（AC-9）。"""
+    root, Handler = assets_api_env
+    (root / "note.md").write_text("正文", encoding="utf-8")
+    (root / ".note.md.part").write_text("半成品", encoding="utf-8")
+    h = Handler("/api/assets/s1/tree")
+    h._route_get_assets("/api/assets/s1/tree")
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert [n["name"] for n in obj["tree"]] == ["note.md"]
 
 
 # ---- content：多类型读取与路径穿越
@@ -317,11 +376,11 @@ def test_save_missing_file_404(assets_api_env):
 def test_upload_md_with_unique_suffix(assets_api_env):
     root, Handler = assets_api_env
     (root / "a.md").write_text("old", encoding="utf-8")
-    body, ctype = _multipart(files=[("a.md", "new")])
+    body, ctype = _multipart(fields={"task_id": "t1"}, files=[("a.md", "new")])
     h = Handler()
     h.headers["Content-Type"] = ctype
     h._route_post_assets("/api/assets/s1/upload", body)
-    obj = h.responses[-1][0]
+    obj = h.result
     assert obj["ok"] is True
     assert "a (1).md" in obj["uploaded"]
     assert (root / "a (1).md").read_text(encoding="utf-8") == "new"
@@ -330,21 +389,32 @@ def test_upload_md_with_unique_suffix(assets_api_env):
 def test_upload_target_dir_subdir(assets_api_env):
     root, Handler = assets_api_env
     (root / "sub").mkdir()
-    body, ctype = _multipart(fields={"target_dir": "sub"}, files=[("a.md", "text")])
+    body, ctype = _multipart(fields={"task_id": "t2", "target_dir": "sub"}, files=[("a.md", "text")])
     h = Handler()
     h.headers["Content-Type"] = ctype
     h._route_post_assets("/api/assets/s1/upload", body)
     assert (root / "sub" / "a.md").read_text(encoding="utf-8") == "text"
+    # 原子写落盘：成功后不残留隐藏 .part（spec《上传中断安全与残留清理》AC-4）
+    assert not list(root.rglob("*.part"))
 
 
 def test_upload_docx_converted_to_md(assets_api_env, monkeypatch):
+    """docx 走统一的 _extract_context_file_text（word_to_md 链路），转换产物落为同名 .md。"""
     root, Handler = assets_api_env
-    monkeypatch.setattr(api_assets.doc_to_md, "convert_docx_to_md", lambda p: "docx文本")
-    body, ctype = _multipart(files=[("report.docx", b"fake")])
+    import sources.docproc.word_to_md as w2m
+
+    def fake_convert(src, out_dir, images_root, convert_dir=None, enhance=False):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "page_1.md").write_text("docx文本", encoding="utf-8")
+        return [out_dir / "page_1.md"]
+
+    monkeypatch.setattr(w2m, "convert_word_to_md", fake_convert)
+    body, ctype = _multipart(fields={"task_id": "t3"}, files=[("report.docx", b"fake")])
     h = Handler()
     h.headers["Content-Type"] = ctype
     h._route_post_assets("/api/assets/s1/upload", body)
-    obj = h.responses[-1][0]
+    obj = h.result
+    assert obj["ok"] is True, obj["skipped"]
     assert "report.md" in obj["uploaded"]
     assert (root / "report.md").read_text(encoding="utf-8") == "docx文本"
 
@@ -354,11 +424,11 @@ def test_asset_upload_pdf(assets_api_env, make_pdf):
     root, Handler = assets_api_env
     pdf = make_pdf([{"texts": [(72, 700, 10, "First page body")]},
                     {"texts": [(72, 700, 10, "Second page body")]}])
-    body, ctype = _multipart(files=[(pdf.name, pdf.read_bytes())])
+    body, ctype = _multipart(fields={"task_id": "t4"}, files=[(pdf.name, pdf.read_bytes())])
     h = Handler()
     h.headers["Content-Type"] = ctype
     h._route_post_assets("/api/assets/s1/upload", body)
-    obj = h.responses[-1][0]
+    obj = h.result
 
     assert pdf.stem + ".md" in obj["uploaded"]
     text = (root / (pdf.stem + ".md")).read_text(encoding="utf-8")
@@ -370,22 +440,22 @@ def test_asset_upload_pdf(assets_api_env, make_pdf):
 def test_asset_upload_fake_pdf_skipped(assets_api_env):
     """伪装 .pdf（非 %PDF- 内容）：明确失败并告知原因，不产出空文档。"""
     _, Handler = assets_api_env
-    body, ctype = _multipart(files=[("fake.pdf", b"not a pdf")])
+    body, ctype = _multipart(fields={"task_id": "t5"}, files=[("fake.pdf", b"not a pdf")])
     h = Handler()
     h.headers["Content-Type"] = ctype
     h._route_post_assets("/api/assets/s1/upload", body)
-    obj = h.responses[-1][0]
+    obj = h.result
     assert obj["uploaded"] == []
     assert any("%PDF-" in s["reason"] for s in obj["skipped"])
 
 
 def test_upload_unsupported_type_skipped(assets_api_env):
     _, Handler = assets_api_env
-    body, ctype = _multipart(files=[("a.png", b"data")])
+    body, ctype = _multipart(fields={"task_id": "t6"}, files=[("a.png", b"data")])
     h = Handler()
     h.headers["Content-Type"] = ctype
     h._route_post_assets("/api/assets/s1/upload", body)
-    obj = h.responses[-1][0]
+    obj = h.result
     assert any("不支持" in s["reason"] for s in obj["skipped"])
 
 
@@ -395,11 +465,11 @@ def test_upload_zip_restores_structure(assets_api_env):
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("x.md", "zip内容")
         zf.writestr("sub/y.md", "nested")
-    body, ctype = _multipart(files=[("pkg.zip", buf.getvalue())])
+    body, ctype = _multipart(fields={"task_id": "t7"}, files=[("pkg.zip", buf.getvalue())])
     h = Handler()
     h.headers["Content-Type"] = ctype
     h._route_post_assets("/api/assets/s1/upload", body)
-    obj = h.responses[-1][0]
+    obj = h.result
     assert any("pkg" in u for u in obj["uploaded"])
     assert (root / "pkg" / "x.md").read_text(encoding="utf-8") == "zip内容"
     assert (root / "pkg" / "sub" / "y.md").read_text(encoding="utf-8") == "nested"
@@ -413,7 +483,254 @@ def test_upload_requires_multipart(assets_api_env):
     assert h.responses[-1][1] == 400
 
 
-# ---- download
+def test_upload_requires_task_id(assets_api_env):
+    """task_id 必填：缺失时返回 400，不走流式。"""
+    _, Handler = assets_api_env
+    body, ctype = _multipart(files=[("a.md", "text")])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj, status = h.responses[-1]
+    assert status == 400 and obj["ok"] is False
+    assert "task_id" in obj["error"]
+    assert h.events == []
+
+
+def test_upload_multiple_files_progress(assets_api_env):
+    """多文件上传：progress 事件按文件份额折算为 30-100% 的合并进度。"""
+    _, Handler = assets_api_env
+    body, ctype = _multipart(
+        fields={"task_id": "t-multi"},
+        files=[("a.md", "hello"), ("b.md", "world")],
+    )
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    pcts = [e["pct"] for e in h.events if e["type"] == "progress"]
+    # 每个 md 直存跳过解析份额，但起点都是 30%（预留上传阶段），
+    # 第一个文件完成后跳到 base+share（约 30+35=65），第二个完成跳到 100
+    assert len(pcts) >= 1
+    assert 30 <= pcts[0] <= 70
+    assert pcts[-1] == 100
+    assert h.result["ok"] is True
+    assert len(h.result["uploaded"]) == 2
+
+
+# ---- upload 失败场景
+
+def test_upload_empty_file_skipped(assets_api_env):
+    """空文件 → skipped 列表，不写盘。"""
+    root, Handler = assets_api_env
+    body, ctype = _multipart(fields={"task_id": "te1"}, files=[("empty.md", b"")])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    assert h.result["ok"] is True          # 整体成功（只是部分文件被跳过）
+    assert h.result["uploaded"] == []
+    assert len(h.result["skipped"]) == 1
+    assert h.result["skipped"][0]["reason"] == "空文件"
+    assert not list(root.rglob("*"))
+
+
+def test_upload_oversize_file_skipped(assets_api_env, monkeypatch):
+    """超过单文件上限 → skipped。monkeypatch 模块常量到 10 字节，避免构造真实大文件。"""
+    _, Handler = assets_api_env
+    from sources.webui import api_assets
+    monkeypatch.setattr(api_assets, "ASSET_MAX_UPLOAD_BYTES", 10)
+    body, ctype = _multipart(
+        fields={"task_id": "te2"},
+        files=[("big.md", b"0123456789A")],  # 11 字节 > 10
+    )
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    assert h.result["uploaded"] == []
+    assert any("超过" in s["reason"] for s in h.result["skipped"])
+
+
+def test_upload_max_files_limit(assets_api_env, monkeypatch):
+    """超过文件数上限 → 前 N 个正常处理，之后的被跳过。"""
+    _, Handler = assets_api_env
+    from sources.webui import api_assets
+    monkeypatch.setattr(api_assets, "ASSET_MAX_FILES", 3)
+
+    files = [(f"f{i}.md", f"内容{i}".encode("utf-8")) for i in range(7)]
+    body, ctype = _multipart(fields={"task_id": "te3"}, files=files)
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    res = h.result
+    assert len(res["uploaded"]) == 3
+    assert len(res["skipped"]) == 4
+    assert any("最多 3 个" in s["reason"] for s in res["skipped"])
+
+
+def test_upload_path_traversal_filename_rejected(assets_api_env):
+    """文件名含 `../` 穿越段 → skipped（不会写到资产目录外）。"""
+    root, Handler = assets_api_env
+    body, ctype = _multipart(
+        fields={"task_id": "te4"},
+        files=[("../../escape.md", "坏文件".encode("utf-8"))],
+    )
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    assert h.result["uploaded"] == []
+    assert any("路径不合法" in s["reason"] for s in h.result["skipped"])
+    # 资产根目录下不应出现任何文件
+    assert not list(root.rglob("escape*"))
+
+
+def test_upload_invalid_target_dir_rejected(assets_api_env):
+    """非法 target_dir（包含 `..`）→ 400 JSON，不走流式。"""
+    _, Handler = assets_api_env
+    body, ctype = _multipart(
+        fields={"task_id": "te5", "target_dir": "../outside"},
+        files=[("a.md", b"hi")],
+    )
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj, status = h.responses[-1]
+    assert status == 400 and obj["ok"] is False
+    assert "路径" in obj["error"]
+    assert h.events == []
+
+
+def test_upload_target_dir_not_directory(assets_api_env):
+    """target_dir 指向一个已存在的文件而非目录 → 400。"""
+    root, Handler = assets_api_env
+    (root / "a.md").write_text("already", encoding="utf-8")
+    body, ctype = _multipart(
+        fields={"task_id": "te6", "target_dir": "a.md"},
+        files=[("b.md", b"hi")],
+    )
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj, status = h.responses[-1]
+    assert status == 400 and obj["ok"] is False
+    assert "不是目录" in obj["error"]
+
+
+def test_upload_cancel_aborts_ndjson(assets_api_env):
+    """cancel 接口共享 _PARSE_TASKS 注册表：预先注册已 stop 的 task，资产上传循环一开始就 abort。"""
+    import threading
+    from sources.webui.api_ask import _PARSE_TASKS, _parse_tasks_lock
+
+    _, Handler = assets_api_env
+    task_id = "te-cancel-1"
+
+    # cancel 模拟：先在共享注册表里注册 task 并 set stop（对应 /api/context/parse/cancel
+    # 已经被前端调用的竞态场景）
+    stop_ev = threading.Event()
+    stop_ev.set()
+    with _parse_tasks_lock:
+        _PARSE_TASKS[task_id] = {"stop": stop_ev, "sid": "s1"}
+
+    # 发起资产上传：它会注册同一个 task_id，但会检测到已有 stop 已被 set → 保留 stop 状态
+    body, ctype = _multipart(
+        fields={"task_id": task_id},
+        files=[("a.md", b"hello")],
+    )
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+
+    ev_types = [e["type"] for e in h.events]
+    assert "aborted" in ev_types
+    # aborted 事件不应伴随 result
+    assert "result" not in ev_types
+
+
+def test_upload_docx_conversion_exception_skipped(assets_api_env, monkeypatch):
+    """DOCX 解析链路抛异常 → skipped 列表带原因，不崩溃。"""
+    _, Handler = assets_api_env
+    import sources.docproc.word_to_md as w2m
+
+    def fake_crash(*args, **kwargs):
+        raise RuntimeError("docx 文件损坏")
+
+    monkeypatch.setattr(w2m, "convert_word_to_md", fake_crash)
+    body, ctype = _multipart(fields={"task_id": "te8"}, files=[("broken.docx", b"fake")])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    assert h.result["uploaded"] == []
+    assert any("转换失败" in s["reason"] and "RuntimeError" in s["reason"]
+               for s in h.result["skipped"])
+
+
+def test_upload_corrupt_zip_skipped(assets_api_env):
+    """损坏的 zip → skipped 带明确原因。"""
+    _, Handler = assets_api_env
+    body, ctype = _multipart(fields={"task_id": "te9"}, files=[("bad.zip", b"not a zip")])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    assert h.result["uploaded"] == []
+    assert any("ZIP" in s["reason"] or "zip" in s["reason"]
+               for s in h.result["skipped"])
+
+
+def test_upload_mixed_success_and_failure(assets_api_env):
+    """多文件：a.md 成功 + b.png 不支持 → result 同时有 uploaded 和 skipped。"""
+    root, Handler = assets_api_env
+    body, ctype = _multipart(
+        fields={"task_id": "te10"},
+        files=[("note.md", "笔记正文".encode("utf-8")),
+               ("logo.png", b"\x89PNG\r\n\x1a\nfake")],
+    )
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    res = h.result
+    assert res["ok"] is True
+    assert res["uploaded"] == ["note.md"]
+    assert len(res["skipped"]) == 1
+    assert "logo.png" in res["skipped"][0]["name"]
+    assert "不支持" in res["skipped"][0]["reason"]
+    assert (root / "note.md").read_text(encoding="utf-8") == "笔记正文"
+
+
+def test_upload_empty_files_list(assets_api_env):
+    """files=[] → 直接返回 ok=True + 空列表 + 当前资产树。"""
+    root, Handler = assets_api_env
+    (root / "existing.md").write_text("已存在", encoding="utf-8")
+    body, ctype = _multipart(fields={"task_id": "te11"}, files=[])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    res = h.result
+    assert res["ok"] is True
+    assert res["uploaded"] == []
+    assert res["skipped"] == []
+    names = {n["name"] for n in res["tree"]}
+    assert names == {"existing.md"}
+
+
+def test_upload_writes_progress_events_before_each_file_result(assets_api_env):
+    """每个文件处理完都会先 emit progress（该文件的 base+share），再 emit file_result。"""
+    _, Handler = assets_api_env
+    body, ctype = _multipart(
+        fields={"task_id": "te12"},
+        files=[("a.md", b"hello"), ("b.md", b"world")],
+    )
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    # 事件顺序：progress(base+share for f0) → file_result(ok) → progress(base+share for f1) →
+    # progress(100) → result
+    events = [(e["type"], e.get("pct")) for e in h.events]
+    file_result_indices = [i for i, (t, _) in enumerate(events) if t == "file_result"]
+    progress_before = []
+    for fi in file_result_indices:
+        # 每个 file_result 前应有至少一个 progress 事件（对应文件的 base+share 阶段）
+        prev_progress = any(t == "progress" for t, _ in events[:fi])
+        progress_before.append(prev_progress)
+    assert all(progress_before)
+    # 最后有 100% progress
+    assert any(t == "progress" and p == 100 for t, p in events)
 
 def test_download_md_single_direct(assets_api_env):
     root, Handler = assets_api_env

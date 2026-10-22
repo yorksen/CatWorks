@@ -12,6 +12,7 @@ from sources.core import app_core
 
 from .handler import Handler
 from .network import _lan_ip, _server_serve_loop
+from .uploads import cleanup_stale_artifacts_async
 from .version import APP_VERSION
 
 
@@ -33,6 +34,8 @@ def _install_excepthooks():
 
 def main():
     _install_excepthooks()
+    # 清理上次进程被强杀时遗留的解析临时目录与 .part 半成品（后台执行，不阻塞启动）
+    cleanup_stale_artifacts_async()
     if not app_core.dashscope.api_key:
         raise SystemExit("未检测到 DASHSCOPE_API_KEY 环境变量，请先设置。")
     if not app_core.DB_PATH.exists():

@@ -219,6 +219,19 @@ def api(e2e_ws, editor_state_module):
             """最近一次 JSON 响应体。"""
             return self.responses[-1][0]
 
+        @property
+        def events(self):
+            """流式 NDJSON 解析后的事件列表（逐行一个 JSON 对象）。"""
+            return parse_ndjson(self.wfile.getvalue())
+
+        @property
+        def result(self):
+            """流式 NDJSON 的最终 result 事件对象，缺省 None。"""
+            for ev in reversed(self.events):
+                if ev.get("type") == "result":
+                    return ev
+            return None
+
     return ApiHandler
 
 
@@ -277,6 +290,12 @@ def parse_sse(raw_bytes):
     return events
 
 
+def parse_ndjson(raw_bytes):
+    """解析 NDJSON 字节流为事件对象列表（逐行一个 JSON 对象）。"""
+    return [json.loads(line) for line in raw_bytes.decode("utf-8").splitlines()
+            if line.strip()]
+
+
 @pytest.fixture()
 def agent_stub(monkeypatch):
     """mock react_agent 的 run_query/stream_query 为确定性实现（外部 LLM 边界）。
@@ -319,4 +338,5 @@ def helpers(api):
         post_multipart=lambda path, files, fields=None:
             post_multipart(api, path, files, fields),
         parse_sse=parse_sse,
+        parse_ndjson=parse_ndjson,
     )

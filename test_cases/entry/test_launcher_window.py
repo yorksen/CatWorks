@@ -414,3 +414,26 @@ class TestServerLifecycle:
         from sources.webui import network
         monkeypatch.setattr(network, "_server_state", {"server": None})
         launcher.stop_server()                          # 不抛异常
+
+    def test_stop_server_cancels_inflight_parse_tasks(self, monkeypatch):
+        """关窗前给所有在途上传/解析任务打停止标记（spec AC-11）。
+
+        桌面壳关窗即退出进程，daemon 请求线程拿不到 finally 机会，只能靠
+        stop 标记让任务在下个检查点自行中止。
+        """
+        import threading
+        from sources.webui import api_ask, network
+
+        monkeypatch.setattr(network, "_server_state", {"server": None})
+        t1, t2 = threading.Event(), threading.Event()
+        with api_ask._parse_tasks_lock:
+            api_ask._PARSE_TASKS.clear()
+            api_ask._PARSE_TASKS["k1"] = {"stop": t1, "sid": "s1"}
+            api_ask._PARSE_TASKS["k2"] = {"stop": t2, "sid": "s1"}
+
+        try:
+            launcher.stop_server()
+            assert t1.is_set() and t2.is_set()
+        finally:
+            with api_ask._parse_tasks_lock:
+                api_ask._PARSE_TASKS.clear()
