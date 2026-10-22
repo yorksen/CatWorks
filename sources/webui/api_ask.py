@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import shutil
 import tempfile
 import threading
@@ -19,14 +20,21 @@ from .sessions import (
 from .uiprefs import load_ui_prefs
 from .uploads import (
     CONTEXT_EXTENSIONS, CONTEXT_MAX_DOCS, CONTEXT_MAX_TEXT_CHARS,
-    CONTEXT_MAX_UPLOAD_BYTES, _extract_context_file_text,
+    CONTEXT_MAX_UPLOAD_BYTES, ParseAborted, _extract_context_file_text,
     _parse_external_docs, _parse_pinned_files,
-    resolve_ref_docs, save_session_ext_file, store_session_docs,
+    delete_session_ext_file, resolve_ref_docs, save_session_ext_file,
+    store_session_docs,
 )
 
 # 流式问答共用的长期事件循环（懒启动、守护线程，随进程退出）
 _stream_loop = None
 _stream_loop_lock = threading.Lock()
+
+# 临时上下文解析任务注册表：task_id → {"stop": Event, "keys": [已落盘 key], "sid"}
+# 前端每个文件一次请求一个 task_id；取消/进度/迟到结果一律按 task_id 匹配
+_PARSE_TASKS = {}
+_parse_tasks_lock = threading.Lock()
+_TASK_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
 
 def _get_stream_loop():
@@ -50,21 +58,66 @@ def _get_stream_loop():
 
 class AskApiMixin:
     def _route_post_ask(self, path, body):
-        """POST /api/context/parse | /api/ask | /api/ask/stream"""
-        if path == "/api/context/parse":
+        """POST /api/context/parse | /api/context/parse/cancel | /api/ask | /api/ask/stream"""
+        if path == "/api/context/parse/cancel":
+            # 取消解析任务：设置停止标记（幂等：不存在/已结束/已取消一律 ok）；
+            # 已写入 SessionFiles 的半成品立即删除
+            try:
+                data = json.loads(body.decode("utf-8"))
+                task_id = str(data.get("task_id") or "")
+            except Exception:
+                task_id = ""
+            with _parse_tasks_lock:
+                task = _PARSE_TASKS.get(task_id)
+                if task is not None:
+                    task["stop"].set()
+            if task is not None:
+                for key in task["keys"]:
+                    if task.get("sid"):
+                        delete_session_ext_file(task["sid"], key)
+                task["keys"] = []
+            self._send_json({"ok": True})
+        elif path == "/api/context/parse":
             # 临时上下文文件：仅解析为文本回传给前端作为问答上下文，
-            # 不落 Raw、不建索引，转换产物全部放在临时目录并用完即删
+            # 不落 Raw、不建索引，转换产物全部放在临时目录并用完即删。
+            # task_id 必填，响应为流式 NDJSON：
+            #   {"type":"progress","task_id":..,"pct":15|30|50|70|90} 若干行
+            #   {"type":"result",...} / {"type":"aborted",..} / {"type":"error",..} 收尾
             ctype = self.headers.get("Content-Type", "")
             if not ctype.startswith("multipart/form-data"):
                 self._send_json({"ok": False, "error": "需要 multipart/form-data"}, 400)
                 return True
-            docs, skipped = [], []
-            seen = set()
-            # session_id 由前端随 FormData 附带：解析文本落盘到会话临时目录
             pairs, mfields = parse_multipart(body, ctype)
             session_id = (mfields.get("session_id") or "").strip() or None
-            work_root = tempfile.mkdtemp(prefix="wiki_ctx_")
+            task_id = (mfields.get("task_id") or "").strip()
+            if not _TASK_ID_RE.match(task_id):
+                self._send_json({"ok": False, "error": "缺少或非法的 task_id"}, 400)
+                return True
+            task = {"stop": threading.Event(), "keys": [], "sid": session_id}
+            with _parse_tasks_lock:
+                _PARSE_TASKS[task_id] = task
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+
+            def _emit(obj):
+                self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+                self.wfile.flush()
+
+            def _progress(pct):
+                # 已取消的任务不再推送进度（前端 chip 已移除，事件会被丢弃）
+                if not task["stop"].is_set():
+                    _emit({"type": "progress", "task_id": task_id, "pct": pct})
+
+            work_root = None
             try:
+                work_root = tempfile.mkdtemp(prefix="wiki_ctx_")
+                docs, skipped = [], []
+                seen = set()
+                aborted = False
                 for idx, (fname, payload) in enumerate(pairs):
                     safe = Path(fname).name
                     if not safe or safe.startswith(("~$", ".")):
@@ -87,7 +140,12 @@ class AskApiMixin:
                     sub = Path(work_root) / f"f{idx}"
                     sub.mkdir(parents=True, exist_ok=True)
                     try:
-                        text = _extract_context_file_text(safe, payload, sub)
+                        text = _extract_context_file_text(
+                            safe, payload, sub,
+                            progress=_progress, should_stop=task["stop"].is_set)
+                    except ParseAborted:
+                        aborted = True
+                        break
                     except Exception as e:
                         skipped.append({"file": safe,
                                         "reason": f"解析失败：{type(e).__name__}: {e}"})
@@ -95,11 +153,16 @@ class AskApiMixin:
                     if not text.strip():
                         skipped.append({"file": safe, "reason": "未解析出文本内容"})
                         continue
-                    # 解析文本落盘到会话临时目录（SessionFiles，哈希去重），
-                    # 返回 key 供双击预览/引用解析跨启动回读；无会话上下文时跳过
+                    # E 检查点：SessionFiles 落盘（落盘前再查一次停止标记）
                     key = None
                     if session_id:
+                        if task["stop"].is_set():
+                            aborted = True
+                            break
                         key = save_session_ext_file(session_id, safe, text)
+                        if key:
+                            task["keys"].append(key)
+                        _progress(90)
                     # 同名不同内容共存（按内容哈希区分）；同内容重复则跳过，
                     # 无落盘副本时退回按文件名去重
                     ident = key or safe
@@ -113,9 +176,34 @@ class AskApiMixin:
                                  "text": text[:CONTEXT_MAX_TEXT_CHARS],
                                  **({"key": key} if key else {})})
                     print(f"[临时上下文] {safe}（{len(payload)} 字节 → {len(text)} 字符）")
+                if aborted:
+                    # 中止：清理本任务已落盘的全部半成品
+                    for key in task["keys"]:
+                        if session_id:
+                            delete_session_ext_file(session_id, key)
+                    task["keys"] = []
+                    _emit({"type": "aborted", "task_id": task_id})
+                else:
+                    # F 检查点（100%）：结果就绪
+                    _emit({"type": "result", "task_id": task_id, "ok": True,
+                           "docs": docs, "skipped": skipped})
+            except (BrokenPipeError, ConnectionResetError):
+                # 连接中断（刷新页面/点 × 中止 XHR）视为取消：清理半成品
+                for key in task["keys"]:
+                    if task.get("sid"):
+                        delete_session_ext_file(task["sid"], key)
+                task["keys"] = []
+            except Exception as e:
+                try:
+                    _emit({"type": "error", "task_id": task_id,
+                           "error": f"{type(e).__name__}: {e}"})
+                except Exception:
+                    pass
             finally:
-                shutil.rmtree(work_root, ignore_errors=True)
-            self._send_json({"ok": True, "docs": docs, "skipped": skipped})
+                with _parse_tasks_lock:
+                    _PARSE_TASKS.pop(task_id, None)
+                if work_root is not None:
+                    shutil.rmtree(work_root, ignore_errors=True)
         elif path == "/api/ask":
             try:
                 data = json.loads(body.decode("utf-8"))

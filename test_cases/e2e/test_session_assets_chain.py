@@ -45,10 +45,12 @@ def test_会话资产生命周期(e2e_ws, helpers, agent_stub):
     h = helpers.post_multipart(
         f"/api/assets/{sid}/upload",
         [("笔记.md", note_text.encode("utf-8")),
-         ("报告.docx", docx_bytes)])
-    assert h.json["ok"] is True
-    assert h.json["skipped"] == []
-    assert sorted(h.json["uploaded"]) == ["报告.md", "笔记.md"]
+         ("报告.docx", docx_bytes)],
+        fields={"task_id": "e2e-upload-1"})
+    res = h.result
+    assert res["ok"] is True
+    assert res["skipped"] == []
+    assert sorted(res["uploaded"]) == ["报告.md", "笔记.md"]
     assert (assets_dir / "笔记.md").read_text(encoding="utf-8") == note_text
     # docx 经真实转换链路落盘为同名 .md
     md_report = (assets_dir / "报告.md").read_text(encoding="utf-8")
@@ -90,11 +92,13 @@ def test_会话资产生命周期(e2e_ws, helpers, agent_stub):
     h = helpers.post_multipart(
         "/api/context/parse",
         [("攻略.md", guide_text.encode("utf-8"))],
-        fields={"session_id": sid})
-    assert h.json["ok"] is True
-    assert h.json["docs"][0]["name"] == "攻略.md"
-    assert h.json["docs"][0]["text"] == guide_text
-    key = h.json["docs"][0]["key"]
+        fields={"session_id": sid, "task_id": "e2e-parse-1"})
+    events = helpers.parse_ndjson(h.wfile.getvalue())
+    result = [e for e in events if e["type"] == "result"][-1]
+    assert result["ok"] is True
+    assert result["docs"][0]["name"] == "攻略.md"
+    assert result["docs"][0]["text"] == guide_text
+    key = result["docs"][0]["key"]
     ext_dir = e2e_ws.session_files / sid
     assert (ext_dir / key).is_file()
     assert (ext_dir / key).read_text(encoding="utf-8") == guide_text
@@ -131,9 +135,10 @@ def test_会话资产生命周期(e2e_ws, helpers, agent_stub):
 
 def test_上传重名文件自动加后缀(e2e_ws, helpers):
     sid = helpers.post_json("/api/sessions", {}).json["session"]["id"]
-    for _ in range(2):
+    for i in range(2):
         h = helpers.post_multipart(
-            f"/api/assets/{sid}/upload", [("a.md", "内容".encode("utf-8"))])
-    assert sorted(h.json["uploaded"]) == ["a (1).md"]
+            f"/api/assets/{sid}/upload", [("a.md", "内容".encode("utf-8"))],
+            fields={"task_id": f"dup-{i}"})
+    assert sorted(h.result["uploaded"]) == ["a (1).md"]
     root = e2e_ws.assets / sessions_mod.get_session(sid)["assets_dir"]
     assert (root / "a.md").is_file() and (root / "a (1).md").is_file()

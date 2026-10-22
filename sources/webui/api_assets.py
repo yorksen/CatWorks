@@ -3,8 +3,10 @@
 import json
 import mimetypes
 import os
+import re
 import shutil
 import tempfile
+import threading
 import zipfile
 
 from hashlib import md5
@@ -17,6 +19,7 @@ from sources.docproc import pdf_to_md
 from sources.core import editor_state
 from sources.docproc import md_to_word
 
+from .api_ask import _PARSE_TASKS, _TASK_ID_RE, _parse_tasks_lock
 from .assets import (
     _assets_root,
     _build_tree,
@@ -26,11 +29,18 @@ from .assets import (
 )
 from .multipart import parse_multipart
 from .uploads import (
+    ParseAborted,
     _extract_context_file_text,
     _process_zip_upload,
     _safe_upload_rel_path,
     _unique_path,
+    atomic_write_bytes,
+    atomic_write_text,
 )
+
+# 资产上传安全限制（模块级常量，便于测试 monkeypatch）
+ASSET_MAX_UPLOAD_BYTES = 100 * 1024 * 1024   # 单文件 100MB
+ASSET_MAX_FILES = 50                         # 单次最多 50 个文件
 
 
 def _read_asset_content(path, suffix):
@@ -97,6 +107,9 @@ class AssetsApiMixin:
             else:
                 h = md5()
                 for p in sorted(root.rglob("*")):
+                    # 跳过原子写残留的隐藏 .part 文件：它们不代表资产的真实状态
+                    if p.name.startswith(".") and p.name.endswith(".part"):
+                        continue
                     try:
                         st = p.stat()
                     except OSError:
@@ -463,9 +476,13 @@ class AssetsApiMixin:
                                 {"ok": False,
                                  "error": f"下载失败：{type(e).__name__}: {e}"}, 500)
             elif action == "upload":
-                # 资产上传：multipart/form-data，字段 target_dir（目标相对目录，空=根）
-                # 支持 .md（直存）、.doc/.docx/.pdf（转 .md）、.zip（递归解压+转换）；
-                # 不支持的文件收集到 skipped，最后一并告知用户。
+                # 资产上传（task_id 必填的流式 NDJSON）：
+                #   progress(task_id, pct) — 解析阶段进度（15/30/50/70/90，折算到多文件份额）
+                #   file_result(task_id, name, ok, skipped) — 单文件处理完
+                #   result(task_id, ok, tree, uploaded, skipped) — 全部处理完
+                # 上传阶段占 30%（前端 XHR upload.onprogress 自行计算），
+                # 解析阶段占 70%（本路由流式上报，多文件按份额折算）。
+                # 后端 /api/context/parse/cancel 对同一 task_id 同样有效（复用注册表）。
                 ctype = self.headers.get("Content-Type", "")
                 if not ctype.startswith("multipart/form-data"):
                     self._send_json({"ok": False, "error": "需要 multipart/form-data"}, 400)
@@ -482,80 +499,174 @@ class AssetsApiMixin:
                         return True
                 else:
                     target_dir = root
+                task_id = (fields.get("task_id") or "").strip()
+                if not _TASK_ID_RE.match(task_id):
+                    self._send_json({"ok": False, "error": "缺少或非法的 task_id"}, 400)
+                    return True
+                task = {"stop": threading.Event(), "sid": sid}
+                with _parse_tasks_lock:
+                    # 若 cancel 已先到达（stop 事件已被设置），保留其状态
+                    existing = _PARSE_TASKS.get(task_id)
+                    if existing is not None and existing["stop"].is_set():
+                        task["stop"] = existing["stop"]
+                    _PARSE_TASKS[task_id] = task
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+
+                def _emit(obj):
+                    self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+                    self.wfile.flush()
+
                 uploaded = []
                 skipped = []
-                for fname, data in files:
-                    # 文件名可能含相对目录（拖拽上传目录时），安全解析并保留结构
-                    target, rel = _safe_upload_rel_path(fname, target_dir)
-                    if target is None:
-                        skipped.append({"name": fname, "reason": "文件路径不合法"})
-                        continue
-                    suffix = target.suffix.lower()
-                    if suffix == ".md":
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        out = _unique_path(target.parent, target.name)
-                        out.write_bytes(data)
-                        uploaded.append(out.relative_to(root).as_posix())
-                    elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS:
-                        # 轻量解析为同名 .md（按物理页解析后拼接，不落盘图片、不调用模型）
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        out = _unique_path(target.parent, target.stem + ".md")
-                        try:
-                            with tempfile.TemporaryDirectory(prefix="wiki_pdf_") as tmp:
-                                md_text = _extract_context_file_text(
-                                    target.name, data, Path(tmp))
-                            out.write_text(md_text, encoding="utf-8")
-                        except Exception as e:
+                total = len(files)
+                if total == 0:
+                    _emit({"type": "progress", "task_id": task_id, "pct": 100})
+                    _emit({"type": "result", "task_id": task_id, "ok": True,
+                           "uploaded": [], "skipped": skipped, "tree": _build_tree(root)})
+                    return True
+                share = 70.0 / total if total else 70.0  # 每个文件在解析阶段占的份额（百分比）
+                try:
+                    for idx, (fname, data) in enumerate(files):
+                        if task["stop"].is_set():
+                            break
+                        base = 30 + idx * share  # 该文件解析进度 0% 对应的总进度
+                        # 单文件内部 progress 回调：把 0-100% 折算到 base → base+share
+                        def _progress(p, base=base, share=share):
+                            if not task["stop"].is_set():
+                                total_pct = round(base + p * share / 100)
+                                _emit({"type": "progress", "task_id": task_id, "pct": total_pct})
+
+                        # A 检查点（15% 内部 → base + 15*share/100 总进度）：文件字节已随请求体读入
+                        # —— 前置安全校验：文件数、空文件、单文件大小（与聊天框 parse 入口一致的防御）
+                        if idx >= ASSET_MAX_FILES:
                             skipped.append({"name": fname,
-                                            "reason": f"转换失败：{type(e).__name__}: {e}"})
+                                            "reason": f"最多 {ASSET_MAX_FILES} 个文件"})
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + share)})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": fname, "ok": False,
+                                   "skipped": {"name": fname,
+                                               "reason": f"最多 {ASSET_MAX_FILES} 个文件"}})
                             continue
-                        uploaded.append(out.relative_to(root).as_posix())
-                    elif suffix in (".doc", ".docx"):
-                        # 转换为同名 .md，保留在原子目录内
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        out = _unique_path(target.parent, target.stem + ".md")
-                        tmp_path = None
-                        try:
-                            # 无论 .doc 还是 .docx，都先落盘到临时文件再转换
-                            with tempfile.NamedTemporaryFile(
-                                    suffix=suffix, delete=False) as tmp:
-                                tmp.write(data)
-                                tmp_path = tmp.name
-                            if suffix == ".docx":
-                                md_text = doc_to_md.convert_docx_to_md(tmp_path)
-                                out.write_text(md_text, encoding="utf-8")
-                            else:
-                                doc_to_md.convert_doc_to_md(tmp_path, out)
-                        except Exception as e:
-                            skipped.append({"name": fname,
-                                            "reason": f"转换失败：{type(e).__name__}: {e}"})
+                        if not data:
+                            skipped.append({"name": fname, "reason": "空文件"})
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + share)})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": fname, "ok": False,
+                                   "skipped": {"name": fname, "reason": "空文件"}})
                             continue
-                        finally:
-                            if tmp_path:
-                                try:
-                                    os.unlink(tmp_path)
-                                except Exception:
-                                    pass
-                        uploaded.append(out.relative_to(root).as_posix())
-                    elif suffix == ".zip":
-                        # 解压到以 zip 名（去后缀）命名、与该 zip 同级的子目录，
-                        # 内部目录结构 / 嵌套 zip / doc 转换由 _process_zip_upload 处理
-                        zip_stem = target.stem or "解压文件"
-                        sub_dir = target.parent / zip_stem
-                        sub_dir.mkdir(parents=True, exist_ok=True)
-                        _process_zip_upload(data, sub_dir, skipped)
-                        # 统计该 zip 解压出的文件（相对资产根）
-                        for p in sub_dir.rglob("*"):
-                            if p.is_file():
-                                uploaded.append(p.relative_to(root).as_posix())
+                        if len(data) > ASSET_MAX_UPLOAD_BYTES:
+                            skipped.append({"name": fname, "reason": "超过单文件大小限制"})
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + share)})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": fname, "ok": False,
+                                   "skipped": {"name": fname,
+                                               "reason": "超过单文件大小限制"}})
+                            continue
+                        target, rel = _safe_upload_rel_path(fname, target_dir)
+                        if target is None:
+                            skipped.append({"name": fname, "reason": "文件路径不合法"})
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + share)})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": fname, "ok": False,
+                                   "skipped": {"name": fname, "reason": "文件路径不合法"}})
+                            continue
+                        suffix = target.suffix.lower()
+                        if suffix == ".md":
+                            # 直存：无解析阶段，直接跳过份额
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            out = _unique_path(target.parent, target.name)
+                            atomic_write_bytes(out, data)
+                            uploaded.append(out.relative_to(root).as_posix())
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + share)})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": fname, "ok": True,
+                                   "path": out.relative_to(root).as_posix()})
+                        elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS or suffix in (".doc", ".docx"):
+                            # 统一走 _extract_context_file_text（已处理 pdf/doc/docx 三条链路，带 A~D 进度检查点）
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            out = _unique_path(target.parent, target.stem + ".md")
+                            try:
+                                with tempfile.TemporaryDirectory(prefix="wiki_asset_") as tmp:
+                                    md_text = _extract_context_file_text(
+                                        target.name, data, Path(tmp),
+                                        progress=_progress,
+                                        should_stop=task["stop"].is_set,
+                                    )
+                                if task["stop"].is_set():
+                                    break
+                                atomic_write_text(out, md_text)
+                            except ParseAborted:
+                                break
+                            except Exception as e:
+                                skipped.append({"name": fname,
+                                                "reason": f"转换失败：{type(e).__name__}: {e}"})
+                                _emit({"type": "progress", "task_id": task_id,
+                                       "pct": round(base + share)})
+                                _emit({"type": "file_result", "task_id": task_id,
+                                       "name": fname, "ok": False,
+                                       "skipped": {"name": fname, "reason": f"转换失败：{type(e).__name__}: {e}"}})
+                                continue
+                            # E 检查点（90% 内部 → base + 90*share/100）：资产树更新（等全部文件完了再 build）
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + 90 * share / 100)})
+                            uploaded.append(out.relative_to(root).as_posix())
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + share)})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": fname, "ok": True,
+                                   "path": out.relative_to(root).as_posix()})
+                        elif suffix == ".zip":
+                            # zip 解压：粗粒度进度（开始→结束），内部递归不细分
+                            zip_stem = target.stem or "解压文件"
+                            sub_dir = target.parent / zip_stem
+                            sub_dir.mkdir(parents=True, exist_ok=True)
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + 10 * share / 100)})
+                            _process_zip_upload(data, sub_dir, skipped)
+                            if task["stop"].is_set():
+                                break
+                            for p in sub_dir.rglob("*"):
+                                if p.is_file():
+                                    uploaded.append(p.relative_to(root).as_posix())
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + share)})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": fname, "ok": True})
+                        else:
+                            skipped.append({"name": fname, "reason": "不支持的文件类型"})
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + share)})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": fname, "ok": False,
+                                   "skipped": {"name": fname, "reason": "不支持的文件类型"}})
+                    # F 检查点（100%）：整体资产树 build + 收尾
+                    if not task["stop"].is_set():
+                        tree = _build_tree(root)
+                        _emit({"type": "progress", "task_id": task_id, "pct": 100})
+                        _emit({"type": "result", "task_id": task_id, "ok": True,
+                               "uploaded": uploaded, "skipped": skipped, "tree": tree})
                     else:
-                        skipped.append({"name": fname, "reason": "不支持的文件类型"})
-                self._send_json({
-                    "ok": True,
-                    "uploaded": uploaded,
-                    "skipped": skipped,
-                    "tree": _build_tree(root),
-                })
+                        _emit({"type": "aborted", "task_id": task_id})
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                except Exception as e:
+                    try:
+                        _emit({"type": "error", "task_id": task_id,
+                               "error": f"{type(e).__name__}: {e}"})
+                    except Exception:
+                        pass
+                finally:
+                    with _parse_tasks_lock:
+                        _PARSE_TASKS.pop(task_id, None)
             else:
                 self._send_json({"ok": False, "error": "不支持的操作"}, 404)
         else:

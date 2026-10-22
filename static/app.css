@@ -480,6 +480,12 @@
   .attach-chip .aic-meta { font-size: 11px; color: #8a93ad; white-space: nowrap; }
   .attach-chip .aic-x { flex: none; width: 16px; height: 16px; border-radius: 50%; border: none; background: #c3c9e8; color: #fff; cursor: pointer; font-size: 11px; line-height: 16px; padding: 0; text-align: center; }
   .attach-chip .aic-x:hover { background: #e74c3c; }
+  /* 解析中占位卡片（灰字 + 底部直线进度条）：上传占 30%、解析占 70% 合并推进 */
+  .attach-chip.parsing { background: #f3f4f6; border-color: #e5e7eb; color: #6b7280; cursor: default; }
+  .attach-chip.parsing .aic-name, .attach-chip.parsing .aic-meta { color: #9ca3af; }
+  .attach-chip.parsing .aic-x { background: #c9ced6; }
+  .attach-chip .aic-prog { display: block; height: 3px; border-radius: 2px; background: rgba(107,114,128,.18); overflow: hidden; margin-top: 3px; }
+  .attach-chip .aic-prog i { display: block; height: 100%; width: 0; background: #667eea; transition: width .15s linear; }
   /* 用户气泡内的卡片（静态展示，无移除按钮）：沿用与输入框一致的来源配色
      （in 浅蓝紫 / ext 绿 / asset 橙 / ref 紫），仅统一尺寸与投影与紫色气泡拉开层次；
      不得再用白底覆盖，否则不同来源/类型的卡片在气泡中无法区分 */
@@ -521,6 +527,10 @@
   .tree-icon { flex: none; width: 18px; text-align: center; font-size: 14px; }
   .tree-toggle { flex: none; width: 14px; text-align: center; color: #9ca3af; font-size: 10px; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
   .tree-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* 资产上传占位行：灰色文件名 + 括号文字进度，不可交互 */
+  .tree-row.asset-uploading { cursor: default; }
+  .tree-row.asset-uploading:hover { background: transparent; }
+  .tree-row.asset-uploading .tree-label { color: #9ca3af; }
   .tree-children { padding-left: 18px; }
   /* 资产边栏宽度调整把手 */
   .assets-resizer { position: fixed; top: 0; right: var(--assets-width); width: 14px; height: calc(100vh / var(--zoom)); cursor: col-resize; z-index: 45; display: flex; align-items: center; justify-content: center; }

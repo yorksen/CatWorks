@@ -90,6 +90,7 @@ let _msgSeq = 0;       // 消息自增 ID，用于气泡删除时同步移除 ch
 function curInflight() { return currentSessionId ? inflight.get(currentSessionId) : null; }
 
 // 依据当前会话的回答状态刷新发送/停止按钮（圆形图标按钮：三角=发送，红色方块=停止）
+// 存在解析中的附件占位 chip 时禁用发送（停止态不受影响，停止按钮始终可用）
 function updateAskBtn() {
   const btn = document.getElementById('askBtn');
   if (!btn) return;
@@ -97,12 +98,15 @@ function updateAskBtn() {
     btn.classList.add('stop');
     btn.title = '停止';
     btn.onclick = stopAsk;
-  } else {
-    btn.classList.remove('stop');
-    btn.title = '发送';
-    btn.onclick = ask;
+    btn.disabled = false;
+    return;
   }
-  btn.disabled = false;
+  btn.classList.remove('stop');
+  // hasParsingAttach 由 app-attach.js 定义（加载在本文件之后，需做存在性保护）
+  const parsing = typeof window.hasParsingAttach === 'function' && window.hasParsingAttach();
+  btn.title = parsing ? '附件解析中…' : '发送';
+  btn.onclick = ask;
+  btn.disabled = parsing;
 }
 // 多会话状态
 let sessions = [];        // 会话列表 [{id,name,created_at,updated_at,msg_count}]
@@ -639,6 +643,11 @@ function applyStreamEvent(rec, ev) {
 
 async function ask() {
   if (curInflight()) { showToast('当前会话正在回答中，请等待完成或先停止'); return; }
+  // 存在解析中的附件时统一拦截所有发送路径（发送按钮点击、回车键、重发等均汇入本函数）
+  if (typeof window.hasParsingAttach === 'function' && window.hasParsingAttach()) {
+    showToast('附件正在上传解析中，请等待完成或先移除解析中的附件', true);
+    return;
+  }
   const input = document.getElementById('query');
   const query = input.value.trim();
   // 允许只附文件不输入文字（后端会让模型概括文档内容）

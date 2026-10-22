@@ -24,8 +24,9 @@ def test_编辑器协同全链路(e2e_ws, helpers, editor_state_module):
     # 1) 创建会话并上传资产文件
     sid = helpers.post_json("/api/sessions", {"name": "编辑"}).json["session"]["id"]
     h = helpers.post_multipart(
-        f"/api/assets/{sid}/upload", [("a.md", "磁盘原文".encode("utf-8"))])
-    assert h.json["uploaded"] == ["a.md"]
+        f"/api/assets/{sid}/upload", [("a.md", "磁盘原文".encode("utf-8"))],
+        fields={"task_id": "editor-1"})
+    assert h.result["uploaded"] == ["a.md"]
     doc = e2e_ws.assets / "编辑" / "a.md"
 
     # 2) 打开文件：注册当前文件（浏览态，无未保存内容）
