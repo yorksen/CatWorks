@@ -374,28 +374,18 @@ async function doDeleteSession(sid) {
         const idx = sessions.findIndex(s => s.id === sid);
         await loadSessions();
         // 后端若自动补建了「空会话」，直接选中它（已在 sessions 列表里）
-        // 否则按规则选择：下一个 → 上一个 → 第一个（一般不会无会话）
+        // 否则按规则选择：下一个 → 上一个 → 第一个（loadSessions 保证列表非空）
         const newList = sessions;
-        if (!newList.length) {
-          currentSessionId = null;
-        } else if (j.new_session) {
-          currentSessionId = j.new_session.id;
-        } else {
-          // 优先下一个（索引位置同 idx，因列表顺序未变），否则上一个
-          if (idx < newList.length) {
-            currentSessionId = newList[idx].id;          // 下一个
-          } else if (idx > 0) {
-            currentSessionId = newList[idx - 1].id;    // 上一个
-          } else {
-            currentSessionId = newList[0].id;          // 兜底第一个
-          }
-        }
-        clearChat();
-        chatHistory = sessionHistories.get(currentSessionId) || [];
-        renderSessions();
-        loadAssetsTree();
-        saveUiPrefs();  // 当前会话已变，同步记住
-        updateAskBtn();
+        let targetId;
+        if (j.new_session) targetId = j.new_session.id;
+        else if (idx < newList.length) targetId = newList[idx].id;      // 下一个
+        else if (idx > 0) targetId = newList[idx - 1].id;               // 上一个
+        else targetId = newList[0].id;                                  // 兜底第一个
+        // 先置空再切：避免 openSession 把已删会话的历史回存进缓存
+        currentSessionId = null;
+        // 复用 openSession：拉取并渲染新会话消息（不能只读内存缓存，否则
+        // 未打开过的会话聊天区空白），并联动资产树/按钮/UI 偏好
+        await openSession(targetId);
       } else {
         // 删的不是当前会话，只需刷新列表
         await loadSessions();
