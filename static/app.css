@@ -101,18 +101,18 @@
   /* 左侧原始文件边栏（宽度可拖拽调整，由 --sidebar-width 驱动） */
   :root { --sidebar-width: 280px; --assets-width: 0px; --editor-width: 0px; --zoom: 1; }
   .sidebar { position: fixed; top: 0; left: 0; width: var(--sidebar-width); height: calc(100vh / var(--zoom)); background: #fff; border-right: 1px solid #e5e7eb; display: flex; flex-direction: row; z-index: 50; min-width: 0; overflow: hidden; }
-  /* 左列纵向 Tab 栏：窄 48px，竖排图标+文字（文字竖排或横排缩窄） */
-  .sb-vtabs { flex: none; width: 48px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; background: #f8fafc; border-right: 1px solid #eef0f6; }
-  .sb-vtab { width: 40px; min-height: 46px; padding: 6px 0; border: none; border-radius: 8px; background: transparent; color: #9aa3b2; font-size: 11px; font-weight: 500; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; transition: all .15s; }
+  /* 左列纵向 Tab 栏：仅图标，窄 44px */
+  .sb-vtabs { flex: none; width: 44px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; background: #f8fafc; border-right: 1px solid #eef0f6; }
+  .sb-vtab { width: 36px; height: 36px; padding: 0; border: none; border-radius: 8px; background: transparent; color: #9aa3b2; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all .15s; }
   .sb-vtab:hover { color: #374151; background: rgba(102,126,234,.07); }
   .sb-vtab.active { color: #667eea; background: #fff; box-shadow: 0 1px 3px rgba(102,126,234,.12); }
   .sb-vtab-icon { font-size: 18px; line-height: 1; }
-  .sb-vtab-label { white-space: nowrap; line-height: 1; }
   .sb-vtabs-spacer { flex: 1; }
-  .sb-vtab-gear { min-height: 38px; }
   .sb-vtab-gear svg { width: 18px; height: 18px; display: block; stroke: currentColor; transform-origin: 50% 50%; transition: color .15s, transform .3s; }
   .sb-vtab-gear:hover { color: #667eea; }
   .sb-vtab-gear:hover svg { transform: rotate(45deg); }
+  /* 每个 tab pane 顶部的粗体黑色小标题（VS Code 资源管理器风格） */
+  .sb-pane-title { flex: none; padding: 10px 14px 8px; font-size: 11.5px; font-weight: 700; color: #1f2937; letter-spacing: .5px; text-transform: none; border-bottom: 1px solid #f0f2f7; }
   /* 右侧内容区：纵向 flex 容器，原 brand + tab-panes 都放这里 */
   .sb-main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
   .sb-tab-pane { display: none; flex: 1; flex-direction: column; min-height: 0; }
