@@ -20,8 +20,8 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 <aside class="sidebar" id="sidebar">
   <!-- 左列纵向 Tab 栏 + 底部设置按钮 -->
   <nav class="sb-vtabs">
-    <button class="sb-vtab active" data-tab="sessions" title="会话"><span class="sb-vtab-icon">💬</span><span class="sb-vtab-label">会话</span></button>
-    <button class="sb-vtab" data-tab="files" title="知识库"><span class="sb-vtab-icon">📁</span><span class="sb-vtab-label">知识库</span></button>
+    <button class="sb-vtab active" data-tab="sessions" title="会话管理"><span class="sb-vtab-icon">💬</span></button>
+    <button class="sb-vtab" data-tab="files" title="知识库管理"><span class="sb-vtab-icon">📁</span></button>
     <div class="sb-vtabs-spacer"></div>
     <button type="button" class="sb-vtab sb-vtab-gear" id="settingsGear" title="设置" aria-label="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
   </nav>
@@ -36,11 +36,13 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   </div>
   <!-- 会话 Tab -->
   <div class="sb-tab-pane active" id="paneSessions">
+    <div class="sb-pane-title">会话管理</div>
     <button class="sess-new-btn" id="btnNewSession" title="新建一个会话">＋ 新建会话</button>
     <div class="sess-list" id="sessList"></div>
   </div>
   <!-- 文件 Tab -->
   <div class="sb-tab-pane" id="paneFiles">
+    <div class="sb-pane-title">知识库管理</div>
     <button id="btnEdit" class="sess-new-btn solid" title="进入/退出编辑模式">编辑</button>
     <div class="sb-search" id="sbSearch">
       <div class="sb-search-row">
