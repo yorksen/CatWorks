@@ -2,11 +2,11 @@
 
 // Tab 切换：会话 / 文件
 function switchTab(tab) {
-  document.querySelectorAll('.sb-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.sb-vtab[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   document.getElementById('paneSessions').classList.toggle('active', tab === 'sessions');
   document.getElementById('paneFiles').classList.toggle('active', tab === 'files');
 }
-document.querySelectorAll('.sb-tab').forEach(btn => {
+document.querySelectorAll('.sb-vtab[data-tab]').forEach(btn => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
