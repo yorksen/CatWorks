@@ -102,7 +102,7 @@
   :root { --sidebar-width: 280px; --assets-width: 0px; --editor-width: 0px; --zoom: 1; }
   .sidebar { position: fixed; top: 0; left: 0; width: var(--sidebar-width); height: calc(100vh / var(--zoom)); background: #fff; border-right: 1px solid #e5e7eb; display: flex; flex-direction: row; z-index: 50; min-width: 0; overflow: hidden; }
   /* 左列纵向 Tab 栏：仅图标，窄 44px */
-  .sb-vtabs { flex: none; width: 44px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; background: #f8fafc; border-right: 1px solid #eef0f6; }
+  .sb-vtabs { flex: none; width: 44px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; background: #f8fafc; }
   .sb-vtab { width: 36px; height: 36px; padding: 0; border: none; border-radius: 8px; background: transparent; color: #9aa3b2; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all .15s; }
   .sb-vtab:hover { color: #374151; background: rgba(102,126,234,.07); }
   .sb-vtab.active { color: #667eea; background: #fff; box-shadow: 0 1px 3px rgba(102,126,234,.12); }
@@ -112,7 +112,7 @@
   .sb-vtab-gear:hover { color: #667eea; }
   .sb-vtab-gear:hover svg { transform: rotate(45deg); }
   /* 每个 tab pane 顶部的粗体黑色小标题（VS Code 资源管理器风格） */
-  .sb-pane-title { flex: none; padding: 10px 14px 8px; font-size: 11.5px; font-weight: 700; color: #1f2937; letter-spacing: .5px; text-transform: none; border-bottom: 1px solid #f0f2f7; }
+  .sb-pane-title { flex: none; padding: 10px 14px 8px; font-size: 11.5px; font-weight: 700; color: #1f2937; letter-spacing: .5px; text-transform: none; }
   /* 右侧内容区：纵向 flex 容器，原 brand + tab-panes 都放这里 */
   .sb-main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
   .sb-tab-pane { display: none; flex: 1; flex-direction: column; min-height: 0; }
@@ -343,7 +343,7 @@
   /* 固定为视口高度，chat-list 内部滚动（min-height 会让整页变高，窗口滚动而非列表滚动） */
   .qa-chat { position: relative; display: flex; flex-direction: column; height: 100%; overflow: hidden; background: #fff; }
   /* 左侧栏顶部品牌 Banner：logo + 名称/副标题，设置按钮右对齐 */
-  .sb-brand { flex: none; display: flex; align-items: center; gap: 9px; padding: 9px 12px; background: #fff; border-bottom: 1px solid #f0f2f7; }
+  .sb-brand { flex: none; display: flex; align-items: center; gap: 9px; padding: 9px 12px; background: #fff; }
   .sb-brand-logo { flex: none; width: 32px; height: 32px; border-radius: 8px; object-fit: cover; box-shadow: 0 1px 3px rgba(0,0,0,.18); background:#fff; }
   .sb-brand-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
   .sb-brand-title { font-size: 15px; font-weight: 700; color: #1f2937; white-space: nowrap; letter-spacing: .5px; }
@@ -655,7 +655,7 @@
   .graph-canvas { width: 100%; height: 100%; display: block; }
   @media (max-width: 768px) {
     .sidebar { position: static; width: 100% !important; height: auto; max-height: calc(45vh / var(--zoom)); flex-direction: column; }
-    .sb-vtabs { width: 100%; flex-direction: row; justify-content: flex-start; gap: 6px; padding: 6px 10px; border-right: none; border-bottom: 1px solid #eef0f6; }
+    .sb-vtabs { width: 100%; flex-direction: row; justify-content: flex-start; gap: 6px; padding: 6px 10px; }
     .sb-vtab { width: auto; min-width: 56px; min-height: 36px; padding: 4px 10px; flex-direction: row; gap: 6px; font-size: 12px; }
     .sb-vtab-icon { font-size: 15px; }
     .sb-vtab-label { display: inline; }
