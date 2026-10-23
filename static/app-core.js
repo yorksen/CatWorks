@@ -863,8 +863,7 @@ document.getElementById('query').addEventListener('keydown', e => {
 let _visualEditMode = false;
 const EDITOR_DEFAULT_WIDTH = 520;      // 编辑面板默认宽度（首次无保存值时使用）
 const EDITOR_MIN_WIDTH = 280;          // 最小宽度
-const EDITOR_MAX_RATIO = 0.6;          // 最大不超过窗口 60%
-const EDITOR_MAIN_MIN = 240;           // 拖宽时给主面板（聊天区）保留的最小宽度
+const EDITOR_MAIN_MIN = 240;           // 拖宽时给主面板（聊天区）保留的最小宽度（编辑面板宽度上限据此推导：窗口 − 资产栏 − 240）
 const EDITOR_POLL_MS = 500;            // pending / 外部变更轮询间隔
 
 // 未保存内容本地镜像：`${sid}::${path}` → 内容
@@ -1022,14 +1021,13 @@ function exitVisualMode() {
 }
 
 // ----- 编辑面板显示/隐藏 -----
-// 宽度约束：280 ~ min(窗口60%, 窗口-资产栏-240)；资产栏展开时自动扣除其宽度
+// 宽度约束：280 ~ (窗口 − 资产栏 − 240)，始终给主面板（聊天区）保留至少 240px
+// （原 EDITOR_MAX_RATIO=0.6 在资产栏隐藏时过于保守：会把聊天窗口最小宽度锁在 40%
+//   窗口 ≫ 240px，导致用户无法拖宽编辑面板。去掉后仅靠 EDITOR_MAIN_MIN 兜底更合理）
 function _clampEditorWidth(w) {
   const root = document.documentElement;
   const assetsW = parseFloat(getComputedStyle(root).getPropertyValue('--assets-width')) || 0;
-  const maxW = Math.min(
-    Math.floor(window.innerWidth * EDITOR_MAX_RATIO),
-    Math.max(EDITOR_MIN_WIDTH, window.innerWidth - assetsW - EDITOR_MAIN_MIN)
-  );
+  const maxW = window.innerWidth - assetsW - EDITOR_MAIN_MIN;
   return Math.max(EDITOR_MIN_WIDTH, Math.min(w, maxW));
 }
 

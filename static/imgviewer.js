@@ -124,8 +124,8 @@
     if (!pic || pic.closest('.iv-stage')) return;
     // 按钮/链接内的图标（编辑工具条、预览按钮等）是 UI 控件，不触发图片查看
     if (pic.closest('button, a')) return;
-    // 仅聊天回答、文档查看气泡、文档内容页中的图片可放大（排除侧栏 logo 等 UI 图标）
-    if (!pic.closest('.msg-answer, .msg-doc, #docView')) return;
+    // 仅聊天回答、文档查看气泡、文档内容页（主面板/编辑面板/日志面板）中的图片可放大（排除侧栏 logo 等 UI 图标）
+    if (!pic.closest('.msg-answer, .msg-doc, .doc-view')) return;
     if (downInfo) {
       const moved = Math.hypot(e.clientX - downInfo.x, e.clientY - downInfo.y);
       downInfo = null;
