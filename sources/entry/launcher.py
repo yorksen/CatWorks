@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""launcher.py — 阅师傅桌面启动器
+"""launcher.py — 猫工坊桌面启动器
 
 在子线程中启动 gui_main 的 ThreadingHTTPServer，主线程用 pywebview
 打开系统原生浏览器控件（macOS: WKWebView）显示 Web 页面。
@@ -435,7 +435,7 @@ def main():
     state = load_window_state()
     want_max = bool(state.get("maximized")) if (state and sys.platform.startswith("win")) else False
     win_kwargs = dict(
-        title="阅师傅",
+        title="猫工坊",
         url=f"http://127.0.0.1:{_port}/",
         width=state["width"] if state else 1280,
         height=state["height"] if state else 800,

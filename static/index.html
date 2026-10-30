@@ -11,7 +11,8 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 } else if (/Win/i.test(navigator.platform || '') || /Windows/i.test(navigator.userAgent || '')) {
   document.documentElement.classList.add('is-win');
 }</script>
-<title>阅师傅</title>
+<title>猫工坊</title>
+<link rel="icon" type="image/png" href="/static/app_icon.png">
 <link rel="stylesheet" href="/static/app.css?v=__ASSET_VER__">
 <script defer src="/static/mermaid.min.js?v=__ASSET_VER__"></script>
 <script src="/static/boot.js?v=__ASSET_VER__"></script>
@@ -27,13 +28,6 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   </nav>
   <!-- 右侧内容区 -->
   <div class="sb-main">
-  <div class="sb-brand">
-    <img class="sb-brand-logo" src="/static/app_icon.png" alt="阅师傅图标">
-    <div class="sb-brand-text">
-      <span class="sb-brand-title">阅师傅</span>
-      <span class="sb-brand-subtitle">您的文字工作搭子</span>
-    </div>
-  </div>
   <!-- 会话 Tab -->
   <div class="sb-tab-pane active" id="paneSessions">
     <div class="sb-pane-title">会话管理</div>
@@ -95,7 +89,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 <div id="qaView" class="qa-chat">
 <div id="chatList" class="chat-list">
   <div class="msg msg-ai">
-    <div class="msg-bubble">你好！我是阅师傅。输入你的问题，我会自动调用检索工具从知识库中获取信息并回答你。<div class="msg-actions"><a class="msg-act msg-act-copy" href="javascript:void(0)" onclick="copyMsg(this)" data-tip="复制"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></a><a class="msg-act msg-act-del" href="javascript:void(0)" onclick="delMsg(this)" data-tip="删除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg></a></div></div>
+    <div class="msg-bubble">你好！我是小橘，猫工坊里的一只橘猫，专长是搞破坏、拉屎和吐毛球。不过在这儿我不乱抓东西，只帮你干活：翻知识库找答案、上网查资料、写文档改文件、整理目录，还能画流程图。有事尽管吩咐，喵。<div class="msg-actions"><a class="msg-act msg-act-copy" href="javascript:void(0)" onclick="copyMsg(this)" data-tip="复制"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></a><a class="msg-act msg-act-del" href="javascript:void(0)" onclick="delMsg(this)" data-tip="删除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg></a></div></div>
   </div>
 </div>
 <div class="chat-input-area">
@@ -148,7 +142,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 </div><!-- /#qaView -->
 <div id="docView" class="doc-view" hidden>
   <div class="doc-header">
-    <button id="btnDocBack" class="btn-back" title="返回阅师傅页面">&larr; 返回</button>
+    <button id="btnDocBack" class="btn-back" title="返回猫工坊页面">&larr; 返回</button>
     <button id="btnDocEdit" class="btn-back btn-edit" style="display:none" title="编辑 Markdown 源码">编辑</button>
     <button id="btnDocPreview" class="btn-back btn-preview" style="display:none" title="预览 Markdown 渲染效果" aria-pressed="false"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4.6" cy="9.6" r="2.7"/><circle cx="11.4" cy="9.6" r="2.7"/><path d="M7.3 9.3c.4-.8 1-.8 1.4 0"/><path d="M1.9 9.6 1.2 6.9M14.1 9.6l.7-2.7"/></svg><span>预览</span></button>
     <span id="docTitle" class="doc-title"></span>

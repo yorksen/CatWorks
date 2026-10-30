@@ -32,7 +32,7 @@ def test_web_search_appended_only_when_available():
 def test_kb_disabled_uses_none_prompt():
     """知识库禁用时派生 none 版：首句替换、不再声称拥有检索工具。"""
     text = prompts.build_system_prompt(kb_enabled=False)
-    assert text.startswith("你是「阅师傅」。当前用户已禁用知识库")
+    assert text.startswith("你是「小橘」")
     assert "基于知识库文档回答用户问题" not in text
     assert "没有任何知识库检索工具" in text
 

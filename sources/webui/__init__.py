@@ -1,4 +1,4 @@
-"""webui — 阅师傅 Web 界面包（由原 gui_main.py 按功能拆分而来）。
+"""webui — 猫工坊 Web 界面包（由原 gui_main.py 按功能拆分而来）。
 
 模块布局：
   handler.py      HTTP Handler（Mixin 组装 + 路由调度）

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""gui_main.py — 阅师傅 Web 页面（兼容入口）
+"""gui_main.py — 猫工坊 Web 页面（兼容入口）
 
 实现已按功能拆分至 webui/ 包（详见 webui/__init__.py 模块布局），
 前端静态资源已外置至 static/（index.html、app.css、各功能 JS）。

@@ -41,7 +41,7 @@ def main():
     if not app_core.DB_PATH.exists():
         raise SystemExit(f"未找到索引数据库: {app_core.DB_PATH}\n请先运行 pipeline.py 构建索引。")
 
-    parser = argparse.ArgumentParser(description="阅师傅")
+    parser = argparse.ArgumentParser(description="猫工坊")
     parser.add_argument("--port", type=int, default=8765, help="服务端口")
     args = parser.parse_args()
 
@@ -49,7 +49,7 @@ def main():
     expose = bool(app_config.get("expose_network"))
     host = "0.0.0.0" if expose else "127.0.0.1"
     server = ThreadingHTTPServer((host, args.port), Handler)
-    print(f"阅师傅 {APP_VERSION} 已启动: http://localhost:{args.port}")
+    print(f"猫工坊 {APP_VERSION} 已启动: http://localhost:{args.port}")
     if expose:
         print(f"已暴露到网络，局域网访问: http://{_lan_ip()}:{args.port}")
     print(f"监听地址: {host}:{args.port}")

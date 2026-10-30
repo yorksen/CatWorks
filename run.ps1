@@ -1,5 +1,5 @@
 ﻿# =================================================================
-#  阅师傅  启停脚本 (Windows / PowerShell)
+#  猫工坊  启停脚本 (Windows / PowerShell)
 #  用法: .\run.ps1 [start|stop|restart|status] [--port PORT]
 #
 #  说明:
@@ -103,7 +103,7 @@ function Start-Service {
     }
 
     # 4. 后台启动（最小化窗口；stdout/stderr 分别写入日志文件）
-    Write-Host "[run] 启动 阅师傅 (端口=$Port) ..."
+    Write-Host "[run] 启动 猫工坊 (端口=$Port) ..."
     New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
     $proc = Start-Process -FilePath $VenvPy `
         -ArgumentList '-u', "`"$PyScript`"", '--port', "$Port" `
@@ -161,7 +161,7 @@ function Show-Status {
         $portText = "未监听"
     }
     Write-Host "----------------------------------------"
-    Write-Host "  阅师傅 状态"
+    Write-Host "  猫工坊 状态"
     Write-Host "----------------------------------------"
     Write-Host "  PID:    $pidText"
     Write-Host "  端口:   $portText"

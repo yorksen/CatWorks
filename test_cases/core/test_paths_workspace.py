@@ -3,8 +3,9 @@
 （specs/工作区目录与跨平台兼容.md，对 test_paths_characterization.py 的差距补充）
 
 覆盖验收标准：
-- 项目旁存在 Workspace 时优先使用，否则使用 ~/YueShiFu
-- 仅存在旧目录 ~/DocSmith 时自动迁移为 ~/YueShiFu，数据不丢失；迁移失败回退新建
+- 项目旁存在 Workspace 时优先使用，否则使用 ~/MaoGongFang
+- 仅存在旧目录 ~/YueShiFu（或更早的 ~/DocSmith）时自动迁移为 ~/MaoGongFang，数据不丢失；
+  迁移失败回退新建
 - 首次运行（Workspace 不存在）时自动创建既定子目录骨架
 - 打包（frozen）模式下资源目录走 PyInstaller _MEIPASS，BASE 从可执行文件上溯
 
@@ -44,41 +45,59 @@ def test_workspace_beside_project_takes_precedence(source_mode, tmp_path, monkey
 
     assert paths._resolve_base() == fake_root
     # 不触碰用户主目录
-    assert not (home / "YueShiFu").exists()
+    assert not (home / "MaoGongFang").exists()
 
 
-def test_fallback_to_home_yueshifu_with_scaffold(source_mode, tmp_path, monkeypatch):
-    """项目旁无 Workspace 时落到 ~/YueShiFu，并自动创建子目录骨架。"""
+def test_fallback_to_home_maogongfang_with_scaffold(source_mode, tmp_path, monkeypatch):
+    """项目旁无 Workspace 时落到 ~/MaoGongFang，并自动创建子目录骨架。"""
     fake_root = tmp_path / "proj"
     fake_root.mkdir(parents=True)
     home = _set_home(monkeypatch, tmp_path / "home")
     monkeypatch.setattr(paths, "PROJECT_ROOT", fake_root)
 
     base = paths._resolve_base()
-    assert base == home / "YueShiFu"
+    assert base == home / "MaoGongFang"
     for rel in paths.WORKSPACE_SUBDIRS:
         assert (base / "Workspace" / rel).is_dir(), f"缺少子目录: {rel}"
 
 
-def test_existing_yueshifu_workspace_not_rescaffolded(source_mode, tmp_path, monkeypatch):
-    """~/YueShiFu/Workspace 已存在时不重复搭建骨架，已有内容保留。"""
+def test_existing_maogongfang_workspace_not_rescaffolded(source_mode, tmp_path, monkeypatch):
+    """~/MaoGongFang/Workspace 已存在时不重复搭建骨架，已有内容保留。"""
     fake_root = tmp_path / "proj"
     fake_root.mkdir(parents=True)
     home = _set_home(monkeypatch, tmp_path / "home")
-    marker = home / "YueShiFu" / "Workspace" / "marker.txt"
+    marker = home / "MaoGongFang" / "Workspace" / "marker.txt"
     marker.parent.mkdir(parents=True)
     marker.write_text("已有数据", encoding="utf-8")
     monkeypatch.setattr(paths, "PROJECT_ROOT", fake_root)
 
     base = paths._resolve_base()
-    assert base == home / "YueShiFu"
+    assert base == home / "MaoGongFang"
     assert marker.read_text(encoding="utf-8") == "已有数据"
 
 
-# ---- 旧版目录 ~/DocSmith 自动迁移 ----
+# ---- 旧版目录自动迁移 ----
 
-def test_legacy_docsmith_migrated_to_yueshifu(source_mode, tmp_path, monkeypatch):
-    """仅存在旧目录 ~/DocSmith 时自动迁移为 ~/YueShiFu，数据不丢失。"""
+def test_legacy_yueshifu_migrated_to_maogongfang(source_mode, tmp_path, monkeypatch):
+    """仅存在旧目录 ~/YueShiFu 时自动迁移为 ~/MaoGongFang，数据不丢失。"""
+    fake_root = tmp_path / "proj"
+    fake_root.mkdir(parents=True)
+    home = _set_home(monkeypatch, tmp_path / "home")
+    legacy_data = home / "YueShiFu" / "Workspace" / "config.json"
+    legacy_data.parent.mkdir(parents=True)
+    legacy_data.write_text('{"k": "v"}', encoding="utf-8")
+    monkeypatch.setattr(paths, "PROJECT_ROOT", fake_root)
+
+    base = paths._resolve_base()
+    assert base == home / "MaoGongFang"
+    assert not (home / "YueShiFu").exists()
+    # 数据不丢失
+    migrated = home / "MaoGongFang" / "Workspace" / "config.json"
+    assert migrated.read_text(encoding="utf-8") == '{"k": "v"}'
+
+
+def test_legacy_docsmith_migrated_to_maogongfang(source_mode, tmp_path, monkeypatch):
+    """仅存在更早的旧目录 ~/DocSmith 时自动迁移为 ~/MaoGongFang，数据不丢失。"""
     fake_root = tmp_path / "proj"
     fake_root.mkdir(parents=True)
     home = _set_home(monkeypatch, tmp_path / "home")
@@ -88,28 +107,29 @@ def test_legacy_docsmith_migrated_to_yueshifu(source_mode, tmp_path, monkeypatch
     monkeypatch.setattr(paths, "PROJECT_ROOT", fake_root)
 
     base = paths._resolve_base()
-    assert base == home / "YueShiFu"
+    assert base == home / "MaoGongFang"
     assert not (home / "DocSmith").exists()
-    # 数据不丢失
-    migrated = home / "YueShiFu" / "Workspace" / "config.json"
+    migrated = home / "MaoGongFang" / "Workspace" / "config.json"
     assert migrated.read_text(encoding="utf-8") == '{"k": "v"}'
 
 
-def test_no_migration_when_yueshifu_already_exists(source_mode, tmp_path, monkeypatch):
-    """~/YueShiFu 已存在时不再迁移旧目录，DocSmith 保持原样。"""
+def test_no_migration_when_maogongfang_already_exists(source_mode, tmp_path, monkeypatch):
+    """~/MaoGongFang 已存在时不再迁移旧目录，旧目录保持原样。"""
     fake_root = tmp_path / "proj"
     fake_root.mkdir(parents=True)
     home = _set_home(monkeypatch, tmp_path / "home")
-    (home / "YueShiFu" / "Workspace").mkdir(parents=True)
+    (home / "MaoGongFang" / "Workspace").mkdir(parents=True)
+    (home / "YueShiFu").mkdir()
     (home / "DocSmith").mkdir()
     monkeypatch.setattr(paths, "PROJECT_ROOT", fake_root)
 
-    assert paths._resolve_base() == home / "YueShiFu"
+    assert paths._resolve_base() == home / "MaoGongFang"
+    assert (home / "YueShiFu").is_dir()
     assert (home / "DocSmith").is_dir()
 
 
 def test_legacy_migration_failure_falls_back_to_fresh_dir(source_mode, tmp_path, monkeypatch):
-    """旧目录迁移失败（OSError）时回退为新建 ~/YueShiFu，不抛异常。"""
+    """旧目录迁移失败（OSError）时回退为新建 ~/MaoGongFang，不抛异常。"""
     fake_root = tmp_path / "proj"
     fake_root.mkdir(parents=True)
     home = _set_home(monkeypatch, tmp_path / "home")
@@ -121,15 +141,15 @@ def test_legacy_migration_failure_falls_back_to_fresh_dir(source_mode, tmp_path,
 
     monkeypatch.setattr(Path, "rename", _boom)
     base = paths._resolve_base()
-    assert base == home / "YueShiFu"
-    assert (home / "YueShiFu" / "Workspace").is_dir()
+    assert base == home / "MaoGongFang"
+    assert (home / "MaoGongFang" / "Workspace").is_dir()
 
 
 # ---- 打包（frozen）模式 ----
 
 def test_frozen_base_resolved_from_executable(tmp_path, monkeypatch):
     """打包模式下 BASE 从可执行文件向上四级查找 Workspace。"""
-    exe = tmp_path / "MyApp.app" / "Contents" / "MacOS" / "YueShiFu"
+    exe = tmp_path / "MyApp.app" / "Contents" / "MacOS" / "猫工坊"
     exe.parent.mkdir(parents=True)
     (tmp_path / "Workspace").mkdir()
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -150,7 +170,7 @@ def test_frozen_resource_dir_uses_meipass(tmp_path, monkeypatch):
 
 def test_frozen_resource_dir_fallback_without_meipass(tmp_path, monkeypatch):
     """打包模式缺少 _MEIPASS 时兜底为 .app/Contents/Resources。"""
-    exe = tmp_path / "MyApp.app" / "Contents" / "MacOS" / "YueShiFu"
+    exe = tmp_path / "MyApp.app" / "Contents" / "MacOS" / "猫工坊"
     exe.parent.mkdir(parents=True)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.delattr(sys, "_MEIPASS", raising=False)

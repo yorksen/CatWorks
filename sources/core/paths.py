@@ -41,8 +41,8 @@ def _resolve_base() -> Path:
 
     Workspace 位置：
     - 若源码/打包目录旁存在 Workspace（开发场景），沿用之；
-    - 否则在用户主目录下创建 ~/YueShiFu，Workspace 为其子目录。
-    - 兼容升级：若存在旧目录 ~/DocSmith 而 ~/YueShiFu 不存在，
+    - 否则在用户主目录下创建 ~/MaoGongFang，Workspace 为其子目录。
+    - 兼容升级：若存在旧目录 ~/YueShiFu 或 ~/DocSmith 而 ~/MaoGongFang 不存在，
       首次运行时自动整体重命名迁移（含 config.json 与全部知识库数据）。
     """
     # 1) 优先使用项目/app 同级目录下的 Workspace（开发调试场景）
@@ -53,20 +53,22 @@ def _resolve_base() -> Path:
     if (app_root / "Workspace").is_dir():
         return app_root
 
-    # 2) 否则使用用户主目录下的 ~/YueShiFu
+    # 2) 否则使用用户主目录下的 ~/MaoGongFang
     home = Path.home()
-    new_dir = home / "YueShiFu"
-    old_dir = home / "DocSmith"
-    if not new_dir.exists() and old_dir.is_dir():
-        # 旧版本目录自动迁移（整体重命名，保留配置与知识库）
-        try:
-            old_dir.rename(new_dir)
-            print(f"[paths] 已将旧数据目录 {old_dir} 迁移至 {new_dir}")
-        except OSError as e:
-            print(f"[paths] 警告：旧目录 {old_dir} 迁移失败：{e}，改为新建目录")
-            new_dir.mkdir(parents=True, exist_ok=True)
-    else:
-        new_dir.mkdir(parents=True, exist_ok=True)
+    new_dir = home / "MaoGongFang"
+    # 历史版本目录：YueShiFu（旧应用名）、DocSmith（更早版本），按新旧顺序尝试迁移
+    legacy_dirs = (home / "YueShiFu", home / "DocSmith")
+    if not new_dir.exists():
+        for old_dir in legacy_dirs:
+            if not old_dir.is_dir():
+                continue
+            try:
+                old_dir.rename(new_dir)
+                print(f"[paths] 已将旧数据目录 {old_dir} 迁移至 {new_dir}")
+            except OSError as e:
+                print(f"[paths] 警告：旧目录 {old_dir} 迁移失败：{e}，改为新建目录")
+                new_dir.mkdir(parents=True, exist_ok=True)
+            break
 
     # 首次运行：Workspace 不存在时，创建完整目录骨架
     workspace = new_dir / "Workspace"

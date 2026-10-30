@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 阅师傅 — macOS .app 统一打包脚本
+# 猫工坊 — macOS .app 统一打包脚本
 #
 # 以后生成 .app 一律通过本脚本，确保每次打包进 app 的都是最新代码。
 #
@@ -9,7 +9,7 @@
 #   ./build_mac.sh clean      # 删除 build/ 和 dist/（清理打包产物，节省磁盘，便于备份项目）
 #   ./build_mac.sh help       # 显示帮助
 #
-# 产物: dist/阅师傅.app
+# 产物: dist/猫工坊.app
 
 set -euo pipefail
 
@@ -19,7 +19,7 @@ cd "$SCRIPT_DIR"
 
 VENV_PY="$SCRIPT_DIR/venv/bin/python"
 SPEC_FILE="$SCRIPT_DIR/launcher.spec"
-APP_NAME="阅师傅"
+APP_NAME="猫工坊"
 APP_PATH="dist/${APP_NAME}.app"
 BUILD_DIR="$SCRIPT_DIR/build"
 DIST_DIR="$SCRIPT_DIR/dist"
@@ -33,7 +33,7 @@ err()  { echo "[build] FAIL $*" >&2; }
 # ── 帮助 ──────────────────────────────────────────────────────────────────
 usage() {
   cat <<EOF
-阅师傅 打包脚本
+猫工坊 打包脚本
 
 用法:
   ./build_mac.sh [build]   干净构建最新的 .app（默认）
