@@ -32,13 +32,17 @@ VECTOR_DB_DIR = WIKI_DIR / "vector_db"
 
 
 def get_dashscope_key(category=None):
-    """按类别取 DashScope API Key（llm/embedding/vision 三类分开存储，允许不同值）。
+    """按类别取 DashScope API Key（llm/embedding/vision/image 四类分开存储，允许不同值）。
 
     category 为 None 时返回任一非空密钥（用于模型列表刷新等与单一类别无关的场景）。
     """
-    if category in ("llm", "embedding", "vision"):
-        return app_config.get(category + "_dashscope_api_key")
-    for cat in ("llm", "embedding", "vision"):
+    if category in ("llm", "embedding", "vision", "image"):
+        key = app_config.get(category + "_dashscope_api_key")
+        # 图像生成允许留空并回退到大模型的 Key（两者同属 DashScope 账号）
+        if category == "image" and not key:
+            return app_config.get("llm_dashscope_api_key")
+        return key
+    for cat in ("llm", "embedding", "vision", "image"):
         key = app_config.get(cat + "_dashscope_api_key")
         if key:
             return key
@@ -115,6 +119,24 @@ def get_vision_config() -> dict:
     }
 
 
+def get_image_config() -> dict:
+    """当前生效的图像生成连接配置：provider / model / edit_model / api_key。
+
+    图像生成仅支持 DashScope 云端（暂不支持本地部署）。
+    api_key 为空时回退使用大模型的 DashScope Key；model 为空表示未启用。
+    每次调用直接读取最新配置快照，不做进程级缓存，便于配置热生效。
+    """
+    cfg = app_config.load_config()
+    model = cfg.get("image_model", "")
+    return {
+        "provider": "dashscope",
+        "model": model,
+        "edit_model": cfg.get("image_edit_model", "") or model,
+        "api_key": cfg.get("image_dashscope_api_key", "")
+        or cfg.get("llm_dashscope_api_key", ""),
+    }
+
+
 # ===== DashScope 可用模型列表（设置页下拉候选：实时拉取 + 本地缓存）=====
 
 MODEL_LISTS_FILE = BASE / "Workspace" / "model_lists.json"
@@ -128,12 +150,25 @@ _LLM_EXCLUDE_SUBSTR = (
     "deep-research", "deep-search", "rerank",
 )
 
+# 判定为图像生成模型的关键字（文生图 / 图生图 / 图像编辑）
+_IMAGE_MODEL_SUBSTR = (
+    "image", "wanx", "wan2", "wan-", "t2i", "i2i", "text2image",
+    "image2image", "flux", "stable-diffusion", "sdxl",
+)
+
 
 def _categorize_model(mid):
-    """按名称把单个模型归类为 'llm' / 'embedding' / 'vision'，非对话类返回 None。"""
+    """按名称把单个模型归类为 'llm' / 'embedding' / 'vision' / 'image'，非对话类返回 None。
+
+    判定顺序：embedding → image → vision → 排除项（None）→ llm。
+    image 必须在 vision 之前，避免 `qwen-image` 因含 `image` 被排除项吞掉；
+    同时 `qwen-image` 不含 `vl`，不会被误判为 vision。
+    """
     low = (mid or "").lower()
     if "embedding" in low:
         return "embedding"
+    if any(s in low for s in _IMAGE_MODEL_SUBSTR):
+        return "image"
     if "vl" in low or "vision" in low or "ocr" in low:
         return "vision"
     if any(s in low for s in _LLM_EXCLUDE_SUBSTR):
@@ -142,7 +177,11 @@ def _categorize_model(mid):
 
 
 def load_model_lists():
-    """读取已缓存的模型列表 {"llm": [...], "embedding": [...], "vision": [...]}，无缓存返回三个空列表。"""
+    """读取已缓存的模型列表（四类），缺失/旧格式时按空列表补齐，不报错。
+
+    旧版 model_lists.json 只有 llm/embedding/vision 三类，image 缺失时补空列表；
+    调用方（设置页接口）会再以内置候选兜底，保证下拉非空。
+    """
     out = {c: [] for c in _MODEL_CATEGORIES}
     try:
         data = json.loads(MODEL_LISTS_FILE.read_text(encoding="utf-8"))
@@ -168,7 +207,8 @@ def save_model_lists(lists):
 def fetch_dashscope_models(api_key):
     """拉取 DashScope 兼容模式的模型列表并按用途分类。
 
-    返回 {"llm": [...], "embedding": [...], "vision": [...]}；请求失败返回 None。
+    返回 {"llm": [...], "embedding": [...], "vision": [...], "image": [...]}；
+    请求失败返回 None。
     """
     try:
         import requests
@@ -182,7 +222,7 @@ def fetch_dashscope_models(api_key):
     except Exception as e:
         print(f"[模型列表] 获取失败：{type(e).__name__}: {e}")
         return None
-    lists = {"llm": [], "embedding": [], "vision": []}
+    lists = {c: [] for c in _MODEL_CATEGORIES}
     for mid in ids:
         cat = _categorize_model(mid)
         if cat:
@@ -192,18 +232,27 @@ def fetch_dashscope_models(api_key):
     return lists
 
 
-_MODEL_CATEGORIES = ("llm", "embedding", "vision")
-_MODEL_CAT_LABELS = {"llm": "LLM", "embedding": "Embedding", "vision": "视觉"}
+_MODEL_CATEGORIES = ("llm", "embedding", "vision", "image")
+_MODEL_CAT_LABELS = {
+    "llm": "LLM", "embedding": "Embedding", "vision": "视觉", "image": "图像生成",
+}
+
+
+def _image_choices_or_builtin():
+    """图像生成模型候选：优先取缓存，为空时回退内置候选（保证设置页下拉非空）。"""
+    cached = load_model_lists().get("image") or []
+    return list(cached) if cached else list(app_config.IMAGE_MODEL_CHOICES)
 
 
 def refresh_model_lists(category=None):
     """刷新并保存模型列表，返回 (是否成功, 提示消息, 最新列表, 是否发生变化)。
 
-    - category 为 None 时三类一起刷新；指定 "llm"/"embedding"/"vision" 时
+    - category 为 None 时四类一起刷新；指定 "llm"/"embedding"/"vision"/"image" 时
       只更新该类（DashScope 接口一次返回全部模型，分类在本地完成）；
     - 未设置 DashScope API Key：清空对应范围的列表（下拉仅剩"自定义"），
-      视为失败但列表发生了变化；
+      视为失败但列表发生了变化；图像分类例外——恢复为内置候选，保证下拉非空；
     - 请求失败：保留原缓存不动；
+    - 成功但图像分类为空：图像列表使用内置候选；
     - 成功：覆盖保存并返回新列表。
     """
     if category not in _MODEL_CATEGORIES:
@@ -211,10 +260,16 @@ def refresh_model_lists(category=None):
     key = get_dashscope_key(category)
     if not key:
         saved = load_model_lists()
+        if category == "image":
+            saved["image"] = list(app_config.IMAGE_MODEL_CHOICES)
+            save_model_lists(saved)
+            return False, "未设置 DashScope API Key，图像生成模型列表已恢复内置候选", saved, True
         if category:
             saved[category] = []
         else:
             saved = {c: [] for c in _MODEL_CATEGORIES}
+            # 四类一起刷新时图像分类同样回退内置候选
+            saved["image"] = list(app_config.IMAGE_MODEL_CHOICES)
         save_model_lists(saved)
         scope = _MODEL_CAT_LABELS.get(category)
         msg = (f"未设置 DashScope API Key，已清空{scope}模型列表"
@@ -225,10 +280,16 @@ def refresh_model_lists(category=None):
         return False, "获取模型列表失败（网络异常或服务不可用），已保留原列表", load_model_lists(), False
     if category:
         saved = load_model_lists()
-        saved[category] = lists[category]
+        if category == "image":
+            # DashScope 兼容接口通常不返回绘图模型，拉取结果为空时用内置候选
+            saved["image"] = lists["image"] or list(app_config.IMAGE_MODEL_CHOICES)
+        else:
+            saved[category] = lists[category]
         save_model_lists(saved)
-        n = len(lists[category])
+        n = len(saved[category])
         return True, f"已从 DashScope 获取 {n} 个{_MODEL_CAT_LABELS[category]}模型", saved, True
+    if not lists["image"]:
+        lists["image"] = list(app_config.IMAGE_MODEL_CHOICES)
     save_model_lists(lists)
     total = sum(len(v) for v in lists.values())
     return True, f"已从 DashScope 获取 {total} 个可用模型", lists, True

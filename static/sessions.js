@@ -38,56 +38,33 @@ async function loadSessions() {
   } catch (e) { console.error('加载会话列表失败', e); }
 }
 
-// 重放存储的事件，重建含工具调用块的 AI 回复气泡
+// 重放存储的事件，重建含工具调用块与生成图片卡片的 AI 回复气泡。
+// 直接复用 applyStreamEvent：实时流式与会话恢复的渲染规则必须保持一致，
+// 否则新增的图片卡片等呈现只会在实时回答里出现，恢复会话后丢失。
 function replayMsg(msgId, events) {
   const bubble = appendAiBubble(msgId);
-  let curBlock = document.createElement('div');
-  curBlock.className = 'msg-reasoning';
-  bubble.appendChild(curBlock);
-  let finalAnswer = false;
+  const rec = {
+    sid: currentSessionId, mid: msgId, bubble,
+    curBlock: document.createElement('div'),
+    ansRaw: '', finalAnswer: false, imgProg: [],
+  };
+  rec.curBlock.className = 'msg-reasoning';
+  bubble.appendChild(rec.curBlock);
 
-  for (const ev of events) {
-    switch (ev.type) {
-      case 'thinking_token':
-        curBlock.textContent += ev.text;
-        break;
-      case 'tool_call': {
-        const label = TOOL_LABELS[ev.tool] || ev.tool;
-        const line = `🔧 调用工具：${label}（"${ev.input}"）…`;
-        curBlock.textContent = curBlock.textContent ? curBlock.textContent + '\n' + line : line;
-        break;
-      }
-      case 'tool_result': {
-        curBlock.classList.remove('cursor');
-        if (ev.metadata && ev.metadata.tool) {
-          const metaDiv = document.createElement('div');
-          metaDiv.innerHTML = renderMetaBlock(ev.metadata);
-          const cv = metaDiv.querySelector('.graph-canvas');
-          if (cv && ev.metadata.graph) {
-            cv.dataset.nodes = JSON.stringify(ev.metadata.graph.nodes || []);
-            cv.dataset.edges = JSON.stringify(ev.metadata.graph.edges || []);
-          }
-          bubble.appendChild(metaDiv.firstElementChild);
-        }
-        curBlock = document.createElement('div');
-        curBlock.className = 'msg-reasoning';
-        bubble.appendChild(curBlock);
-        break;
-      }
-      case 'finalize_answer':
-        curBlock.classList.remove('msg-reasoning', 'cursor');
-        curBlock.classList.add('msg-answer');
-        curBlock.innerHTML = renderMarkdown(curBlock.textContent);
-        _renderMermaid(curBlock);
-        finalAnswer = true;
-        break;
-      case 'done':
-        break;
+  // 重放标记：图像工具耗时只使用事件中已持久化的 imgElapsed，不按当前时刻重算
+  rec.replaying = true;
+  try {
+    for (const ev of events) {
+      if (ev.type === 'done') continue;
+      applyStreamEvent(rec, ev);
     }
+  } finally {
+    rec.replaying = false;
   }
+  _stopImageProgress(rec);
   // 未收到 finalize_answer 时移除末尾空块
-  if (!finalAnswer && curBlock && !curBlock.textContent.trim()) {
-    curBlock.remove();
+  if (!rec.finalAnswer && rec.curBlock && !rec.curBlock.textContent.trim()) {
+    rec.curBlock.remove();
   }
   // 移除残留的 cursor 类
   bubble.querySelectorAll('.cursor').forEach(el => el.classList.remove('cursor'));
@@ -210,11 +187,19 @@ async function openSession(sid) {
         chatHistory.push({mid: rec.mid, role: 'user', content: rec.histContent});
       }
       rec.hist = chatHistory;  // 完成/停止时的回写目标切换到当前历史数组
+      // 重建气泡前清理旧 DOM 上残留的进度圈计时器（否则会泄漏并在后台空转）
+      if (typeof _stopImageProgress === 'function') _stopImageProgress(rec);
       rec.bubble = appendAiBubble(rec.mid);
       rec.curBlock = document.createElement('div');
       rec.curBlock.className = 'msg-reasoning cursor';
       rec.bubble.appendChild(rec.curBlock);
-      for (const ev of rec.events.slice()) applyStreamEvent(rec, ev);
+      // 重放已缓冲事件：图像计时按事件中持久化的 imgStartAt 继续，不归零
+      rec.replaying = true;
+      try {
+        for (const ev of rec.events.slice()) applyStreamEvent(rec, ev);
+      } finally {
+        rec.replaying = false;
+      }
     }
     renderSessions();
     updateAskBtn();  // 按钮状态跟随新会话（回答中显示「停止」）
@@ -230,6 +215,8 @@ function clearChat() {
   attachedFiles = [];
   externalDocs = [];
   refDocs = [];
+  // 解析中附件绑定发起时的会话临时目录，切换会话必须取消，避免结果落到错误会话
+  if (typeof window.cancelAllParsing === 'function') window.cancelAllParsing();
   renderAttachedChips();
 }
 

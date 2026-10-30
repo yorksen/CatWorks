@@ -159,3 +159,35 @@ def make_pdf(tmp_path):
         return target
 
     return _make
+
+
+# ============================== 图片字节构造工具 ==============================
+
+def build_png_bytes(width=64, height=64):
+    """构造最小 PNG 字节（签名 + IHDR + IEND），仅供魔数校验与宽高读取。"""
+    import struct
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + ihdr
+            + b"\x00\x00\x00\x00IEND\xaeB`\x82")
+
+
+def build_jpeg_bytes(width=64, height=64):
+    """构造最小 JPEG 字节（SOI + SOF0 + EOI），仅供魔数校验与宽高读取。"""
+    import struct
+
+    sof = (b"\xff\xc0" + struct.pack(">H", 17) + b"\x08"
+           + struct.pack(">HH", height, width))
+    return b"\xff\xd8" + sof + b"\xff\xd9"
+
+
+@pytest.fixture()
+def png_bytes():
+    """默认 64x64 的 PNG 字节。"""
+    return build_png_bytes()
+
+
+@pytest.fixture()
+def jpeg_bytes():
+    """默认 64x64 的 JPEG 字节。"""
+    return build_jpeg_bytes()

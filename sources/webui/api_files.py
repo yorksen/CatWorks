@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
+from sources.imggen import image_io
 
 from .assets import _index_status_map
 from .sessions import is_session_ext_key_referenced
@@ -16,6 +17,7 @@ from .multipart import parse_multipart_files
 from .uploads import (UPLOAD_EXTENSIONS,
                       delete_session_ext_file,
                       load_session_ext_by_name, load_session_ext_file,
+                      load_session_ext_image,
                       safe_print, sanitize_upload_name_for_os)
 
 
@@ -53,6 +55,26 @@ class FilesApiMixin:
                 return True
             self._send_json({"ok": True, "name": matched_key or key, "text": text,
                              "ambiguous": ambiguous})
+        elif path == "/api/session_ext_image":
+            # 外部参考图片回读（跨启动）：直接输出图片字节，MIME 按真实魔数决定
+            qs = parse_qs(urlparse(self.path).query)
+            sid = unquote(qs.get("sid", [""])[0])
+            key = unquote(qs.get("key", [""])[0])
+            p = load_session_ext_image(sid, key)
+            if p is None:
+                self._send_json({"error": "图片不存在或已过期"}, 404)
+                return True
+            try:
+                data = p.read_bytes()
+            except OSError:
+                self._send_json({"error": "图片读取失败"}, 404)
+                return True
+            self.send_response(200)
+            self.send_header("Content-Type", image_io.image_mime(image_io.sniff_image(data)))
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.end_headers()
+            self.wfile.write(data)
         elif path == "/api/raw_file/content":
             # 文档查看。两种来源：
             #  - src=1（召回文档双击）：文件名是 .doc/.docx/.pdf 转换分页后入向量库的

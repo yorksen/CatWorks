@@ -56,7 +56,11 @@ def _safe_resolve(rel: str, must_exist: bool = False) -> Path | None:
     if _root is None:
         return None
     root = _root.resolve()
-    rel = (rel or "").strip().strip('/')
+    rel = (rel or "").strip()
+    # 绝对路径一律拒绝：不允许借剥离前导斜杠把越界路径变相当成相对路径
+    if rel.startswith(("/", "\\")) or Path(rel).is_absolute():
+        return None
+    rel = rel.strip('/')
     if not rel:
         return root
     target = (root / rel).resolve()

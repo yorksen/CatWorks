@@ -8,7 +8,7 @@
 和内置默认值播种一份配置文件，保证从旧版本平滑迁移。
 
 当前管理的配置项：
-  - llm/embedding/vision_dashscope_api_key  DashScope（灵积）API Key，三类分开存储，允许不同值
+  - llm/embedding/vision/image_dashscope_api_key  DashScope（灵积）API Key，四类分开存储，允许不同值
   - tavily_api_key       Tavily 联网搜索 API Key
   - chunk_size           向量化切片大小（字符数）
   - chunk_overlap_ratio  切片 overlap 占切片大小的比例（0.1 / 0.2 / 0.3）
@@ -17,6 +17,7 @@
   - rebuild_max_workers  重建文档时的并行文件数（1~100，默认 4）
   - agent_max_rounds     单次问答允许的最大 Agent 轮数（25~100 步进 5，默认 30）
   - llm_provider / embedding_provider  提供方：dashscope | local（各自独立）
+  - image_provider / image_model / image_edit_model  图像生成（文生图/图生图）模型，仅 dashscope
   - *_local_base_url / *_local_api_key 本地部署模型的 OpenAI 兼容接口地址与密钥
   - expose_network      是否暴露到局域网（true 监听 0.0.0.0，false 仅监听 127.0.0.1）
 """
@@ -32,10 +33,11 @@ CONFIG_FILE = BASE / "Workspace" / "config.json"
 
 # 内置默认值
 DEFAULTS = {
-    # DashScope API Key：LLM / Embedding / Vision 三类分开存储，允许设置不同值
+    # DashScope API Key：LLM / Embedding / Vision / Image 四类分开存储，允许设置不同值
     "llm_dashscope_api_key": "",
     "embedding_dashscope_api_key": "",
     "vision_dashscope_api_key": "",
+    "image_dashscope_api_key": "",
     "tavily_api_key": "",
     "chunk_size": 500,
     "chunk_overlap_ratio": 0.1,
@@ -61,6 +63,11 @@ DEFAULTS = {
     "vision_model": "qwen3-vl-plus",
     "vision_local_base_url": "",
     "vision_local_api_key": "",
+    # 图像生成（文生图 / 图生图）：仅支持 DashScope 云端，暂不支持本地部署
+    # image_model 为空表示未启用；image_edit_model 留空表示复用 image_model
+    "image_provider": "dashscope",
+    "image_model": "qwen-image-3.0-pro",
+    "image_edit_model": "",
     # 自定义系统提示词：空字符串表示使用内置默认提示词
     "system_prompt": "",
     # 是否暴露到网络：false=仅监听 127.0.0.1（本机访问）；true=监听 0.0.0.0（局域网可访问）
@@ -110,6 +117,18 @@ VISION_MODEL_CHOICES = (
     "qwen3-vl-plus",
     "qwen-vl-ocr",
 )
+# 设置页下拉推荐的图像生成模型（仅作候选提示，允许自定义模型名）
+# 注意：DashScope 的 /compatible-mode/v1/models 通常不返回绘图类模型，
+# 因此无 key 或拉取结果为空时以此列表作为兜底候选，保证下拉非空。
+# 全部为百炼「图片生成与编辑」模型；qwen-image-3.0-pro 为默认值。
+IMAGE_MODEL_CHOICES = (
+    "qwen-image-3.0-pro",
+    "qwen-image-3.0",
+    "wan2.7-image-pro",
+    "wan2.7-image",
+    "wan2.6-t2i",
+    "z-image-turbo",
+)
 
 # 使用可重入锁：save_config 持锁后会调用 load_config（同样请求该锁）
 _lock = threading.RLock()
@@ -120,10 +139,11 @@ def _seed_values() -> dict:
     """配置文件不存在时的初始值：默认值 + 环境变量回填。"""
     return {
         **DEFAULTS,
-        # 环境变量回填：单一 DASHSCOPE_API_KEY 同时初始化三类密钥
+        # 环境变量回填：单一 DASHSCOPE_API_KEY 同时初始化四类密钥
         "llm_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
         "embedding_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
         "vision_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
+        "image_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
         "tavily_api_key": os.getenv("TAVILY_API_KEY", "").strip(),
     }
 
@@ -131,9 +151,10 @@ def _seed_values() -> dict:
 def _coerce(values: dict) -> dict:
     """类型校正与白名单约束，保证写入/读取的配置合法。"""
     out = dict(DEFAULTS)
-    # DashScope API Key：三类分开存储；旧版单一 dashscope_api_key 作为未设置项的一次性迁移回填
+    # DashScope API Key：四类分开存储；旧版单一 dashscope_api_key 作为未设置项的一次性迁移回填
     old_key = str(values.get("dashscope_api_key", "") or "").strip()
-    for k in ("llm_dashscope_api_key", "embedding_dashscope_api_key", "vision_dashscope_api_key"):
+    for k in ("llm_dashscope_api_key", "embedding_dashscope_api_key",
+              "vision_dashscope_api_key", "image_dashscope_api_key"):
         out[k] = str(values.get(k, "") or "").strip() or old_key
     out["tavily_api_key"] = str(values.get("tavily_api_key", "") or "").strip()
     try:
@@ -169,6 +190,14 @@ def _coerce(values: dict) -> dict:
     out["vision_provider"] = vp if vp in PROVIDER_CHOICES else DEFAULTS["vision_provider"]
     vm = str(values.get("vision_model", "") or "").strip()
     out["vision_model"] = vm or DEFAULTS["vision_model"]
+    # 图像生成模型：提供方固定 dashscope（本地部署暂不支持，非法值一律归一）
+    # 模型名允许自定义（去空白、超 100 字符截断）；image_model 为空表示未启用，
+    # image_edit_model 为空表示复用 image_model
+    out["image_provider"] = "dashscope"
+    im = str(values.get("image_model", DEFAULTS["image_model"]) or "").strip()[:100]
+    out["image_model"] = im
+    ie = str(values.get("image_edit_model", DEFAULTS["image_edit_model"]) or "").strip()[:100]
+    out["image_edit_model"] = ie
     # 自定义系统提示词：原样保存（允许空字符串表示使用默认）
     out["system_prompt"] = str(values.get("system_prompt", "") or "")
     # 是否暴露到网络：仅接受布尔真值

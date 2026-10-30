@@ -125,7 +125,7 @@
     // 按钮/链接内的图标（编辑工具条、预览按钮等）是 UI 控件，不触发图片查看
     if (pic.closest('button, a')) return;
     // 仅聊天回答、文档查看气泡、文档内容页（主面板/编辑面板/日志面板）中的图片可放大（排除侧栏 logo 等 UI 图标）
-    if (!pic.closest('.msg-answer, .msg-doc, .doc-view')) return;
+    if (!pic.closest('.msg-answer, .msg-doc, .doc-view, .msg-images')) return;
     if (downInfo) {
       const moved = Math.hypot(e.clientX - downInfo.x, e.clientY - downInfo.y);
       downInfo = null;
@@ -197,4 +197,15 @@
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && viewer.classList.contains('open')) closeViewer();
   });
+
+  // 供其它模块按 URL 打开预览（附件 chip、资产树图片、生成图片卡片）：
+  // 先离屏加载拿到固有尺寸，再复用同一套缩放/平移/Esc 逻辑
+  window.openImageViewer = function (src, alt) {
+    if (!src) return;
+    const probe = new Image();
+    probe.onload = function () { openViewer(probe); };
+    probe.onerror = function () {};
+    probe.alt = alt || '';
+    probe.src = src;
+  };
 })();

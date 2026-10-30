@@ -451,7 +451,7 @@ def test_asset_upload_fake_pdf_skipped(assets_api_env):
 
 def test_upload_unsupported_type_skipped(assets_api_env):
     _, Handler = assets_api_env
-    body, ctype = _multipart(fields={"task_id": "t6"}, files=[("a.png", b"data")])
+    body, ctype = _multipart(fields={"task_id": "t6"}, files=[("a.txt", b"data")])
     h = Handler()
     h.headers["Content-Type"] = ctype
     h._route_post_assets("/api/assets/s1/upload", body)
@@ -674,12 +674,12 @@ def test_upload_corrupt_zip_skipped(assets_api_env):
 
 
 def test_upload_mixed_success_and_failure(assets_api_env):
-    """多文件：a.md 成功 + b.png 不支持 → result 同时有 uploaded 和 skipped。"""
+    """多文件：a.md 成功 + b.txt 不支持 → result 同时有 uploaded 和 skipped。"""
     root, Handler = assets_api_env
     body, ctype = _multipart(
         fields={"task_id": "te10"},
         files=[("note.md", "笔记正文".encode("utf-8")),
-               ("logo.png", b"\x89PNG\r\n\x1a\nfake")],
+               ("logo.txt", b"data")],
     )
     h = Handler()
     h.headers["Content-Type"] = ctype
@@ -688,7 +688,7 @@ def test_upload_mixed_success_and_failure(assets_api_env):
     assert res["ok"] is True
     assert res["uploaded"] == ["note.md"]
     assert len(res["skipped"]) == 1
-    assert "logo.png" in res["skipped"][0]["name"]
+    assert "logo.txt" in res["skipped"][0]["name"]
     assert "不支持" in res["skipped"][0]["reason"]
     assert (root / "note.md").read_text(encoding="utf-8") == "笔记正文"
 

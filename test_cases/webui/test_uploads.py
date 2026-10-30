@@ -196,7 +196,7 @@ def test_process_zip_unsupported_type_skipped(tmp_path):
     dest = tmp_path / "dest"
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("a.png", b"data")
+        zf.writestr("a.txt", b"data")
     uploads._process_zip_upload(buf.getvalue(), dest, skipped)
     assert len(skipped) == 1
     assert "不支持" in skipped[0]["reason"]

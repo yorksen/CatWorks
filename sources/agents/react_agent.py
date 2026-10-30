@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -53,10 +54,12 @@ from sources.core import prompts
 from sources.agents import tools_fileops
 from sources.agents.agent_context import (
     _append_metadata, _file_ops_flagged, _file_ops_list, _flag_file_ops,
-    _get_assets_root, _get_session_id, _metadata_list, _reset_file_ops_ctx,
-    _reset_metadata_ctx, _set_assets_root, _set_session_id,
+    _get_assets_root, _get_reference_images, _get_session_id, _metadata_list,
+    _reset_file_ops_ctx, _reset_metadata_ctx, _set_assets_root,
+    _set_reference_images, _set_session_id,
 )
 from sources.agents.tools_fileops import FILEOPS_TOOLS
+from sources.imggen.tools import IMAGE_TOOLS
 
 MODEL = app_core.MODEL  # 单一来源：app_core 从配置读取，refresh_clients 时同步刷新
 dashscope.timeout = 120
@@ -243,13 +246,18 @@ def mermaid_syntax(diagram_type: str) -> str:
 
 
 TOOLS = ([entity_retrieve, vector_retrieve, hybrid_retrieve,
-          get_current_datetime, mermaid_syntax] + FILEOPS_TOOLS)
+          get_current_datetime, mermaid_syntax] + FILEOPS_TOOLS + IMAGE_TOOLS)
 
 
 # 3 个知识库检索 @tool 的工具名；mode='none'（禁用知识库）时不注册给大模型
 _RETRIEVAL_TOOL_NAMES = {
     "entity_retrieve", "vector_retrieve", "hybrid_retrieve",
 }
+
+# 图像生成工具：on_tool_end 时把本次调用新增的 metadata 作为图片卡片数据下发给前端
+_IMAGE_TOOL_NAMES = {"generate_image", "edit_image"}
+# 图像工具连续失败熔断上限：达到后本轮问答直接收尾，防止无限重试
+IMAGE_FAIL_LIMIT = 2
 
 # 联网搜索工具（Tavily）。API KEY 从配置文件（设置页）读取，环境变量 TAVILY_API_KEY
 # 作为回退；未配置时工具为 None，仅在用户主动开启联网搜索时才暴露给 LLM。
@@ -421,6 +429,58 @@ MODE_INSTRUCTION = {
 }
 
 
+def _build_reference_registry(external_docs: list = None) -> dict:
+    """由本条消息的图片条目构建工具侧参考图注册表。
+
+    返回 {"keys": {落盘key: abs}, "names": {原名: abs}, "assets": {相对路径: abs}}，
+    供 edit_image 解析 references（资产相对路径 → 外部 key → 外部原名）。
+    """
+    reg = {"keys": {}, "names": {}, "assets": {}}
+    for d in external_docs or []:
+        if not isinstance(d, dict):
+            continue
+        path = d.get("image_path")
+        kind = d.get("kind")
+        if isinstance(path, str) and path:
+            if kind == "image-asset":
+                name = d.get("name")
+                if isinstance(name, str) and name:
+                    reg["assets"][name] = path
+            else:
+                name = d.get("name")
+                if isinstance(name, str) and name:
+                    reg["names"][name] = path
+                key = d.get("key")
+                if isinstance(key, str) and key:
+                    reg["keys"][key] = path
+        for item in d.get("image_paths") or []:
+            if isinstance(item, dict) and item.get("name") and item.get("path"):
+                reg["assets"][item["name"]] = item["path"]
+    return reg
+
+
+def _pinned_image_sections(external_docs: list = None):
+    """收集固定上下文中的图片清单（只列路径/名称，不注入正文）。"""
+    asset_rels, ext_items = [], []
+    for d in external_docs or []:
+        if not isinstance(d, dict):
+            continue
+        if d.get("kind") == "image-asset" and d.get("image_path") and d.get("name"):
+            asset_rels.append(d["name"])
+        for item in d.get("image_paths") or []:
+            if isinstance(item, dict) and item.get("name"):
+                asset_rels.append(item["name"])
+        if d.get("image_path") and d.get("kind") != "image-asset":
+            ext_items.append({
+                "name": d.get("name", ""),
+                "key": d.get("key", "") if isinstance(d.get("key"), str) else "",
+            })
+    # 去重且保持顺序
+    asset_rels = list(dict.fromkeys(r for r in asset_rels if r))
+    ext_items = list({(i["name"], i["key"]): i for i in ext_items if i["name"]}.values())
+    return asset_rels, ext_items
+
+
 def build_pinned_context(file_names: list = None, external_docs: list = None) -> str:
     """把用户指定的文档拼成固定上下文。
 
@@ -465,6 +525,10 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
     for d in external_docs or []:
         if not isinstance(d, dict):
             continue
+        # 图片条目只有路径/名称（正文为占位说明），其清单由下方图片区块统一给出，
+        # 不能进入「文档：」正文，否则会给模型一段并非图片内容的伪正文
+        if d.get("image_path"):
+            continue
         name = d.get("name", "")
         text = d.get("text", "")
         if not name or not isinstance(text, str):
@@ -486,7 +550,11 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
             continue
         items.append((ident, name, body, kind, bool(d.get("ref"))))
 
-    if not items:
+    # 图片清单：只列名称/路径，绝不注入图片二进制。图片内容由 edit_image
+    # 在执行时按 references 从磁盘读取（见 imggen.tools）
+    img_asset_rels, img_ext_items = _pinned_image_sections(external_docs)
+
+    if not items and not img_asset_rels and not img_ext_items:
         return ""
 
     # 同名文档（不同 key / 不同来源）展示消歧：
@@ -508,7 +576,7 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
         else:
             titles[tkey] = name
 
-    per_budget = max(2000, MAX_TOTAL_CONTEXT // len(items))
+    per_budget = max(2000, MAX_TOTAL_CONTEXT // len(items)) if items else 2000
     parts, total = [], 0
 
     # 知识库文档：正文来自派生 source md，可能因总量被截断；需要全文时用 read_kb_file 分段读
@@ -565,6 +633,32 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
             "4) 严禁用 create_file 重建这些文件；\n"
             "5) 回答中提及具体文件时使用下方区块中的完整标题（含编号/短码）；\n"
             f"{dup_rule}】\n"
+        )
+        parts.append(header)
+        total += len(header)
+
+    # 图片清单：只列名称/路径，绝不注入图片二进制。图片内容由 edit_image
+    # 在执行时按 references 从磁盘读取（见 imggen.tools）
+    if img_asset_rels and total < MAX_TOTAL_CONTEXT:
+        lines = "\n".join(f"  - {r}" for r in img_asset_rels)
+        header = (
+            "【以下是用户拖入的图片资产（工作区真实文件），可作为图像编辑参考图：\n"
+            "  需要以其中任一图片为参考生成/修改图片时，调用 edit_image，\n"
+            "  references 参数传下方完整相对路径；不要用 read_file 读取图片：\n"
+            f"{lines}\n】\n"
+        )
+        parts.append(header)
+        total += len(header)
+    if img_ext_items and total < MAX_TOTAL_CONTEXT:
+        lines = "\n".join(
+            f"  - {i['name']}（引用名：{i['name']}"
+            + (f"；落盘 key：{i['key']}" if i["key"] else "") + "）"
+            for i in img_ext_items)
+        header = (
+            "【用户本条消息还附带了以下外部参考图片（仅随本条消息提供，不属于资产目录）：\n"
+            f"{lines}\n"
+            "  规则：调用 edit_image 时 references 可直接传引用名或落盘 key；\n"
+            "  严禁用 read_file 查找这些图片；图片内容已由系统在调用工具时读取。\n】\n"
         )
         parts.append(header)
         total += len(header)
@@ -686,6 +780,7 @@ def run_query(query: str, mode: str = "auto", history: list = None, files: list 
     _reset_file_ops_ctx()
     _set_assets_root(assets_root)
     _set_session_id(session_id)
+    _set_reference_images(_build_reference_registry(external_docs))
     agent = get_agent(web_search=web_search, mode=mode)
     pinned = build_pinned_context(files, external_docs)
     try:
@@ -755,8 +850,19 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
     _reset_file_ops_ctx()
     _set_assets_root(assets_root)
     _set_session_id(session_id)
+    _set_reference_images(_build_reference_registry(external_docs))
     agent = get_agent(web_search=web_search, mode=mode)
     pinned = build_pinned_context(files, external_docs)
+
+    # 图像工具元数据基线：记录每次工具调用前的 metadata 长度，
+    # on_tool_end 仅透传本次调用新增的条目，避免失败调用误挂上一次的图片卡片
+    tool_meta_baseline = {}
+    # 图像工具失败熔断：连续失败（返回「错误：…」）达到上限后提前收尾，
+    # 避免模型反复重试同一耗时的生成调用导致一轮问答长时间不结束
+    image_fail_count = 0
+    # 图像工具调用起止计时：tool_result 事件携带 img_elapsed（秒），
+    # 随 turn_events 持久化，前端恢复会话后仍能展示每张图的生成耗时
+    img_run_start = {}
 
     # 流式分类状态机：
     #   - 每个 LLM 消息的 token 先暂存到 cur_buf，实时以 thinking_token 流出
@@ -839,6 +945,10 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
                 else:
                     q = str(inp)[:100]
                 _safe_print(f"[工具调用] {name}: {q}")
+                if name in _IMAGE_TOOL_NAMES:
+                    run_id = event.get("run_id") or ""
+                    tool_meta_baseline[run_id] = len(_metadata_list())
+                    img_run_start[run_id] = time.monotonic()
                 yield {"type": "tool_call", "tool": name, "input": q}
 
             elif etype == "on_tool_end":
@@ -863,10 +973,33 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
                 _metas = _metadata_list()
                 if name in _RETRIEVAL_TOOL_NAMES and _metas:
                     meta = _metas[-1]
+                elif name in _IMAGE_TOOL_NAMES:
+                    # 图像工具只在成功时 _append_metadata；仅当本次调用确实新增了条目
+                    # 才透传，失败调用（返回「错误：…」）不下发图片卡片
+                    base = tool_meta_baseline.pop(event.get("run_id") or "", len(_metas))
+                    meta = _metas[base] if len(_metas) > base else None
                 else:
                     meta = None
-                yield {"type": "tool_result", "tool": name,
-                       "metadata": meta, "output": out_str}
+                result_ev = {"type": "tool_result", "tool": name,
+                             "metadata": meta, "output": out_str}
+                if name in _IMAGE_TOOL_NAMES:
+                    start = img_run_start.pop(event.get("run_id") or "", None)
+                    if start is not None:
+                        result_ev["img_elapsed"] = max(0, round(time.monotonic() - start))
+                yield result_ev
+                if name in _IMAGE_TOOL_NAMES and out_str.startswith("错误"):
+                    image_fail_count += 1
+                    if image_fail_count >= IMAGE_FAIL_LIMIT:
+                        # 图像生成连续失败：下发最终回答并终止本轮，
+                        # 防止模型无限重试（单次生成最长可达数分钟）
+                        text = ("图像生成已连续失败 "
+                                f"{image_fail_count} 次，本轮问答已终止。\n\n"
+                                f"最近一次错误：{out_str}\n\n"
+                                "请检查网络连通性与图像模型配置后重试，"
+                                "或在设置页更换其他图像生成模型。")
+                        _safe_print(f"[react_agent] 图像工具连续失败 {image_fail_count} 次，提前收尾")
+                        yield {"type": "finalize_answer", "text": text}
+                        break
     except GraphRecursionError:
         # 达到最大执行轮次：把已流出内容作为最终回答下发，末尾追加提示（spec §5）
         hint = _recursion_limit_hint()
