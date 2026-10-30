@@ -3,7 +3,8 @@
 覆盖验收标准：
 - 选择 vector/hybrid/entity 模式时，模型可用工具中只出现对应的一个检索工具；
 - none 模式（无知识库）下工具列表不含任何检索工具；auto 模式包含全部三个；
-- 无论何种模式，get_current_datetime、mermaid_syntax、23 个文件操作工具均可用；
+- 无论何种模式，get_current_datetime、mermaid_syntax、23 个文件操作工具与
+  3 个图像工具（图像指南/文生图/图生图）均可用；
 - 未知模式回退为 auto；
 - agent 缓存键包含 (web_search, mode)：同一组合复用已构建 agent，
   切换任一条件即重建（切换模式后首次问答使用新模式的工具集合）；
@@ -31,7 +32,9 @@ _FILEOPS_TOOL_NAMES = {
     "get_current_asset_file", "list_unsaved_files", "save_asset_file",
 }
 # 与检索模式无关、任何模式下都必须暴露的工具
-_ALWAYS_TOOLS = {"get_current_datetime", "mermaid_syntax"} | _FILEOPS_TOOL_NAMES
+_IMAGE_TOOL_NAMES = {"image_gen_guide", "generate_image", "edit_image"}
+_ALWAYS_TOOLS = ({"get_current_datetime", "mermaid_syntax"}
+                 | _FILEOPS_TOOL_NAMES | _IMAGE_TOOL_NAMES)
 _RETRIEVAL = {"entity_retrieve", "vector_retrieve", "hybrid_retrieve"}
 
 
@@ -83,10 +86,10 @@ def test_auto_mode_has_all_retrieval_tools():
 
 @pytest.mark.parametrize("mode", ["none", "auto", "vector", "hybrid", "entity"])
 def test_non_retrieval_tools_always_available(mode):
-    """任何模式下时间/mermaid/23 个文件操作工具均可用。"""
+    """任何模式下时间/mermaid/文件操作/图像工具均可用。"""
     names = _tool_names(ra._build_tools(web_search=False, mode=mode))
     assert _ALWAYS_TOOLS <= names
-    # 非检索工具恰好是这 25 个，不多不少
+    # 非检索工具恰好是这些，不多不少
     assert names - _RETRIEVAL == _ALWAYS_TOOLS
 
 

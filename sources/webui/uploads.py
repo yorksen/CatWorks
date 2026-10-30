@@ -18,6 +18,7 @@ from sources.docproc import doc_rebuilder
 from sources.docproc import doc_to_md
 from sources.docproc import pdf_to_md
 from sources.docproc import word_to_md
+from sources.imggen import image_io
 
 from .sessions import ASSETS_DIR
 
@@ -173,7 +174,8 @@ def _parse_external_docs(data):
         if not name or '..' in name.split('/') \
                 or name.startswith('/') or name.startswith('\\'):
             continue
-        if d.get("ref"):
+        is_image = Path(name).suffix.lower() in image_io.IMAGE_INPUT_SUFFIXES
+        if d.get("ref") or is_image:
             # 引用条目：仅携带名字与来源类型（ext/asset/asset-folder），
             # 无需后缀校验（资产文件夹没有扩展名），文本由后端解析；
             # key 为落盘文件名（见 save_session_ext_file），跨启动按 key 回读
@@ -347,10 +349,15 @@ def save_session_ext_file(sid, name, text):
 
 
 def load_session_ext_file(sid, key):
-    """按 key 读取会话外部文件文本；不存在/非法返回 None。"""
+    """按 key 读取会话外部文件文本；不存在/非法返回 None。
+
+    仅支持 .md 文本副本：图片等二进制 key 一律返回 None，绝不按文本读二进制。
+    """
     if not isinstance(sid, str) or not isinstance(key, str):
         return None
     if not _EXT_KEY_RE.match(key) or '..' in key or not _SID_RE.match(sid) or '..' in sid:
+        return None
+    if Path(key).suffix.lower() != ".md":
         return None
     try:
         d = SESSION_FILES_DIR / sid
@@ -366,19 +373,65 @@ def load_session_ext_file(sid, key):
         return None
 
 
+def is_image_ext_key(key):
+    """判断 key 是否为图片落盘副本（按扩展名）。"""
+    return isinstance(key, str) and Path(key).suffix.lower() in image_io.IMAGE_INPUT_SUFFIXES
+
+
+def save_session_ext_image(sid, name, data):
+    """把外部图片原样落盘到会话临时目录，返回定位 key（文件名）。
+
+    key = <清洗 stem>.<内容 md5 前 8 位><原扩展名>：同内容复用、同名不同内容共存。
+    失败返回 None（落盘属增强能力，不阻塞解析主流程）。
+    """
+    try:
+        ext = Path(name).suffix.lower()
+        stem = _session_ext_stem(name)
+        h8 = hashlib.md5(data).hexdigest()[:8]
+        key = f"{stem}.{h8}{ext}"
+        d = session_ext_dir(sid)
+        p = d / key
+        if not p.exists():
+            atomic_write_bytes(p, data)
+        return key
+    except Exception:
+        return None
+
+
+def load_session_ext_image(sid, key):
+    """按 key 定位会话外部图片路径；非法/不存在/非图片返回 None。"""
+    if not isinstance(sid, str) or not isinstance(key, str):
+        return None
+    if not _EXT_KEY_RE.match(key) or '..' in key or not _SID_RE.match(sid) or '..' in sid:
+        return None
+    if not is_image_ext_key(key):
+        return None
+    try:
+        p = (SESSION_FILES_DIR / sid / key).resolve()
+        p.relative_to(SESSION_FILES_DIR.resolve())   # 防路径穿越
+    except (ValueError, OSError):
+        return None
+    try:
+        if not p.is_file():
+            return None
+        return p
+    except OSError:
+        return None
+
+
 def _session_ext_stem(name):
     """外部文件名 → 落盘 key 使用的清洗 stem（与 save_session_ext_file 保持一致）。"""
     stem = _BAD_STEM_CHARS.sub('_', Path(name).stem).replace('..', '_').strip('._ ') or 'file'
     return stem[:80]
 
 
-def find_session_ext_by_name(sid, name):
-    """无 key 历史附件的兜底：按原文件名的 stem 扫描会话目录下「stem.<8位hash>.md」。
+def find_session_ext_by_name(sid, name, suffix=".md"):
+    """无 key 历史附件的兜底：按原文件名的 stem 扫描会话目录下「stem.<8位hash><后缀>」。
 
     返回匹配的 key 列表（0/1/多个；按文件修改时间**新→旧**排序，最新的在首位）。
     修复前拖入引用丢失 key 的历史消息可用本函数补救：恰好 1 个时可唯一回读；
     多个时调用方取第 0 项即是最新版本（最常见场景是用户多次拖入同一份文件）。
-    非法 sid 返回空列表。
+    非法 sid 返回空列表。suffix 默认 ".md"（文本副本），图片按原扩展名传入。
     """
     if not isinstance(sid, str) or not _SID_RE.match(sid) or '..' in sid:
         return []
@@ -386,7 +439,8 @@ def find_session_ext_by_name(sid, name):
     d = SESSION_FILES_DIR / sid
     if not d.is_dir():
         return []
-    pat = re.compile(r'^' + re.escape(stem) + r'\.[0-9a-f]{8}\.md$')
+    pat = re.compile(r'^' + re.escape(stem) + r'\.[0-9a-f]{8}'
+                     + re.escape(suffix.lower()) + r'$', re.IGNORECASE)
     out = []
     try:
         for p in d.iterdir():
@@ -456,7 +510,10 @@ def drop_session_ext_dir(sid):
 
 
 def _read_asset_text(assets_root, rel, kind):
-    """读取资产文件/目录文本（引用解析用）；目录拼接全部文件内容。"""
+    """读取资产文件/目录文本（引用解析用）；目录拼接全部文件内容。
+
+    图片文件一律跳过（返回 None / 不参与拼接），绝不把二进制当文本读。
+    """
     try:
         root = Path(assets_root).resolve()
         target = (root / rel).resolve()
@@ -467,10 +524,12 @@ def _read_asset_text(assets_root, rel, kind):
         if not target.exists():
             return None
         if target.is_file():
+            if target.suffix.lower() in image_io.IMAGE_INPUT_SUFFIXES:
+                return None
             return target.read_text(encoding="utf-8", errors="replace")
         parts = []
         for p in sorted(target.rglob("*")):
-            if p.is_file():
+            if p.is_file() and p.suffix.lower() not in image_io.IMAGE_INPUT_SUFFIXES:
                 try:
                     parts.append(p.read_text(encoding="utf-8", errors="replace"))
                 except Exception:
@@ -478,6 +537,29 @@ def _read_asset_text(assets_root, rel, kind):
         return "\n\n".join(parts)
     except Exception:
         return None
+
+
+def _collect_asset_images(assets_root, rel):
+    """收集资产文件/目录内的图片路径，返回 [{"name": <rel>, "path": <abs>}]。"""
+    out = []
+    try:
+        root = Path(assets_root).resolve()
+        target = (root / rel).resolve()
+        target.relative_to(root)   # 防路径穿越
+        if not target.exists():
+            return out
+        candidates = [target] if target.is_file() else sorted(target.rglob("*"))
+        for p in candidates:
+            if not p.is_file() or p.suffix.lower() not in image_io.IMAGE_INPUT_SUFFIXES:
+                continue
+            try:
+                item_rel = p.resolve().relative_to(root).as_posix()
+            except ValueError:
+                continue
+            out.append({"name": item_rel, "path": str(p.resolve())})
+    except (ValueError, OSError):
+        return out
+    return out
 
 
 def resolve_ref_docs(sid, docs, assets_root=None):
@@ -497,6 +579,42 @@ def resolve_ref_docs(sid, docs, assets_root=None):
         name, kind = d["name"], d.get("kind", "ext")
         key = d.get("key", "")
         text = None
+        suffix = Path(name).suffix.lower()
+        # 图片条目必须先于文本缓存/落盘回读判定：图片没有文本内容，
+        # 只产出 image_path（绝对路径）与一句说明，供 edit_image 解析参考图
+        if kind == "ext" and (is_image_ext_key(key) or suffix in image_io.IMAGE_INPUT_SUFFIXES):
+            path = load_session_ext_image(sid, key) if (sid and key) else None
+            if path is None and sid and suffix in image_io.IMAGE_INPUT_SUFFIXES:
+                # 无 key（旧版前端/历史消息）按原名兜底，取最新一份
+                for cand in find_session_ext_by_name(sid, name, suffix):
+                    path = load_session_ext_image(sid, cand)
+                    if path is not None:
+                        key = cand
+                        break
+            if path is None:
+                out.append({"name": name, "ref": True, "kind": "image-ext",
+                            "text": f"（引用的参考图片「{name}」已不可用，"
+                                    "请提示用户重新拖入后再试）"})
+            else:
+                entry = {"name": name, "ref": True, "kind": "image-ext",
+                         "image_path": str(path),
+                         "text": f"（用户拖入的参考图片，可用于 edit_image；引用名：{name}）"}
+                if isinstance(key, str) and key:
+                    entry["key"] = key
+                out.append(entry)
+            continue
+        if kind == "asset" and suffix in image_io.IMAGE_INPUT_SUFFIXES:
+            images = _collect_asset_images(assets_root, name) if assets_root else []
+            image_path = images[0]["path"] if images else None
+            if image_path is None:
+                out.append({"name": name, "ref": True,
+                            "text": f"（资产图片「{name}」不存在或已删除，"
+                                    "请提示用户重新选择）"})
+            else:
+                out.append({"name": name, "ref": True, "kind": "image-asset",
+                            "image_path": image_path,
+                            "text": f"（资产图片，可用于 edit_image；路径：{name}）"})
+            continue
         if kind == "ext":
             cache_key = key if (isinstance(key, str) and key) else name
             text = _SESSION_DOC_CACHE.get(sid or "", {}).get(cache_key)
@@ -525,6 +643,11 @@ def resolve_ref_docs(sid, docs, assets_root=None):
                 entry["key"] = key
             if kind in ("asset", "asset-folder"):
                 entry["kind"] = kind
+            if kind == "asset-folder" and assets_root:
+                # 目录内图片不读二进制：改为清单，供固定上下文与 edit_image 使用
+                images = _collect_asset_images(assets_root, name)
+                if images:
+                    entry["image_paths"] = images
             out.append(entry)
     return out
 
@@ -689,6 +812,14 @@ def _process_zip_upload(zip_data, dest_dir, skipped):
             suffix = target.suffix.lower()
             data = zf.read(member)
             if suffix == ".md":
+                target.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_bytes(target, data)
+            elif suffix in image_io.IMAGE_INPUT_SUFFIXES:
+                # 图片资产：原样写入（保留子目录结构），校验不过则跳过
+                kind, reason = image_io.validate_image(data, target.name)
+                if reason:
+                    skipped.append({"name": member, "reason": reason})
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_bytes(target, data)
             elif suffix in (".doc", ".docx"):

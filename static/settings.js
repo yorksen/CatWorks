@@ -12,9 +12,15 @@ function hideSettingsView() {
 }
 
 // 模型下拉框：填充候选 + 自定义选项，返回当前实际选中的模型名
+// allowEmpty=true 时顶部追加「（不启用）」空选项（图像生成模型非必选，可留空停用）
 const CUSTOM_OPT = '__custom__';
-function fillModelSelect(sel, custom, choices, current) {
+function fillModelSelect(sel, custom, choices, current, allowEmpty) {
   sel.innerHTML = '';
+  if (allowEmpty) {
+    const o0 = document.createElement('option');
+    o0.value = ''; o0.textContent = '（不启用）';
+    sel.appendChild(o0);
+  }
   (choices || []).forEach(m => {
     const o = document.createElement('option');
     o.value = m; o.textContent = m;
@@ -23,7 +29,10 @@ function fillModelSelect(sel, custom, choices, current) {
   const oc = document.createElement('option');
   oc.value = CUSTOM_OPT; oc.textContent = '自定义…';
   sel.appendChild(oc);
-  if (current && (choices || []).includes(current)) {
+  if (allowEmpty && !current) {
+    sel.value = '';
+    custom.style.display = 'none'; custom.value = '';
+  } else if (current && (choices || []).includes(current)) {
     sel.value = current;
     custom.style.display = 'none'; custom.value = '';
   } else {
@@ -68,6 +77,7 @@ function bindModelSelectToggle(sel, custom) {
 bindModelSelectToggle(document.getElementById('cfgLlmModel'), document.getElementById('cfgLlmModelCustom'));
 bindModelSelectToggle(document.getElementById('cfgEmbModel'), document.getElementById('cfgEmbModelCustom'));
 bindModelSelectToggle(document.getElementById('cfgVisionModel'), document.getElementById('cfgVisionModelCustom'));
+bindModelSelectToggle(document.getElementById('cfgImgModel'), document.getElementById('cfgImgModelCustom'));
 bindModelSelectToggle(document.getElementById('cfgWorkers'), document.getElementById('cfgWorkersCustom'));
 
 // 提供方切换/初始化：DashScope 显示云端模型下拉 + DashScope API Key；本地显示模型名输入框 + OpenAI URL + API Key
@@ -90,24 +100,63 @@ bindProviderToggle('cfgEmbProvider', 'embModelRow', 'embDashKeyRow', ['embLocalM
 bindProviderToggle('cfgVisionProvider', 'visionModelRow', 'visionDashKeyRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);
 
 // DashScope API Key 必填标识：对应提供方为 DashScope 云端时，其密钥标签后显示红星
-// config = 后端配置字段名（三类密钥分开存储，允许不同值）
+// config = 后端配置字段名（四类密钥分开存储，允许不同值）
+// optional = true 表示不做必填星（图像生成允许留空并回退大模型 Key）
 const _DASH_KEY_FIELDS = [
   { provider: 'cfgLlmProvider', key: 'cfgLlmDashKey', config: 'llm_dashscope_api_key' },
   { provider: 'cfgEmbProvider', key: 'cfgEmbDashKey', config: 'embedding_dashscope_api_key' },
   { provider: 'cfgVisionProvider', key: 'cfgVisionDashKey', config: 'vision_dashscope_api_key' },
+  { provider: 'cfgImgProvider', key: 'cfgImgDashKey', config: 'image_dashscope_api_key', optional: true },
 ];
 function syncDashscopeRequired() {
   _DASH_KEY_FIELDS.forEach(f => {
+    if (f.optional) {
+      document.querySelector('label[for="' + f.key + '"]').classList.remove('required');
+      return;
+    }
     const need = document.getElementById(f.provider).value === 'dashscope';
     document.querySelector('label[for="' + f.key + '"]').classList.toggle('required', need);
   });
 }
-// 密钥联动：输入框失去焦点时，把非空值同步填入同组其他为空的密钥框（DashScope 三处 / 本地三处）
+// 密钥联动：输入框失去焦点时，把非空值同步填入同组其他为空的密钥框（DashScope 四处 / 本地三处）
 // 不用 input 事件：边输入边同步会把打字中间态（前几个字符）固化进其他空框
 const _KEY_SYNC_GROUPS = [
-  ['cfgLlmDashKey', 'cfgEmbDashKey', 'cfgVisionDashKey'],
+  ['cfgLlmDashKey', 'cfgEmbDashKey', 'cfgVisionDashKey', 'cfgImgDashKey'],
   ['cfgLlmLocalKey', 'cfgEmbLocalKey', 'cfgVisionLocalKey'],
 ];
+// DashScope Key 失焦即生效：同步空框后自动保存到后端并刷新四类模型列表。
+// _lastAppliedDashKey 记录当前已生效的 key，避免每次失焦都重复提交
+let _lastAppliedDashKey = '';
+let _dashKeyApplying = null;
+async function applyDashscopeKey(v) {
+  v = (v || '').trim();
+  if (!v || v === _lastAppliedDashKey || v === _dashKeyApplying) return;
+  _dashKeyApplying = v;
+  try {
+    const r = await fetch('/api/config/apply_api_key', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ api_key: v }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok) { showToast(j.message || 'API Key 生效失败', true); return; }
+    _lastAppliedDashKey = v;
+    // 四类模型下拉统一按新列表重填（保留当前选择；列表为空时回退自定义输入框）
+    Object.keys(_MODEL_REFRESH_MAP).forEach(cat => {
+      const m = _MODEL_REFRESH_MAP[cat];
+      const sel = document.getElementById(m.sel);
+      const custom = document.getElementById(m.custom);
+      if (sel && custom) _refillModelSelectAfterRefresh(sel, custom, j[m.choices]);
+      if (_defaultConfigSnapshot && j[m.choices]) _defaultConfigSnapshot[m.choices] = j[m.choices];
+    });
+    showToast(j.refreshed ? 'API Key 已生效，模型列表已自动刷新'
+                          : ('API Key 已生效，但模型列表刷新失败：' + (j.message || '')),
+              !j.refreshed);
+  } catch (e) {
+    showToast('API Key 生效失败：' + e.message, true);
+  } finally {
+    _dashKeyApplying = null;
+  }
+}
 _KEY_SYNC_GROUPS.forEach(group => {
   group.forEach(id => {
     document.getElementById(id).addEventListener('blur', () => {
@@ -118,6 +167,8 @@ _KEY_SYNC_GROUPS.forEach(group => {
           document.getElementById(other).value = v;
         }
       });
+      // 仅 DashScope 组（组内第一个元素是大模型 Key）：同步后立即生效并刷新模型列表
+      if (group[0] === 'cfgLlmDashKey') applyDashscopeKey(v);
     });
   });
 });
@@ -161,6 +212,8 @@ async function openSettings() {
   const emc = document.getElementById('cfgEmbModelCustom');
   const vm = document.getElementById('cfgVisionModel');
   const vmc = document.getElementById('cfgVisionModelCustom');
+  const im = document.getElementById('cfgImgModel');
+  const imc = document.getElementById('cfgImgModelCustom');
   const wk = document.getElementById('cfgWorkers');
   const wkc = document.getElementById('cfgWorkersCustom');
   document.getElementById('embChangedHint').style.display = 'none';
@@ -168,6 +221,8 @@ async function openSettings() {
   document.getElementById('cfgExposeNetwork').checked = false;
   document.getElementById('cfgVersion').textContent = 'v1.0.0';
   fillModelSelect(lm, lmc, [], ''); fillModelSelect(em, emc, [], ''); fillModelSelect(vm, vmc, [], ''); fillModelSelect(wk, wkc, [], '');
+  fillModelSelect(im, imc, [], '', true);
+  document.getElementById('cfgImgEditModel').value = '';
   document.getElementById('cfgMaxRounds').innerHTML = '';
   document.getElementById('cfgMaxTokens').innerHTML = '';
   try {
@@ -175,6 +230,8 @@ async function openSettings() {
     const j = await r.json();
     const c = j.config || {};
     _DASH_KEY_FIELDS.forEach(f => { document.getElementById(f.key).value = c[f.config] || ''; });
+    // 记录当前已生效的 DashScope Key：失焦自动生效时与旧值相同则跳过
+    _lastAppliedDashKey = (c.llm_dashscope_api_key || '').trim();
     tv.value = c.tavily_api_key || '';
     cs.value = String(c.chunk_size || 500);
     ov.value = String(c.chunk_overlap_ratio != null ? c.chunk_overlap_ratio : 0.1);
@@ -183,6 +240,7 @@ async function openSettings() {
     fillModelSelect(lm, lmc, j.llm_model_choices || [], c.llm_model || '');
     fillModelSelect(em, emc, j.embedding_model_choices || [], c.embedding_model || '');
     fillModelSelect(vm, vmc, j.vision_model_choices || [], c.vision_model || '');
+    fillModelSelect(im, imc, j.image_model_choices || [], c.image_model || '', true);
     fillModelSelect(wk, wkc, (j.rebuild_worker_choices || []).map(String), String(c.rebuild_max_workers || 4));
     fillChoiceSelect(document.getElementById('cfgMaxRounds'), j.agent_max_rounds_choices || [], c.agent_max_rounds || 30);
     fillChoiceSelect(document.getElementById('cfgMaxTokens'), j.llm_max_tokens_choices || [], c.llm_max_tokens || 8192, fmtTokenChoice);
@@ -199,6 +257,8 @@ async function openSettings() {
     document.getElementById('cfgVisionLocalModel').value = c.vision_provider === 'local' ? (c.vision_model || '') : '';
     document.getElementById('cfgVisionBaseUrl').value = c.vision_local_base_url || '';
     document.getElementById('cfgVisionLocalKey').value = c.vision_local_api_key || '';
+    document.getElementById('cfgImgProvider').value = 'dashscope';
+    document.getElementById('cfgImgEditModel').value = c.image_edit_model || '';
     document.getElementById('cfgSystemPrompt').value = c.system_prompt || '';
     // 版本号 / 暴露到网络开关 / 局域网访问地址
     document.getElementById('cfgVersion').textContent = j.version || 'v1.0.0';
@@ -232,6 +292,10 @@ async function openSettings() {
       vision_local_model: c.vision_provider === 'local' ? (c.vision_model || '') : '',
       vision_local_base_url: c.vision_local_base_url || '',
       vision_local_api_key: '',
+      image_provider: 'dashscope',
+      image_model: 'qwen-image-3.0-pro',
+      image_edit_model: '',
+      image_dashscope_api_key: '',
       rebuild_max_workers: c.rebuild_max_workers || 4,
       agent_max_rounds: c.agent_max_rounds || 30,
       llm_max_tokens: c.llm_max_tokens || 8192,
@@ -242,6 +306,7 @@ async function openSettings() {
       llm_model_choices: j.llm_model_choices || [],
       embedding_model_choices: j.embedding_model_choices || [],
       vision_model_choices: j.vision_model_choices || [],
+      image_model_choices: j.image_model_choices || [],
       rebuild_worker_choices: j.rebuild_worker_choices || [],
       agent_max_rounds_choices: j.agent_max_rounds_choices || [],
       llm_max_tokens_choices: j.llm_max_tokens_choices || [],
@@ -261,6 +326,8 @@ function resetToDefaultConfig() {
   const emc = document.getElementById('cfgEmbModelCustom');
   const vm = document.getElementById('cfgVisionModel');
   const vmc = document.getElementById('cfgVisionModelCustom');
+  const im = document.getElementById('cfgImgModel');
+  const imc = document.getElementById('cfgImgModelCustom');
   const wk = document.getElementById('cfgWorkers');
   const wkc = document.getElementById('cfgWorkersCustom');
   _DASH_KEY_FIELDS.forEach(f => { document.getElementById(f.key).value = d[f.config]; });
@@ -270,6 +337,8 @@ function resetToDefaultConfig() {
   fillModelSelect(lm, lmc, d.llm_model_choices, d.llm_model);
   fillModelSelect(em, emc, d.embedding_model_choices, d.embedding_model);
   fillModelSelect(vm, vmc, d.vision_model_choices, d.vision_model);
+  fillModelSelect(im, imc, d.image_model_choices, d.image_model, true);
+  document.getElementById('cfgImgEditModel').value = d.image_edit_model || '';
   fillModelSelect(wk, wkc, d.rebuild_worker_choices.map(String), String(d.rebuild_max_workers));
   fillChoiceSelect(document.getElementById('cfgMaxRounds'), d.agent_max_rounds_choices, d.agent_max_rounds);
   fillChoiceSelect(document.getElementById('cfgMaxTokens'), d.llm_max_tokens_choices, d.llm_max_tokens, fmtTokenChoice);
@@ -285,6 +354,7 @@ function resetToDefaultConfig() {
   document.getElementById('cfgVisionLocalModel').value = d.vision_local_model;
   document.getElementById('cfgVisionBaseUrl').value = d.vision_local_base_url;
   document.getElementById('cfgVisionLocalKey').value = d.vision_local_api_key;
+  document.getElementById('cfgImgProvider').value = 'dashscope';
   document.getElementById('cfgSystemPrompt').value = d.system_prompt;
   document.getElementById('cfgExposeNetwork').checked = !!d.expose_network;
   document.getElementById('cfgThreshold').value = String(d.retrieval_threshold != null ? d.retrieval_threshold : 0.3);
@@ -303,18 +373,20 @@ const _MODEL_REFRESH_MAP = {
   llm:       { sel: 'cfgLlmModel',    custom: 'cfgLlmModelCustom',    choices: 'llm_model_choices' },
   embedding: { sel: 'cfgEmbModel',    custom: 'cfgEmbModelCustom',    choices: 'embedding_model_choices' },
   vision:    { sel: 'cfgVisionModel', custom: 'cfgVisionModelCustom', choices: 'vision_model_choices' },
+  image:     { sel: 'cfgImgModel',    custom: 'cfgImgModelCustom',    choices: 'image_model_choices' },
 };
 
 function _refillModelSelectAfterRefresh(sel, custom, newList) {
   const current = getModelValue(sel, custom);
   const choices = newList || [];
   const effective = (current && choices.includes(current)) ? current : (choices[0] || '');
-  fillModelSelect(sel, custom, choices, effective);
+  // 图像生成模型非必选：重填时保留「（不启用）」空选项
+  fillModelSelect(sel, custom, choices, effective, sel && sel.id === 'cfgImgModel');
 }
 
 async function refreshModelLists(category) {
   const m = _MODEL_REFRESH_MAP[category] || _MODEL_REFRESH_MAP.llm;
-  const btns = ['btnRefreshLlm', 'btnRefreshEmb', 'btnRefreshVision']
+  const btns = ['btnRefreshLlm', 'btnRefreshEmb', 'btnRefreshVision', 'btnRefreshImg']
     .map(id => document.getElementById(id)).filter(Boolean);
   btns.forEach(b => { b.disabled = true; b.classList.add('spinning'); });
   try {
@@ -340,6 +412,7 @@ async function refreshModelLists(category) {
 document.getElementById('btnRefreshLlm').addEventListener('click', () => refreshModelLists('llm'));
 document.getElementById('btnRefreshEmb').addEventListener('click', () => refreshModelLists('embedding'));
 document.getElementById('btnRefreshVision').addEventListener('click', () => refreshModelLists('vision'));
+document.getElementById('btnRefreshImg').addEventListener('click', () => refreshModelLists('image'));
 
 document.getElementById('settingsGear').addEventListener('click', openSettings);
 
@@ -369,6 +442,9 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
   const visionModel = visionProvider === 'local'
     ? document.getElementById('cfgVisionLocalModel').value.trim()
     : getModelValue(document.getElementById('cfgVisionModel'), document.getElementById('cfgVisionModelCustom'));
+  // 图像生成模型：允许留空（表示未启用），不做必填校验
+  const imgModel = getModelValue(document.getElementById('cfgImgModel'), document.getElementById('cfgImgModelCustom'));
+  const imgEditModel = document.getElementById('cfgImgEditModel').value.trim();
   // 必填校验：DashScope API Key（对应提供方为 DashScope 云端时必填）
   const dashKeyChecks = [
     [llmProvider, 'cfgLlmDashKey'],
@@ -436,6 +512,14 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     showToast('模型名称不能为空', true);
     return;
   }
+  // 图像生成：已填模型但两个 DashScope Key（图像 / 大模型）都为空时阻止保存
+  if (imgModel
+      && !document.getElementById('cfgImgDashKey').value.trim()
+      && !document.getElementById('cfgLlmDashKey').value.trim()) {
+    markFieldError(document.getElementById('cfgImgDashKey'));
+    showToast('图像生成需要 DashScope API Key', true);
+    return;
+  }
   // 数值范围校验
   const chunkSize = Number(document.getElementById('cfgChunkSize').value);
   if (!chunkSize || chunkSize <= 0) {
@@ -471,6 +555,10 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     vision_model: visionModel,
     vision_local_base_url: document.getElementById('cfgVisionBaseUrl').value.trim(),
     vision_local_api_key: document.getElementById('cfgVisionLocalKey').value.trim(),
+    image_provider: 'dashscope',
+    image_model: imgModel,
+    image_edit_model: imgEditModel,
+    image_dashscope_api_key: document.getElementById('cfgImgDashKey').value.trim(),
     system_prompt: document.getElementById('cfgSystemPrompt').value,
     expose_network: document.getElementById('cfgExposeNetwork').checked,
     retrieval_threshold: Number(document.getElementById('cfgThreshold').value),

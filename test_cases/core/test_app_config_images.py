@@ -1,0 +1,184 @@
+"""图像生成配置项测试（specs/图像生成模型配置.md 中 app_config 相关部分）。
+
+覆盖验收标准：
+- AC-3：首次启动 / 旧配置缺 `image_model` 时默认为 `qwen-image-3.0-pro`；
+  清空 `image_model` 允许保存（表示未启用），不报错；
+- AC-2：`image_provider` 传入 `local` 或任意非法值一律归一为 `dashscope`；
+- AC-5：图像 key 空时 `get_dashscope_key("image")` 回退到 LLM key；
+- AC-14：四个图像配置项保存后可从 config.json 正确回读；
+- 环境变量 `DASHSCOPE_API_KEY` 播种四类 key（含图像）；
+- 旧版单一 `dashscope_api_key` 迁移时同时回填图像 key；
+- 模型名去空白、超长截断到 100 字符。
+
+纯前端条目（红框聚焦、旋转态、恢复默认按钮）不在 pytest 覆盖范围。
+"""
+
+import json
+
+import pytest
+
+from sources.core import app_config
+
+
+@pytest.fixture()
+def config_module(tmp_path, monkeypatch):
+    """把配置文件重定向到临时目录并重置缓存，保证用例间隔离。"""
+    for var in ("DASHSCOPE_API_KEY", "TAVILY_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(app_config, "CONFIG_FILE",
+                        tmp_path / "Workspace" / "config.json")
+    monkeypatch.setattr(app_config, "_config", None)
+    return app_config
+
+
+def _write_config(config_module, data: dict):
+    config_module.CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    config_module.CONFIG_FILE.write_text(
+        json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+# ---- 默认值 ----
+
+def test_default_image_fields(config_module):
+    """AC-3：无配置文件时图像模型默认为 qwen-image-3.0-pro，编辑模型为空。"""
+    cfg = config_module.load_config(force=True)
+    assert cfg["image_provider"] == "dashscope"
+    assert cfg["image_model"] == "qwen-image-3.0-pro"
+    assert cfg["image_edit_model"] == ""
+    assert cfg["image_dashscope_api_key"] == ""
+
+
+def test_legacy_config_without_image_model_gets_default(config_module):
+    """AC-3：旧配置无 image_model 时读取补默认值。"""
+    _write_config(config_module, {"llm_model": "qwen-max"})
+    cfg = config_module.load_config(force=True)
+    assert cfg["image_model"] == "qwen-image-3.0-pro"
+    assert cfg["image_provider"] == "dashscope"
+
+
+def test_empty_image_model_allowed(config_module):
+    """AC-3：清空 image_model 后保存成功且值为空（表示未启用）。"""
+    cfg = config_module.save_config({"image_model": ""})
+    assert cfg["image_model"] == ""
+    on_disk = json.loads(config_module.CONFIG_FILE.read_text(encoding="utf-8"))
+    assert on_disk["image_model"] == ""
+
+
+# ---- 提供方归一 ----
+
+@pytest.mark.parametrize("value", ["local", "openai", "dashscope", "", None, 123])
+def test_image_provider_forced_dashscope(config_module, value):
+    """AC-2：image_provider 无论传入何值都归一为 dashscope。"""
+    cfg = config_module.save_config({"image_provider": value})
+    assert cfg["image_provider"] == "dashscope"
+
+
+# ---- 保存与回读 ----
+
+def test_image_fields_roundtrip(config_module):
+    """AC-14：四个图像配置项保存后可从 config.json 正确回读。"""
+    saved = config_module.save_config({
+        "image_provider": "dashscope",
+        "image_model": "wan2.7-image-pro",
+        "image_edit_model": "qwen-image-3.0",
+        "image_dashscope_api_key": "sk-img",
+    })
+    assert saved["image_model"] == "wan2.7-image-pro"
+    assert saved["image_edit_model"] == "qwen-image-3.0"
+    app_config._config = None
+    loaded = config_module.load_config(force=True)
+    assert loaded["image_model"] == "wan2.7-image-pro"
+    assert loaded["image_edit_model"] == "qwen-image-3.0"
+    assert loaded["image_dashscope_api_key"] == "sk-img"
+
+
+def test_image_model_trimmed_and_truncated(config_module):
+    """模型名去空白并截断到 100 字符；编辑模型同样处理。"""
+    cfg = config_module.save_config({
+        "image_model": "  " + "m" * 120 + "  ",
+        "image_edit_model": "  edit-model  ",
+    })
+    assert len(cfg["image_model"]) == 100
+    assert cfg["image_edit_model"] == "edit-model"
+
+
+def test_image_edit_model_empty_kept(config_module):
+    """图生图模型留空保持为空（由上层回退到 image_model）。"""
+    cfg = config_module.save_config({"image_edit_model": "   "})
+    assert cfg["image_edit_model"] == ""
+
+
+# ---- 环境变量与旧字段迁移 ----
+
+def test_env_seeds_image_key(config_module, monkeypatch):
+    """环境变量 DASHSCOPE_API_KEY 同时播种图像 key。"""
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-env")
+    cfg = config_module.load_config(force=True)
+    assert cfg["image_dashscope_api_key"] == "sk-env"
+
+
+def test_legacy_key_migrates_to_image_key(config_module):
+    """旧版 dashscope_api_key 迁移时回填图像 key。"""
+    _write_config(config_module, {"dashscope_api_key": "sk-old"})
+    cfg = config_module.load_config(force=True)
+    assert cfg["image_dashscope_api_key"] == "sk-old"
+
+
+def test_image_key_not_overridden_by_legacy(config_module):
+    """已设置的图像 key 不被旧字段覆盖。"""
+    _write_config(config_module, {
+        "dashscope_api_key": "sk-old",
+        "image_dashscope_api_key": "sk-new",
+    })
+    cfg = config_module.load_config(force=True)
+    assert cfg["image_dashscope_api_key"] == "sk-new"
+
+
+# ---- get_dashscope_key("image") 回退（AC-5）----
+
+def test_get_dashscope_key_image_fallback(config_module):
+    """图像 key 为空、LLM key 非空时回退到 LLM key。"""
+    from sources.core import app_core
+
+    config_module.save_config({"llm_dashscope_api_key": "sk-llm",
+                               "image_dashscope_api_key": ""})
+    assert app_core.get_dashscope_key("image") == "sk-llm"
+
+
+def test_get_dashscope_key_image_own_key(config_module):
+    """图像分组配置了独立 key 时优先使用自身 key。"""
+    from sources.core import app_core
+
+    config_module.save_config({"llm_dashscope_api_key": "sk-llm",
+                               "image_dashscope_api_key": "sk-img"})
+    assert app_core.get_dashscope_key("image") == "sk-img"
+
+
+# ---- get_image_config 结构 ----
+
+def test_get_image_config_shape(config_module):
+    """get_image_config 返回 provider/model/edit_model/api_key，编辑模型回退主模型。"""
+    from sources.core import app_core
+
+    config_module.save_config({"image_model": "qwen-image-3.0-pro",
+                               "image_edit_model": "",
+                               "image_dashscope_api_key": "sk-img"})
+    cfg = app_core.get_image_config()
+    assert cfg == {"provider": "dashscope", "model": "qwen-image-3.0-pro",
+                   "edit_model": "qwen-image-3.0-pro", "api_key": "sk-img"}
+
+
+def test_get_image_config_reads_latest_each_call(config_module):
+    """每次调用都读最新快照（无进程级缓存，支持配置热生效）。"""
+    from sources.core import app_core
+
+    config_module.save_config({"image_model": "qwen-image-3.0-pro"})
+    assert app_core.get_image_config()["model"] == "qwen-image-3.0-pro"
+    config_module.save_config({"image_model": "wan2.7-image-pro"})
+    assert app_core.get_image_config()["model"] == "wan2.7-image-pro"
+
+
+def test_builtin_image_choices_include_default(config_module):
+    """内置图像候选包含默认模型（设置页下拉非空，AC-8/AC-10 兜底）。"""
+    assert "qwen-image-3.0-pro" in app_config.IMAGE_MODEL_CHOICES
+    assert len(app_config.IMAGE_MODEL_CHOICES) >= 3

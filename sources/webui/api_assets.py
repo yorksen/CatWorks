@@ -18,6 +18,7 @@ from sources.docproc import doc_to_md
 from sources.docproc import pdf_to_md
 from sources.core import editor_state
 from sources.docproc import md_to_word
+from sources.imggen import image_io
 
 from .api_ask import _PARSE_TASKS, _TASK_ID_RE, _parse_tasks_lock
 from .assets import (
@@ -137,20 +138,36 @@ class AssetsApiMixin:
                     self._send_json({"ok": False, "error": "路径不存在或越界"}, 400)
                 elif target.is_file():
                     suffix = target.suffix.lower()
-                    try:
-                        md_text = _read_asset_content(target, suffix)
+                    if suffix in image_io.IMAGE_INPUT_SUFFIXES:
+                        # 图片资产：只回元信息，绝不 read_text / 绝不返回 md 字段
+                        try:
+                            size = target.stat().st_size
+                        except OSError:
+                            size = 0
                         self._send_json({"ok": True, "name": target.name,
-                                         "type": "md", "md": md_text})
-                    except Exception as e:
-                        self._send_json({"ok": False, "error": f"读取失败: {e}"}, 500)
+                                         "type": "image",
+                                         "path": target.relative_to(root).as_posix(),
+                                         "size": size})
+                    else:
+                        try:
+                            md_text = _read_asset_content(target, suffix)
+                            self._send_json({"ok": True, "name": target.name,
+                                             "type": "md", "md": md_text})
+                        except Exception as e:
+                            self._send_json({"ok": False, "error": f"读取失败: {e}"}, 500)
                 else:
                     # 目录：递归收集所有文件内容（.doc/.docx/.pdf 自动转 md）
                     files = []
                     for p in sorted(target.rglob("*")):
                         if p.is_file():
                             try:
-                                files.append({"name": p.relative_to(root).as_posix(),
-                                              "md": _read_asset_content(p, p.suffix.lower())})
+                                if p.suffix.lower() in image_io.IMAGE_INPUT_SUFFIXES:
+                                    rel = p.relative_to(root).as_posix()
+                                    files.append({"name": rel, "type": "image",
+                                                  "path": rel})
+                                else:
+                                    files.append({"name": p.relative_to(root).as_posix(),
+                                                  "md": _read_asset_content(p, p.suffix.lower())})
                             except Exception:
                                 pass
                     self._send_json({"ok": True, "type": "dir", "name": target.name, "files": files})
@@ -624,6 +641,28 @@ class AssetsApiMixin:
                             _emit({"type": "file_result", "task_id": task_id,
                                    "name": fname, "ok": True,
                                    "path": out.relative_to(root).as_posix()})
+                        elif suffix in image_io.IMAGE_INPUT_SUFFIXES:
+                            # 图片资产：校验魔数/大小/扩展名一致性后原样写入，不做转码
+                            kind, reason = image_io.validate_image(data, target.name)
+                            if reason:
+                                skipped.append({"name": fname, "reason": reason})
+                                _emit({"type": "progress", "task_id": task_id,
+                                       "pct": round(base + share)})
+                                _emit({"type": "file_result", "task_id": task_id,
+                                       "name": fname, "ok": False,
+                                       "skipped": {"name": fname, "reason": reason}})
+                                continue
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            out = _unique_path(target.parent, target.name)
+                            atomic_write_bytes(out, data)
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + 90 * share / 100)})
+                            rel_out = out.relative_to(root).as_posix()
+                            uploaded.append(rel_out)
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + share)})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": fname, "ok": True, "path": rel_out})
                         elif suffix == ".zip":
                             # zip 解压：粗粒度进度（开始→结束），内部递归不细分
                             zip_stem = target.stem or "解压文件"

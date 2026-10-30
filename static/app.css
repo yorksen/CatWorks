@@ -677,6 +677,23 @@
   .mermaid svg { max-width: 100%; height: auto; }
   /* ===== 图片查看器（单击图片/Mermaid 图浮动查看，支持缩放/平移，纯原生零依赖，兼容 WKWebView/WebView2） ===== */
   .msg-answer img, .msg-doc img, .doc-content img, .mermaid svg { cursor: zoom-in; }
+  /* 消息区图片随聊天栏宽度自适应：宽度调整后不超出显示范围 */
+  .msg-answer img, .msg-doc img { max-width: 100%; height: auto; }
+  /* ===== 图像生成：气泡内进度圈与生成结果卡片 ===== */
+  .msg-image-progress { display: inline-flex; align-items: center; gap: 8px; margin: 6px 0 8px; padding: 6px 12px; border-radius: 8px; background: #f5f7ff; border: 1px solid #e0e5fb; color: #4b5563; font-size: 12.5px; }
+  .msg-image-progress .mip-spinner { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid #c7d2fe; border-top-color: #667eea; animation: mipSpin .8s linear infinite; }
+  @keyframes mipSpin { to { transform: rotate(360deg); } }
+  /* 生成/编辑完成后的静态耗时行：保留在聊天区，恢复会话后仍可见 */
+  .msg-image-elapsed { margin: 4px 0 8px; padding: 4px 10px; color: #6b7280; font-size: 12px; border-radius: 8px; background: #f9fafb; border: 1px solid #eef0f3; display: inline-block; }
+  .msg-image-elapsed.failed { color: #b45309; background: #fffbeb; border-color: #fde68a; }
+  .msg-images { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 10px; max-width: 100%; }
+  .msg-image-card { position: relative; display: inline-block; border-radius: 10px; overflow: hidden; border: 1px solid #e5e7eb; background: #f9fafb; line-height: 0; max-width: 100%; }
+  .msg-image-thumb { display: block; max-width: min(260px, 100%); max-height: 260px; width: auto; height: auto; object-fit: contain; cursor: zoom-in; }
+  .msg-image-dl { position: absolute; right: 6px; bottom: 6px; padding: 2px 8px; border-radius: 6px; background: rgba(17,24,39,.72); color: #fff; font-size: 11px; line-height: 1.6; text-decoration: none; opacity: 0; transition: opacity .15s; }
+  .msg-image-card:hover .msg-image-dl { opacity: 1; }
+  /* 图像工具失败：以红色错误行如实展示工具返回的中文错误 */
+  .tool-error { margin: 6px 0 8px; padding: 6px 10px; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+
   .img-viewer { position: fixed; inset: 0; z-index: 2000; background: rgba(255,255,255,.9); display: none; }
   .img-viewer.open { display: block; }
   /* 页内确认弹窗 */

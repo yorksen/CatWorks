@@ -137,7 +137,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       </div>
     </div>
   </div>
-  <input type="file" id="ctxFileInput" hidden multiple accept=".md,.doc,.docx,.pdf">
+  <input type="file" id="ctxFileInput" hidden multiple accept=".md,.doc,.docx,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp">
 </div>
 </div><!-- /#qaView -->
 <div id="docView" class="doc-view" hidden>
@@ -258,6 +258,35 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       </div>
       <div class="form-hint emb-change-hint" id="embChangedHint" style="display:none;">
         ⚠️ 向量化配置已变更，需<b>重新解析全部文档</b>（左侧「知识库」→ 重新重建）后才能正常检索。
+      </div>
+      <div class="form-subgroup-title">图像生成模型</div>
+      <div class="form-row">
+        <label for="cfgImgProvider">提供方</label>
+        <select id="cfgImgProvider">
+          <option value="dashscope">DashScope 云端</option>
+        </select>
+        <div class="form-hint">文生图 / 图生图共用同一模型；暂不支持本地部署。</div>
+      </div>
+      <div class="form-row" id="imgModelRow">
+        <div class="label-row">
+          <label for="cfgImgModel">模型名称</label>
+          <button type="button" class="model-refresh-btn" id="btnRefreshImg"
+                  title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
+        </div>
+        <select id="cfgImgModel"></select>
+        <input type="text" id="cfgImgModelCustom" class="model-custom-input" autocomplete="off"
+               placeholder="自定义模型名称，例如 qwen-image-3.0-pro" style="display:none;">
+      </div>
+      <div class="form-row" id="imgEditModelRow">
+        <label for="cfgImgEditModel">图生图模型</label>
+        <input type="text" id="cfgImgEditModel" autocomplete="off"
+               placeholder="留空表示与图像模型相同">
+        <div class="form-hint">留空表示使用上方的图像模型处理图生图 / 图像编辑。</div>
+      </div>
+      <div class="form-row" id="imgDashKeyRow">
+        <label for="cfgImgDashKey">DashScope API Key</label>
+        <input type="password" id="cfgImgDashKey" autocomplete="off" placeholder="sk-...">
+        <div class="form-hint">留空则复用上方大模型的 Key。</div>
       </div>
       <div class="form-subgroup-title">视觉模型</div>
       <div class="form-row">
@@ -504,7 +533,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   <button data-action="delete" id="ctxDelete" class="danger">🗑️ 删除</button>
 </div>
 <!-- 资产上传文件选择器 -->
-<input type="file" id="assetsUploadInput" accept=".md,.doc,.docx,.pdf,.zip" multiple hidden>
+<input type="file" id="assetsUploadInput" accept=".md,.doc,.docx,.pdf,.zip,.png,.jpg,.jpeg,.webp,.gif,.bmp" multiple hidden>
 <div id="toast" class="toast"></div>
 
 <script src="/static/app-core.js?v=__ASSET_VER__"></script>

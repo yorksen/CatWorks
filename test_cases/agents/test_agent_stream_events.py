@@ -493,3 +493,102 @@ def test_agent_context_assets_root_and_session_id(tmp_path):
     ac._set_session_id(None)
     assert ac._get_assets_root() is None
     assert ac._get_session_id() is None
+
+
+# ---- 图像工具 metadata 隔离（spec《图像生成与编辑工具》AC-23）
+
+def test_image_tool_result_metadata_only_current_call(monkeypatch):
+    """先成功生成、后一次失败：失败调用的 tool_result metadata 为 None。"""
+    first_meta = {"tool": "generate_image",
+                  "images": [{"path": "images/图片.png", "prompt": "猫", "size": ""}]}
+
+    async def _events():
+        yield {"event": "on_tool_start", "name": "generate_image", "run_id": "r1",
+               "data": {"input": {"prompt": "猫"}}}
+        ra._append_metadata(first_meta)
+        yield {"event": "on_tool_end", "name": "generate_image", "run_id": "r1",
+               "data": {"output": SimpleNamespace(content="已生成图片：images/图片.png")}}
+        # 第二次失败：不追加元数据
+        yield {"event": "on_tool_start", "name": "generate_image", "run_id": "r2",
+               "data": {"input": {"prompt": "狗"}}}
+        yield {"event": "on_tool_end", "name": "generate_image", "run_id": "r2",
+               "data": {"output": SimpleNamespace(content="错误：图像生成失败")}}
+
+    agent = _FakeStreamAgent(_events)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    results = [e for e in _run_stream(agent) if e["type"] == "tool_result"]
+    assert results[0]["metadata"] == first_meta
+    assert results[1]["metadata"] is None
+    assert results[1]["output"].startswith("错误")
+
+
+# ---- 图像工具失败熔断（spec《图像生成与编辑工具》AC-38）
+
+def test_image_fail_circuit_breaks_turn(monkeypatch):
+    """图像工具连续失败 2 次：下发最终回答并终止本轮，后续事件不再处理。"""
+
+    async def _events():
+        for i in (1, 2):
+            yield {"event": "on_tool_start", "name": "edit_image", "run_id": f"r{i}",
+                   "data": {"input": {"prompt": f"第{i}次"}}}
+            yield {"event": "on_tool_end", "name": "edit_image", "run_id": f"r{i}",
+                   "data": {"output": SimpleNamespace(content="错误：网络异常：ReadTimeout")}}
+        # 熔断后不应再被消费的后续事件
+        yield {"event": "on_tool_start", "name": "edit_image", "run_id": "r3",
+               "data": {"input": {"prompt": "第3次"}}}
+        yield {"event": "on_chat_model_end",
+               "data": {"output": SimpleNamespace(tool_calls=[], content="正常回答")}}
+
+    agent = _FakeStreamAgent(_events)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    events = _run_stream(agent)
+    types = [e["type"] for e in events]
+    assert types == ["tool_call", "tool_result", "tool_call", "tool_result",
+                     "finalize_answer", "done"]
+    fin = [e for e in events if e["type"] == "finalize_answer"][0]
+    assert "已连续失败 2 次" in fin["text"] and "已终止" in fin["text"]
+    assert "ReadTimeout" in fin["text"]
+
+
+def test_image_single_failure_does_not_break(monkeypatch):
+    """单次失败不熔断：模型可继续调用其他工具并正常收尾。"""
+
+    async def _events():
+        yield {"event": "on_tool_start", "name": "generate_image", "run_id": "r1",
+               "data": {"input": {"prompt": "猫"}}}
+        yield {"event": "on_tool_end", "name": "generate_image", "run_id": "r1",
+               "data": {"output": SimpleNamespace(content="错误：网络异常")}}
+        yield {"event": "on_chat_model_end",
+               "data": {"output": SimpleNamespace(tool_calls=[], content="抱歉生成失败")}}
+
+    agent = _FakeStreamAgent(_events)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    events = _run_stream(agent)
+    types = [e["type"] for e in events]
+    fin = [e for e in events if e["type"] == "finalize_answer"][0]
+    assert types == ["tool_call", "tool_result", "finalize_answer", "done"]
+    assert fin["text"] == "抱歉生成失败"
+
+
+def test_image_tool_result_carries_elapsed(monkeypatch):
+    """图像工具 tool_result 携带 img_elapsed（秒，AC-40），非图像工具不带。"""
+
+    async def _events():
+        yield {"event": "on_tool_start", "name": "generate_image", "run_id": "r1",
+               "data": {"input": {"prompt": "猫"}}}
+        yield {"event": "on_tool_end", "name": "generate_image", "run_id": "r1",
+               "data": {"output": SimpleNamespace(content="已生成图片：a.png")}}
+        yield {"event": "on_tool_start", "name": "mermaid_syntax", "run_id": "r2",
+               "data": {"input": {}}}
+        yield {"event": "on_tool_end", "name": "mermaid_syntax", "run_id": "r2",
+               "data": {"output": SimpleNamespace(content="语法说明")}}
+        yield {"event": "on_chat_model_end",
+               "data": {"output": SimpleNamespace(tool_calls=[], content="完成")}}
+
+    agent = _FakeStreamAgent(_events)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    results = [e for e in _run_stream(agent) if e["type"] == "tool_result"]
+    assert len(results) == 2
+    assert isinstance(results[0].get("img_elapsed"), int) and results[0]["img_elapsed"] >= 0
+    assert "img_elapsed" not in results[1]
+

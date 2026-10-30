@@ -8,6 +8,8 @@
   - file_ops   ：本次问答成功执行的文件操作列表（随 done 事件下发前端，
                  用于展示「本轮修改了哪些文件」并触发资产刷新）
   - metadata   ：工具执行时收集的元数据（实体、关系图、召回/选用文档）
+  - reference_images：本条消息可用的参考图注册表（资产相对路径 / 外部落盘 key / 原名），
+                      供 edit_image 解析 references
 """
 
 import contextvars
@@ -17,6 +19,8 @@ _ctx_file_ops = contextvars.ContextVar("file_ops", default=None)
 _ctx_metadata = contextvars.ContextVar("metadata", default=None)
 # 当前问答所属会话 ID：协同编辑工具据此读写该会话打开的资产文件，避免串会话
 _ctx_session_id = contextvars.ContextVar("session_id", default=None)
+# 参考图注册表：{"keys": {落盘key: abs}, "names": {原名: abs}, "assets": {rel: abs}}
+_ctx_reference_images = contextvars.ContextVar("reference_images", default=None)
 
 
 def _get_assets_root():
@@ -77,3 +81,13 @@ def _append_metadata(item):
 def _metadata_list():
     lst = _ctx_metadata.get()
     return list(lst) if lst is not None else []
+
+
+def _set_reference_images(registry):
+    """设置本条消息的参考图注册表；传 None 表示清空。"""
+    _ctx_reference_images.set(registry or None)
+
+
+def _get_reference_images():
+    """读取参考图注册表，形如 {"keys": {}, "names": {}, "assets": {}}。"""
+    return _ctx_reference_images.get() or {}

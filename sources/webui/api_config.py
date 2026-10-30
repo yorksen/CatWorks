@@ -24,6 +24,7 @@ class ConfigApiMixin:
                     "llm_dashscope_api_key": cfg.get("llm_dashscope_api_key", ""),
                     "embedding_dashscope_api_key": cfg.get("embedding_dashscope_api_key", ""),
                     "vision_dashscope_api_key": cfg.get("vision_dashscope_api_key", ""),
+                    "image_dashscope_api_key": cfg.get("image_dashscope_api_key", ""),
                     "tavily_api_key": cfg.get("tavily_api_key", ""),
                     "chunk_size": cfg.get("chunk_size", 500),
                     "chunk_overlap_ratio": cfg.get("chunk_overlap_ratio", 0.1),
@@ -42,6 +43,9 @@ class ConfigApiMixin:
                     "vision_model": cfg.get("vision_model", ""),
                     "vision_local_base_url": cfg.get("vision_local_base_url", ""),
                     "vision_local_api_key": cfg.get("vision_local_api_key", ""),
+                    "image_provider": "dashscope",
+                    "image_model": cfg.get("image_model", ""),
+                    "image_edit_model": cfg.get("image_edit_model", ""),
                     "system_prompt": cfg.get("system_prompt", ""),
                     "expose_network": bool(cfg.get("expose_network", False)),
                     "retrieval_threshold": cfg.get("retrieval_threshold", 0.3),
@@ -54,6 +58,7 @@ class ConfigApiMixin:
                 "llm_model_choices": ml.get("llm") or list(app_config.LLM_MODEL_CHOICES),
                 "embedding_model_choices": ml.get("embedding") or list(app_config.EMBEDDING_MODEL_CHOICES),
                 "vision_model_choices": ml.get("vision") or list(app_config.VISION_MODEL_CHOICES),
+                "image_model_choices": ml.get("image") or list(app_config.IMAGE_MODEL_CHOICES),
                 "rebuild_worker_choices": list(app_config.REBUILD_WORKER_CHOICES),
                 "agent_max_rounds_choices": list(app_config.AGENT_MAX_ROUNDS_CHOICES),
                 "llm_max_tokens_choices": list(app_config.LLM_MAX_TOKENS_CHOICES),
@@ -63,6 +68,41 @@ class ConfigApiMixin:
         return True
     def _route_post_config(self, path, body):
         """POST /api/config：保存设置并立即生效（必要时热切换监听地址）"""
+        if path == "/api/config/apply_api_key":
+            # DashScope Key 失焦即生效：把 key 保存到四个 DashScope key 字段、
+            # 重建运行时客户端，并自动从 DashScope 刷新全部四类模型列表，
+            # 解决「不点应用无法刷新模型列表、不刷新又选不了模型」的死锁。
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                payload = {}
+            key = str(payload.get("api_key") or "").strip() if isinstance(payload, dict) else ""
+            if not key:
+                self._send_json({"ok": False, "message": "API Key 为空"}, 400)
+                return True
+            app_config.save_config({
+                "llm_dashscope_api_key": key,
+                "embedding_dashscope_api_key": key,
+                "vision_dashscope_api_key": key,
+                "image_dashscope_api_key": key,
+            })
+            try:
+                react_agent.refresh_clients()
+            except Exception as e:
+                print(f"[配置] Key 生效失败：{type(e).__name__}: {e}")
+            ok, msg, lists, updated = app_core.refresh_model_lists(None)
+            self._send_json({
+                # ok 表示「Key 已保存并生效」；refreshed 单独表示模型列表刷新结果
+                "ok": True,
+                "refreshed": bool(ok),
+                "message": msg,
+                "updated": updated,
+                "llm_model_choices": lists.get("llm", []),
+                "embedding_model_choices": lists.get("embedding", []),
+                "vision_model_choices": lists.get("vision", []),
+                "image_model_choices": lists.get("image", []),
+            })
+            return True
         if path == "/api/models/refresh":
             # 从 DashScope 拉取最新可用模型列表并保存（无 Key 时清空对应范围）
             # body 可选 {"category": "llm"|"embedding"|"vision"}，缺省三类一起刷新
@@ -81,6 +121,7 @@ class ConfigApiMixin:
                 "llm_model_choices": lists.get("llm", []),
                 "embedding_model_choices": lists.get("embedding", []),
                 "vision_model_choices": lists.get("vision", []),
+                "image_model_choices": lists.get("image", []),
             })
             return True
         if path == "/api/config":
@@ -101,6 +142,7 @@ class ConfigApiMixin:
                 "llm_dashscope_api_key": payload.get("llm_dashscope_api_key", ""),
                 "embedding_dashscope_api_key": payload.get("embedding_dashscope_api_key", ""),
                 "vision_dashscope_api_key": payload.get("vision_dashscope_api_key", ""),
+                "image_dashscope_api_key": payload.get("image_dashscope_api_key", ""),
                 "tavily_api_key": payload.get("tavily_api_key", ""),
                 "chunk_size": payload.get("chunk_size", 500),
                 "chunk_overlap_ratio": payload.get("chunk_overlap_ratio", 0.1),
@@ -119,6 +161,9 @@ class ConfigApiMixin:
                 "vision_model": payload.get("vision_model", ""),
                 "vision_local_base_url": payload.get("vision_local_base_url", ""),
                 "vision_local_api_key": payload.get("vision_local_api_key", ""),
+                "image_provider": payload.get("image_provider", "dashscope"),
+                "image_model": payload.get("image_model", ""),
+                "image_edit_model": payload.get("image_edit_model", ""),
                 "system_prompt": payload.get("system_prompt", ""),
                 "expose_network": bool(expose_network),
                 "retrieval_threshold": payload.get("retrieval_threshold", 0.3),
@@ -146,6 +191,7 @@ class ConfigApiMixin:
                 "llm_dashscope_api_key": saved["llm_dashscope_api_key"],
                 "embedding_dashscope_api_key": saved["embedding_dashscope_api_key"],
                 "vision_dashscope_api_key": saved["vision_dashscope_api_key"],
+                "image_dashscope_api_key": saved["image_dashscope_api_key"],
                 "tavily_api_key": saved["tavily_api_key"],
                 "chunk_size": saved["chunk_size"],
                 "chunk_overlap_ratio": saved["chunk_overlap_ratio"],
@@ -164,6 +210,9 @@ class ConfigApiMixin:
                 "vision_model": saved["vision_model"],
                 "vision_local_base_url": saved["vision_local_base_url"],
                 "vision_local_api_key": saved["vision_local_api_key"],
+                "image_provider": saved["image_provider"],
+                "image_model": saved["image_model"],
+                "image_edit_model": saved["image_edit_model"],
                 "expose_network": bool(saved["expose_network"]),
                 "retrieval_threshold": saved["retrieval_threshold"],
                 "hybrid_bm25_weight": saved["hybrid_bm25_weight"],

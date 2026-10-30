@@ -440,7 +440,10 @@ const TOOL_LABELS = {
   // 编辑态资产文件
   get_current_asset_file: '获取当前文件',
   list_unsaved_files: '列出未保存文件',
-  save_asset_file: '保存文件'
+  save_asset_file: '保存文件',
+  // 图像生成与编辑
+  image_gen_guide: '图像生成指南',
+  generate_image: '文生图', edit_image: '图生图'
 };
 
 // 渲染工具结果元数据（改写问题 / 实体 / 关系图 / 召回&选用文档）
@@ -590,7 +593,94 @@ function stopAsk() {
   setTimeout(() => { if (isLastAiIncomplete()) markLastUserEditable(); }, 0);
 }
 
-// 把一个流式事件应用到问答记录的渲染节点上（实时流式与切回会话时的重放共用）
+// ===== 图像生成：工具标签、进度圈与图片卡片 =====
+// 这两个工具的执行时间通常为数十秒，前端需要持续的进度反馈；
+// 工具结果 metadata.images 携带生成图片的资产相对路径，用于聊天窗卡片渲染与下载。
+const IMAGE_TOOL_NAMES = new Set(['generate_image', 'edit_image']);
+
+// 资产相对路径 → 静态直出地址（与资产面板 /tree 使用同一套 sid + rel 规则）
+function assetImageUrl(rel, sid) {
+  const s = (sid && sid !== '__nosession__') ? sid : currentSessionId;
+  if (!s || !rel) return '';
+  return '/assets/' + encodeURIComponent(s) + '/' + rel.split('/').map(encodeURIComponent).join('/');
+}
+
+// 生成图片卡片：缩略图点击交给全局图片预览面板，卡片右下角提供下载
+function renderImageCards(meta, sid) {
+  const imgs = (meta && Array.isArray(meta.images)) ? meta.images : [];
+  const wrap = document.createElement('div');
+  wrap.className = 'msg-images';
+  imgs.forEach(it => {
+    const rel = (it && it.path) || '';
+    const src = assetImageUrl(rel, sid);
+    if (!src) return;
+    const name = rel.split('/').pop() || 'image';
+    const card = document.createElement('div');
+    card.className = 'msg-image-card';
+    card.title = [it.prompt, it.size].filter(Boolean).join(' · ');
+    card.innerHTML = '<img class="msg-image-thumb" loading="lazy" src="' + escapeHtml(src) +
+      '" alt="' + escapeHtml(name) + '">' +
+      '<a class="msg-image-dl" href="' + escapeHtml(src) + '" download="' + escapeHtml(name) +
+      '" title="下载图片">下载</a>';
+    wrap.appendChild(card);
+  });
+  return wrap.childElementCount ? wrap : null;
+}
+
+// 进度圈：图像工具调用期间在气泡内展示，按秒计时，回答结束后统一清理
+function _imgProgressText(tool, sec) {
+  const action = tool === 'edit_image' ? '正在编辑图片' : '正在生成图片';
+  const extra = sec >= 30 ? '，图片生成通常需要数十秒' : '';
+  return action + '… 已用时 ' + sec + ' 秒' + extra;
+}
+// 完成后的静态耗时行（保留在聊天区，随事件持久化，恢复会话后仍可见）
+function _imgElapsedText(tool, sec, ok) {
+  const action = tool === 'edit_image' ? '图片编辑' : '图片生成';
+  return action + (ok ? '完成' : '失败') + '（耗时 ' + sec + ' 秒）';
+}
+function _startImageProgress(rec, tool, startAt) {
+  const el = document.createElement('div');
+  el.className = 'msg-image-progress';
+  el.innerHTML = '<span class="mip-spinner" aria-hidden="true"></span><span class="mip-text"></span>';
+  const textEl = el.querySelector('.mip-text');
+  // 计时基于工具调用开始时间戳（存入事件对象，随事件缓冲/持久化）：
+  // 切走再切回会话时按真实起始时间继续计时，不会从 0 重新计
+  const t0 = startAt || Date.now();
+  const tick = () => { textEl.textContent = _imgProgressText(tool, Math.round((Date.now() - t0) / 1000)); };
+  tick();
+  el._timer = setInterval(tick, 1000);
+  rec.bubble.appendChild(el);
+  (rec.imgProg = rec.imgProg || []).push({ el, tool, t0 });
+}
+// 图像工具返回（成功或失败）：撤掉进度圈，原地换成静态耗时行。
+// 耗时优先取服务端写入事件的 img_elapsed（随 turn_events 持久化，切走/恢复后仍在）；
+// 仅实时流式且服务端未带时才按本地时间戳补算并写回事件
+function _finishImageProgress(rec, ev) {
+  const entry = (rec.imgProg || []).shift();
+  if (!entry) return;
+  if (entry.el._timer) { clearInterval(entry.el._timer); entry.el._timer = null; }
+  let elapsed = (typeof ev.img_elapsed === 'number') ? ev.img_elapsed
+              : ((typeof ev.imgElapsed === 'number') ? ev.imgElapsed : null);
+  if (elapsed == null && !rec.replaying) {
+    elapsed = Math.max(0, Math.round((Date.now() - entry.t0) / 1000));
+    ev.img_elapsed = elapsed;
+  }
+  if (elapsed == null) { entry.el.remove(); return; }  // 无耗时数据：直接移除
+  const ok = !!(ev.metadata && Array.isArray(ev.metadata.images) && ev.metadata.images.length);
+  entry.el.className = 'msg-image-elapsed' + (ok ? '' : ' failed');
+  entry.el.textContent = _imgElapsedText(entry.tool, elapsed, ok);
+}
+// 中断/异常时清理残留进度圈（tool_result 可能不会到达）
+function _stopImageProgress(rec) {
+  (rec.imgProg || []).forEach(entry => {
+    const el = entry.el || entry;  // 兼容旧调用方直接传元素的情况
+    if (el._timer) { clearInterval(el._timer); el._timer = null; }
+    el.remove();
+  });
+  rec.imgProg = [];
+}
+
+// 把一个流式事件应用到问答记录的渲染节点上（实时流式与切回会话时的重放共用）
 function applyStreamEvent(rec, ev) {
   const list = document.getElementById('chatList');
   // 仅当该记录属于当前显示的会话时才跟随滚动
@@ -604,11 +694,38 @@ function applyStreamEvent(rec, ev) {
       const label = TOOL_LABELS[ev.tool] || ev.tool;
       const line = `🔧 调用工具：${label}（"${ev.input}"）…`;
       rec.curBlock.textContent = rec.curBlock.textContent ? rec.curBlock.textContent + '\n' + line : line;
+      if (IMAGE_TOOL_NAMES.has(ev.tool)) {
+        // 开始时间戳写入事件对象：随 rec.events 缓冲并持久化，
+        // 切回会话重放/恢复后按真实起始时间继续计时
+        if (ev.imgStartAt == null) ev.imgStartAt = Date.now();
+        _startImageProgress(rec, ev.tool, ev.imgStartAt);
+      }
       scroll();
       break;
     }
     case 'tool_result': {
       rec.curBlock.classList.remove('cursor');
+      const isImageTool = IMAGE_TOOL_NAMES.has(ev.tool);
+      // 图像工具无论成功还是失败都以 tool_result 结束：撤掉进度圈并留下耗时行
+      if (isImageTool) _finishImageProgress(rec, ev);
+      const imgs = renderImageCards(ev.metadata, rec.sid);
+      if (imgs) {
+        // 图像工具 metadata 只有生成结果，没有检索信息，直接渲染图片卡片
+        rec.bubble.appendChild(imgs);
+        rec.curBlock = document.createElement('div');
+        rec.curBlock.className = 'msg-reasoning cursor';
+        rec.bubble.appendChild(rec.curBlock);
+        scroll();
+        break;
+      }
+      // 失败时工具只返回「错误：…」文本，没有图片也没有检索元数据：
+      // 用红色错误行如实展示，避免用户以为图片正在生成却没出现
+      if (isImageTool && ev.output) {
+        const err = document.createElement('div');
+        err.className = 'tool-error';
+        err.textContent = ev.output;
+        rec.bubble.appendChild(err);
+      }
       if (ev.metadata && ev.metadata.tool) {
         const metaDiv = document.createElement('div');
         metaDiv.innerHTML = renderMetaBlock(ev.metadata);
@@ -636,6 +753,7 @@ function applyStreamEvent(rec, ev) {
       break;
     case 'error':
       rec.curBlock.classList.remove('cursor');
+      _stopImageProgress(rec);
       rec.curBlock.textContent = '（出错）' + (ev.message || '');
       break;
   }
@@ -707,6 +825,7 @@ async function ask() {
     stopped: false, wasStopped: false,
     ansRaw: '', finalAnswer: false,
     bubble: null, curBlock: null,
+    imgProg: [],                   // 图像工具进度圈元素，结束/出错/中断时统一清理
   };
   rec.bubble = appendAiBubble(thisMid);
   // 当前接收 token 的文本块（灰色推理，收到 finalize_answer 后转为黑色回答）
@@ -731,10 +850,27 @@ async function ask() {
         // kind 必须透传：asset（含文件夹展开出的子文件）是工作区真实文件，
         // 后端据此给模型 read_file/write_file_content 引导；ext 外部临时附件
         // 则明确告知模型内容已附、禁止再用文件工具查找
-        external_docs: docs.flatMap(d => d.kind === 'asset-folder'
-          ? (d.files || []).map(f => ({name: f.name, text: f.md, kind: 'asset'}))
-          : [{name: d.name, text: d.text, key: d.key,
-              kind: d.kind === 'asset' ? 'asset' : 'ext'}]).concat(refExtDocs),
+        external_docs: docs.flatMap(d => {
+          if (d.kind === 'asset-folder') {
+            // 文件夹内的图片只传引用（name 为资产相对路径），由工具按路径读取；
+            // 文本文件仍传解析后的正文
+            return (d.files || []).map(f => {
+              const rel = f.path || f.name;
+              const isImg = f.type === 'image'
+                || (typeof isImageName === 'function' && isImageName(rel));
+              return isImg ? {name: rel, ref: true, kind: 'asset'}
+                           : {name: f.name, text: f.md, kind: 'asset'};
+            });
+          }
+          // 图片附件只按引用传递路径/key，不发送正文：后端解析为图像参考条目，
+          // 工具调用时再从落盘副本读取，避免把二进制转文本污染上下文
+          if (d.image) {
+            return [{name: d.name, ref: true, key: d.key,
+              kind: d.kind === 'asset' ? 'asset' : 'ext'}];
+          }
+          return [{name: d.name, text: d.text, key: d.key,
+              kind: d.kind === 'asset' ? 'asset' : 'ext'}];
+        }).concat(refExtDocs),
         session_id: currentSessionId,
         history: rec.hist.map(h => ({role: h.role, content: h.content})),
         // 附件元信息（仅名称+类型，不含全文），用于会话恢复时重建附件胶囊
@@ -771,8 +907,9 @@ async function ask() {
         if (ev.type === 'done') {
           streamDone = true;  // 跳出外层读取循环
           reader.cancel().catch(() => {});  // 主动关闭流，避免连接长期占用
-          // LLM 调用了文件操作工具时刷新资产树
-          if (ev.file_ops) loadAssetsTree();
+          // LLM 调用了文件操作工具（含图像生成落盘）时刷新资产树；
+          // 仅当该问答属于当前显示的会话才刷新，避免 A 会话的生成结果覆盖 B 会话的资产视图
+          if (ev.file_ops && rec.sid === currentSessionId) loadAssetsTree();
         } else {
           applyStreamEvent(rec, ev);
         }
@@ -797,7 +934,8 @@ async function ask() {
       // 给上一条用户气泡加上「编辑」按钮（仅当该会话正在显示）
       if (rec.sid === currentSessionId) markLastUserEditable();
     }
-    // 去掉所有光标，清理 UI
+    // 去掉所有光标与残留进度圈，清理 UI（中断/异常时 tool_result 可能不会到达）
+    _stopImageProgress(rec);
     rec.bubble.querySelectorAll('.cursor').forEach(el => el.classList.remove('cursor'));
 
     // 只有非「停止」且回答已完整（收到了 finalize_answer）时才保存到该会话的对话历史

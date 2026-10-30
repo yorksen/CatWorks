@@ -10,8 +10,12 @@ let refDocs = [];   // 引用型附件 [{name, orig, size?}]——只按名引�
 let parsingDocs = [];
 window.hasParsingAttach = function () { return parsingDocs.length > 0; };
 const extTextCache = {};   // name -> {text, size}：外部文件文本的页面级缓存（发送/移除后仍可双击查看）
+// 图片资产/参考图扩展名（与后端 imggen.image_io.IMAGE_INPUT_SUFFIXES 保持一致）
+const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif|bmp)$/i;
+function isImageName(name) { return IMAGE_EXT_RE.test(name || ''); }
 function fileTypeIcon(name) {
   const ext = (name.split('.').pop() || '').toLowerCase();
+  if (IMAGE_EXT_RE.test(name || '')) return '🖼️';
   return ext === 'md' ? '📄' : (ext === 'pdf' ? '📕' : '📘');  // .md 文本；.pdf 文档；.doc/.docx Word
 }
 function fmtSize(b) {
@@ -187,9 +191,9 @@ function removeExternal(btn) {
 // 每个文件先渲染占位 chip（灰字+进度条），再各自独立上传解析，逐文件推进进度：
 // 上传占总进度 30%（XHR upload.onprogress），解析占 70%（后端 A~F 检查点上报）。
 async function parseContextFiles(fileList) {
-  const files = [...fileList].filter(f => /\.(md|doc|docx|pdf)$/i.test(f.name));
+  const files = [...fileList].filter(f => /\.(md|doc|docx|pdf)$/i.test(f.name) || isImageName(f.name));
   if (!files.length) {
-    showToast('没有可用的文件（仅支持 .md/.doc/.docx/.pdf）', true);
+    showToast('没有可用的文件（仅支持 .md/.doc/.docx/.pdf 与 .png/.jpg/.jpeg/.webp/.gif/.bmp）', true);
     return;
   }
   let started = 0;
@@ -294,7 +298,8 @@ function _finishContextParse(doc, ev) {
     return;
   }
   // 文本入页面级缓存（key 优先）：发送/移除后仍可双击查看与重新引用
-  extTextCache[d.key || d.name] = { text: d.text, size: doc.size };
+  // 图片没有文本内容（d.image），不写文本缓存，双击走图片预览
+  if (!d.image) extTextCache[d.key || d.name] = { text: d.text, size: doc.size };
   const ident = d.key || d.name;
   // 仅与已存在的外部临时附件去重（同 ext 来源）；资产附件按相对路径识别，互不影响
   if (externalDocs.some(x => x.kind !== 'asset' && x.kind !== 'asset-folder' && (x.key || x.name) === ident)) {
@@ -311,9 +316,11 @@ function _finishContextParse(doc, ev) {
   }
   // 仅升级同身份的外部引用（orig='ext'）；知识库引用（in）与资产引用（asset*）不触碰
   refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'ext' && (r.key || r.name) === ident));
-  externalDocs.push({ name: d.name, text: d.text, kind: 'ext', size: doc.size, key: d.key });
+  externalDocs.push({ name: d.name, text: d.text || '', kind: 'ext',
+    size: doc.size, key: d.key, image: d.image === true });
   _removeParsingDoc(doc);
-  showToast(`已添加临时附件「${d.name}」（仅作上下文，不会入库）`);
+  showToast(d.image ? `已添加参考图片「${d.name}」（可用于图生图）`
+    : `已添加临时附件「${d.name}」（仅作上下文，不会入库）`);
 }
 
 // 失败/跳过：自动移除占位 chip 并提示（不留残留灰态）
@@ -349,6 +356,21 @@ function removeParsing(btn) {
     body: JSON.stringify({ task_id: taskId })
   }).catch(() => {});
 }
+
+// 切换/新建会话时取消全部解析中任务：解析结果落盘到发起时的会话临时目录，
+// 若继续跟随到新会话，落盘 key 与当前 sid 不匹配，发送时会找不到参考图。
+window.cancelAllParsing = function () {
+  [...parsingDocs].forEach(d => {
+    _removeParsingDoc(d);
+    d.done = true;
+    try { d.xhr && d.xhr.abort(); } catch (_) {}
+    fetch('/api/context/parse/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task_id: d.taskId })
+    }).catch(() => {});
+  });
+};
 
 // 上传附件按钮（＋菜单中的「附件」项）→ 隐藏 file input → 选择后解析
 document.getElementById('attachUploadBtn').addEventListener('click', () => {
@@ -486,8 +508,17 @@ async function dropAssetToChat(paths) {
         if (_attTotal() >= 10) { showToast('上下文附件已达上限（10个）', true); break; }
         // 仅升级同路径的资产文件夹引用（orig='asset-folder'），不触碰同名其他来源引用
         refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'asset-folder' && r.name === p));
-        const totalSize = files.reduce((s, f) => s + new Blob([f.md || '']).size, 0);
+        // 图片条目（type='image'）不参与文本大小统计，仅作为图生图参考图一并带入
+        const totalSize = files.reduce((s, f) => s + (f.type === 'image' ? 0 : new Blob([f.md || '']).size), 0);
         externalDocs.push({ name: p, text: '', kind: 'asset-folder', files: files, size: totalSize });
+        added++;
+      } else if (j.type === 'image') {
+        // 资产图片：只登记路径作为参考图（不发正文），由 edit_image 在工具调用时读取
+        const name = p;
+        if (externalDocs.some(x => x.kind === 'asset' && x.name === name)) continue;
+        if (_attTotal() >= 10) { showToast('上下文附件已达上限（10个）', true); break; }
+        refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'asset' && r.name === name));
+        externalDocs.push({ name: name, text: '', kind: 'asset', size: j.size, image: true });
         added++;
       } else {
         // 单个文件：保留资产相对路径（含子目录），供 LLM 调用 read_file 时定位
@@ -560,6 +591,21 @@ async function openAttachChipContent(chip) {
   else if (chip.classList.contains('asset-folder')) kind = 'asset-folder';
   else if (chip.classList.contains('asset')) kind = 'asset';
   else if (chip.classList.contains('ext')) kind = 'ext';
+  // 图片卡片：资产图片直出静态地址，外部参考图走会话临时目录接口，统一交给图片预览面板
+  if (isImageName(name) && (kind === 'asset' || kind === 'ext')) {
+    if (!currentSessionId) { showToast('会话不存在，无法打开图片', true); return; }
+    if (kind === 'asset') {
+      const src = '/assets/' + encodeURIComponent(currentSessionId) + '/'
+        + name.split('/').map(encodeURIComponent).join('/');
+      window.openImageViewer(src, name);
+      return;
+    }
+    const key = chip.getAttribute('data-key') || '';
+    if (!key) { showToast('图片已不在会话临时目录，请重新拖入查看', true); return; }
+    window.openImageViewer('/api/session_ext_image?sid=' + encodeURIComponent(currentSessionId)
+      + '&key=' + encodeURIComponent(key), name);
+    return;
+  }
   if (kind === 'asset' || kind === 'asset-folder') {
     if (!currentSessionId) { showToast('会话不存在，无法打开资产文件', true); return; }
     openAssetDocView(name);

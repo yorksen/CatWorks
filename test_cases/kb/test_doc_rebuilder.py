@@ -180,7 +180,7 @@ def test_get_status_no_longer_has_global_running(rb):
 # ---- start_rebuild：per-file 提交 + 前置清理 ----
 
 def test_start_rebuild_accepts_valid_files(rb):
-    """提交有效文件立即返回，状态表显示 queued。"""
+    """提交有效文件立即返回；状态表登记该文件（可能在读取时已跑完）。"""
     module, raw, *_ = rb
     (raw / "a.md").write_text("x", encoding="utf-8")
     ok, msg = module.start_rebuild(["a.md"])
@@ -188,7 +188,8 @@ def test_start_rebuild_accepts_valid_files(rb):
     assert "已开始重建" in msg
     st = module.get_status()
     assert st["total"] == 1
-    assert st["files"]["a.md"]["status"] in ("queued", "running")
+    # 文件已登记；任务极快时可能已收敛到终态 done，不能强行要求 queued/running
+    assert st["files"]["a.md"]["status"] in ("queued", "running", "done")
     # 异步：需要等任务跑完
     _wait_for_stopped(module, "a.md", timeout=30)
 

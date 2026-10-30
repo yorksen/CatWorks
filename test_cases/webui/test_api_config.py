@@ -304,3 +304,67 @@ def test_post_models_refresh_network_failure_keeps_old(cfg_mocks, monkeypatch):
     assert obj["ok"] is False
     assert obj["llm_model_choices"] == ["qwen-max"]
     assert obj["updated"] is False
+
+
+# ---- POST /api/config/apply_api_key（DashScope Key 失焦即生效）----
+
+def test_apply_api_key_empty_rejected(cfg_mocks):
+    """空 Key：400，不保存、不刷新。"""
+    h = Handler()
+    h._route_post_config("/api/config/apply_api_key", json.dumps({"api_key": "  "}).encode("utf-8"))
+    obj, status = h.responses[-1]
+    assert status == 400
+    assert obj["ok"] is False
+    assert cfg_mocks["saved"] == []
+
+
+def test_apply_api_key_saves_four_keys_and_refreshes(cfg_mocks, monkeypatch):
+    """合法 Key：四个 DashScope key 字段一起保存、重建客户端、自动刷新四类模型列表。"""
+    calls = {"refresh_clients": 0, "refresh_lists": []}
+    monkeypatch.setattr(mod.react_agent, "refresh_clients",
+                        lambda: calls.__setitem__("refresh_clients", 1))
+
+    def record_refresh(category=None):
+        calls["refresh_lists"].append(category)
+        return True, "已从 DashScope 获取 12 个可用模型", {
+            "llm": ["qwen-max"], "embedding": ["text-embedding-v4"],
+            "vision": ["qwen3-vl-plus"], "image": ["qwen-image-3.0-pro"],
+        }, True
+    monkeypatch.setattr(mod.app_core, "refresh_model_lists", record_refresh)
+
+    h = Handler()
+    h._route_post_config("/api/config/apply_api_key",
+                         json.dumps({"api_key": " sk-test-123 "}).encode("utf-8"))
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert obj["ok"] is True
+    assert obj["refreshed"] is True
+    assert obj["image_model_choices"] == ["qwen-image-3.0-pro"]
+    # 四个 DashScope key 字段均被写入同一个 key（首尾空格被去掉）
+    saved = cfg_mocks["saved"][-1]
+    for f in ("llm", "embedding", "vision", "image"):
+        assert saved[f"{f}_dashscope_api_key"] == "sk-test-123"
+    assert calls == {"refresh_clients": 1, "refresh_lists": [None]}
+
+
+def test_apply_api_key_refresh_failure_still_applied(cfg_mocks, monkeypatch):
+    """Key 生效成功但模型列表刷新失败（网络异常）：ok=True 且 refreshed=False，Key 已保存。"""
+    monkeypatch.setattr(mod.app_core, "refresh_model_lists",
+                        lambda category=None: (False, "网络异常", {}, False))
+    h = Handler()
+    h._route_post_config("/api/config/apply_api_key",
+                         json.dumps({"api_key": "sk-x"}).encode("utf-8"))
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert obj["ok"] is True
+    assert obj["refreshed"] is False
+    assert "网络异常" in obj["message"]
+    assert cfg_mocks["saved"][-1]["llm_dashscope_api_key"] == "sk-x"
+
+
+def test_apply_api_key_invalid_body_rejected(cfg_mocks):
+    """非法 JSON / 非 dict：按空 Key 处理返回 400，不抛异常。"""
+    h = Handler()
+    h._route_post_config("/api/config/apply_api_key", b"not-json")
+    obj, status = h.responses[-1]
+    assert status == 400 and obj["ok"] is False

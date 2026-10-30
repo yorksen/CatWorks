@@ -225,7 +225,8 @@ function _renderTreeNodes(nodes, parentPath, dirtyDirs) {
 
     const icon = document.createElement('span');
     icon.className = 'tree-icon';
-    icon.textContent = isDir ? (expanded ? '📂' : '📁') : '📄';
+    const isImgFile = !isDir && typeof isImageName === 'function' && isImageName(node.name);
+    icon.textContent = isDir ? (expanded ? '📂' : '📁') : (isImgFile ? '🖼️' : '📄');
     row.appendChild(icon);
 
     const label = document.createElement('span');
@@ -256,9 +257,17 @@ function _renderTreeNodes(nodes, parentPath, dirtyDirs) {
       renderAssetsTree();
     });
 
-    // 双击文件 → 打开内容查看页
+    // 双击文件 → 图片走图片预览面板，其余打开内容查看页
     if (!isDir) {
-      row.addEventListener('dblclick', () => openAssetDocView(path));
+      row.addEventListener('dblclick', () => {
+        if (isImgFile && typeof window.openImageViewer === 'function') {
+          const src = '/assets/' + encodeURIComponent(currentSessionId) + '/'
+            + path.split('/').map(encodeURIComponent).join('/');
+          window.openImageViewer(src, node.name);
+          return;
+        }
+        openAssetDocView(path);
+      });
     }
 
     // 拖拽：记录被拖拽的路径集合（text/plain 用于资产树内移动；application/x-asset-file 用于拖到聊天）
@@ -385,6 +394,17 @@ function _syncDownloadMenuVisibility() {
   const showRename = !isMulti && !isCtxRoot;
   const isCtxDir = isCtxRoot || _isDirPath(_assetsCtxPath);
   const showUpload = isCtxDir && (!isMulti || sameParent);
+  // 图片文件：下载项文案改为「下载图片」（后端按原文件直出或打 ZIP），
+  // 不提供 Word 转换（图片转 Word 无意义）
+  const fileTargets = targets.filter(p => p && !_isDirPath(p));
+  const imgOnly = fileTargets.length > 0 && fileTargets.every(
+    p => typeof isImageName === 'function' && isImageName(p));
+  const mdBtn = document.getElementById('ctxDownloadMd');
+  if (mdBtn) {
+    mdBtn.innerHTML = imgOnly
+      ? '<span class="ctx-mi-shrink">⬇️</span> 下载图片'
+      : '<span class="ctx-mi-shrink">⬇️</span> 下载 Markdown';
+  }
 
   const items = {
     ctxNewFile: showNew,
@@ -395,7 +415,7 @@ function _syncDownloadMenuVisibility() {
     ctxCopyPath: showRename,
     ctxSepDownload: canDownload,
     ctxDownloadMd: canDownload,
-    ctxDownloadDocx: canDownload,
+    ctxDownloadDocx: canDownload && !imgOnly,
     ctxUpload: showUpload,
     ctxSepDelete: !isCtxRoot,   // 根目录不显示删除
     ctxDelete: !isCtxRoot,
