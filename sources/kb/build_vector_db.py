@@ -55,7 +55,7 @@ EMBED_MAX_WORKERS = int(os.getenv("EMBED_MAX_WORKERS", "4"))
 
 # DashScope 云端模式必须有 API Key；本地部署模式由本地服务自行校验，可为空
 if app_config.get("embedding_provider") == "dashscope" and not app_config.get("embedding_dashscope_api_key"):
-    print("错误: 未配置 DashScope API Key（请在阅师傅设置页填写，或设置 DASHSCOPE_API_KEY 环境变量）")
+    print("错误: 未配置 DashScope API Key（请在猫工坊设置页填写，或设置 DASHSCOPE_API_KEY 环境变量）")
     sys.exit(1)
 
 

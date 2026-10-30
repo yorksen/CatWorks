@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec — 阅师傅 Windows 打包配置（免安装目录 dist/阅师傅/）
+"""PyInstaller spec — 猫工坊 Windows 打包配置（免安装目录 dist/猫工坊/）
 
 与 macOS 的 launcher.spec 采用同一套技术栈（PyInstaller + pywebview，onedir），
 本文件只承载 **Windows 平台差异**，macOS 打包仍使用 launcher.spec，互不影响：
@@ -9,7 +9,7 @@
   macOS 专用的 pyobjc / Framework 收集项在此不适用。
 - 退出确认弹窗、文件保存对话框等系统弹窗由 pywebview 在 Windows 上走 WinForms
   系统控件（由 launcher.py 内的平台隔离代码驱动），无需在此单列。
-- Windows 产物是免安装目录 `dist/阅师傅/`（内含 `阅师傅.exe`），不需要 .app BUNDLE。
+- Windows 产物是免安装目录 `dist/猫工坊/`（内含 `猫工坊.exe`），不需要 .app BUNDLE。
 """
 
 import os
@@ -129,7 +129,7 @@ hiddenimports += project_modules
 # 纯 Python 包，无数据文件/动态库）。仅影响 Windows 打包，mac 走 launcher.spec 不动。
 hiddenimports += ["olefile"]
 
-# Workspace 目录不打包（用户首次运行时在 ~/YueShiFu 下自动创建）
+# Workspace 目录不打包（用户首次运行时在 ~/MaoGongFang 下自动创建）
 # static 目录打包（含 mermaid.min.js 等前端静态资源）
 # 注：mac 版的 zh_CN.lproj 用于 NSSavePanel/NSOpenPanel 跟随系统语言，
 #     Windows 上系统对话框由系统自身本地化，故不打包。
@@ -164,7 +164,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="阅师傅",
+    name="猫工坊",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -183,5 +183,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="阅师傅",
+    name="猫工坊",
 )

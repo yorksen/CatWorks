@@ -342,12 +342,6 @@
   /* ===== 聊天窗口 ===== */
   /* 固定为视口高度，chat-list 内部滚动（min-height 会让整页变高，窗口滚动而非列表滚动） */
   .qa-chat { position: relative; display: flex; flex-direction: column; height: 100%; overflow: hidden; background: #fff; }
-  /* 左侧栏顶部品牌 Banner：logo + 名称/副标题，设置按钮右对齐 */
-  .sb-brand { flex: none; display: flex; align-items: center; gap: 9px; padding: 9px 12px; background: #fff; }
-  .sb-brand-logo { flex: none; width: 32px; height: 32px; border-radius: 8px; object-fit: cover; box-shadow: 0 1px 3px rgba(0,0,0,.18); background:#fff; }
-  .sb-brand-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
-  .sb-brand-title { font-size: 15px; font-weight: 700; color: #1f2937; white-space: nowrap; letter-spacing: .5px; }
-  .sb-brand-subtitle { font-size: 10.5px; color: #9ca3af; white-space: nowrap; margin-top: 1px; }
   /* 设置页面 */
   .settings-view { padding: 0; height: 100%; overflow-y: auto; background: #f6f7fb; }
   .settings-header { background: linear-gradient(135deg, #667eea, #764ba2); color: #fff; padding: 14px 28px; display: flex; align-items: center; gap: 14px; }

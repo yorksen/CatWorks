@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 阅师傅 — Windows 桌面应用统一打包脚本
+# 猫工坊 — Windows 桌面应用统一打包脚本
 #
 # 与 build_mac.sh 同源：同样的技术栈（PyInstaller + pywebview，onedir）与构建流程，
 # 仅把平台相关部分换成 Windows（.exe 免安装目录、Scripts 下的 venv、taskkill 关进程）。
@@ -11,8 +11,8 @@
 #   bash build_win.sh clean      # 删除 build/ 和 dist/（清理打包产物，节省磁盘，便于备份项目）
 #   bash build_win.sh help       # 显示帮助
 #
-# 产物: dist/阅师傅/（免安装目录，内含 阅师傅.exe，双击即可运行）
-# 运行时 Workspace 目录: %USERPROFILE%\YueShiFu
+# 产物: dist/猫工坊/（免安装目录，内含 猫工坊.exe，双击即可运行）
+# 运行时 Workspace 目录: %USERPROFILE%\MaoGongFang
 
 set -euo pipefail
 
@@ -35,7 +35,7 @@ if [[ -z "$VENV_PY" ]]; then
 fi
 SPEC_FILE="$SCRIPT_DIR/launcher_win.spec"
 ICON_FILE="$SCRIPT_DIR/app_icon.ico"
-APP_NAME="阅师傅"
+APP_NAME="猫工坊"
 APP_PATH="dist/${APP_NAME}"
 APP_EXE="${APP_PATH}/${APP_NAME}.exe"
 BUILD_DIR="$SCRIPT_DIR/build"
@@ -50,7 +50,7 @@ err()  { echo "[build] FAIL $*" >&2; }
 # ── 帮助 ──────────────────────────────────────────────────────────────────
 usage() {
   cat <<EOF
-阅师傅 Windows 打包脚本
+猫工坊 Windows 打包脚本
 
 用法（在 Git Bash 中执行）:
   bash build_win.sh [build]   干净构建最新的 Windows 应用（默认）
@@ -173,7 +173,7 @@ do_build() {
   size="$(du -sh "$APP_PATH" | awk '{print $1}')"
   ok "打包成功: $APP_EXE ($size)"
   info "启动方式: 双击 ${APP_NAME}.exe，或执行 \"$APP_EXE\""
-  info "Workspace 目录: %USERPROFILE%\\YueShiFu（首次运行自动创建）"
+  info "Workspace 目录: %USERPROFILE%\\MaoGongFang（首次运行自动创建）"
   warn "首次启动若提示缺少 WebView2 运行时，请安装 Microsoft Edge WebView2 Runtime"
 }
 

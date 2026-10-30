@@ -1,4 +1,4 @@
-# 阅师傅 — Python 依赖
+# 猫工坊 — Python 依赖
 # 运行环境：Python 3.11.9（macOS 开发验证）
 # 版本号取自当前项目 venv 实际安装版本（pip freeze），按 == 锁定；
 # 仅列出项目代码直接 import 的一阶依赖，传递依赖由 pip 自动解析。

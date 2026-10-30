@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec — 阅师傅 macOS .app 打包配置"""
+"""PyInstaller spec — 猫工坊 macOS .app 打包配置"""
 
 import os
 import sys
@@ -122,7 +122,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="阅师傅",
+    name="猫工坊",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -142,16 +142,16 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="阅师傅",
+    name="猫工坊",
 )
 
 app = BUNDLE(
     coll,
-    name="阅师傅.app",
+    name="猫工坊.app",
     icon="app_icon.icns",
-    bundle_identifier="com.yuewen.master",
+    bundle_identifier="com.maogongfang.app",
     info_plist={
-        "CFBundleDisplayName": "阅师傅",
+        "CFBundleDisplayName": "猫工坊",
         "CFBundleShortVersionString": "1.0.0",
         "CFBundleVersion": "1.0.0",
         # 本地化声明：让系统控件（NSSavePanel/NSOpenPanel）跟随系统首选语言

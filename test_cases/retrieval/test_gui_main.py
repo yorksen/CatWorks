@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""test_gui_main.py — 阅师傅测试用例
+"""test_gui_main.py — 猫工坊测试用例
 
 后端代码已拆分为：
   - app_core.py       共享配置/LLM 调用/文档加载/历史

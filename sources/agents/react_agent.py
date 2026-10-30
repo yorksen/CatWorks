@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""react_agent.py — 基于 LangChain ReAct Loop 的阅师傅
+"""react_agent.py — 基于 LangChain ReAct Loop 的猫工坊
 
 将已实现的三种检索方式封装为 3 个 LangChain @tool：
   - entity_retrieve  实体检索（SQLite 实体/概念索引 + LLM 集合决策）

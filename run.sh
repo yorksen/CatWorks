@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 阅师傅 — 启停脚本（macOS / Linux）
+# 猫工坊 — 启停脚本（macOS / Linux）
 # 用法: ./run.sh [start|stop|restart|status] [--port PORT]
 
 set -euo pipefail
@@ -76,7 +76,7 @@ do_start() {
   rm -f "$PID_FILE"
 
   # 5. 启动
-  info "启动 阅师傅 (端口=$PORT) ..."
+  info "启动 猫工坊 (端口=$PORT) ..."
   mkdir -p "$LOG_DIR"
   cd "$APP_DIR"
   nohup "$VENV_PY" -u "$PY_SCRIPT" --port "$PORT" > "$LOG_FILE" 2>&1 &
@@ -162,7 +162,7 @@ do_status() {
   fi
 
   echo "──────────────────────────────"
-  echo "  阅师傅 状态"
+  echo "  猫工坊 状态"
   echo "──────────────────────────────"
   echo "  PID:    $pid_text"
   echo "  端口:   $port_text"
