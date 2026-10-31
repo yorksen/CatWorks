@@ -88,6 +88,22 @@ def test_settings_header_sticky_when_scrolling():
     assert "top: 0" in header
 
 
+def test_image_timeout_dropdowns_exist_and_wired():
+    """图像 Key 后新增文生图/图生图超时下拉：5/10/15/20/25/30 分钟，默认 300 秒（AC-22）。"""
+    # HTML 中两个下拉紧跟图像 Key 行之后
+    assert 'id="cfgImgGenTimeout"' in INDEX_HTML
+    assert 'id="cfgImgEditTimeout"' in INDEX_HTML
+    # settings.js 定义 6 档（秒）与"X 分钟"格式化，并在加载/恢复默认/保存三处接线
+    assert "const IMAGE_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1500, 1800]" in SETTINGS_JS
+    assert "function fmtImageTimeoutChoice(v)" in SETTINGS_JS
+    assert "return (Number(v) / 60) + ' 分钟';" in SETTINGS_JS
+    assert "cfgImgGenTimeout" in SETTINGS_JS
+    assert "cfgImgEditTimeout" in SETTINGS_JS
+    # 保存时按所选秒数提交
+    assert "image_gen_timeout: parseInt(document.getElementById('cfgImgGenTimeout').value, 10) || 300" in SETTINGS_JS
+    assert "image_edit_timeout: parseInt(document.getElementById('cfgImgEditTimeout').value, 10) || 300" in SETTINGS_JS
+
+
 def test_other_model_selects_stay_required():
     """其余模型下拉（大模型/向量化/视觉/并发数）不追加空选项。"""
     for line in SETTINGS_JS.splitlines():

@@ -69,6 +69,9 @@ DEFAULTS = {
     "image_provider": "dashscope",
     "image_model": "qwen-image-3.0-pro",
     "image_edit_model": "qwen-image-3.0-pro",
+    # 文生图 / 图生图单次最大等待时间（秒），默认 300 秒（5 分钟）
+    "image_gen_timeout": 300,
+    "image_edit_timeout": 300,
     # 自定义系统提示词：空字符串表示使用内置默认提示词
     "system_prompt": "",
     # 是否暴露到网络：false=仅监听 127.0.0.1（本机访问）；true=监听 0.0.0.0（局域网可访问）
@@ -91,6 +94,9 @@ CHUNK_OVERLAP_RATIO_CHOICES = (0.1, 0.2, 0.3)
 # 重建文档并发数：下拉候选（允许自定义 1~100 的整数）
 REBUILD_WORKER_CHOICES = (1, 2, 4, 8, 16, 32)
 REBUILD_WORKERS_MIN, REBUILD_WORKERS_MAX = 1, 100
+
+# 文生图 / 图生图最大等待时间（秒）：固定档位 5/10/15/20/25/30 分钟，与设置页下拉一致
+IMAGE_TIMEOUT_CHOICES = (300, 600, 900, 1200, 1500, 1800)
 
 # 问答最大轮数：固定档位 25、30、…、100（步进 5），与设置页下拉一致
 AGENT_MAX_ROUNDS_CHOICES = tuple(range(25, 101, 5))
@@ -200,6 +206,13 @@ def _coerce(values: dict) -> dict:
     out["image_model"] = im
     ie = str(values.get("image_edit_model", DEFAULTS["image_edit_model"]) or "").strip()[:100]
     out["image_edit_model"] = ie
+    # 文生图 / 图生图最大等待时间：仅接受下拉固定档位（5~30 分钟），非法值回退默认
+    for key in ("image_gen_timeout", "image_edit_timeout"):
+        try:
+            t = int(float(values.get(key, DEFAULTS[key])))
+            out[key] = t if t in IMAGE_TIMEOUT_CHOICES else DEFAULTS[key]
+        except (TypeError, ValueError):
+            out[key] = DEFAULTS[key]
     # 自定义系统提示词：原样保存（允许空字符串表示使用默认）
     out["system_prompt"] = str(values.get("system_prompt", "") or "")
     # 是否暴露到网络：仅接受布尔真值

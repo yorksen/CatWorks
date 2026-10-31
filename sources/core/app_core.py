@@ -131,6 +131,8 @@ def get_image_config() -> dict:
         "model": cfg.get("image_model", ""),
         "edit_model": cfg.get("image_edit_model", ""),
         "api_key": cfg.get("image_dashscope_api_key", ""),
+        "gen_timeout": cfg.get("image_gen_timeout", 300),
+        "edit_timeout": cfg.get("image_edit_timeout", 300),
     }
 
 

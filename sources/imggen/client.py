@@ -21,6 +21,8 @@ WANX_URL = f"{DASHSCOPE_BASE}/services/aigc/text2image/image-synthesis"
 TASKS_URL = f"{DASHSCOPE_BASE}/tasks"
 
 IMAGE_JOB_TIMEOUT = 300
+# 硬上限：防止配置极端值导致单次调用占用过久（对应设置页最大 30 分钟）
+IMAGE_JOB_TIMEOUT_MAX = 1800
 
 # 服务端错误里的限流标识
 _THROTTLE_HINTS = ("throttling", "rate limit", "too many requests", "requests rate")
@@ -164,11 +166,12 @@ def _extract_task_url(payload):
 def _call_sync(prompt, model, api_key, references, size, timeout):
     """千问多模态同步接口：不传 image 为文生图，传 image 为图生图。"""
     body = _build_body(prompt, model, references, size)
-    # 读超时取 240 秒上限：千问图生图实测常需 60~150 秒，90 秒会误报超时；
-    # 且生成请求非幂等，读超时后不得自动重发（retry=False）
+    # 读超时取调用方传入的总超时上限：图生图实测常需 60~150 秒，高分辨率/大模型
+    # 可接近 5 分钟；配置项支持 5~30 分钟可调。
+    # 生成请求非幂等，读超时后不得自动重发（retry=False）
     status, payload = _request_json(
         "POST", MULTIMODAL_URL, api_key, body,
-        timeout=(10, max(10, min(240, timeout))),
+        timeout=(10, max(10, timeout)),
         retry=False,
     )
     if status >= 400:
@@ -223,7 +226,7 @@ def _poll_task(task_id, api_key, deadline):
         remain = deadline - time.monotonic()
         if remain <= 0:
             raise ImageGenError(
-                f"图像生成超时（{IMAGE_JOB_TIMEOUT} 秒），请重试或更换模型")
+                "图像生成超时（已超过设置的最大等待时间，请重试或在「设置 → 图像生成模型」中调大超时）")
         status, payload = _request_json("GET", f"{TASKS_URL}/{task_id}", api_key)
         if status >= 400:
             raise ImageGenError(_error_message(payload, status))
@@ -252,7 +255,7 @@ def _call_async(prompt, model, api_key, references, size, timeout):
             task_id = _submit_wanx_legacy(prompt, model, api_key, size)
         else:
             raise
-    return _poll_task(task_id, api_key, time.monotonic() + min(timeout, IMAGE_JOB_TIMEOUT))
+    return _poll_task(task_id, api_key, time.monotonic() + timeout)
 
 
 def _download(urls):
@@ -286,7 +289,8 @@ def generate_images(prompt, *, model, api_key, references=None, size="", timeout
         raise ImageGenError("尚未配置 DashScope API Key，无法生成图片")
     if not (model or "").strip():
         raise ImageGenError("尚未配置图像生成模型")
-    deadline = time.monotonic() + (timeout or IMAGE_JOB_TIMEOUT)
+    timeout = min(timeout or IMAGE_JOB_TIMEOUT, IMAGE_JOB_TIMEOUT_MAX)
+    deadline = time.monotonic() + timeout
     refs = list(references or [])
     if not refs and _is_wanx_legacy(model):
         # 旧版 wanx 只有文生图专用端点，直接走异步
