@@ -892,3 +892,66 @@ def test_cleanup_is_idempotent_and_tolerant(cleanup_env, monkeypatch):
     assert bad.exists() is True
     # 再跑一次不抛异常
     mod.cleanup_stale_artifacts() is not None
+
+
+# ---- Markdown 图片引用扫描与改写 ----
+
+from sources.webui.uploads import scan_md_local_image_refs, rewrite_md_image_refs
+
+
+def test_scan_local_image_refs_filters_remote_and_non_image():
+    """只返回本地图片引用，过滤远程、内联 dataURL、非图片扩展名。"""
+    md = (
+        "![本地](images/a.png)\n"
+        "![远程](https://example.com/b.jpg)\n"
+        "![内联](data:image/png;base64,xxx)\n"
+        "![非图](doc.pdf)\n"
+        "![本地2](./pic.gif)\n"
+    )
+    refs = scan_md_local_image_refs(md)
+    assert refs == ["images/a.png", "./pic.gif"]
+
+
+def test_scan_local_image_refs_dedup_keeps_order():
+    """重复引用去重，保持首次出现顺序。"""
+    md = "![a](x.png)\n![b](y.png)\n![c](x.png)"
+    assert scan_md_local_image_refs(md) == ["x.png", "y.png"]
+
+
+def test_rewrite_image_refs_replaces_only_mapped():
+    """只改写 rewrite_map 中的引用，其余原样保留。"""
+    md = "![a](x.png)\n![b](y.png)\n![c](z.png)"
+    out = rewrite_md_image_refs(md, {"x.png": "images/d/x.png", "y.png": "images/d/y.png"})
+    assert "images/d/x.png" in out
+    assert "images/d/y.png" in out
+    assert "z.png" in out  # 未映射，原样保留
+
+
+def test_rewrite_image_refs_preserves_alt_and_title():
+    """改写时保留 alt 文本和 title 属性。"""
+    md = '![我的图](pic.png "标题")'
+    out = rewrite_md_image_refs(md, {"pic.png": "images/d/pic.png"})
+    assert out == '![我的图](images/d/pic.png "标题")'
+
+
+def test_rewrite_image_refs_empty_map_returns_original():
+    """空映射表直接返回原文。"""
+    md = "![a](x.png)"
+    assert rewrite_md_image_refs(md, {}) == md
+
+
+def test_scan_absolute_path_with_spaces():
+    """资产库导出的绝对路径含空格（如 LLM 猫工坊）时仍能正确提取。"""
+    md = '![](/Users/xx/LLM 猫工坊/assets/sess/images/5.jpg)'
+    refs = scan_md_local_image_refs(md)
+    assert len(refs) == 1
+    assert refs[0].endswith('/5.jpg')
+    assert 'LLM 猫工坊' in refs[0]
+
+
+def test_rewrite_absolute_path_with_spaces():
+    """带空格的绝对路径引用可被改写为相对路径。"""
+    abs_path = '/Users/xx/LLM 猫工坊/assets/sess/images/5.jpg'
+    md = f'![]({abs_path})'
+    out = rewrite_md_image_refs(md, {abs_path: 'images/doc/5.jpg'})
+    assert out == '![](images/doc/5.jpg)'

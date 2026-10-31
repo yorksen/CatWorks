@@ -341,6 +341,18 @@ def delete_raw_file(raw_name, *, raw_dir=RAW_DIR, wiki_dir=WIKI_DIR):
         # 最后删除 Raw 文件本体
         raw_path = Path(raw_dir) / raw_name
         raw_path.unlink()
+        # 清理该 Markdown 在 Raw 下的专属图片目录 Raw/images/<stem>/，
+        # 避免导入时复制的图片残留。Raw/images/ 若变空也一并删除。
+        stem = raw_path.stem
+        raw_images_dir = Path(raw_dir) / "images" / stem
+        if raw_images_dir.is_dir():
+            shutil.rmtree(raw_images_dir, ignore_errors=True)
+            try:
+                images_root = Path(raw_dir) / "images"
+                if images_root.is_dir() and not any(images_root.iterdir()):
+                    images_root.rmdir()
+            except OSError:
+                pass
         # 失效问答进程内缓存的旧向量库/BM25（正在处理中的请求仍用旧引用，
         # 下一次请求起读到的就是删除后的状态）
         _invalidate_runtime_caches()

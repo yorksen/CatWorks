@@ -11,14 +11,16 @@ from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
 from sources.imggen import image_io
 
-from .assets import _index_status_map
+from .assets import _assets_root, _index_status_map, _safe_assets_path
 from .sessions import is_session_ext_key_referenced
 from .multipart import parse_multipart_files
 from .uploads import (UPLOAD_EXTENSIONS,
                       delete_session_ext_file,
                       load_session_ext_by_name, load_session_ext_file,
                       load_session_ext_image,
-                      safe_print, sanitize_upload_name_for_os)
+                      raw_images_dir, rewrite_md_image_refs,
+                      safe_print, sanitize_upload_name_for_os,
+                      scan_md_local_image_refs)
 
 
 class FilesApiMixin:
@@ -109,10 +111,22 @@ class FilesApiMixin:
                 self._send_json({"error": f"Raw 文件不存在: {name}"}, 404)
                 return True
             if suffix == ".md":
-                self._send_json({
-                    "ok": True, "name": name, "type": "md",
-                    "md": raw.read_text(encoding="utf-8", errors="replace"),
-                })
+                # 优先显示解析后的 source（含术语链接、图片描述），与 .doc/.docx/.pdf 行为一致；
+                # source 不存在（未重建）时回退 Raw 原文，图片引用走 /raw_images/ 路由
+                src = doc_rebuilder.SOURCE_DIR / name
+                if src.is_file():
+                    md = src.read_text(encoding="utf-8", errors="replace")
+                    md = md.replace("](../images/", "](/wiki_images/")
+                    self._send_json({
+                        "ok": True, "name": name, "type": "source", "md": md,
+                    })
+                else:
+                    md = raw.read_text(encoding="utf-8", errors="replace")
+                    # Raw 内图片引用为 images/<stem>/<file>，转换为静态路由 /raw_images/<stem>/<file>
+                    md = md.replace("](images/", "](/raw_images/")
+                    self._send_json({
+                        "ok": True, "name": name, "type": "md", "md": md,
+                    })
             elif suffix in doc_deleter.PAGED_SUFFIXES:
                 # 方案 A：读 source 时持 _delete_lock，与 clear_derived / delete_raw_file
                 # 用同一把锁，避免读到半删/半重建的分页
@@ -164,6 +178,12 @@ class FilesApiMixin:
         if path == "/api/raw_files/upload":
             # 浏览器真实上传（multipart/form-data），保存到 Raw 目录；
             # 支持跨网络访问（文件经 HTTP 传输，而非服务器本地拷贝）
+            #
+            # 两阶段处理：
+            #   阶段一：文档（.md/.doc/.docx/.pdf）落盘到 Raw，图片暂存内存；
+            #   阶段二：对每个已落盘的 .md 扫描本地图片引用，从同批次图片中匹配，
+            #           复制到 Raw/images/<stem>/ 并改写引用；
+            #   阶段三：触发重建。
             ctype = self.headers.get("Content-Type", "")
             if not ctype.startswith("multipart/form-data"):
                 self._send_json({"ok": False, "error": "需要 multipart/form-data"}, 400)
@@ -173,37 +193,177 @@ class FilesApiMixin:
             # batch_seen 检查同批次内的重名
             existing = {p.name.lower() for p in doc_rebuilder.RAW_DIR.glob("*") if p.is_file()}
             batch_seen = set()
+            # 图片暂存：{相对路径(正斜杠): bytes}，同时建基名索引用于兜底匹配
+            image_pool = {}
+            image_basename_map = {}
+            # 先分流：文档落盘，图片暂存
             for fname, payload in parse_multipart_files(body, ctype):
-                # 只取基名防路径穿越；再按目标 OS 净化文件名——Windows 下 NTFS 非法
-                # 字符（< > : " / \ | ? *）直接写盘会抛 OSError 崩溃 handler 线程，
-                # 前端表现为 Failed to fetch。mac 侧为恒等返回，行为不变。
-                safe = sanitize_upload_name_for_os(Path(fname).name)
+                # 统一用正斜杠，保留可能的相对路径（webkitRelativePath）
+                rel = str(fname).replace("\\", "/")
+                safe = sanitize_upload_name_for_os(Path(rel).name)
                 if not safe or safe.startswith(("~$", ".")):
                     skipped.append({"file": fname, "reason": "不合法的文件名"})
                     continue
-                if Path(safe).suffix.lower() not in UPLOAD_EXTENSIONS:
-                    skipped.append({"file": fname,
-                                    "reason": "不支持的扩展名（仅 .md/.doc/.docx/.pdf）"})
+                suffix = Path(safe).suffix.lower()
+                if suffix in UPLOAD_EXTENSIONS:
+                    # 文档：落盘到 Raw
+                    if not payload:
+                        skipped.append({"file": safe, "reason": "空文件"})
+                        continue
+                    low = safe.lower()
+                    if low in existing or low in batch_seen:
+                        skipped.append({"file": safe, "reason": "同名文件已存在"})
+                        continue
+                    try:
+                        (doc_rebuilder.RAW_DIR / safe).write_bytes(payload)
+                    except OSError as e:
+                        skipped.append({"file": safe,
+                                        "reason": f"写入失败：{e.strerror or e}"})
+                        continue
+                    saved.append(safe)
+                    batch_seen.add(low)
+                    safe_print(f"[上传] {safe}（{len(payload)} 字节）")
+                elif suffix in {".png", ".jpg", ".jpeg", ".gif", ".bmp",
+                                ".webp", ".tif", ".tiff", ".svg"}:
+                    # 图片：暂存，待 .md 引用匹配后再落盘
+                    image_pool[rel] = payload
+                    image_basename_map.setdefault(Path(rel).name.lower(), rel)
+                else:
+                    skipped.append({"file": safe,
+                                    "reason": "不支持的扩展名（仅 .md/.doc/.docx/.pdf 及图片）"})
+            # 阶段二：对每个已落盘的 .md 收集并复制引用图片
+            missing_images = []  # 记录引用了但未随批次上传的图片
+            for name in saved:
+                if Path(name).suffix.lower() != ".md":
                     continue
-                if not payload:
-                    skipped.append({"file": safe, "reason": "空文件"})
+                md_path = doc_rebuilder.RAW_DIR / name
+                try:
+                    md_text = md_path.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                refs = scan_md_local_image_refs(md_text)
+                if not refs:
+                    continue
+                stem = Path(name).stem
+                img_dir = raw_images_dir(doc_rebuilder.RAW_DIR, stem)
+                rewrite_map = {}
+                for src in refs:
+                    # 匹配顺序：相对路径精确匹配 → 基名匹配
+                    matched_rel = src if src in image_pool else None
+                    if matched_rel is None:
+                        base = Path(src).name.lower()
+                        matched_rel = image_basename_map.get(base)
+                    if matched_rel is None:
+                        # 引用图片不在上传批次中，原样保留
+                        missing_images.append({"file": name, "src": src})
+                        continue
+                    data = image_pool[matched_rel]
+                    target = img_dir / Path(src).name
+                    try:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(data)
+                    except OSError:
+                        continue
+                    rewrite_map[src] = f"images/{stem}/{Path(src).name}"
+                if rewrite_map:
+                    new_text = rewrite_md_image_refs(md_text, rewrite_map)
+                    try:
+                        md_path.write_text(new_text, encoding="utf-8")
+                    except OSError:
+                        pass
+                    safe_print(f"[上传] {name} 收集图片 {len(rewrite_map)} 张")
+            # 重建由前端统一调用 /api/rebuild 触发，保持与原有上传流程一致
+            self._send_json({"ok": True, "saved": saved, "skipped": skipped,
+                             "missing_images": missing_images})
+        elif path == "/api/raw_files/import_asset":
+            # 资产库 Markdown 拖入知识库：复制 .md 及其引用图片到 Raw，触发重建
+            try:
+                data = json.loads(body.decode("utf-8"))
+                session_id = str(data.get("session_id", "")).strip()
+                paths = data.get("paths", []) or []
+            except Exception:
+                session_id, paths = "", []
+            if not session_id:
+                self._send_json({"ok": False, "error": "缺少 session_id"}, 400)
+                return True
+            root = _assets_root(session_id)
+            if root is None:
+                self._send_json({"ok": False, "error": "会话不存在或无资产目录"}, 404)
+                return True
+            saved, skipped = [], []
+            existing = {p.name.lower() for p in doc_rebuilder.RAW_DIR.glob("*") if p.is_file()}
+            batch_seen = set()
+            # 收集所有待处理的 .md 绝对路径（拖入目录时递归展开）
+            md_files = []
+            for rel in paths:
+                target = _safe_assets_path(root, rel)
+                if target is None:
+                    skipped.append({"file": rel, "reason": "路径越界或不合法"})
+                    continue
+                if target.is_dir():
+                    for p in sorted(target.rglob("*.md")):
+                        if p.is_file():
+                            md_files.append(p)
+                elif target.is_file() and target.suffix.lower() == ".md":
+                    md_files.append(target)
+                else:
+                    skipped.append({"file": rel, "reason": "非 .md 文件"})
+            # 逐个导入 .md 及其引用图片
+            for src_path in md_files:
+                safe = sanitize_upload_name_for_os(src_path.name)
+                if not safe or safe.startswith(("~$", ".")):
+                    skipped.append({"file": src_path.name, "reason": "不合法的文件名"})
                     continue
                 low = safe.lower()
                 if low in existing or low in batch_seen:
-                    # 冲突：跳过，不覆盖已有文件，继续处理其他文件
                     skipped.append({"file": safe, "reason": "同名文件已存在"})
                     continue
                 try:
-                    (doc_rebuilder.RAW_DIR / safe).write_bytes(payload)
+                    md_text = src_path.read_text(encoding="utf-8")
                 except OSError as e:
-                    # 兜底：净化后仍写盘失败（磁盘满/权限/超长路径等）记入 skipped，
-                    # 不让异常冒泡崩溃 handler 线程
-                    skipped.append({"file": safe,
-                                    "reason": f"写入失败：{e.strerror or e}"})
+                    skipped.append({"file": safe, "reason": f"读取失败：{e}"})
                     continue
+                # 复制 .md 到 Raw
+                try:
+                    (doc_rebuilder.RAW_DIR / safe).write_text(md_text, encoding="utf-8")
+                except OSError as e:
+                    skipped.append({"file": safe, "reason": f"写入失败：{e}"})
+                    continue
+                # 收集引用图片：相对路径以 .md 所在目录为基准
+                refs = scan_md_local_image_refs(md_text)
+                stem = Path(safe).stem
+                img_dir = raw_images_dir(doc_rebuilder.RAW_DIR, stem)
+                rewrite_map = {}
+                for src in refs:
+                    # 图片路径相对于 .md 所在目录解析
+                    img_path = (src_path.parent / src).resolve()
+                    try:
+                        img_path.relative_to(root.resolve())
+                    except ValueError:
+                        # 越界：拒绝
+                        continue
+                    if not img_path.is_file():
+                        continue
+                    if img_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".gif",
+                                                        ".bmp", ".webp", ".tif", ".tiff", ".svg"}:
+                        continue
+                    target = img_dir / Path(src).name
+                    try:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(img_path.read_bytes())
+                    except OSError:
+                        continue
+                    rewrite_map[src] = f"images/{stem}/{Path(src).name}"
+                if rewrite_map:
+                    new_text = rewrite_md_image_refs(md_text, rewrite_map)
+                    try:
+                        (doc_rebuilder.RAW_DIR / safe).write_text(new_text, encoding="utf-8")
+                    except OSError:
+                        pass
                 saved.append(safe)
                 batch_seen.add(low)
-                safe_print(f"[上传] {safe}（{len(payload)} 字节）")
+                safe_print(f"[资产导入] {safe}（图片 {len(rewrite_map)} 张）")
+            # 重建由前端统一调用 /api/rebuild 触发
             self._send_json({"ok": True, "saved": saved, "skipped": skipped})
         elif path == "/api/raw_files/delete_batch":
             # 批量删除选中的 Raw 文件（逐个级联清理，单文件失败不影响其余）
