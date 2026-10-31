@@ -195,7 +195,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
                placeholder="自定义模型名称，例如 qwen3.7-plus" style="display:none;">
       </div>
       <div class="form-row" id="llmDashKeyRow">
-        <label for="cfgLlmDashKey" class="required">DashScope API Key</label>
+        <label for="cfgLlmDashKey" class="required key-label">DashScope API Key</label>
         <input type="password" id="cfgLlmDashKey" autocomplete="off" placeholder="sk-...">
         <div class="form-hint">没有密钥？
           <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
@@ -212,7 +212,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
                placeholder="例如 http://localhost:11434/v1">
       </div>
       <div class="form-row" id="llmLocalKeyRow" style="display:none;">
-        <label for="cfgLlmLocalKey" class="required">API Key</label>
+        <label for="cfgLlmLocalKey" class="required key-label">API Key</label>
         <input type="text" id="cfgLlmLocalKey" autocomplete="off"
                placeholder="本地服务不校验时可留空">
       </div>
@@ -235,7 +235,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
                placeholder="自定义模型名称，例如 text-embedding-v4" style="display:none;">
       </div>
       <div class="form-row" id="embDashKeyRow">
-        <label for="cfgEmbDashKey" class="required">DashScope API Key</label>
+        <label for="cfgEmbDashKey" class="required key-label">DashScope API Key</label>
         <input type="password" id="cfgEmbDashKey" autocomplete="off" placeholder="sk-...">
         <div class="form-hint">没有密钥？
           <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
@@ -252,7 +252,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
                placeholder="例如 http://localhost:11434/v1">
       </div>
       <div class="form-row" id="embLocalKeyRow" style="display:none;">
-        <label for="cfgEmbLocalKey" class="required">API Key</label>
+        <label for="cfgEmbLocalKey" class="required key-label">API Key</label>
         <input type="text" id="cfgEmbLocalKey" autocomplete="off"
                placeholder="本地服务不校验时可留空">
       </div>
@@ -265,7 +265,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         <select id="cfgImgProvider">
           <option value="dashscope">DashScope 云端</option>
         </select>
-        <div class="form-hint">文生图 / 图生图共用同一模型；暂不支持本地部署。</div>
+        <div class="form-hint">文生图与图生图可分别选择模型；暂不支持本地部署。</div>
       </div>
       <div class="form-row" id="imgModelRow">
         <div class="label-row">
@@ -279,14 +279,16 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       </div>
       <div class="form-row" id="imgEditModelRow">
         <label for="cfgImgEditModel">图生图模型</label>
-        <input type="text" id="cfgImgEditModel" autocomplete="off"
-               placeholder="留空表示与图像模型相同">
-        <div class="form-hint">留空表示使用上方的图像模型处理图生图 / 图像编辑。</div>
+        <select id="cfgImgEditModel"></select>
+        <input type="text" id="cfgImgEditModelCustom" class="model-custom-input" autocomplete="off"
+               placeholder="自定义模型名称，例如 qwen-image-3.0-pro" style="display:none;">
       </div>
       <div class="form-row" id="imgDashKeyRow">
-        <label for="cfgImgDashKey">DashScope API Key</label>
+        <label for="cfgImgDashKey" class="key-label">DashScope API Key</label>
         <input type="password" id="cfgImgDashKey" autocomplete="off" placeholder="sk-...">
-        <div class="form-hint">留空则复用上方大模型的 Key。</div>
+        <div class="form-hint">没有密钥？
+          <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+        </div>
       </div>
       <div class="form-subgroup-title">视觉模型</div>
       <div class="form-row">
@@ -308,7 +310,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
                placeholder="自定义模型名称，例如 qwen3-vl-plus" style="display:none;">
       </div>
       <div class="form-row" id="visionDashKeyRow">
-        <label for="cfgVisionDashKey" class="required">DashScope API Key</label>
+        <label for="cfgVisionDashKey" class="required key-label">DashScope API Key</label>
         <input type="password" id="cfgVisionDashKey" autocomplete="off" placeholder="sk-...">
         <div class="form-hint">没有密钥？
           <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
@@ -325,7 +327,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
                placeholder="例如 http://localhost:11434/v1">
       </div>
       <div class="form-row" id="visionLocalKeyRow" style="display:none;">
-        <label for="cfgVisionLocalKey">API Key</label>
+        <label for="cfgVisionLocalKey" class="key-label">API Key</label>
         <input type="text" id="cfgVisionLocalKey" autocomplete="off"
                placeholder="本地服务不校验时可留空">
       </div>
@@ -407,7 +409,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         <select id="cfgWorkers"></select>
         <input type="text" id="cfgWorkersCustom" class="model-custom-input" autocomplete="off"
                placeholder="自定义并发数（1~100 的整数）" style="display:none;">
-        <div class="form-hint">可选 1 / 2 / 4 / 8 / 16 / 32，或选「自定义…」手动输入 1~100 的整数（默认 4）。</div>
+        <div class="form-hint">可选 1 / 2 / 4 / 8 / 16 / 32，或选「自定义…」手动输入 1~100 的整数（默认 8）。</div>
       </div>
     </div>
     <div class="settings-card">

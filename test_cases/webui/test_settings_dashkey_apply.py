@@ -34,9 +34,10 @@ def test_apply_skip_when_same_or_inflight():
 
 
 def test_apply_success_refills_all_model_selects():
-    """生效成功后遍历四类模型映射重填下拉，并同步恢复默认快照。"""
+    """生效成功后遍历四类模型映射重填下拉，并同步恢复默认快照；图生图下拉同步重填。"""
     assert "Object.keys(_MODEL_REFRESH_MAP).forEach(cat =>" in SETTINGS_JS
     assert "_refillModelSelectAfterRefresh(sel, custom, j[m.choices]);" in SETTINGS_JS
+    assert "_refillEditModelSelect(j.image_model_choices);" in SETTINGS_JS
 
 
 def test_image_select_keeps_empty_option_after_refill():

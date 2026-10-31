@@ -14,7 +14,7 @@
   - chunk_overlap_ratio  切片 overlap 占切片大小的比例（0.1 / 0.2 / 0.3）
   - llm_model            大模型名称（DashScope 或本地部署的模型名，可自定义）
   - embedding_model      向量化模型名称（DashScope 或本地部署的模型名，可自定义）
-  - rebuild_max_workers  重建文档时的并行文件数（1~100，默认 4）
+  - rebuild_max_workers  重建文档时的并行文件数（1~100，默认 8）
   - agent_max_rounds     单次问答允许的最大 Agent 轮数（25~100 步进 5，默认 30）
   - llm_provider / embedding_provider  提供方：dashscope | local（各自独立）
   - image_provider / image_model / image_edit_model  图像生成（文生图/图生图）模型，仅 dashscope
@@ -43,7 +43,7 @@ DEFAULTS = {
     "chunk_overlap_ratio": 0.1,
     "llm_model": "qwen-max",
     "embedding_model": "text-embedding-v1",
-    "rebuild_max_workers": 4,
+    "rebuild_max_workers": 8,
     # 单次问答中 Agent（模型 与 工具）循环允许的最大轮数，作为 LangGraph 的
     # recursion_limit 传入；越高越能处理需多次检索的复杂问题，但更慢、更耗 token
     "agent_max_rounds": 30,
@@ -64,10 +64,11 @@ DEFAULTS = {
     "vision_local_base_url": "",
     "vision_local_api_key": "",
     # 图像生成（文生图 / 图生图）：仅支持 DashScope 云端，暂不支持本地部署
-    # image_model 为空表示未启用；image_edit_model 留空表示复用 image_model
+    # image_model 为空表示未启用文生图；image_edit_model 默认与文生图同款，
+    # 用户可改为其他模型或清空（清空表示未设置图生图模型，不回退文生图模型）
     "image_provider": "dashscope",
     "image_model": "qwen-image-3.0-pro",
-    "image_edit_model": "",
+    "image_edit_model": "qwen-image-3.0-pro",
     # 自定义系统提示词：空字符串表示使用内置默认提示词
     "system_prompt": "",
     # 是否暴露到网络：false=仅监听 127.0.0.1（本机访问）；true=监听 0.0.0.0（局域网可访问）
@@ -192,7 +193,8 @@ def _coerce(values: dict) -> dict:
     out["vision_model"] = vm or DEFAULTS["vision_model"]
     # 图像生成模型：提供方固定 dashscope（本地部署暂不支持，非法值一律归一）
     # 模型名允许自定义（去空白、超 100 字符截断）；image_model 为空表示未启用，
-    # image_edit_model 为空表示复用 image_model
+    # image_edit_model 显式留空表示未设置图生图模型（不回退文生图模型），
+    # 缺省（旧配置无此键）时取默认值
     out["image_provider"] = "dashscope"
     im = str(values.get("image_model", DEFAULTS["image_model"]) or "").strip()[:100]
     out["image_model"] = im

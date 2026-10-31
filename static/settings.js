@@ -12,13 +12,14 @@ function hideSettingsView() {
 }
 
 // 模型下拉框：填充候选 + 自定义选项，返回当前实际选中的模型名
-// allowEmpty=true 时顶部追加「（不启用）」空选项（图像生成模型非必选，可留空停用）
+// allowEmpty=true 时顶部追加空选项（图像模型留空表示未启用；图生图模型留空表示未设置）
+// emptyLabel 可自定义空选项文案，默认「（不启用）」
 const CUSTOM_OPT = '__custom__';
-function fillModelSelect(sel, custom, choices, current, allowEmpty) {
+function fillModelSelect(sel, custom, choices, current, allowEmpty, emptyLabel) {
   sel.innerHTML = '';
   if (allowEmpty) {
     const o0 = document.createElement('option');
-    o0.value = ''; o0.textContent = '（不启用）';
+    o0.value = ''; o0.textContent = emptyLabel || '（不启用）';
     sel.appendChild(o0);
   }
   (choices || []).forEach(m => {
@@ -78,6 +79,7 @@ bindModelSelectToggle(document.getElementById('cfgLlmModel'), document.getElemen
 bindModelSelectToggle(document.getElementById('cfgEmbModel'), document.getElementById('cfgEmbModelCustom'));
 bindModelSelectToggle(document.getElementById('cfgVisionModel'), document.getElementById('cfgVisionModelCustom'));
 bindModelSelectToggle(document.getElementById('cfgImgModel'), document.getElementById('cfgImgModelCustom'));
+bindModelSelectToggle(document.getElementById('cfgImgEditModel'), document.getElementById('cfgImgEditModelCustom'));
 bindModelSelectToggle(document.getElementById('cfgWorkers'), document.getElementById('cfgWorkersCustom'));
 
 // 提供方切换/初始化：DashScope 显示云端模型下拉 + DashScope API Key；本地显示模型名输入框 + OpenAI URL + API Key
@@ -101,7 +103,7 @@ bindProviderToggle('cfgVisionProvider', 'visionModelRow', 'visionDashKeyRow', ['
 
 // DashScope API Key 必填标识：对应提供方为 DashScope 云端时，其密钥标签后显示红星
 // config = 后端配置字段名（四类密钥分开存储，允许不同值）
-// optional = true 表示不做必填星（图像生成允许留空并回退大模型 Key）
+// optional = true 表示不做必填星（图像生成可整体停用，Key 可留空=未设置）
 const _DASH_KEY_FIELDS = [
   { provider: 'cfgLlmProvider', key: 'cfgLlmDashKey', config: 'llm_dashscope_api_key' },
   { provider: 'cfgEmbProvider', key: 'cfgEmbDashKey', config: 'embedding_dashscope_api_key' },
@@ -148,6 +150,7 @@ async function applyDashscopeKey(v) {
       if (sel && custom) _refillModelSelectAfterRefresh(sel, custom, j[m.choices]);
       if (_defaultConfigSnapshot && j[m.choices]) _defaultConfigSnapshot[m.choices] = j[m.choices];
     });
+    _refillEditModelSelect(j.image_model_choices);
     showToast(j.refreshed ? 'API Key 已生效，模型列表已自动刷新'
                           : ('API Key 已生效，但模型列表刷新失败：' + (j.message || '')),
               !j.refreshed);
@@ -222,7 +225,8 @@ async function openSettings() {
   document.getElementById('cfgVersion').textContent = 'v1.0.0';
   fillModelSelect(lm, lmc, [], ''); fillModelSelect(em, emc, [], ''); fillModelSelect(vm, vmc, [], ''); fillModelSelect(wk, wkc, [], '');
   fillModelSelect(im, imc, [], '', true);
-  document.getElementById('cfgImgEditModel').value = '';
+  fillModelSelect(document.getElementById('cfgImgEditModel'),
+                  document.getElementById('cfgImgEditModelCustom'), [], '', true, '（未设置）');
   document.getElementById('cfgMaxRounds').innerHTML = '';
   document.getElementById('cfgMaxTokens').innerHTML = '';
   try {
@@ -241,7 +245,11 @@ async function openSettings() {
     fillModelSelect(em, emc, j.embedding_model_choices || [], c.embedding_model || '');
     fillModelSelect(vm, vmc, j.vision_model_choices || [], c.vision_model || '');
     fillModelSelect(im, imc, j.image_model_choices || [], c.image_model || '', true);
-    fillModelSelect(wk, wkc, (j.rebuild_worker_choices || []).map(String), String(c.rebuild_max_workers || 4));
+    fillModelSelect(document.getElementById('cfgImgEditModel'),
+                    document.getElementById('cfgImgEditModelCustom'),
+                    j.image_model_choices || [], c.image_edit_model || '',
+                    true, '（未设置）');
+    fillModelSelect(wk, wkc, (j.rebuild_worker_choices || []).map(String), String(c.rebuild_max_workers || 8));
     fillChoiceSelect(document.getElementById('cfgMaxRounds'), j.agent_max_rounds_choices || [], c.agent_max_rounds || 30);
     fillChoiceSelect(document.getElementById('cfgMaxTokens'), j.llm_max_tokens_choices || [], c.llm_max_tokens || 8192, fmtTokenChoice);
     // 提供方与本地连接信息
@@ -258,7 +266,6 @@ async function openSettings() {
     document.getElementById('cfgVisionBaseUrl').value = c.vision_local_base_url || '';
     document.getElementById('cfgVisionLocalKey').value = c.vision_local_api_key || '';
     document.getElementById('cfgImgProvider').value = 'dashscope';
-    document.getElementById('cfgImgEditModel').value = c.image_edit_model || '';
     document.getElementById('cfgSystemPrompt').value = c.system_prompt || '';
     // 版本号 / 暴露到网络开关 / 局域网访问地址
     document.getElementById('cfgVersion').textContent = j.version || 'v1.0.0';
@@ -294,9 +301,9 @@ async function openSettings() {
       vision_local_api_key: '',
       image_provider: 'dashscope',
       image_model: 'qwen-image-3.0-pro',
-      image_edit_model: '',
+      image_edit_model: 'qwen-image-3.0-pro',
       image_dashscope_api_key: '',
-      rebuild_max_workers: c.rebuild_max_workers || 4,
+      rebuild_max_workers: c.rebuild_max_workers || 8,
       agent_max_rounds: c.agent_max_rounds || 30,
       llm_max_tokens: c.llm_max_tokens || 8192,
       retrieval_threshold: c.retrieval_threshold != null ? c.retrieval_threshold : 0.3,
@@ -338,7 +345,9 @@ function resetToDefaultConfig() {
   fillModelSelect(em, emc, d.embedding_model_choices, d.embedding_model);
   fillModelSelect(vm, vmc, d.vision_model_choices, d.vision_model);
   fillModelSelect(im, imc, d.image_model_choices, d.image_model, true);
-  document.getElementById('cfgImgEditModel').value = d.image_edit_model || '';
+  fillModelSelect(document.getElementById('cfgImgEditModel'),
+                  document.getElementById('cfgImgEditModelCustom'),
+                  d.image_model_choices, d.image_edit_model, true, '（未设置）');
   fillModelSelect(wk, wkc, d.rebuild_worker_choices.map(String), String(d.rebuild_max_workers));
   fillChoiceSelect(document.getElementById('cfgMaxRounds'), d.agent_max_rounds_choices, d.agent_max_rounds);
   fillChoiceSelect(document.getElementById('cfgMaxTokens'), d.llm_max_tokens_choices, d.llm_max_tokens, fmtTokenChoice);
@@ -379,9 +388,20 @@ const _MODEL_REFRESH_MAP = {
 function _refillModelSelectAfterRefresh(sel, custom, newList) {
   const current = getModelValue(sel, custom);
   const choices = newList || [];
-  const effective = (current && choices.includes(current)) ? current : (choices[0] || '');
-  // 图像生成模型非必选：重填时保留「（不启用）」空选项
-  fillModelSelect(sel, custom, choices, effective, sel && sel.id === 'cfgImgModel');
+  const isOptional = sel && sel.id === 'cfgImgModel';
+  // 图像生成模型非必选：原本留空则继续保持留空，不自动选中第一个模型
+  const effective = (current && choices.includes(current)) ? current
+    : (isOptional && !current) ? '' : (choices[0] || '');
+  fillModelSelect(sel, custom, choices, effective, isOptional);
+}
+
+// 图生图模型下拉复用同一份图像模型候选；空值保持为空（未设置），不自动选第一个
+function _refillEditModelSelect(newList) {
+  const sel = document.getElementById('cfgImgEditModel');
+  const custom = document.getElementById('cfgImgEditModelCustom');
+  if (!sel) return;
+  fillModelSelect(sel, custom, newList || [], getModelValue(sel, custom),
+                  true, '（未设置）');
 }
 
 async function refreshModelLists(category) {
@@ -399,6 +419,7 @@ async function refreshModelLists(category) {
       const sel = document.getElementById(m.sel);
       const custom = document.getElementById(m.custom);
       _refillModelSelectAfterRefresh(sel, custom, j[m.choices]);
+      if (category === 'image') _refillEditModelSelect(j[m.choices]);
       // 同步"恢复默认配置"快照中的候选，避免恢复按钮用过期列表
       if (_defaultConfigSnapshot) _defaultConfigSnapshot[m.choices] = j[m.choices] || [];
     }
@@ -444,7 +465,7 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     : getModelValue(document.getElementById('cfgVisionModel'), document.getElementById('cfgVisionModelCustom'));
   // 图像生成模型：允许留空（表示未启用），不做必填校验
   const imgModel = getModelValue(document.getElementById('cfgImgModel'), document.getElementById('cfgImgModelCustom'));
-  const imgEditModel = document.getElementById('cfgImgEditModel').value.trim();
+  const imgEditModel = getModelValue(document.getElementById('cfgImgEditModel'), document.getElementById('cfgImgEditModelCustom'));
   // 必填校验：DashScope API Key（对应提供方为 DashScope 云端时必填）
   const dashKeyChecks = [
     [llmProvider, 'cfgLlmDashKey'],
@@ -512,14 +533,8 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     showToast('模型名称不能为空', true);
     return;
   }
-  // 图像生成：已填模型但两个 DashScope Key（图像 / 大模型）都为空时阻止保存
-  if (imgModel
-      && !document.getElementById('cfgImgDashKey').value.trim()
-      && !document.getElementById('cfgLlmDashKey').value.trim()) {
-    markFieldError(document.getElementById('cfgImgDashKey'));
-    showToast('图像生成需要 DashScope API Key', true);
-    return;
-  }
+  // 图像生成分组非必选：模型与图像 Key 均可留空并正常保存；
+  // Key 为空时仅图像生成/编辑功能不可用（工具侧返回未配置错误），不阻断「应用」
   // 数值范围校验
   const chunkSize = Number(document.getElementById('cfgChunkSize').value);
   if (!chunkSize || chunkSize <= 0) {
