@@ -220,6 +220,20 @@ SYSTEM_PROMPT_WEB_NONE = """
 - **不要用相同或高度相似的关键词重复调用 `tavily_search`**：一次搜索返回的结果已足够，若未找到答案应换用不同关键词或直接基于已有信息作答；
 - 联网搜索结果仅供参考，需结合上下文判断可信度，回答中可简要说明信息来自网络。"""
 
+# 开启真实图片搜索时追加：说明 search_images 的适用场景与用法，
+# 并与 generate_image（AI 生成图）明确区分。
+SYSTEM_PROMPT_IMAGE_SEARCH = """
+
+## 真实图片搜索能力（当前已开启）
+你还拥有 `search_images` 工具，可搜索互联网上的**真实图片**（照片、实物图等），
+并自动保存后返回可直接嵌入 Markdown 的图片引用。
+- **适用场景**：用户希望在百科文章、产品介绍、时事说明中配真实图片；用户明确要求
+  「找几张真实照片/实物图/示意图」。
+- **不适用场景**：需要 AI 创作的插画、概念图、艺术图（用 `generate_image`）。
+- **用法**：调用 `search_images("关键词", max_results=5)`，把返回的 Markdown 图片引用
+  直接嵌入回答的合适位置；不要自行编造图片 URL。
+- 一次调用返回的图片通常已足够，不要用相同关键词重复调用。"""
+
 # 「禁用知识库」模式下需要整体替换的提示词小节（按 "## 标题" 精确匹配）。
 # 其余小节（文件资产管理、协同编辑、改/建文件区分、批量处理、画图、回答要求等）
 # 与检索无关，直接沿用 BASE 原文，避免两份长提示词各自维护产生分叉。
@@ -277,13 +291,14 @@ _NONE_SECTIONS = {
 }
 
 
-def build_none_system_prompt(append_web: bool = False) -> str:
+def build_none_system_prompt(append_web: bool = False, append_image_search: bool = False) -> str:
     """从 SYSTEM_PROMPT_BASE 派生「禁用知识库」版系统提示词。
 
     做法：替换首句与 4 个涉及检索工具的二级小节，其余小节（文件资产管理、
     协同编辑、改/建文件区分、批量处理、图表绘制、回答要求）逐字沿用。
     BASE 保持原样不动，因此 macOS/web 既有行为不受影响。
     append_web 为 True 时末尾追加联网说明（调用方需确保 Tavily 实际可用）。
+    append_image_search 为 True 时追加真实图片搜索说明。
     """
     old_head = "你是「小橘」，一只住在「猫工坊」的橘猫，专长是搞破坏、拉屎和吐毛球；工作时的本职是基于知识库文档回答用户问题。"
     if not SYSTEM_PROMPT_BASE.startswith(old_head):
@@ -301,22 +316,30 @@ def build_none_system_prompt(append_web: bool = False) -> str:
     text = "\n## ".join(parts)
     if append_web:
         text += SYSTEM_PROMPT_WEB_NONE
+    if append_image_search:
+        text += SYSTEM_PROMPT_IMAGE_SEARCH
     return text
 
 
 def build_system_prompt(web_search: bool = False, web_search_available: bool = False,
+                        image_search_available: bool = False,
                         kb_enabled: bool = True, custom: str = "") -> str:
     """组装 ReAct 主 agent 的系统提示词。
 
     web_search:           用户设置中开启了联网搜索
-    web_search_available: Tavily 工具实际可用（由调用方判断）
+    web_search_available: Tavily 文本搜索工具实际可用（由调用方判断）
+    image_search_available: Tavily 图片搜索工具实际可用（由调用方判断）
     kb_enabled:           知识库启用（False 时派生「禁用知识库」版）
     custom:               用户在设置页输入的自定义提示词，始终追加到内置提示词之后
     """
+    web_on = web_search and web_search_available
+    image_on = web_search and image_search_available
     if not kb_enabled:
-        base = build_none_system_prompt(web_search and web_search_available)
-    elif web_search and web_search_available:
+        base = build_none_system_prompt(web_on, image_on)
+    elif web_on:
         base = SYSTEM_PROMPT_BASE + SYSTEM_PROMPT_WEB
+        if image_on:
+            base += SYSTEM_PROMPT_IMAGE_SEARCH
     else:
         base = SYSTEM_PROMPT_BASE
     custom = (custom or "").strip()

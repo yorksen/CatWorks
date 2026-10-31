@@ -377,12 +377,13 @@ class EditorState:
             if content is not None:
                 # 用户点击「完成」时前端传来编辑框文本：写入内存前必须带上 abs 路径，
                 # 否则后续取 entry["abs"] 为空会报"文件路径未知"。
-                # abs 从当前文件记录或已有 dirty 条目中获取。
-                cur = cls._current.get(session_id)
-                abs_path = (cur or {}).get("abs")
+                # abs 优先从目标文件已有 dirty 条目取（保存非当前打开文件时不能误用
+                # 当前文件的 abs），其次才回退到当前文件记录。
+                existing = cls._dirty.get(_key(session_id, path))
+                abs_path = existing.get("abs") if existing else None
                 if not abs_path:
-                    existing = cls._dirty.get(_key(session_id, path))
-                    abs_path = existing.get("abs") if existing else None
+                    cur = cls._current.get(session_id)
+                    abs_path = (cur or {}).get("abs")
                 cls.mark_dirty(session_id, path, content, abs_path)
             k = _key(session_id, path)
             entry = cls._dirty.get(k)

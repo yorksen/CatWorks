@@ -1,0 +1,158 @@
+"""落盘时图片自动迁移测试（specs/真实图片搜索与百科配图.md §4）。
+
+覆盖验收标准：
+- create_file / write_file_content / append_file_content / save_asset_file 写入含
+  /api/session_ext_image?sid=<当前sid>&key=... 引用的 Markdown 时，图片被复制到
+  资产目录 images/<key>，且 Markdown 引用被重写为 ![alt](images/<key>)；
+- 同一图片（同一 key）被重复引用时资产目录只产生一份文件（按 key 去重）；
+- 引用的 SessionFiles 图片不存在时保留原 URL，写入不中断；
+- sid 与当前会话不一致的引用不迁移，原样保留；
+- 外部 http(s) URL、资产相对路径引用不受影响；
+- 迁移后 SessionFiles 原图保留。
+"""
+
+import shutil
+
+import pytest
+
+from sources.agents import react_agent as ra
+from sources.agents import tools_fileops as tf
+from sources.agents.tools_fileops import _migrate_session_images_in_md
+from sources.webui import uploads
+
+_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000a49444154789c6300010000000500010d0a2db40000000049454e44ae426082"
+)
+
+
+@pytest.fixture()
+def ctx(editor_state_module, tmp_path):
+    """注入会话 id、资产根目录，保存一张测试图片到 SessionFiles。"""
+    sid = "mig-s1"
+    ra._set_session_id(sid)
+    ra._set_assets_root(tmp_path)
+    ra._reset_file_ops_ctx()
+    key = uploads.save_session_ext_image(sid, "photo.png", _PNG)
+    yield sid, tmp_path, key
+    ra._set_session_id(None)
+    ra._set_assets_root(None)
+    ra._reset_file_ops_ctx()
+    shutil.rmtree(uploads.SESSION_FILES_DIR / sid, ignore_errors=True)
+
+
+def _ref(sid, key, alt="图"):
+    return f"![{alt}](/api/session_ext_image?sid={sid}&key={key})"
+
+
+# ---- 迁移函数单元测试
+
+def test_migrate_copies_and_rewrites(ctx):
+    """迁移：图片复制到 assets/images/，Markdown 重写为相对路径。"""
+    sid, root, key = ctx
+    md = f"# 标题\n\n{_ref(sid, key)}\n\n正文"
+    new_md, migrated = _migrate_session_images_in_md(md, root, sid)
+    assert migrated == [f"images/{key}"]
+    assert f"images/{key}" in new_md
+    assert "session_ext_image" not in new_md
+    assert (root / "images" / key).exists()
+
+
+def test_migrate_skips_sid_mismatch(ctx):
+    """sid 不一致：保留原 URL，不复制。"""
+    sid, root, key = ctx
+    md = _ref("other-session", key)
+    new_md, migrated = _migrate_session_images_in_md(md, root, sid)
+    assert migrated == []
+    assert "session_ext_image" in new_md
+    assert not (root / "images").exists()
+
+
+def test_migrate_skips_missing_image(ctx):
+    """图片不存在：保留原 URL，不中断。"""
+    sid, root, _ = ctx
+    md = _ref(sid, "nonexistent.png")
+    new_md, migrated = _migrate_session_images_in_md(md, root, sid)
+    assert migrated == []
+    assert "session_ext_image" in new_md
+
+
+def test_migrate_preserves_external_url(ctx):
+    """外部 http(s) URL 与资产相对路径不受影响。"""
+    sid, root, _ = ctx
+    md = "![a](https://example.com/x.png)\n![b](images/old.png)"
+    new_md, migrated = _migrate_session_images_in_md(md, root, sid)
+    assert new_md == md
+    assert migrated == []
+
+
+def test_migrate_dedup_same_key(ctx):
+    """同一 key 引用两次：资产目录只产生一份文件。"""
+    sid, root, key = ctx
+    md = f"{_ref(sid, key, 'a')}\n{_ref(sid, key, 'b')}"
+    new_md, migrated = _migrate_session_images_in_md(md, root, sid)
+    assert len(migrated) == 1
+    assert new_md.count(f"images/{key}") == 2
+
+
+# ---- 集成测试：四个写入路径
+
+def test_create_file_migrates(ctx):
+    """create_file 写入含临时图片引用的 md：自动迁移。"""
+    sid, root, key = ctx
+    md = f"# 百科\n\n{_ref(sid, key)}\n"
+    ret = tf.create_file.invoke({"path": "article.md", "content": md})
+    assert "已创建文件" in ret
+    saved = (root / "article.md").read_text(encoding="utf-8")
+    assert "session_ext_image" not in saved
+    assert f"images/{key}" in saved
+    assert (root / "images" / key).exists()
+
+
+def test_write_file_content_migrates(ctx):
+    """write_file_content 覆盖写入：自动迁移。"""
+    sid, root, key = ctx
+    md = f"# 百科\n\n{_ref(sid, key)}\n"
+    ret = tf.write_file_content.invoke({"path": "article.md", "content": md})
+    assert "已写入文件" in ret
+    saved = (root / "article.md").read_text(encoding="utf-8")
+    assert f"images/{key}" in saved
+    assert "session_ext_image" not in saved
+
+
+def test_append_file_content_migrates(ctx):
+    """append_file_content 追加含临时图片引用的内容：自动迁移。"""
+    sid, root, key = ctx
+    (root / "article.md").write_text("# 百科\n\n", encoding="utf-8")
+    ret = tf.append_file_content.invoke({"path": "article.md", "content": _ref(sid, key)})
+    assert "已追加写入" in ret
+    saved = (root / "article.md").read_text(encoding="utf-8")
+    assert f"images/{key}" in saved
+    assert "session_ext_image" not in saved
+
+
+def test_save_asset_file_migrates(ctx, editor_state_module):
+    """save_asset_file 把编辑态内存内容落盘：自动迁移。"""
+    from sources.core import editor_state
+
+    sid, root, key = ctx
+    md = f"# 百科\n\n{_ref(sid, key)}\n"
+    # 模拟编辑态：先写入内存（模拟前端编辑器内容）
+    abs_path = root / "article.md"
+    editor_state.mark_dirty(sid, "article.md", md, abs_path)
+    ret = tf.save_asset_file.invoke({"path": "article.md"})
+    import json
+    data = json.loads(ret)
+    assert data["success"] is True
+    assert data["saved"] is True
+    saved = abs_path.read_text(encoding="utf-8")
+    assert f"images/{key}" in saved
+    assert "session_ext_image" not in saved
+    assert (root / "images" / key).exists()
+
+
+def test_session_files_original_preserved_after_migration(ctx):
+    """迁移后 SessionFiles 原图保留。"""
+    sid, root, key = ctx
+    _migrate_session_images_in_md(_ref(sid, key), root, sid)
+    assert (uploads.SESSION_FILES_DIR / sid / key).exists()

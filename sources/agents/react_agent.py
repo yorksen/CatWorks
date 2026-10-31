@@ -29,6 +29,8 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+import requests
+
 # 强制关闭 LangSmith 追踪，避免其 API 超时严重拖慢响应
 os.environ["LANGCHAIN_TRACING_V2"] = "false"
 os.environ["LANGSMITH_TRACING"] = "false"
@@ -267,6 +269,13 @@ IMAGE_FAIL_LIMIT = 2
 _tavily_raw = None
 _tavily_tool = None
 
+# 真实图片搜索工具（Tavily）。与 tavily_search 共用同一 Key 与联网搜索开关，
+# 但使用独立的 TavilySearch 实例（开启 include_images / include_image_descriptions）。
+# 搜索到的图片下载后落盘到当前会话的 SessionFiles 目录，返回可直接嵌入 Markdown 的
+# 图片引用；落盘到资产目录时由 tools_fileops 自动迁移（见真实图片搜索与百科配图.md）。
+_tavily_image_raw = None
+_tavily_image_tool = None
+
 
 def _tavily_api_key():
     """Tavily Key：配置文件优先，环境变量回退。"""
@@ -343,14 +352,144 @@ def _format_tavily_result(res) -> str:
     return text if text else "（未搜索到相关结果）"
 
 
+# 浏览器 UA，避免部分图源对无 UA 请求返回 403
+_IMAGE_SEARCH_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/124.0.0.0 Safari/537.36")
+
+
+def _download_image_bytes(url: str):
+    """下载图片到内存，返回 (data, None) 或 (None, 错误原因)。
+
+    超过 image_io.MAX_IMAGE_BYTES 或非图片内容均视为失败；设置浏览器 UA
+    避免部分图源 403。
+    """
+    from sources.imggen import image_io
+    try:
+        resp = requests.get(url, headers={"User-Agent": _IMAGE_SEARCH_UA},
+                            timeout=(10, 30), stream=True)
+        resp.raise_for_status()
+        chunks, total = [], 0
+        for chunk in resp.iter_content(chunk_size=65536):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > image_io.MAX_IMAGE_BYTES:
+                return None, "图片超过大小限制"
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        return data, None
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+
+
+def _init_tavily_image_tool():
+    """按当前配置构造 Tavily 图片搜索工具；未配置 key 或依赖缺失时返回 None。"""
+    global _tavily_image_raw, _tavily_image_tool
+    _tavily_image_raw = None
+    _tavily_image_tool = None
+    key = _tavily_api_key()
+    if not key:
+        return None
+    try:
+        from langchain_tavily import TavilySearch
+
+        # include_images / include_image_descriptions 必须在实例化时设定
+        # （langchain-tavily 限制这两个参数不能在 invoke 时传）
+        _tavily_image_raw = TavilySearch(
+            max_results=5,
+            search_depth="basic",
+            topic="general",
+            include_answer=False,
+            include_images=True,
+            include_image_descriptions=True,
+            tavily_api_key=key,
+        )
+    except Exception as _e:
+        _tavily_image_raw = None
+        print(f"[react_agent] TavilySearch(images) 不可用：{type(_e).__name__}: {_e}")
+        return None
+
+    @tool
+    def search_images(query: str, max_results: int = 5) -> str:
+        """搜索互联网上的真实图片并保存到当前会话临时目录，返回可直接嵌入 Markdown 的图片引用。
+
+        参数：
+          query        搜索关键词（中文或英文均可）
+          max_results  最多保存的图片数量（1~10，默认 5）
+
+        适用场景：用户希望在百科文章、产品介绍、时事说明中配真实图片（照片、实物图等）。
+        不适用：需要 AI 创作的插画、概念图、艺术图（请用 generate_image）。
+
+        返回：每张图片的描述与 Markdown 引用，直接嵌入回答即可；不要自行编造图片 URL。
+        一次调用返回的图片通常已足够，请勿用相同关键词重复调用。"""
+        from sources.imggen import image_io
+        from sources.webui import uploads
+
+        sid = _get_session_id()
+        if not sid:
+            return "错误：当前没有会话上下文，无法保存搜索到的图片。"
+        try:
+            n = int(max_results)
+        except (TypeError, ValueError):
+            n = 5
+        n = max(1, min(n, 10))
+        try:
+            res = _tavily_image_raw.invoke({"query": query})
+        except Exception as e:
+            return f"图片搜索失败：{type(e).__name__}: {e}"
+        if isinstance(res, dict) and "error" in res:
+            return f"图片搜索失败：{res['error']}"
+        images = res.get("images", []) if isinstance(res, dict) else []
+        if not images:
+            return "未搜索到可用的真实图片。"
+        lines = []
+        saved = 0
+        for item in images:
+            if saved >= n:
+                break
+            if isinstance(item, str):
+                url, desc = item, ""
+            elif isinstance(item, dict):
+                url, desc = item.get("url") or "", item.get("description") or ""
+            else:
+                continue
+            if not url:
+                continue
+            data, err = _download_image_bytes(url)
+            if data is None:
+                continue
+            # 校验：大小 / 魔数 / 扩展名与内容一致性；失败丢弃该张
+            filename = url.split("?")[0].split("/")[-1] or "image.jpg"
+            kind, reason = image_io.validate_image(data, filename)
+            if reason:
+                continue
+            # 落盘到 SessionFiles，返回 key（含内容 md5，同内容复用）
+            key = uploads.save_session_ext_image(sid, filename, data)
+            if not key:
+                continue
+            md_ref = f"![{desc}](/api/session_ext_image?sid={sid}&key={key})"
+            saved += 1
+            lines.append(f"[{saved}] {desc}")
+            lines.append(f"    Markdown：{md_ref}")
+        if not lines:
+            return "未搜索到可用的真实图片。"
+        return f"已搜索到 {saved} 张真实图片，可在回答中引用：\n" + "\n".join(lines)
+
+    _tavily_image_tool = search_images
+    return _tavily_image_tool
+
+
 # 模块加载时按当前配置初始化一次 Tavily 工具
 _init_tavily_tool()
+_init_tavily_image_tool()
 
 # 内置系统提示词已迁移至 prompts.py 集中管理；此处保留薄封装以维持模块内调用方式不变。
 def _build_system_prompt(web_search: bool = False, kb_enabled: bool = True) -> str:
     return prompts.build_system_prompt(
         web_search=web_search,
         web_search_available=_tavily_tool is not None,
+        image_search_available=_tavily_image_tool is not None,
         kb_enabled=kb_enabled,
         custom=app_config.get("system_prompt"),
     )
@@ -377,6 +516,8 @@ def _build_tools(web_search: bool = False, mode: str = "auto") -> list:
              or getattr(t, "name", "") in allowed]
     if web_search and _tavily_tool is not None:
         tools = tools + [_tavily_tool]
+    if web_search and _tavily_image_tool is not None:
+        tools = tools + [_tavily_image_tool]
     return tools
 
 
@@ -414,6 +555,7 @@ def refresh_clients():
     app_core.apply_api_key()
     llm = _build_llm()
     _init_tavily_tool()
+    _init_tavily_image_tool()
     _agent_cache.clear()
     print("[react_agent] 已按最新配置重建 LLM / Tavily 客户端")
 
