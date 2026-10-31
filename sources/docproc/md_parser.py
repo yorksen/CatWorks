@@ -34,12 +34,27 @@ IMAGES_ROOT = BASE / "Workspace" / "Wiki" / "images"  # 提取图片根目录（
 
 SUPPORTED_EXTENSIONS = (".md",)
 
-# 行内图片引用：![alt](src "title")（src 不含空白与右括号，与 md_to_word 同口径）
-_IMAGE_REF_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"([^\"]*)\")?\)")
+# 行内图片引用：![alt](src "title")
+# src 可含空白（资产库导出的绝对路径含空格），以右括号结束；title 为末尾 "..." 部分。
+_IMAGE_REF_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 # 远程/内联数据引用：不处理，原样保留
 _REMOTE_RE = re.compile(r"^(https?|ftp|data|file):", re.IGNORECASE)
 # 视为图片文件的扩展名
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".svg"}
+# 匹配引用内容末尾的 "title" 部分（前面必须有空白）
+_REF_TITLE_RE = re.compile(r'\s+"([^"]*)"$')
+
+
+def _split_image_ref(raw: str):
+    """将 ![alt](raw) 括号内的 raw 拆分为 (path, title)。
+
+    title 为末尾被空白分隔的 "..." 部分；path 可含空白。
+    """
+    raw = raw.strip()
+    m = _REF_TITLE_RE.search(raw)
+    if m:
+        return raw[:m.start()].strip(), m.group(1)
+    return raw, None
 
 
 def _unique_target(images_dir: Path, name: str, src_path: Path) -> Path:
@@ -81,8 +96,8 @@ def process_one(md_file):
     copied = {}  # 源图路径 -> 已复制的目标（同一图片多次引用只复制/识别一次）
 
     def _rewrite(m):
-        alt, src = m.group(1), m.group(2)
-        title = m.group(3)
+        alt = m.group(1)
+        src, title = _split_image_ref(m.group(2))
         if _REMOTE_RE.match(src):
             return m.group(0)
         src_path = (md_file.parent / src).resolve()

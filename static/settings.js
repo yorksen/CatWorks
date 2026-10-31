@@ -732,11 +732,68 @@ document.getElementById('btnSelectAll').addEventListener('click', () => {
   baseStatus();
 });
 
-// 添加：弹出本机文件选择框，真实 HTTP 上传到服务端 Raw，随后立即触发索引重建
+// 添加：弹出选择菜单（文件 / 文件夹），真实 HTTP 上传到服务端 Raw，随后立即触发索引重建
 const fileInput = document.getElementById('fileInput');
-document.getElementById('btnAdd').addEventListener('click', () => {
-  fileInput.click();
+const folderInput = document.getElementById('folderInput');
+
+// 递归读取 DataTransferItem 的文件系统条目（支持文件夹递归）
+function collectFilesFromEntry(entry, pathPrefix, out) {
+  return new Promise((resolve) => {
+    if (entry.isFile) {
+      entry.file(file => {
+        // 给 file 附加相对路径（模拟 webkitRelativePath）
+        Object.defineProperty(file, 'webkitRelativePath', { value: pathPrefix + file.name });
+        out.push(file);
+        resolve();
+      }, () => resolve());
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const readAll = () => {
+        reader.readEntries(async (entries) => {
+          if (!entries.length) { resolve(); return; }
+          for (const ent of entries) {
+            await collectFilesFromEntry(ent, pathPrefix + entry.name + '/', out);
+          }
+          readAll();
+        }, () => resolve());
+      };
+      readAll();
+    } else {
+      resolve();
+    }
+  });
+}
+
+// "+ 添加"按钮：弹出菜单让用户选择添加文件还是文件夹
+// 复用全局 .ctx-menu 模式（预定义 DOM + .show 切换），避免 WKWebView 下动态元素时序问题
+const addMenu = document.getElementById('addMenu');
+document.getElementById('btnAdd').addEventListener('click', (e) => {
+  e.stopPropagation();
+  e.preventDefault();
+  if (addMenu.classList.contains('show')) {
+    addMenu.classList.remove('show');
+    return;
+  }
+  const rect = e.currentTarget.getBoundingClientRect();
+  const mp = window.menuPosFromRect ? window.menuPosFromRect(rect.left, rect.bottom + 2) : { x: rect.left, y: rect.bottom + 2 };
+  addMenu.style.left = mp.x + 'px';
+  addMenu.style.top = mp.y + 'px';
+  addMenu.classList.add('show');
 });
+// 点击菜单外关闭（与 sbCtxMenu/sessCtxMenu 保持一致的 document click 收口）
+document.addEventListener('click', e => {
+  if (!addMenu.contains(e.target) && e.target.id !== 'btnAdd') {
+    addMenu.classList.remove('show');
+  }
+});
+addMenu.querySelectorAll('button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    addMenu.classList.remove('show');
+    if (btn.dataset.action === 'file') fileInput.click();
+    else if (btn.dataset.action === 'folder') folderInput.click();
+  });
+});
+
 fileInput.addEventListener('change', async () => {
   const files = [...fileInput.files];
   fileInput.value = '';  // 允许重复选择同一文件
@@ -744,16 +801,28 @@ fileInput.addEventListener('change', async () => {
   await uploadFiles(files);
 });
 
+folderInput.addEventListener('change', async () => {
+  const files = [...folderInput.files];
+  folderInput.value = '';
+  if (!files.length) return;
+  await uploadFiles(files);
+});
+
 // 统一的文件上传入口（文件选择框 & 拖拽共用）：
 // 上传 → 展示冲突/跳过信息 → 对成功保存的文件触发索引重建
+// 图片会随 .md 一并上传，后端按引用匹配后复制到 Raw/images/<stem>/
 async function uploadFiles(fileList) {
-  const files = [...fileList].filter(f => /\.(md|doc|docx|pdf)$/i.test(f.name));
+  const files = [...fileList].filter(f =>
+    /\.(md|doc|docx|pdf|png|jpg|jpeg|gif|bmp|webp|tif|tiff|svg)$/i.test(f.name));
   if (!files.length) {
-    showToast('没有可上传的文件（仅支持 .md/.doc/.docx/.pdf）', true);
+    showToast('没有可上传的文件（仅支持 .md/.doc/.docx/.pdf 及图片）', true);
     return;
   }
   const fd = new FormData();
-  for (const f of files) fd.append('files', f);
+  for (const f of files) {
+    // 文件夹拖拽时 webkitRelativePath 含相对路径，供后端按路径匹配图片引用
+    fd.append('files', f, f.webkitRelativePath || f.name);
+  }
   showToast(`正在上传 ${files.length} 个文件…`);
   try {
     const resp = await fetch('/api/raw_files/upload', { method: 'POST', body: fd });
@@ -779,7 +848,13 @@ async function uploadFiles(fileList) {
     if (others.length) {
       msg += `；另有 ${others.length} 个跳过（${others.map(s => `${s.file}:${s.reason}`).join('、')}）`;
     }
-    showToast(msg + '，开始建立索引…', conflicts.length > 0);
+    const missing = data.missing_images || [];
+    if (missing.length) {
+      const names = [...new Set(missing.map(m => m.file))];
+      msg += `\n⚠ 以下文档引用了 ${missing.length} 张本地图片但未随之上传：${names.join('、')}`
+           + `\n含图片的 Markdown 请拖入整个文件夹，或用「+ 文件夹」按钮选择目录。`;
+    }
+    showToast(msg + '，开始建立索引…', conflicts.length > 0 || missing.length > 0);
     await loadRawFiles();  // 新文件立即出现在列表中（灰色，索引未建立）
     // 立即触发对应文件的索引创建流程（复用重建进度 UI）
     const r = await fetch('/api/rebuild', {
@@ -799,7 +874,55 @@ async function uploadFiles(fileList) {
   }
 }
 
+// 资产库 Markdown 拖入知识库：调用导入接口 → 触发重建
+async function importAssetFiles(paths) {
+  if (!paths.length) return;
+  if (!currentSessionId) { showToast('当前无活跃会话，无法导入资产文件', true); return; }
+  const mdPaths = paths.filter(p => /\.md$/i.test(p));
+  if (!mdPaths.length) {
+    showToast('仅支持导入 .md 文件', true);
+    return;
+  }
+  showToast(`正在导入 ${mdPaths.length} 个资产文档…`);
+  try {
+    const resp = await fetch('/api/raw_files/import_asset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: currentSessionId, paths: mdPaths })
+    });
+    const data = await resp.json();
+    if (!data.ok || !(data.saved || []).length) {
+      const reason = (data.skipped || []).map(s => `${s.file}（${s.reason}）`).join('、')
+                     || data.error || '未知错误';
+      showToast('导入失败：' + reason, true);
+      return;
+    }
+    const skipped = data.skipped || [];
+    let msg = `已导入 ${data.saved.length} 个文档`;
+    if (skipped.length) {
+      msg += `；${skipped.length} 个跳过：${skipped.map(s => s.file).join('、')}`;
+    }
+    showToast(msg + '，开始建立索引…', skipped.length > 0);
+    await loadRawFiles();
+    const r = await fetch('/api/rebuild', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: data.saved })
+    });
+    const rd = await r.json();
+    if (rd.ok) {
+      setRebuildingUI(true);
+      startPolling();
+    } else {
+      showToast('文件已导入，但触发索引创建失败：' + rd.message + '，可稍后手动重建', true);
+    }
+  } catch (e) {
+    showToast('导入失败：' + e.message, true);
+  }
+}
+
 // 侧边栏拖拽上传（不依赖编辑模式，任何时候都可用）
+// 支持两种来源：外部文件（Files）与资产库文件（application/x-asset-file）
 (function setupSidebarDrop() {
   const sidebar = document.getElementById('sidebar');
   let dragDepth = 0;  // dragenter/leave 在子元素间冒泡，用计数器判断是否真正离开侧边栏
@@ -807,36 +930,58 @@ async function uploadFiles(fileList) {
   function hasFiles(e) {
     return e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
   }
+  function hasAssetFile(e) {
+    return e.dataTransfer && [...(e.dataTransfer.types || [])].includes('application/x-asset-file');
+  }
   sidebar.addEventListener('dragenter', (e) => {
-    if (!hasFiles(e)) return;
+    if (!hasFiles(e) && !hasAssetFile(e)) return;
     e.preventDefault();
     dragDepth++;
     sidebar.classList.add('drag-over');
   });
   sidebar.addEventListener('dragover', (e) => {
-    if (!hasFiles(e)) return;
+    if (!hasFiles(e) && !hasAssetFile(e)) return;
     e.preventDefault();  // 必须阻止默认行为，否则不触发 drop
     e.dataTransfer.dropEffect = 'copy';
   });
   sidebar.addEventListener('dragleave', (e) => {
-    if (!hasFiles(e)) return;
+    if (!hasFiles(e) && !hasAssetFile(e)) return;
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) sidebar.classList.remove('drag-over');
   });
   sidebar.addEventListener('drop', async (e) => {
-    if (!hasFiles(e)) return;
+    const isAsset = hasAssetFile(e);
+    if (!hasFiles(e) && !isAsset) return;
     e.preventDefault();
     dragDepth = 0;
     sidebar.classList.remove('drag-over');
-    const files = [...(e.dataTransfer.files || [])];
-    if (files.length) await uploadFiles(files);
+    if (isAsset) {
+      // 资产库文件：解析路径数组后导入知识库
+      const raw = e.dataTransfer.getData('application/x-asset-file')
+                || e.dataTransfer.getData('text/plain');
+      let paths = [];
+      try { paths = JSON.parse(raw || '[]'); } catch (_) { paths = []; }
+      if (paths.length) await importAssetFiles(paths);
+    } else {
+      // 优先用 webkitGetAsEntry 递归读取文件夹（WKWebView 拖拽文件夹时 dataTransfer.files 可能不含内部文件）
+      const items = e.dataTransfer.items;
+      let collected = [];
+      if (items && items.length && items[0].webkitGetAsEntry) {
+        for (const item of items) {
+          const entry = item.webkitGetAsEntry();
+          if (entry) await collectFilesFromEntry(entry, '', collected);
+        }
+      }
+      const files = collected.length ? collected : [...(e.dataTransfer.files || [])];
+      if (files.length) await uploadFiles(files);
+    }
   });
   // 兜底：拖出窗口/异常中断时复位状态
   window.addEventListener('dragend', () => { dragDepth = 0; sidebar.classList.remove('drag-over'); });
 
   // 阻止浏览器默认行为：文件拖到侧边栏以外的区域时，不应直接在浏览器中打开文件
   ['dragover', 'drop'].forEach(ev => window.addEventListener(ev, (e) => {
-    if (hasFiles(e) && !sidebar.contains(e.target)) e.preventDefault();
+    if ((hasFiles(e) || hasAssetFile(e)) && !sidebar.contains(e.target)) e.preventDefault();
   }));
 })();
 

@@ -16,6 +16,7 @@ from sources.core.paths import BASE
 
 from sources.docproc import doc_rebuilder
 from sources.docproc import doc_to_md
+from sources.docproc import md_parser
 from sources.docproc import pdf_to_md
 from sources.docproc import word_to_md
 from sources.imggen import image_io
@@ -864,3 +865,59 @@ def _process_zip_upload(zip_data, dest_dir, skipped):
                 _process_zip_upload(data, sub_dest, skipped)
             else:
                 skipped.append({"name": member, "reason": "不支持的文件类型"})
+
+
+# ============================== Markdown 图片引用收集与改写 ==============================
+
+# 复用 md_parser 的图片引用正则与判定规则，保持口径一致
+_IMAGE_REF_RE = md_parser._IMAGE_REF_RE
+_REMOTE_RE = md_parser._REMOTE_RE
+_IMAGE_SUFFIXES = md_parser._IMAGE_SUFFIXES
+_split_image_ref = md_parser._split_image_ref
+
+
+def scan_md_local_image_refs(md_text):
+    """扫描 Markdown 文本中的本地图片引用，返回去重后的 src 列表（保持首次出现顺序）。
+
+    本地图片：非远程（http/https/ftp/file/data:）且扩展名在 _IMAGE_SUFFIXES 中。
+    src 可含空白（资产库导出的绝对路径含空格），通过 _split_image_ref 与 title 分离。
+    """
+    seen = set()
+    refs = []
+    for m in _IMAGE_REF_RE.finditer(md_text):
+        src, _title = _split_image_ref(m.group(2))
+        if _REMOTE_RE.match(src):
+            continue
+        if Path(src).suffix.lower() not in _IMAGE_SUFFIXES:
+            continue
+        if src not in seen:
+            seen.add(src)
+            refs.append(src)
+    return refs
+
+
+def rewrite_md_image_refs(md_text, rewrite_map):
+    """按 rewrite_map（旧 src -> 新 src）改写 Markdown 中的图片引用。
+
+    不在 rewrite_map 中的引用原样保留，title 一并保留。
+    """
+    if not rewrite_map:
+        return md_text
+
+    def _repl(m):
+        alt = m.group(1)
+        src, title = _split_image_ref(m.group(2))
+        new_src = rewrite_map.get(src)
+        if new_src is None:
+            return m.group(0)
+        if title:
+            return f'![{alt}]({new_src} "{title}")'
+        return f'![{alt}]({new_src})'
+
+    return _IMAGE_REF_RE.sub(_repl, md_text)
+
+
+def raw_images_dir(raw_dir, stem):
+    """返回 Raw 下该 Markdown 专属图片目录：Raw/images/<stem>/。"""
+    return Path(raw_dir) / "images" / stem
+

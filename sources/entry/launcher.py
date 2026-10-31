@@ -428,6 +428,77 @@ def main():
     # 注意：JS prompt() 已由前端 appPrompt() 自定义模态框替代，
     # 不再需要补 pywebview 的 prompt 委托（补委托会因 pyobjc block 签名问题崩溃）。
 
+    # macOS：pywebview 的 WKWebView 后端在处理 <input type="file" webkitdirectory>
+    # 时，弹出的 NSOpenPanel 不允许选目录（canChooseDirectories=NO），导致选中
+    # 文件夹后"打开"按钮置灰。这里 monkeypatch BrowserView.create_file_dialog，
+    # 对 OPEN_DIALOG 额外打开 canChooseDirectories，使文件与文件夹均可选择。
+    # 不替换 delegate 方法，避免触发 pyobjc_method_signature 在打包环境下
+    # 的符号查找崩溃（PyObjCMethodSignature_WithMetaData symbol not found）。
+    if sys.platform == 'darwin':
+        try:
+            import webview.platforms.cocoa as _cocoa
+
+            _AppKit = _cocoa.AppKit
+            _Foundation = _cocoa.Foundation
+            _AppHelper = _cocoa.AppHelper
+            _SAVE_DIALOG = _cocoa.SAVE_DIALOG
+            _FOLDER_DIALOG = _cocoa.FOLDER_DIALOG
+
+            def _patched_create_file_dialog(self, dialog_type, directory, allow_multiple,
+                                            save_filename, file_filter, main_thread=False):
+                def create_dialog(*args):
+                    dlg_type = args[0]
+
+                    if dlg_type == _SAVE_DIALOG:
+                        save_name = args[2]
+                        save_dlg = _AppKit.NSSavePanel.savePanel()
+                        save_dlg.setTitle_(self.localization['global.saveFile'])
+                        if directory:
+                            save_dlg.setDirectoryURL_(_Foundation.NSURL.fileURLWithPath_(directory))
+                        if save_name:
+                            save_dlg.setNameFieldStringValue_(save_name)
+                        if save_dlg.runModal() == _AppKit.NSFileHandlingPanelOKButton:
+                            self._file_name = save_dlg.filename()
+                        else:
+                            self._file_name = None
+                    else:
+                        multi = args[1]
+                        open_dlg = _AppKit.NSOpenPanel.openPanel()
+                        # 允许选文件
+                        open_dlg.setCanChooseFiles_(dlg_type != _FOLDER_DIALOG)
+                        # 修复点：OPEN_DIALOG 也允许选目录（webkitdirectory 需要）
+                        open_dlg.setCanChooseDirectories_(True)
+                        open_dlg.setAllowsMultipleSelection_(multi)
+                        if file_filter:
+                            open_dlg.setAllowedFileTypes_(file_filter[0][1])
+                            if len(file_filter) > 1:
+                                chooser = _cocoa.BrowserView.FileFilterChooser.alloc().initWithFilter_(file_filter)
+                                open_dlg.setAccessoryView_(chooser)
+                                open_dlg.setAccessoryViewDisclosed_(True)
+                        if directory:
+                            open_dlg.setDirectoryURL_(_Foundation.NSURL.fileURLWithPath_(directory))
+                        if open_dlg.runModal() == _AppKit.NSFileHandlingPanelOKButton:
+                            files = open_dlg.filenames()
+                            self._file_name = tuple(files)
+                        else:
+                            self._file_name = None
+
+                    if not main_thread:
+                        self._file_name_semaphore.release()
+
+                if main_thread:
+                    create_dialog(dialog_type, allow_multiple, save_filename)
+                else:
+                    _AppHelper.callAfter(create_dialog, dialog_type, allow_multiple, save_filename)
+                    self._file_name_semaphore.acquire()
+
+                return self._file_name
+
+            _cocoa.BrowserView.create_file_dialog = _patched_create_file_dialog
+        except Exception:
+            # 非 macOS 原生环境或 pywebview 内部结构变化时，跳过不影响启动
+            pass
+
     # 恢复上次窗口位置、大小与最大化状态（首次运行用默认值）。
     # maximized 直接传给 create_window——pywebview 在 WinForms Form 构造阶段
     # 就把 WindowState 设成 Maximized，Show 出来时直接最大化，完全看不到

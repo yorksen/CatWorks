@@ -88,27 +88,29 @@ class PageApiMixin:
             return False
         return True
     def _route_get_wiki(self, path):
-        """转换文档图片静态服务 /wiki_images/<rel>（防路径穿越）"""
+        """文档图片静态服务：/wiki_images/<rel>（Wiki/images）与 /raw_images/<rel>（Raw/images），均防路径穿越"""
         if path.startswith("/wiki_images/"):
-            # 转换文档图片静态服务（防路径穿越）
             rel = unquote(path[len("/wiki_images/"):])
             base = (doc_rebuilder.SOURCE_DIR.parent / "images").resolve()
-            target = (base / rel).resolve()
-            if base != target and base not in target.parents:
-                self.send_response(403)
-                self.end_headers()
-                return True
-            if not target.is_file():
-                self.send_response(404)
-                self.end_headers()
-                return True
-            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(target.stat().st_size))
-            self.end_headers()
-            with open(target, "rb") as f:
-                self.wfile.write(f.read())
+        elif path.startswith("/raw_images/"):
+            rel = unquote(path[len("/raw_images/"):])
+            base = (doc_rebuilder.RAW_DIR / "images").resolve()
         else:
             return False
+        target = (base / rel).resolve()
+        if base != target and base not in target.parents:
+            self.send_response(403)
+            self.end_headers()
+            return True
+        if not target.is_file():
+            self.send_response(404)
+            self.end_headers()
+            return True
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(target.stat().st_size))
+        self.end_headers()
+        with open(target, "rb") as f:
+            self.wfile.write(f.read())
         return True
