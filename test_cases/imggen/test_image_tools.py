@@ -296,14 +296,16 @@ def test_edit_image_unsupported_model_guard(tool_env, monkeypatch):
     assert tools.generate_image.func("一只猫").startswith("已生成图片")
 
 
-def test_edit_image_falls_back_to_main_model(tool_env, monkeypatch):
-    """编辑模型留空时复用 image_model。"""
+def test_edit_image_empty_edit_model_not_fallback(tool_env, monkeypatch):
+    """图生图模型留空 = 未设置：不发起请求，也不回退文生图模型（AC-19）。"""
     tools, ctx, root = tool_env
     _patch_config(monkeypatch, edit_model="")
     _asset_image(root)
     calls = _install_client(monkeypatch, tools)
-    tools.edit_image.func("改一下", ["images/cat.png"])
-    assert calls[0]["model"] == "qwen-image-3.0-pro"
+    out = tools.edit_image.func("改一下", ["images/cat.png"])
+    assert out.startswith("错误：") and "尚未设置图生图模型" in out
+    assert calls == []
+    assert tools.generate_image.func("一只猫").startswith("已生成图片")
 
 
 # ---- 失败语义 ----

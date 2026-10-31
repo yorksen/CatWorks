@@ -102,9 +102,9 @@ def test_llm_max_tokens_invalid_falls_back_to_default(config_module, invalid):
     assert cfg["llm_max_tokens"] == config_module.DEFAULTS["llm_max_tokens"]
 
 
-@pytest.mark.parametrize("value,expected", [(0, 4), (101, 4), ("abc", 4), (8, 8), (100, 100)])
+@pytest.mark.parametrize("value,expected", [(0, 8), (101, 8), ("abc", 8), (8, 8), (100, 100)])
 def test_rebuild_max_workers_range(config_module, value, expected):
-    """rebuild_max_workers 限定 1~100，越界/非法回退默认 4。"""
+    """rebuild_max_workers 限定 1~100，越界/非法回退默认 8。"""
     cfg = config_module.save_config({"rebuild_max_workers": value})
     assert cfg["rebuild_max_workers"] == expected
 

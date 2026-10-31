@@ -29,13 +29,21 @@ MAX_PROMPT_CHARS = 5000
 _EDIT_UNSUPPORTED_MODELS = {"z-image-turbo"}
 
 
-def _config_or_error():
-    """读取当前图像配置；未配置时返回 (None, 错误文案)。"""
+def _config_or_error(need_edit_model=False):
+    """读取当前图像配置；未配置时返回 (None, 错误文案)。
+
+    need_edit_model=True 时只要求「图生图模型」，用于 edit_image；
+    否则要求「文生图模型」。两类模型与 Key 均不回退到其他分组。
+    """
     cfg = app_core.get_image_config()
     if not cfg.get("api_key"):
         return None, ("错误：尚未配置图像生成的 DashScope API Key，"
-                      "请在「设置 → 图像生成模型」中填写。")
-    if not cfg.get("model"):
+                      "请在「设置 → 图像生成模型」中填写（不会复用大模型的 Key）。")
+    if need_edit_model:
+        if not cfg.get("edit_model"):
+            return None, ("错误：尚未设置图生图模型，"
+                          "请在「设置 → 图像生成模型」中选择图生图模型。")
+    elif not cfg.get("model"):
         return None, ("错误：尚未配置图像生成模型，"
                       "请在「设置 → 图像生成模型」中选择模型并填写 DashScope API Key。")
     return cfg, None
@@ -256,13 +264,10 @@ def edit_image(prompt: str, references: list[str], path: str = "", size: str = "
       size        可选尺寸，形如 "1024x1024"；留空由模型自动推荐
 
     成功后返回保存路径与参考图信息；失败返回以「错误：」开头的中文说明。"""
-    cfg, err = _config_or_error()
+    cfg, err = _config_or_error(need_edit_model=True)
     if err:
         return err
-    edit_model = cfg.get("edit_model") or cfg.get("model") or ""
-    if not edit_model:
-        return ("错误：尚未配置图像编辑模型，"
-                "请在「设置 → 图像生成模型」中填写图生图模型或图像模型。")
+    edit_model = cfg.get("edit_model") or ""
     if edit_model.lower() in _EDIT_UNSUPPORTED_MODELS:
         return (f"错误：模型 {edit_model} 不支持图生图，"
                 "请在「设置 → 图像生成模型」中更换编辑模型。")

@@ -9,12 +9,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SETTINGS_JS = (ROOT / "static" / "settings.js").read_text(encoding="utf-8")
+INDEX_HTML = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
 
 
 def test_fill_model_select_supports_allow_empty():
-    """fillModelSelect 支持 allowEmpty 参数：顶部追加 value='' 的「（不启用）」选项。"""
-    assert "function fillModelSelect(sel, custom, choices, current, allowEmpty)" in SETTINGS_JS
+    """fillModelSelect 支持 allowEmpty + emptyLabel：顶部追加 value='' 的空选项。"""
+    assert "function fillModelSelect(sel, custom, choices, current, allowEmpty, emptyLabel)" in SETTINGS_JS
     assert "（不启用）" in SETTINGS_JS
+    assert "（未设置）" in SETTINGS_JS
     assert "o0.value = '';" in SETTINGS_JS
     # 空选项被选中时不展示自定义输入框
     assert "if (allowEmpty && !current)" in SETTINGS_JS
@@ -26,6 +28,64 @@ def test_image_model_select_uses_allow_empty():
     assert "fillModelSelect(im, imc, [], '', true);" in SETTINGS_JS
     assert "fillModelSelect(im, imc, j.image_model_choices || [], c.image_model || '', true);" in SETTINGS_JS
     assert "fillModelSelect(im, imc, d.image_model_choices, d.image_model, true);" in SETTINGS_JS
+
+
+def test_edit_model_is_select_with_unset_option():
+    """图生图模型是下拉框，候选与图像模型同源，空选项文案为「（未设置）」（AC-19）。"""
+    assert "fillModelSelect(document.getElementById('cfgImgEditModel')" in SETTINGS_JS
+    assert SETTINGS_JS.count("'（未设置）'") >= 3
+    # 加载 / 恢复默认 / 初始化三处都要填充
+    assert "c.image_edit_model || ''" in SETTINGS_JS
+    assert "d.image_edit_model, true, '（未设置）'" in SETTINGS_JS
+
+
+def test_edit_model_value_read_from_select_or_custom():
+    """保存时按下拉（或自定义输入框）取值，不再直接读输入框 value。"""
+    assert ("getModelValue(document.getElementById('cfgImgEditModel'), "
+            "document.getElementById('cfgImgEditModelCustom'))") in SETTINGS_JS
+
+
+def test_edit_model_select_binds_custom_toggle():
+    """图生图模型下拉绑定「自定义…」切换。"""
+    assert ("bindModelSelectToggle(document.getElementById('cfgImgEditModel'), "
+            "document.getElementById('cfgImgEditModelCustom'));") in SETTINGS_JS
+
+
+def test_refresh_keeps_empty_edit_model():
+    """刷新列表后图生图模型为空则保持为空（不自动选中第一个）。"""
+    assert "function _refillEditModelSelect(newList)" in SETTINGS_JS
+    assert "_refillEditModelSelect(j[m.choices]);" in SETTINGS_JS
+    assert "_refillEditModelSelect(j.image_model_choices);" in SETTINGS_JS
+
+
+def test_image_key_empty_does_not_block_apply():
+    """图像分组整体可停用：图像 Key 留空也允许「应用」，只是图像功能不可用（AC-4）。"""
+    # 不再有「模型非空但图像 Key 为空就阻止保存」的校验，也不抢大模型 Key 兜底
+    assert "(imgModel || imgEditModel) && !document.getElementById('cfgImgDashKey')" not in SETTINGS_JS
+    assert "图像生成需要填写图像分组的 DashScope API Key" not in SETTINGS_JS
+    assert "&& !document.getElementById('cfgLlmDashKey').value.trim()" not in SETTINGS_JS
+    # 图像 Key 仍照常提交（留空即未设置）
+    assert "image_dashscope_api_key: document.getElementById('cfgImgDashKey').value.trim()," in SETTINGS_JS
+
+
+def test_image_key_row_matches_other_groups():
+    """图像 Key 行的申请提示与其他模型分组一致；图生图模型不再挂额外提示（AC-19）。"""
+    # 图生图模型行不再显示「未设置时不提供图生图能力」之类的提示
+    assert "未设置时不提供图生图能力" not in INDEX_HTML
+    # 图像 Key 行提供与其他分组相同的「没有密钥？前往阿里云百炼申请」链接
+    img_key_row = INDEX_HTML.split('id="imgDashKeyRow"')[1].split('</div>')[0]
+    assert "没有密钥？" in img_key_row
+    assert "前往阿里云百炼申请 DashScope API Key" in img_key_row
+    assert 'href="https://bailian.console.aliyun.com/?apiKey=1#/api-key"' in img_key_row
+    assert "留空表示未设置图像生成分组的 Key" not in INDEX_HTML
+
+
+def test_settings_header_sticky_when_scrolling():
+    """设置页顶部标题栏在内容滚动时固定（position: sticky; top: 0）。"""
+    css = (ROOT / "static" / "app.css").read_text(encoding="utf-8")
+    header = next(l for l in css.splitlines() if ".settings-header {" in l)
+    assert "position: sticky" in header
+    assert "top: 0" in header
 
 
 def test_other_model_selects_stay_required():

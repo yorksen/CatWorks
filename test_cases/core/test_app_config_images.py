@@ -4,7 +4,7 @@
 - AC-3：首次启动 / 旧配置缺 `image_model` 时默认为 `qwen-image-3.0-pro`；
   清空 `image_model` 允许保存（表示未启用），不报错；
 - AC-2：`image_provider` 传入 `local` 或任意非法值一律归一为 `dashscope`；
-- AC-5：图像 key 空时 `get_dashscope_key("image")` 回退到 LLM key；
+- AC-5：图像 key 留空即未设置，`get_dashscope_key("image")` 不回退 LLM key；
 - AC-14：四个图像配置项保存后可从 config.json 正确回读；
 - 环境变量 `DASHSCOPE_API_KEY` 播种四类 key（含图像）；
 - 旧版单一 `dashscope_api_key` 迁移时同时回填图像 key；
@@ -40,19 +40,20 @@ def _write_config(config_module, data: dict):
 # ---- 默认值 ----
 
 def test_default_image_fields(config_module):
-    """AC-3：无配置文件时图像模型默认为 qwen-image-3.0-pro，编辑模型为空。"""
+    """AC-3：无配置文件时图像模型默认为 qwen-image-3.0-pro，图生图模型同款默认。"""
     cfg = config_module.load_config(force=True)
     assert cfg["image_provider"] == "dashscope"
     assert cfg["image_model"] == "qwen-image-3.0-pro"
-    assert cfg["image_edit_model"] == ""
+    assert cfg["image_edit_model"] == "qwen-image-3.0-pro"
     assert cfg["image_dashscope_api_key"] == ""
 
 
 def test_legacy_config_without_image_model_gets_default(config_module):
-    """AC-3：旧配置无 image_model 时读取补默认值。"""
+    """AC-3：旧配置无 image_model / image_edit_model 时读取补默认值。"""
     _write_config(config_module, {"llm_model": "qwen-max"})
     cfg = config_module.load_config(force=True)
     assert cfg["image_model"] == "qwen-image-3.0-pro"
+    assert cfg["image_edit_model"] == "qwen-image-3.0-pro"
     assert cfg["image_provider"] == "dashscope"
 
 
@@ -103,7 +104,7 @@ def test_image_model_trimmed_and_truncated(config_module):
 
 
 def test_image_edit_model_empty_kept(config_module):
-    """图生图模型留空保持为空（由上层回退到 image_model）。"""
+    """AC-19：图生图模型留空保持为空（表示未设置，不回退 image_model）。"""
     cfg = config_module.save_config({"image_edit_model": "   "})
     assert cfg["image_edit_model"] == ""
 
@@ -134,19 +135,19 @@ def test_image_key_not_overridden_by_legacy(config_module):
     assert cfg["image_dashscope_api_key"] == "sk-new"
 
 
-# ---- get_dashscope_key("image") 回退（AC-5）----
+# ---- get_dashscope_key("image") 独立存储（AC-20）----
 
-def test_get_dashscope_key_image_fallback(config_module):
-    """图像 key 为空、LLM key 非空时回退到 LLM key。"""
+def test_get_dashscope_key_image_empty_no_fallback(config_module):
+    """图像 key 留空即未设置，不回退大模型 key。"""
     from sources.core import app_core
 
     config_module.save_config({"llm_dashscope_api_key": "sk-llm",
                                "image_dashscope_api_key": ""})
-    assert app_core.get_dashscope_key("image") == "sk-llm"
+    assert app_core.get_dashscope_key("image") == ""
 
 
 def test_get_dashscope_key_image_own_key(config_module):
-    """图像分组配置了独立 key 时优先使用自身 key。"""
+    """图像分组配置了独立 key 时使用自身 key。"""
     from sources.core import app_core
 
     config_module.save_config({"llm_dashscope_api_key": "sk-llm",
@@ -157,7 +158,7 @@ def test_get_dashscope_key_image_own_key(config_module):
 # ---- get_image_config 结构 ----
 
 def test_get_image_config_shape(config_module):
-    """get_image_config 返回 provider/model/edit_model/api_key，编辑模型回退主模型。"""
+    """get_image_config 返回 provider/model/edit_model/api_key；编辑模型留空即未设置（AC-19）。"""
     from sources.core import app_core
 
     config_module.save_config({"image_model": "qwen-image-3.0-pro",
@@ -165,7 +166,29 @@ def test_get_image_config_shape(config_module):
                                "image_dashscope_api_key": "sk-img"})
     cfg = app_core.get_image_config()
     assert cfg == {"provider": "dashscope", "model": "qwen-image-3.0-pro",
-                   "edit_model": "qwen-image-3.0-pro", "api_key": "sk-img"}
+                   "edit_model": "", "api_key": "sk-img"}
+
+
+def test_get_image_config_edit_model_independent(config_module):
+    """图生图模型可独立于文生图模型设置（AC-19）。"""
+    from sources.core import app_core
+
+    config_module.save_config({"image_model": "qwen-image-3.0-pro",
+                               "image_edit_model": "wan2.7-image-pro",
+                               "image_dashscope_api_key": "sk-img"})
+    cfg = app_core.get_image_config()
+    assert cfg["model"] == "qwen-image-3.0-pro"
+    assert cfg["edit_model"] == "wan2.7-image-pro"
+
+
+def test_get_image_config_api_key_no_fallback(config_module):
+    """图像 key 留空时 api_key 为空，不复用大模型 key（AC-20）。"""
+    from sources.core import app_core
+
+    config_module.save_config({"image_model": "qwen-image-3.0-pro",
+                               "image_dashscope_api_key": "",
+                               "llm_dashscope_api_key": "sk-llm"})
+    assert app_core.get_image_config()["api_key"] == ""
 
 
 def test_get_image_config_reads_latest_each_call(config_module):
