@@ -17,6 +17,7 @@
 """
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -33,6 +34,60 @@ from sources.agents.agent_context import (
     _get_assets_root,
     _get_session_id,
 )
+
+
+# 匹配 Markdown 图片语法中引用 SessionFiles 临时图片的 URL：
+# ![alt](/api/session_ext_image?sid=X&key=Y)
+_SESSION_IMAGE_MD_RE = re.compile(
+    r'!\[([^\]]*)\]\((/api/session_ext_image\?[^)]*)\)'
+)
+
+
+def _migrate_session_images_in_md(content, assets_root, sid):
+    """把 Markdown 中引用的 SessionFiles 临时图片迁移到资产目录。
+
+    扫描 ``![alt](/api/session_ext_image?sid=X&key=Y)``：
+    - 仅处理 sid 与当前会话一致的引用；sid 不一致、无 key、图片不存在、复制失败
+      时均保留原 URL，不中断写入。
+    - 命中时把图片从 SessionFiles 复制到 ``assets_root/images/<key>``
+      （已存在则跳过，key 含内容 md5，天然去重），并重写为 ``![alt](images/<key>)``。
+
+    返回 (new_content, migrated_rel_paths)。
+    """
+    if not content or not sid or assets_root is None:
+        return content, []
+    from sources.webui import uploads
+    from urllib.parse import urlparse, parse_qs
+
+    migrated = []
+    root = Path(assets_root)
+
+    def repl(m):
+        alt = m.group(1)
+        url = m.group(2)
+        qs = parse_qs(urlparse(url).query)
+        img_sid = (qs.get("sid") or [""])[0]
+        key = (qs.get("key") or [""])[0]
+        if img_sid != sid or not key:
+            return m.group(0)
+        src = uploads.load_session_ext_image(img_sid, key)
+        if src is None:
+            return m.group(0)
+        try:
+            dest_dir = root / "images"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / key
+            if not dest.exists():
+                shutil.copy2(src, dest)
+            rel = f"images/{key}"
+            if rel not in migrated:
+                migrated.append(rel)
+            return f"![{alt}]({rel})"
+        except Exception:
+            return m.group(0)
+
+    new_content = _SESSION_IMAGE_MD_RE.sub(repl, content)
+    return new_content, migrated
 
 
 @tool
@@ -176,9 +231,12 @@ def create_file(path: str, content: str = "") -> str:
         return f"错误：路径「{path}」不合法或越出资产目录范围。"
     target = _ensure_md(target)
     try:
+        root = _get_assets_root().resolve()
+        sid = _get_session_id()
+        content, _ = _migrate_session_images_in_md(content or "", root, sid)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content or "", encoding="utf-8")
-        rel = target.relative_to(_get_assets_root().resolve())
+        target.write_text(content, encoding="utf-8")
+        rel = target.relative_to(root)
         _flag_file_ops({"tool": "create_file", "path": str(rel)})
         return f"已创建文件：{rel}"
     except Exception as e:
@@ -249,9 +307,14 @@ def _write_asset_file(path: str, content: str, append: bool) -> str:
             else:
                 base = target.read_text(encoding="utf-8") if target.is_file() else ""
             new_content = base + content
-            result = f"已追加写入：{rel}（本次 {len(content)} 字符，累计 {len(new_content)} 字符）"
         else:
             new_content = content
+        # 落盘前迁移 Markdown 中引用的 SessionFiles 临时图片到资产目录
+        # （对当前编辑态文件同样生效：内存中保存的是迁移后的内容）
+        new_content, _migrated = _migrate_session_images_in_md(new_content, root, sid)
+        if append:
+            result = f"已追加写入：{rel}（本次 {len(content)} 字符，累计 {len(new_content)} 字符）"
+        else:
             result = f"已写入文件：{rel}（{len(content)} 字符）"
         if editing:
             editor_state.mark_dirty(sid, rel, new_content, target)
@@ -743,7 +806,16 @@ def save_asset_file(path: str) -> str:
     sid = _get_session_id()
     if not sid:
         return "错误：当前问答没有会话上下文，无法存档。"
-    res = editor_state.save(sid, path)
+    # 落盘前迁移编辑态内存中引用的 SessionFiles 临时图片到资产目录。
+    # 若内容由 LLM 写入（_write_asset_file 已迁移），此处为幂等的二次校验；
+    # 若内容来自前端编辑器（用户粘贴了含临时图片引用的文本），此处完成迁移。
+    dirty = editor_state.get_dirty(sid, path)
+    assets_root = _get_assets_root()
+    if dirty is not None and assets_root is not None:
+        migrated, _ = _migrate_session_images_in_md(dirty, assets_root, sid)
+        res = editor_state.save(sid, path, content=migrated)
+    else:
+        res = editor_state.save(sid, path)
     if not res.get("ok"):
         return f"存档失败：{res.get('error', '未知错误')}"
     if res.get("saved"):
