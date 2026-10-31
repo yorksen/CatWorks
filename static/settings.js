@@ -62,6 +62,11 @@ function fmtTokenChoice(v) {
   const n = Number(v);
   return n >= 1024 ? (n / 1024) + 'k' : String(v);
 }
+// 图像生成超时档位（秒）：300 -> "5 分钟"
+const IMAGE_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1500, 1800];
+function fmtImageTimeoutChoice(v) {
+  return (Number(v) / 60) + ' 分钟';
+}
 // 并发数取值 + 校验：必须是 1~100 的整数，非法返回 null
 function getWorkerValue() {
   const raw = getModelValue(document.getElementById('cfgWorkers'), document.getElementById('cfgWorkersCustom'));
@@ -227,6 +232,8 @@ async function openSettings() {
   fillModelSelect(im, imc, [], '', true);
   fillModelSelect(document.getElementById('cfgImgEditModel'),
                   document.getElementById('cfgImgEditModelCustom'), [], '', true, '（未设置）');
+  fillChoiceSelect(document.getElementById('cfgImgGenTimeout'), IMAGE_TIMEOUT_CHOICES, 300, fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgImgEditTimeout'), IMAGE_TIMEOUT_CHOICES, 300, fmtImageTimeoutChoice);
   document.getElementById('cfgMaxRounds').innerHTML = '';
   document.getElementById('cfgMaxTokens').innerHTML = '';
   try {
@@ -252,6 +259,12 @@ async function openSettings() {
     fillModelSelect(wk, wkc, (j.rebuild_worker_choices || []).map(String), String(c.rebuild_max_workers || 8));
     fillChoiceSelect(document.getElementById('cfgMaxRounds'), j.agent_max_rounds_choices || [], c.agent_max_rounds || 30);
     fillChoiceSelect(document.getElementById('cfgMaxTokens'), j.llm_max_tokens_choices || [], c.llm_max_tokens || 8192, fmtTokenChoice);
+    fillChoiceSelect(document.getElementById('cfgImgGenTimeout'),
+                     j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
+                     c.image_gen_timeout || 300, fmtImageTimeoutChoice);
+    fillChoiceSelect(document.getElementById('cfgImgEditTimeout'),
+                     j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
+                     c.image_edit_timeout || 300, fmtImageTimeoutChoice);
     // 提供方与本地连接信息
     document.getElementById('cfgLlmProvider').value = c.llm_provider || 'dashscope';
     document.getElementById('cfgEmbProvider').value = c.embedding_provider || 'dashscope';
@@ -303,6 +316,8 @@ async function openSettings() {
       image_model: 'qwen-image-3.0-pro',
       image_edit_model: 'qwen-image-3.0-pro',
       image_dashscope_api_key: '',
+      image_gen_timeout: 300,
+      image_edit_timeout: 300,
       rebuild_max_workers: c.rebuild_max_workers || 8,
       agent_max_rounds: c.agent_max_rounds || 30,
       llm_max_tokens: c.llm_max_tokens || 8192,
@@ -314,6 +329,7 @@ async function openSettings() {
       embedding_model_choices: j.embedding_model_choices || [],
       vision_model_choices: j.vision_model_choices || [],
       image_model_choices: j.image_model_choices || [],
+      image_timeout_choices: j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
       rebuild_worker_choices: j.rebuild_worker_choices || [],
       agent_max_rounds_choices: j.agent_max_rounds_choices || [],
       llm_max_tokens_choices: j.llm_max_tokens_choices || [],
@@ -351,6 +367,10 @@ function resetToDefaultConfig() {
   fillModelSelect(wk, wkc, d.rebuild_worker_choices.map(String), String(d.rebuild_max_workers));
   fillChoiceSelect(document.getElementById('cfgMaxRounds'), d.agent_max_rounds_choices, d.agent_max_rounds);
   fillChoiceSelect(document.getElementById('cfgMaxTokens'), d.llm_max_tokens_choices, d.llm_max_tokens, fmtTokenChoice);
+  fillChoiceSelect(document.getElementById('cfgImgGenTimeout'),
+                   d.image_timeout_choices, d.image_gen_timeout, fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgImgEditTimeout'),
+                   d.image_timeout_choices, d.image_edit_timeout, fmtImageTimeoutChoice);
   document.getElementById('cfgLlmProvider').value = d.llm_provider;
   document.getElementById('cfgEmbProvider').value = d.embedding_provider;
   document.getElementById('cfgLlmLocalModel').value = d.llm_local_model;
@@ -574,6 +594,8 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     image_model: imgModel,
     image_edit_model: imgEditModel,
     image_dashscope_api_key: document.getElementById('cfgImgDashKey').value.trim(),
+    image_gen_timeout: parseInt(document.getElementById('cfgImgGenTimeout').value, 10) || 300,
+    image_edit_timeout: parseInt(document.getElementById('cfgImgEditTimeout').value, 10) || 300,
     system_prompt: document.getElementById('cfgSystemPrompt').value,
     expose_network: document.getElementById('cfgExposeNetwork').checked,
     retrieval_threshold: Number(document.getElementById('cfgThreshold').value),

@@ -151,10 +151,10 @@ def test_wan_async_failed_reports_code_and_message(env):
 
 
 def test_async_poll_timeout():
-    """轮询超出总时限 → 300 秒超时错误（AC-7）。"""
+    """轮询超出总时限 → 超时错误（提示调大配置）。"""
     import time
 
-    with pytest.raises(client.ImageGenError, match="图像生成超时（300 秒）"):
+    with pytest.raises(client.ImageGenError, match="图像生成超时（已超过设置的最大等待时间"):
         client._poll_task("t1", "sk", time.monotonic() - 1)
 
 
@@ -244,12 +244,14 @@ def test_download_jpeg_keeps_kind(env, monkeypatch):
 
 # ---- 长耗时生成：读超时上限与重试策略 ----
 
-def test_qwen_sync_read_timeout_240_and_no_retry(env, monkeypatch):
-    """千问同步生成读超时放宽到 240 秒（实测 60~150 秒），且非幂等不重发。"""
+def test_qwen_sync_read_timeout_follows_config_and_no_retry(env, monkeypatch):
+    """千问同步生成读超时跟随配置的总超时（不再固定 240 秒），且非幂等不重发。"""
     monkeypatch.setattr(client.time, "sleep", lambda s: None)
     t = env({("POST", client.MULTIMODAL_URL): _sync_payload()})
-    client.generate_images("猫", model="qwen-image-3.0-pro", api_key="sk")
-    assert t.calls[0]["timeout"] == (10, 240)
+    client.generate_images("猫", model="qwen-image-3.0-pro", api_key="sk", timeout=300)
+    conn, read = t.calls[0]["timeout"]
+    assert conn == 10
+    assert 290 < read <= 300  # 读超时 = 配置的总超时（含 deadline 扣除的微小时间）
     assert t.calls[0]["retry"] is False
 
 

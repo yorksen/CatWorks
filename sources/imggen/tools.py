@@ -237,7 +237,8 @@ def generate_image(prompt: str, path: str = "", size: str = "") -> str:
         return f"错误：{e}"
     try:
         results = client.generate_images(
-            text, model=cfg["model"], api_key=cfg["api_key"], size=size)
+            text, model=cfg["model"], api_key=cfg["api_key"], size=size,
+            timeout=cfg.get("gen_timeout") or client.IMAGE_JOB_TIMEOUT)
     except client.ImageGenError as e:
         return f"错误：{e}"
     if not results:
@@ -303,7 +304,8 @@ def edit_image(prompt: str, references: list[str], path: str = "", size: str = "
     try:
         results = client.generate_images(
             text, model=edit_model, api_key=cfg["api_key"],
-            references=resolved, size=size)
+            references=resolved, size=size,
+            timeout=cfg.get("edit_timeout") or client.IMAGE_JOB_TIMEOUT)
     except client.ImageGenError as e:
         return f"错误：{e}"
     if not results:

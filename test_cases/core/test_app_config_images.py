@@ -158,7 +158,8 @@ def test_get_dashscope_key_image_own_key(config_module):
 # ---- get_image_config 结构 ----
 
 def test_get_image_config_shape(config_module):
-    """get_image_config 返回 provider/model/edit_model/api_key；编辑模型留空即未设置（AC-19）。"""
+    """get_image_config 返回 provider/model/edit_model/api_key/gen_timeout/edit_timeout；
+    编辑模型留空即未设置（AC-19），超时默认 300 秒（AC-22）。"""
     from sources.core import app_core
 
     config_module.save_config({"image_model": "qwen-image-3.0-pro",
@@ -166,7 +167,26 @@ def test_get_image_config_shape(config_module):
                                "image_dashscope_api_key": "sk-img"})
     cfg = app_core.get_image_config()
     assert cfg == {"provider": "dashscope", "model": "qwen-image-3.0-pro",
-                   "edit_model": "", "api_key": "sk-img"}
+                   "edit_model": "", "api_key": "sk-img",
+                   "gen_timeout": 300, "edit_timeout": 300}
+
+
+def test_image_timeout_defaults_and_choices(config_module):
+    """文生图/图生图超时默认 300 秒，仅接受 5/10/15/20/25/30 分钟档位（AC-22）。"""
+    from sources.core import app_config
+
+    cfg = config_module.load_config(force=True)
+    assert cfg["image_gen_timeout"] == 300
+    assert cfg["image_edit_timeout"] == 300
+    assert app_config.IMAGE_TIMEOUT_CHOICES == (300, 600, 900, 1200, 1500, 1800)
+    # 合法档位
+    saved = config_module.save_config({"image_gen_timeout": 900, "image_edit_timeout": 1800})
+    assert saved["image_gen_timeout"] == 900
+    assert saved["image_edit_timeout"] == 1800
+    # 非法值回退默认
+    saved = config_module.save_config({"image_gen_timeout": 123, "image_edit_timeout": "abc"})
+    assert saved["image_gen_timeout"] == 300
+    assert saved["image_edit_timeout"] == 300
 
 
 def test_get_image_config_edit_model_independent(config_module):
