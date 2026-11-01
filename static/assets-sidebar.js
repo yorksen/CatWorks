@@ -1077,12 +1077,16 @@ async function downloadAssets(paths, fmt, outputDir) {
   const MIN_W = 100;
   const MAX_RATIO = 0.6;
   const DEFAULT_W = 320;   // 折叠后双击还原的兜底宽度
+  const CHAT_MIN_W = 28;   // 普通模式聊天区最小宽度（与协作模式 EDITOR_MAIN_MIN 一致）
   const root = document.documentElement;
   const resizer = document.getElementById('assetsResizer');
   if (!resizer) return;
 
   function applyWidth(w) {
-    const maxW = Math.floor(window.innerWidth * MAX_RATIO);
+    // 上限同时受左侧边栏宽度约束：窗口 − 侧边栏 − 聊天区最小宽度，
+    // 保证普通模式下聊天区 ≥ 28px，左右把手不会重合卡死
+    const sidebarW = parseFloat(getComputedStyle(root).getPropertyValue('--sidebar-width')) || 0;
+    const maxW = Math.min(Math.floor(window.innerWidth * MAX_RATIO), window.innerWidth - sidebarW - CHAT_MIN_W);
     w = Math.max(0, Math.min(w, maxW));
     const prev = parseFloat(root.style.getPropertyValue('--assets-width')) || 0;
     root.style.setProperty('--assets-width', w + 'px');

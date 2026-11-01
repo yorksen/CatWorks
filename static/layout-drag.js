@@ -3,12 +3,16 @@
   const MIN_W = 0;      // 允许收到 0（与右侧资产栏一致）
   const MAX_RATIO = 0.7;   // 最多占屏幕 70%
   const DEFAULT_W = 280;   // 折叠后双击还原的兜底宽度
+  const CHAT_MIN_W = 28;   // 普通模式聊天区最小宽度（与协作模式 EDITOR_MAIN_MIN 一致）
   const root = document.documentElement;
   const resizer = document.getElementById('sbResizer');
   if (!resizer) return;
 
   function applyWidth(w) {
-    const maxW = Math.floor(window.innerWidth * MAX_RATIO);
+    // 上限同时受资产栏宽度约束：窗口 − 资产栏 − 聊天区最小宽度，
+    // 保证普通模式下聊天区 ≥ 28px，左右把手不会重合卡死
+    const assetsW = parseFloat(getComputedStyle(root).getPropertyValue('--assets-width')) || 0;
+    const maxW = Math.min(Math.floor(window.innerWidth * MAX_RATIO), window.innerWidth - assetsW - CHAT_MIN_W);
     w = Math.max(MIN_W, Math.min(w, maxW));
     root.style.setProperty('--sidebar-width', w + 'px');
     // 宽度 ≤ 0 进入可视化编辑模式，> 0 退出（见 app-core.js onSidebarWidthChange）

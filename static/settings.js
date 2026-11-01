@@ -4,7 +4,25 @@ function showSettingsView() {
   document.getElementById('qaView').hidden = true;
   document.getElementById('docView').hidden = true;
   document.getElementById('logView').hidden = true;
+  document.getElementById('aboutView').hidden = true;
   document.getElementById('settingsView').hidden = false;
+}
+
+// ===== 关于页面（复用设置页头部样式，与各视图互斥）=====
+function showAboutView() {
+  document.getElementById('qaView').hidden = true;
+  document.getElementById('docView').hidden = true;
+  document.getElementById('logView').hidden = true;
+  document.getElementById('settingsView').hidden = true;
+  document.getElementById('aboutView').hidden = false;
+  // 未开过设置页时版本号仍是占位值，独立拉取一次
+  fetch('/api/config').then(r => r.json()).then(j => {
+    document.getElementById('cfgVersion').textContent = j.version || 'v1.0.0';
+  }).catch(() => {});
+}
+function hideAboutView() {
+  document.getElementById('aboutView').hidden = true;
+  document.getElementById('qaView').hidden = false;
 }
 function hideSettingsView() {
   document.getElementById('settingsView').hidden = true;
@@ -456,6 +474,8 @@ document.getElementById('btnRefreshVision').addEventListener('click', () => refr
 document.getElementById('btnRefreshImg').addEventListener('click', () => refreshModelLists('image'));
 
 document.getElementById('settingsGear').addEventListener('click', openSettings);
+document.getElementById('aboutBtn').addEventListener('click', showAboutView);
+document.getElementById('btnAboutBack').addEventListener('click', hideAboutView);
 
 // 取消：不保存，直接回到聊天页
 document.getElementById('btnSettingsCancel').addEventListener('click', hideSettingsView);

@@ -108,7 +108,8 @@
   .sb-vtab.active { color: #667eea; background: #fff; box-shadow: 0 1px 3px rgba(102,126,234,.12); }
   .sb-vtab-icon { font-size: 18px; line-height: 1; }
   .sb-vtabs-spacer { flex: 1; }
-  .sb-vtab-gear svg { width: 18px; height: 18px; display: block; stroke: currentColor; transform-origin: 50% 50%; transition: color .15s, transform .3s; }
+  .sb-vtab-gear svg, .sb-vtab-about svg { width: 18px; height: 18px; display: block; stroke: currentColor; transform-origin: 50% 50%; transition: color .15s, transform .3s; }
+  .sb-vtab-about:hover { color: #667eea; }
   .sb-vtab-gear:hover { color: #667eea; }
   .sb-vtab-gear:hover svg { transform: rotate(45deg); }
   /* 每个 tab pane 顶部的粗体黑色小标题（VS Code 资源管理器风格） */
@@ -221,8 +222,14 @@
   .sb-empty { padding: 24px 16px; text-align: center; color: #b2bec3; font-size: 13px; }
   /* 拖拽手柄：贴在侧边栏右缘，按住拖动即可改变宽度 */
   .sb-resizer { position: fixed; top: 0; left: var(--sidebar-width); width: 14px; height: calc(100vh / var(--zoom)); cursor: col-resize; z-index: 60; display: flex; align-items: center; justify-content: center; }
-  .sb-resizer::before { content: ''; width: 4px; height: 36px; border-radius: 2px; background: #b8bfd8; transition: background .15s, height .15s; }
-  .sb-resizer:hover::before, .sb-resizer.dragging::before { background: #667eea; height: 44px; }
+  /* 把手图形（四处拖拽把手统一维护在此）：五点圆珠——中心圆点加 box-shadow 投射
+     其余四颗，点阵形态与滚动条长条区分；竖向把手纵向排列、chat-resizer 横向排列；
+     悬停/拖拽时变紫并整体放大 */
+  .sb-resizer::before, .assets-resizer::before, .editor-resizer::before, .chat-resizer::before { content: ''; width: 3.5px; height: 3.5px; border-radius: 50%; background: #b8bfd8; transition: background .15s, box-shadow .15s, transform .15s; }
+  .sb-resizer::before, .assets-resizer::before, .editor-resizer::before { box-shadow: 0 -16.2px 0 #b8bfd8, 0 -8.1px 0 #b8bfd8, 0 8.1px 0 #b8bfd8, 0 16.2px 0 #b8bfd8; }
+  .chat-resizer::before { box-shadow: -16.2px 0 0 #b8bfd8, -8.1px 0 0 #b8bfd8, 8.1px 0 0 #b8bfd8, 16.2px 0 0 #b8bfd8; }
+  .sb-resizer:hover::before, .sb-resizer.dragging::before, .assets-resizer:hover::before, .assets-resizer.dragging::before, .editor-resizer:hover::before, .editor-resizer.dragging::before { background: #667eea; transform: scale(1.25); box-shadow: 0 -16.2px 0 #667eea, 0 -8.1px 0 #667eea, 0 8.1px 0 #667eea, 0 16.2px 0 #667eea; }
+  .chat-resizer:hover::before, .chat-resizer.dragging::before { background: #667eea; transform: scale(1.25); box-shadow: -16.2px 0 0 #667eea, -8.1px 0 0 #667eea, 8.1px 0 0 #667eea, 16.2px 0 0 #667eea; }
 
   /* 折叠（协作模式）下整棵侧栏 display:none（拖拽把手已移到侧栏外保持可见）：
      WebKit 把宽度挤压到 0 的过程中重绘不彻底，左缘会残留上一帧的会话高亮/
@@ -342,6 +349,9 @@
   /* ===== 聊天窗口 ===== */
   /* 固定为视口高度，chat-list 内部滚动（min-height 会让整页变高，窗口滚动而非列表滚动） */
   .qa-chat { position: relative; display: flex; flex-direction: column; height: 100%; overflow: hidden; background: #fff; }
+  /* 普通/协作模式下聊天区被挤压到 ≤ 最小宽度（EDITOR_MAIN_MIN=28px）时，
+     JS 打标 chat-narrow-hidden，整棵隐藏聊天界面元素（消息列表与输入区），宽度恢复后重新显示 */
+  .qa-chat.chat-narrow-hidden > * { display: none; }
   /* 设置页面 */
   .settings-view { padding: 0; height: 100%; overflow-y: auto; background: #f6f7fb; }
   .settings-header { background: linear-gradient(135deg, #667eea, #764ba2); color: #fff; padding: 14px 28px; display: flex; align-items: center; gap: 14px; position: sticky; top: 0; z-index: 12; }
@@ -506,8 +516,7 @@
   /* 14px 热区整体位于输入框上边框之外（top:-14px），与左右边栏把手几何一致：
      握把距边框 5~9px，不再贴着文本框边框 */
   .chat-resizer { position: absolute; top: -14px; right: 16px; width: 52px; height: 14px; cursor: ns-resize; z-index: 3; display: flex; align-items: center; justify-content: center; }
-  .chat-resizer::before { content: ''; width: 36px; height: 4px; border-radius: 2px; background: #b8bfd8; transition: background .15s, width .15s; }
-  .chat-resizer:hover::before, .chat-resizer.dragging::before { background: #667eea; width: 44px; }
+  /* 把手图形（横向五点圆珠）与 .sb-resizer 区块统一维护 */
   body.chat-resizing { cursor: ns-resize !important; user-select: none; }
   body.chat-resizing textarea { user-select: none; }
   /* ===== 右侧文件资产边栏 ===== */
@@ -536,8 +545,7 @@
   .tree-children { padding-left: 18px; }
   /* 资产边栏宽度调整把手 */
   .assets-resizer { position: fixed; top: 0; right: var(--assets-width); width: 14px; height: calc(100vh / var(--zoom)); cursor: col-resize; z-index: 45; display: flex; align-items: center; justify-content: center; }
-  .assets-resizer::before { content: ''; width: 4px; height: 36px; border-radius: 2px; background: #b8bfd8; transition: background .15s, height .15s; }
-  .assets-resizer:hover::before, .assets-resizer.dragging::before { background: #667eea; height: 44px; }
+  /* 把手图形（竖向五点圆珠）与 .sb-resizer 区块统一维护 */
   body.assets-resizing { cursor: col-resize !important; user-select: none; }
   body.assets-resizing * { user-select: none !important; }
   /* ===== 可视化编辑模式的资产文件编辑面板（位于主面板与资产面板之间） ===== */
@@ -546,8 +554,7 @@
   .editor-panel .doc-view { flex: 1; min-height: 0; height: auto; }
   /* 编辑栏宽度调整把手：贴在编辑面板左缘（主面板与编辑面板之间），样式与其余把手统一 */
   .editor-resizer { position: fixed; top: 0; right: calc(var(--assets-width) + var(--editor-width)); width: 14px; height: calc(100vh / var(--zoom)); cursor: col-resize; z-index: 46; display: flex; align-items: center; justify-content: center; }
-  .editor-resizer::before { content: ''; width: 4px; height: 36px; border-radius: 2px; background: #b8bfd8; transition: background .15s, height .15s; }
-  .editor-resizer:hover::before, .editor-resizer.dragging::before { background: #667eea; height: 44px; }
+  /* 把手图形（竖向五点圆珠）与 .sb-resizer 区块统一维护 */
   body.editor-resizing { cursor: col-resize !important; user-select: none; }
   body.editor-resizing * { user-select: none !important; }
   /* ===== 未保存状态标记（资产目录树文件名 / 会话列表名称） ===== */

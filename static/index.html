@@ -22,8 +22,9 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   <!-- 左列纵向 Tab 栏 + 底部设置按钮 -->
   <nav class="sb-vtabs">
     <button class="sb-vtab active" data-tab="sessions" title="会话管理"><span class="sb-vtab-icon">💬</span></button>
-    <button class="sb-vtab" data-tab="files" title="知识库管理"><span class="sb-vtab-icon">📁</span></button>
+    <button class="sb-vtab" data-tab="files" title="知识库管理"><span class="sb-vtab-icon">📚</span></button>
     <div class="sb-vtabs-spacer"></div>
+    <button type="button" class="sb-vtab sb-vtab-about" id="aboutBtn" title="关于" aria-label="关于"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></button>
     <button type="button" class="sb-vtab sb-vtab-gear" id="settingsGear" title="设置" aria-label="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
   </nav>
   <!-- 右侧内容区 -->
@@ -485,18 +486,6 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         </div>
       </div>
     </div>
-    <div class="settings-card">
-      <h2>版本</h2>
-      <p class="card-sub">当前应用版本号。</p>
-      <div class="form-row">
-        <label>版本号</label>
-        <div class="version-value" id="cfgVersion">v1.0.0</div>
-      </div>
-      <div class="form-row">
-        <label>作者</label>
-        <div class="version-value">杨苏</div>
-      </div>
-    </div>
     <div class="settings-actions">
       <button type="button" class="btn-settings-reset" id="btnSettingsReset" title="将所有配置恢复为默认值（API Key 置空，不清空知识库）">恢复默认配置</button>
       <button type="button" class="btn-settings-cancel" id="btnSettingsCancel">取消</button>
@@ -504,10 +493,35 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
     </div>
   </div>
 </div>
+<!-- 关于页面：头部样式与设置页一致（banner 文案为「关于」，同款滚动固定） -->
+<div id="aboutView" class="settings-view" hidden>
+  <div class="settings-header">
+    <button id="btnAboutBack" class="btn-back" title="返回聊天页面">&larr; 返回</button>
+    <h1>关于</h1>
+  </div>
+  <div class="settings-body">
+    <div class="settings-card">
+      <h2>关于猫工坊</h2>
+      <p class="card-sub">当前应用版本与作者信息。</p>
+      <div class="form-row">
+        <label>版本号</label>
+        <div class="version-value" id="cfgVersion">v1.0.0</div>
+      </div>
+      <div class="form-row">
+        <label>作者</label>
+        <div class="version-value">不屑猫</div>
+      </div>
+      <div class="form-row">
+        <label>邮箱</label>
+        <div class="version-value">yorksen@sina.com</div>
+      </div>
+    </div>
+  </div>
+</div>
 </div><!-- /.main -->
 <!-- 资产文件编辑面板：可视化编辑模式（左侧边栏宽度 ≤ 0）下使用，位于主面板与资产面板之间 -->
 <div id="editorPanel" class="editor-panel" hidden>
-  <div class="editor-resizer" id="editorResizer" title="拖动调整编辑栏宽度"></div>
+  <div class="editor-resizer" id="editorResizer" title="拖动调整编辑栏宽度，双击收窄/恢复聊天区"></div>
   <div id="editorView" class="doc-view">
     <div class="doc-header">
       <button id="btnEditorBack" class="btn-back" title="关闭编辑面板">&larr; 返回</button>
