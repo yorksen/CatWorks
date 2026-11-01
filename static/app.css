@@ -254,8 +254,14 @@
   html.is-mac .doc-title { min-width: 0; flex: 1; }
   .btn-back { flex: none; padding: 6px 14px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; color: #374151; font-size: 13px; cursor: pointer; transition: background .15s; }
   .btn-back:hover { background: #f3f4f6; }
+  /* 文档浏览缩放按钮：等宽紧凑；到达上下限或已在 100% 时禁用 */
+  .btn-zoom { min-width: 52px; padding: 6px 10px; }
+  .btn-zoom:disabled { opacity: .45; cursor: default; }
+  .btn-zoom:disabled:hover { background: #fff; }
   .doc-title { font-size: 14px; font-weight: 600; color: #374151; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .doc-content { max-width: 860px; margin: 0 auto; padding: 28px 36px 80px; font-size: 15px; line-height: 1.85; color: #1f2937; word-break: break-word; }
+  /* 正文阅读宽度随缩放反比调整（--doc-zoom 为当前比例，默认 1=100%），
+     使放大后正文仍在可视区域内铺排，不出现因缩放导致的横向滚动条 */
+  .doc-content { max-width: calc(860px / var(--doc-zoom, 1)); margin: 0 auto; padding: 28px 36px 80px; font-size: 15px; line-height: 1.85; color: #1f2937; word-break: break-word; }
   .btn-edit { border-color: #667eea; color: #667eea; }
   .btn-edit.primary { background: #667eea; border-color: #667eea; color: #fff; }
   .btn-edit:disabled { opacity: .6; cursor: default; }
@@ -667,6 +673,8 @@
     .sb-vtab-gear { min-width: 36px; min-height: 36px; margin-left: auto; }
     .sb-resizer { display: none; }
     .main { margin-left: 0; }
+    /* 窄屏（手机浏览器）头部按钮过多会溢出：隐藏文档缩放按钮，改用双指缩放 */
+    .doc-header .btn-zoom { display: none; }
   }
   /* 删除结果轻提示 */
   .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #2c3e50; color: #fff; padding: 11px 20px; border-radius: 8px; font-size: 13px; line-height: 1.6; z-index: 100; opacity: 0; transition: opacity .25s; pointer-events: none; max-width: 70vw; box-shadow: 0 6px 20px rgba(0,0,0,0.2); white-space: pre-line; }

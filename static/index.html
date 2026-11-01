@@ -146,6 +146,9 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
     <button id="btnDocBack" class="btn-back" title="返回猫工坊页面">&larr; 返回</button>
     <button id="btnDocEdit" class="btn-back btn-edit" style="display:none" title="编辑 Markdown 源码">编辑</button>
     <button id="btnDocPreview" class="btn-back btn-preview" style="display:none" title="预览 Markdown 渲染效果" aria-pressed="false"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4.6" cy="9.6" r="2.7"/><circle cx="11.4" cy="9.6" r="2.7"/><path d="M7.3 9.3c.4-.8 1-.8 1.4 0"/><path d="M1.9 9.6 1.2 6.9M14.1 9.6l.7-2.7"/></svg><span>预览</span></button>
+    <button id="btnDocZoomOut" class="btn-back btn-zoom" title="缩小 10%">缩小</button>
+    <button id="btnDocZoomReset" class="btn-back btn-zoom" title="恢复 100%">恢复</button>
+    <button id="btnDocZoomIn" class="btn-back btn-zoom" title="放大 10%">放大</button>
     <span id="docTitle" class="doc-title"></span>
   </div>
   <div id="docContent" class="doc-content"></div>
@@ -527,6 +530,9 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       <button id="btnEditorBack" class="btn-back" title="关闭编辑面板">&larr; 返回</button>
       <button id="btnEditorEdit" class="btn-back btn-edit" style="display:none" title="编辑 Markdown 源码">编辑</button>
       <button id="btnEditorPreview" class="btn-back btn-preview" style="display:none" title="预览 Markdown 渲染效果" aria-pressed="false"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4.6" cy="9.6" r="2.7"/><circle cx="11.4" cy="9.6" r="2.7"/><path d="M7.3 9.3c.4-.8 1-.8 1.4 0"/><path d="M1.9 9.6 1.2 6.9M14.1 9.6l.7-2.7"/></svg><span>预览</span></button>
+      <button id="btnEditorZoomOut" class="btn-back btn-zoom" title="缩小 10%">缩小</button>
+      <button id="btnEditorZoomReset" class="btn-back btn-zoom" title="恢复 100%">恢复</button>
+      <button id="btnEditorZoomIn" class="btn-back btn-zoom" title="放大 10%">放大</button>
       <span id="editorTitle" class="doc-title"></span>
     </div>
     <div id="editorContent" class="doc-content"></div>

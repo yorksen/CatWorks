@@ -1189,8 +1189,20 @@ function _clampEditorWidth(w) {
 function updateChatNarrowHidden() {
   const qa = document.getElementById('qaView');
   if (!qa) return;
+  // #qaView 在文档浏览/设置页打开时整体隐藏，此时宽度测量为 0：不得按 0 打标，
+  // 否则返回聊天页后会残留 chat-narrow-hidden（CSS 整棵隐藏子元素）而显示白板
+  if (qa.hidden) { qa.classList.remove('chat-narrow-hidden'); return; }
   qa.classList.toggle('chat-narrow-hidden', qa.getBoundingClientRect().width <= EDITOR_MAIN_MIN);
 }
+// #qaView 由隐藏恢复显示时按真实宽度复评（文档返回、设置页返回、会话切换等所有入口），
+// 隐藏期间的宽度测量无意义，不能据此打标
+(function observeQaVisibility() {
+  const qa = document.getElementById('qaView');
+  if (!qa) return;
+  new MutationObserver(() => {
+    if (!qa.hidden) updateChatNarrowHidden();
+  }).observe(qa, { attributes: true, attributeFilter: ['hidden'] });
+})();
 // 普通模式下侧栏拖拽、窗口缩放同样改变聊天区宽度，统一复评显隐
 // （协作模式的编辑面板/资产栏路径已在各自回调内调用）
 window.addEventListener('resize', updateChatNarrowHidden);

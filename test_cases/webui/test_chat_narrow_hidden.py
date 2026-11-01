@@ -73,6 +73,20 @@ def test_dblclick_ignored_shortly_after_drag():
     assert "if (dragMoved) dragMovedAt = Date.now();" in js
 
 
+def test_hidden_chat_view_not_marked_narrow():
+    """聊天区隐藏期间宽度为 0，不得据此打标；恢复显示时按真实宽度复评。
+
+    回归：普通模式打开知识库文档 → 切协作模式（侧栏折叠触发复评，此时 #qaView
+    隐藏、宽度为 0）→ 点返回，聊天区残留 chat-narrow-hidden 导致整窗白板。
+    """
+    js = _js()
+    # 隐藏态一律清除打标并跳过判定（不能按 0 打标）
+    assert "if (qa.hidden) { qa.classList.remove('chat-narrow-hidden'); return; }" in js
+    # hidden 属性被移除（任一入口恢复显示）时复评真实宽度
+    assert "attributeFilter: ['hidden']" in js
+    assert "if (!qa.hidden) updateChatNarrowHidden();" in js
+
+
 def test_narrow_state_pinned_on_assets_change_and_resize():
     """收窄态期间：资产栏宽度变化与窗口缩放的差量由编辑面板吸收，聊天区保持最小宽度。"""
     js = _js()
