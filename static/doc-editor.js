@@ -4,9 +4,11 @@
 // 仍保持唯一 ID，通过 DOC_VIEWS[ctx] 解析各自的面板容器与按钮。
 const DOC_VIEWS = {
   main:   { view: 'docView',      content: 'docContent',     title: 'docTitle',
-            editBtn: 'btnDocEdit',    previewBtn: 'btnDocPreview' },
+            editBtn: 'btnDocEdit',    previewBtn: 'btnDocPreview',
+            zoomOut: 'btnDocZoomOut', zoomReset: 'btnDocZoomReset', zoomIn: 'btnDocZoomIn' },
   editor: { view: 'editorView',   content: 'editorContent',  title: 'editorTitle',
-            editBtn: 'btnEditorEdit', previewBtn: 'btnEditorPreview' },
+            editBtn: 'btnEditorEdit', previewBtn: 'btnEditorPreview',
+            zoomOut: 'btnEditorZoomOut', zoomReset: 'btnEditorZoomReset', zoomIn: 'btnEditorZoomIn' },
 };
 function _dvEl(ctx, key) { const v = DOC_VIEWS[ctx]; return v ? document.getElementById(v[key]) : null; }
 
@@ -460,6 +462,9 @@ function _enterDocEdit() {
   editBtn.textContent = '完成';
   editBtn.classList.add('primary');
   _dvEl(ctx, 'view').classList.add('doc-editing');
+  // 源码编辑态不缩放正文（编辑框与高亮层须保持原样），按钮随之隐藏
+  _applyDocZoom(ctx);
+  _syncDocZoomVisibility(ctx);
   previewBtn.style.display = 'inline-flex';
   previewBtn.classList.remove('pressed');
   previewBtn.setAttribute('aria-pressed', 'false');
@@ -492,6 +497,9 @@ function _renderAssetContent(ctx, md) {
   _resetDocPreview(ctx);
   const v = _dvEl(ctx, 'view');
   if (v) v.classList.remove('doc-editing');
+  // 浏览态：按当前面板比例缩放正文（跨文档保持上次比例）
+  _applyDocZoom(ctx);
+  _syncDocZoomVisibility(ctx);
 }
 
 // 退出编辑态：用指定 md 源码重新渲染当前面板
@@ -589,6 +597,10 @@ function _setDocPreview(on) {
     previewBtn.classList.remove('pressed');
     previewBtn.setAttribute('aria-pressed', 'false');
   }
+  // 预览态显示缩放按钮并只缩放预览面板；退回源码编辑态时按钮重新隐藏
+  _applyDocZoom(ctx);
+  _syncDocZoomVisibility(ctx);
+  _updateDocZoomButtons(ctx);
 }
 
 // 退出编辑/关闭文档时清理预览状态并隐藏按钮
@@ -603,6 +615,8 @@ function _resetDocPreview(ctx) {
   }
   const pv = document.getElementById('docPreviewPane');
   if (pv) pv.remove();
+  // 预览按钮隐藏后缩放按钮回到常显（退出编辑态/关闭文档均走这里）
+  _syncDocZoomVisibility(ctx);
 }
 
 function _bindDocPreviewBtn(ctx) {
@@ -615,6 +629,98 @@ function _bindDocPreviewBtn(ctx) {
 }
 _bindDocPreviewBtn('main');
 _bindDocPreviewBtn('editor');
+
+// ===== 文档浏览缩放：只缩放正文，等价浏览器页面缩放（25%~500%，步进 10%） =====
+// 上下限取值与 Chrome 页面缩放一致；比例按面板上下文（主面板/编辑面板）独立维护，
+// 仅本次运行有效，不做持久化（重启回 100%）。
+const DOC_ZOOM_MIN = 25;
+const DOC_ZOOM_MAX = 500;
+const DOC_ZOOM_STEP = 10;
+const _docZoom = { main: 100, editor: 100 };
+
+function _docZoomPct(ctx) { return _docZoom[ctx] || 100; }
+
+// 当前面板是否处于源码编辑态
+function _docZoomEditing(ctx) {
+  return !!(_docEdit && _docEdit.ctx === ctx && _docEdit.editing);
+}
+
+// 按当前显示状态应用比例：
+//  - 浏览态：缩放内容容器自身（正文文字/图片/表格/Mermaid 一并缩放）
+//  - 编辑中预览：只缩放预览面板，编辑框、高亮层与工具条保持原样
+//  - 源码编辑态：不缩放
+function _applyDocZoom(ctx) {
+  const content = _dvEl(ctx, 'content');
+  if (!content) return;
+  const pct = _docZoomPct(ctx);
+  // 预览面板全局唯一，且只属于当前正在编辑的面板；不属于本面板时不触碰
+  const pvAll = document.getElementById('docPreviewPane');
+  const pv = (pvAll && content.contains(pvAll)) ? pvAll : null;
+  if (_docZoomEditing(ctx)) {
+    content.style.zoom = '';
+    content.style.setProperty('--doc-zoom', '1');
+    if (pv) {
+      const previewing = content.classList.contains('previewing');
+      pv.style.zoom = previewing ? pct + '%' : '';
+    }
+    return;
+  }
+  content.style.zoom = pct === 100 ? '' : pct + '%';
+  // 正文阅读宽度按比例反比收窄（见 app.css 的 max-width），避免放大后横向溢出
+  content.style.setProperty('--doc-zoom', String(pct / 100));
+  if (pv) pv.style.zoom = '';
+}
+
+// 编辑态隐藏缩放按钮；编辑中预览态重新显示（此时缩放只作用于预览面板）
+function _syncDocZoomVisibility(ctx) {
+  const content = _dvEl(ctx, 'content');
+  const editing = _docZoomEditing(ctx);
+  const previewing = editing && content && content.classList.contains('previewing');
+  const show = !editing || !!previewing;
+  ['zoomOut', 'zoomReset', 'zoomIn'].forEach(key => {
+    const btn = _dvEl(ctx, key);
+    if (btn) btn.style.display = show ? '' : 'none';
+  });
+}
+
+// 刷新按钮可用态与 title（title 兼作当前比例回显）
+function _updateDocZoomButtons(ctx) {
+  const pct = _docZoomPct(ctx);
+  const dec = _dvEl(ctx, 'zoomOut');
+  const reset = _dvEl(ctx, 'zoomReset');
+  const inc = _dvEl(ctx, 'zoomIn');
+  if (dec) {
+    dec.disabled = pct <= DOC_ZOOM_MIN;
+    dec.title = '缩小 10%（当前 ' + pct + '%，最小 ' + DOC_ZOOM_MIN + '%）';
+  }
+  if (reset) {
+    reset.disabled = pct === 100;
+    reset.title = '恢复 100%（当前 ' + pct + '%）';
+  }
+  if (inc) {
+    inc.disabled = pct >= DOC_ZOOM_MAX;
+    inc.title = '放大 10%（当前 ' + pct + '%，最大 ' + DOC_ZOOM_MAX + '%）';
+  }
+}
+
+// 设置比例：钳制到 [25, 500] 后应用（不重渲染、不请求后端）
+function _setDocZoom(ctx, pct) {
+  _docZoom[ctx] = Math.min(DOC_ZOOM_MAX, Math.max(DOC_ZOOM_MIN, Math.round(pct)));
+  _applyDocZoom(ctx);
+  _updateDocZoomButtons(ctx);
+}
+
+function _bindDocZoomButtons(ctx) {
+  const dec = _dvEl(ctx, 'zoomOut');
+  const reset = _dvEl(ctx, 'zoomReset');
+  const inc = _dvEl(ctx, 'zoomIn');
+  if (dec) dec.addEventListener('click', () => _setDocZoom(ctx, _docZoomPct(ctx) - DOC_ZOOM_STEP));
+  if (reset) reset.addEventListener('click', () => _setDocZoom(ctx, 100));
+  if (inc) inc.addEventListener('click', () => _setDocZoom(ctx, _docZoomPct(ctx) + DOC_ZOOM_STEP));
+  _updateDocZoomButtons(ctx);
+}
+_bindDocZoomButtons('main');
+_bindDocZoomButtons('editor');
 
 // 打开文档查看页：.md 显示原文；.doc/.docx/.pdf 显示转换后的分页内容（知识库文件，固定在主面板）
 async function openDocView(name, fromSource) {
@@ -640,6 +746,9 @@ async function openDocView(name, fromSource) {
   qa.hidden = true;
   dv.hidden = false;
   window.scrollTo(0, 0);
+  // 加载态同样按主面板比例呈现（加载失败时也不回落到 100%）
+  _applyDocZoom('main');
+  _syncDocZoomVisibility('main');
   try {
     // fromSource：召回文档名是 .doc/.docx/.pdf 转换分页后入向量库的 source md，
     // 直接到 SOURCE_DIR 查找；列表双击的原始文件仍走 Raw
@@ -658,6 +767,10 @@ async function openDocView(name, fromSource) {
     }
     content.innerHTML = renderMarkdown(data.md);
     _renderMermaid(content);
+    // 知识库文件浏览沿用主面板比例
+    _applyDocZoom('main');
+    _syncDocZoomVisibility('main');
+    _updateDocZoomButtons('main');
   } catch (e) {
     content.innerHTML = '<div class="doc-error">加载失败：' + escapeHtml(e.message) + '</div>';
   }
@@ -683,6 +796,9 @@ function openTextDocView(name, md) {
   content.className = 'doc-content';
   content.innerHTML = renderMarkdown(md || '');
   _renderMermaid(content);
+  _applyDocZoom('main');
+  _syncDocZoomVisibility('main');
+  _updateDocZoomButtons('main');
   document.getElementById('qaView').hidden = true;
   document.getElementById('docView').hidden = false;
   window.scrollTo(0, 0);
@@ -800,6 +916,9 @@ async function openAssetDocView(relPath, opts = {}) {
         _enterDocEdit();
       }
     }
+    // 非 .md（或本次未进入编辑态）：按当前面板比例应用缩放并恢复按钮常显
+    _applyDocZoom(ctx);
+    _syncDocZoomVisibility(ctx);
     onAssetOpened(sid, ctx, relPath);
   } catch (e) {
     content.innerHTML = '<div class="doc-error">加载失败：' + escapeHtml(e.message) + '</div>';
