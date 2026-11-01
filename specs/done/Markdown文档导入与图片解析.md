@@ -46,8 +46,11 @@
 - 读取已落盘的 `.md` 内容，扫描本地图片引用 `![alt](src)`，排除远程（`http/https/ftp/file:`）
   与内联 dataURL。
 - 对每个本地 `src`，在暂存图片字典中按以下顺序匹配：
-  1. `webkitRelativePath` 精确匹配（文件夹拖拽时保留的相对路径）；
-  2. `src` 的基名匹配（如 `images/pic.png` 匹配名为 `pic.png` 的上传图片）。
+  1. `src` 相对该 md 所在目录的路径精确匹配（如 md 位于 `目录A/当归.md`、
+     `src=images/pic.png` 时匹配 `目录A/images/pic.png`）——多目录同时上传且各目录
+     内含同名图片时靠这一步精确分流，不串图；
+  2. 全批次相对路径精确匹配（`src` 本身即上传时的相对路径）；
+  3. `src` 的基名匹配（如 `images/pic.png` 匹配名为 `pic.png` 的上传图片）。
 - 匹配成功的图片写入 `Raw/images/<stem>/<filename>`，并将 `.md` 中的引用改写为
   `images/<stem>/<filename>`。
 - 匹配失败的引用原样保留（不阻断导入）。
@@ -86,12 +89,11 @@
 
 ### 5. 删除时清理图片子目录
 
-`delete_raw_file` 在现有级联清理（source/SQLite/FAISS/`Wiki/images/<stem>/`）之后，
-新增一步：
+`delete_raw_file` 在现有级联清理（source/SQLite/FAISS）之后，执行两步图片清理：
 
-- 定位 `Raw/images/<stem>/`（`<stem>` = 被删文件的 stem）；
-- 若该目录存在，递归删除（`shutil.rmtree`）；
-- 若 `Raw/images/` 因此变为空目录，一并删除（保持 Raw 整洁）。
+- **派生图片目录 `Wiki/images/<stem>/`**：`.md` 与 `.doc/.docx/.pdf` 都适用
+  （`.md` 的该目录由 `md_parser` 在解析时生成，此前仅对 Word/PDF 清理，导致 .md 残留）；
+- **原始图片目录 `Raw/images/<stem>/`**：若存在则递归删除，`Raw/images/` 因此变空也一并删除。
 
 该清理**仅在 `delete_raw_file` 中执行**，不影响 `clear_derived_for_rebuild`（重建前置
 清理保留 Raw 文件与图片，供重新解析）。
@@ -139,6 +141,10 @@ Raw 原文。
 | AC-14 | `.md` 预览时优先返回 source（含图片描述），图片路径走 `/wiki_images/`；source 不存在时回退 Raw，图片路径走 `/raw_images/` | `webui/test_api_files.py::test_md_content_prefers_source_when_exists` + `test_md_content_rewrites_image_path_to_raw_images` |
 | AC-15 | `/raw_images/<rel>` 路由从 `Raw/images/` 正确返回图片（200），文件不存在返回 404，`..` 越界返回 403 | `webui/test_api_files.py::test_raw_images_route_*` |
 | AC-16 | `+ 添加`按钮点击弹出菜单，可选"添加文件…"或"添加文件夹…"；拖拽文件夹时递归读取目录内全部文件（含 images 子目录），图片随 md 一并上传；macOS 下"添加文件夹…"对话框选中文件夹后"打开"按钮可点击（pywebview WKWebView 需补 allowsDirectories 支持） | 前端手工验证 |
+| AC-17 | 一次拖拽多个目录（或多个文件）时，全部目录内的文件都被收集并上传，不出现只导入第一个目录的情况（`webkitGetAsEntry` 须在 drop 事件同步阶段取出全部 entry） | 前端手工验证 |
+| AC-18 | 多目录同时上传且各目录内含同名图片时，按各 md 所在目录精确匹配，图片不串到其他文档 | `webui/test_api_files.py::test_upload_multiple_dirs_same_image_name_matches_each_dir` |
+| AC-19 | 从知识库删除 Markdown 时，其派生图片目录 `Wiki/images/<stem>/` 一并删除，无残留 | `webui/test_api_files.py::test_delete_raw_md_cleans_wiki_images_subdir` |
+| AC-20 | macOS 下用「添加文件…」「添加文件夹…」选择**含空格路径**（如 `.../LLM 猫工坊/原始测试数据/`）中的文件或目录，与无空格路径行为一致：文件正常上传、文件夹内文件全部收集，不出现「空文件」「没有可上传的文件」错误 | `entry/test_launcher_window.py::TestPatchCocoaQuote` |
 
 ## 三、涉及文件
 
@@ -148,6 +154,7 @@ Raw 原文。
   - `uploadFiles`：不再过滤图片，全部发送；保留 `webkitRelativePath`
   - `setupSidebarDrop`：放行 `application/x-asset-file`，资产文件走导入接口
   - 拖拽文件夹时用 `webkitGetAsEntry` 递归读取目录内全部文件（解决 WKWebView 下 `dataTransfer.files` 不含内部文件的问题）
+  - drop 事件同步阶段先取出全部 entry 与 files 快照，再递归读取：避免进入 await 后 DataTransfer 失效导致多目录拖拽只收集到第一个
   - `+ 添加`按钮点击弹出菜单，可选"添加文件…"或"添加文件夹…"，统一入口；菜单复用全局 `.ctx-menu` 模式（`index.html` 中预定义 `#addMenu`，通过 `.show` class 切换显隐），避免 WKWebView 下动态创建元素的时序问题
 - `static/index.html`
   - `fileInput` 的 `accept` 增加图片扩展名（`.png/.jpg/.jpeg/...`），使"添加文件"可同时选择图片
@@ -167,7 +174,7 @@ Raw 原文。
   - 新增 `_rewrite_md_images(md_text, image_map)`：改写引用路径
   - 复用 `sanitize_upload_name_for_os`、`atomic_write_bytes`、`_safe_assets_path`
 - `sources/docproc/doc_deleter.py`
-  - `delete_raw_file`：新增 `Raw/images/<stem>/` 清理
+  - `delete_raw_file`：新增 `Raw/images/<stem>/` 清理；`IMAGE_SUFFIXES` 增加 `.md`，使派生图片目录 `Wiki/images/<stem>/` 也被级联删除
 - `sources/docproc/md_parser.py`：无需改动，复用既有图片解析逻辑
 - `sources/docproc/doc_rebuilder.py`：复用 `start_rebuild`，无需改动
 
@@ -175,10 +182,12 @@ Raw 原文。
 
 - `sources/entry/launcher.py`
   - monkeypatch `BrowserView.create_file_dialog`：对 `OPEN_DIALOG` 额外打开 `canChooseDirectories=YES`，使 `<input webkitdirectory>` 选中文件夹后"打开"按钮可点击。不替换 delegate 方法，规避 `pyobjc_method_signature` 在打包环境下 `PyObjCMethodSignature_WithMetaData symbol not found` 的崩溃
+  - `_patch_cocoa_quote`：包装 `BrowserView.quote`，绝对文件路径（以 `/` 开头）原样返回。pywebview 的 `<input type=file>` delegate 会把选中路径先 quote（空格→`%20`）再传给 `NSURL.fileURLWithPath_`，而后者按字面路径解析，导致含空格目录下的文件读成 0 字节（「空文件」）或文件夹收集不到文件（「没有可上传的文件」）；URL 字符串场景（`load_url` / `load_html`）仍保持百分号编码
 
 测试：
 
-- `test_cases/webui/test_api_files.py`（AC-1 ~ AC-5, AC-7, AC-11, AC-12, AC-14, AC-15）
+- `test_cases/webui/test_api_files.py`（AC-1 ~ AC-5, AC-7, AC-11, AC-12, AC-14, AC-15, AC-18, AC-19）
+- `test_cases/entry/test_launcher_window.py`（AC-20 含空格路径的文件选择 URL）
 - `test_cases/docproc/test_md_parser.py`（AC-6, AC-7 既有回归）
 - `test_cases/kb/test_doc_rebuilder.py`（AC-9）
 - `test_cases/kb/test_ingest_pipeline.py`（AC-10）

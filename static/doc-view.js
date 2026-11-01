@@ -1,7 +1,10 @@
 // ===== 文档内容查看页 =====
 // Markdown 渲染器：先整体 HTML 转义防注入，再按块解析常用构造
 // （标题/列表/表格/引用/代码块/分隔线/图片/链接/粗斜体/[[wikilink]]）
-function renderMarkdown(src) {
+// baseDir：当前文档所在目录（相对资产根，如 "大闸蟹百科"），
+// 文档内相对路径（图片/链接）按它解析——符合 Markdown 通用约定（相对 md 所在目录），
+// 也与导入知识库时按文档目录找图的规则一致。baseDir 为空时退化为资产根相对（历史行为）。
+function renderMarkdown(src, baseDir) {
   const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   // 判断链接是否为"本地资产相对路径"：不是 http(s)/mailto/#/data://开头
@@ -16,14 +19,32 @@ function renderMarkdown(src) {
       || /\.(md|markdown|png|jpe?g|gif|svg|webp|bmp|pdf|txt)$/i.test(trimmed);
   };
   const assetUrl = path => currentSessionId ? '/assets/' + encodeURIComponent(currentSessionId) + '/' + encodeURIComponent(path.trim()) : path;
+  // 把相对路径按 baseDir 解析成资产根内的相对路径（支持 ./ 与 ../）
+  const resolvePath = p => {
+    const rel = (p || '').trim();
+    if (!baseDir) return rel;
+    const parts = rel.split('/').filter(s => s !== '');
+    const out = String(baseDir).split('/').filter(s => s !== '');
+    for (const seg of parts) {
+      if (seg === '.' ) continue;
+      if (seg === '..') out.pop();
+      else out.push(seg);
+    }
+    return out.join('/');
+  };
   const inline = s => s
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt, url) => {
-      if (isAssetPath(url)) return '<img src="' + assetUrl(url) + '" alt="' + esc(alt) + '" loading="lazy">';
-      return '<img src="' + url + '" alt="' + esc(alt) + '" loading="lazy">';
+      if (!isAssetPath(url)) return '<img src="' + url + '" alt="' + esc(alt) + '" loading="lazy">';
+      // 主路径按 md 所在目录解析；文档未按该目录组织图片时（历史资产），
+      // 由 data-fallback 回退到资产根相对路径，避免旧文档图片失效
+      const primary = assetUrl(resolvePath(url));
+      const fb = assetUrl(url);
+      const attr = fb === primary ? '' : ' data-fallback="' + fb + '"';
+      return '<img src="' + primary + '" alt="' + esc(alt) + '" loading="lazy"' + attr + '>';
     })
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, text, url) => {
-      if (isAssetPath(url)) return '<a href="' + assetUrl(url) + '" target="_blank" rel="noopener">' + text + '</a>';
+      if (isAssetPath(url)) return '<a href="' + assetUrl(resolvePath(url)) + '" target="_blank" rel="noopener">' + text + '</a>';
       return '<a href="' + url + '" target="_blank" rel="noopener">' + text + '</a>';
     })
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
@@ -255,3 +276,16 @@ function _renderMermaid(container, retries) {
   });
 }
 
+
+// 资产图片加载兜底：主路径（相对文档所在目录）失败时回退到资产根相对路径，
+// 兼容历史资产（图片集中在资产根 images/、md 却在子目录里的旧文档）。
+function _attachAssetImgFallbacks(el) {
+  if (!el) return;
+  el.querySelectorAll('img[data-fallback]').forEach(img => {
+    img.addEventListener('error', function onErr() {
+      img.removeEventListener('error', onErr);
+      const fb = img.getAttribute('data-fallback');
+      if (fb) img.src = fb;
+    });
+  });
+}

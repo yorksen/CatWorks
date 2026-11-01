@@ -189,6 +189,10 @@ class FilesApiMixin:
                 self._send_json({"ok": False, "error": "需要 multipart/form-data"}, 400)
                 return True
             saved, skipped = [], []
+            # 已保存文件 → 其上传时的相对路径（webkitRelativePath），
+            # 用于按「该文档所在目录」精确匹配图片引用（多目录同时上传时
+            # 避免不同目录的同名图片被基名兜底匹配串到别的文档上）
+            saved_rel = {}
             # 已有文件按小写名建索引（macOS APFS 默认大小写不敏感），用于冲突判断；
             # batch_seen 检查同批次内的重名
             existing = {p.name.lower() for p in doc_rebuilder.RAW_DIR.glob("*") if p.is_file()}
@@ -221,6 +225,7 @@ class FilesApiMixin:
                                         "reason": f"写入失败：{e.strerror or e}"})
                         continue
                     saved.append(safe)
+                    saved_rel[safe] = rel
                     batch_seen.add(low)
                     safe_print(f"[上传] {safe}（{len(payload)} 字节）")
                 elif suffix in {".png", ".jpg", ".jpeg", ".gif", ".bmp",
@@ -246,10 +251,17 @@ class FilesApiMixin:
                     continue
                 stem = Path(name).stem
                 img_dir = raw_images_dir(doc_rebuilder.RAW_DIR, stem)
+                # 该 md 在上传批次中的相对目录前缀（如 "目录A/"），
+                # 用于把 md 内的相对图片引用换算成批次内的相对路径
+                rel_parent = str(Path(saved_rel.get(name, name)).parent).replace("\\", "/")
+                rel_prefix = "" if rel_parent in ("", ".") else rel_parent + "/"
                 rewrite_map = {}
                 for src in refs:
-                    # 匹配顺序：相对路径精确匹配 → 基名匹配
-                    matched_rel = src if src in image_pool else None
+                    # 匹配顺序：md 所在目录下的相对路径精确匹配 → 全批次相对路径
+                    # 精确匹配 → 基名兜底
+                    matched_rel = f"{rel_prefix}{src}" if f"{rel_prefix}{src}" in image_pool else None
+                    if matched_rel is None and src in image_pool:
+                        matched_rel = src
                     if matched_rel is None:
                         base = Path(src).name.lower()
                         matched_rel = image_basename_map.get(base)

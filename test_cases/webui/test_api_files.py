@@ -430,6 +430,24 @@ def test_upload_remote_image_reference_kept(files_api_env):
     assert "images/doc/local.png" in text
 
 
+def test_upload_multiple_dirs_same_image_name_matches_each_dir(files_api_env):
+    """同时上传多个目录且内含同名图片：按各自目录精确匹配，不互相串图。"""
+    raw, _source, Handler = files_api_env
+    img_a, img_b = b"\x89PNGA", b"\x89PNGB"
+    obj, status = _post_upload(Handler, [
+        ("目录A/当归.md", "![图](images/pic.png)"),
+        ("目录A/images/pic.png", img_a),
+        ("目录B/黄精.md", "![图](images/pic.png)"),
+        ("目录B/images/pic.png", img_b),
+    ])
+    assert status == 200
+    assert set(obj["saved"]) == {"当归.md", "黄精.md"}
+    assert (raw / "images" / "当归" / "pic.png").read_bytes() == img_a
+    assert (raw / "images" / "黄精" / "pic.png").read_bytes() == img_b
+    assert "images/当归/pic.png" in (raw / "当归.md").read_text(encoding="utf-8")
+    assert "images/黄精/pic.png" in (raw / "黄精.md").read_text(encoding="utf-8")
+
+
 # ---- 资产库 Markdown 导入 ----
 
 def _post_import_asset(Handler, session_id, paths):
@@ -561,3 +579,16 @@ def test_delete_raw_file_keeps_other_images_subdir(files_api_env):
     # b 的图片保留
     assert (raw / "b.md").exists()
     assert (raw / "images" / "b" / "y.png").exists()
+
+
+def test_delete_raw_md_cleans_wiki_images_subdir(files_api_env):
+    """删除 Markdown 时，派生图片目录 Wiki/images/<stem>/ 也被清理，无残留。"""
+    raw, _source, _Handler = files_api_env
+    wiki = raw.parent / "Wiki"
+    (raw / "当归.md").write_text("![图](images/当归/pic.png)", encoding="utf-8")
+    (wiki / "images" / "当归").mkdir(parents=True, exist_ok=True)
+    (wiki / "images" / "当归" / "pic.png").write_bytes(b"\x89PNG")
+
+    doc_deleter.delete_raw_file("当归.md", raw_dir=raw, wiki_dir=wiki)
+
+    assert not (wiki / "images" / "当归").exists()

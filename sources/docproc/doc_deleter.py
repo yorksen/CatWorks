@@ -50,8 +50,10 @@ DOC_CONVERT_DIR = WIKI_DIR / ".doc_converted"
 # 会产生 {stem}_page_*.md 分页产物的原始文件扩展名
 PAGED_SUFFIXES = (".doc", ".docx", ".pdf")
 
-# 会在 images/{stem}/ 下留下提取图片的原始文件扩展名
-IMAGE_SUFFIXES = (".doc", ".docx", ".pdf")
+# 会在 images/{stem}/ 下留下图片的原始文件扩展名
+# .md：md_parser 会把其引用的本地图片复制到 Wiki/images/<stem>/ 并生成描述，
+# 删除该 Raw 时同样需要级联清理，否则图片子目录残留。
+IMAGE_SUFFIXES = (".doc", ".docx", ".pdf", ".md")
 
 _delete_lock = threading.Lock()
 

@@ -368,6 +368,48 @@ class TestEdgeChromePatch:
         ec.EdgeChrome.__init__(NoProps())
 
 
+# ---- macOS 文件选择：含空格路径 ----
+
+class _FakeBrowserView:
+    """模拟 pywebview BrowserView：quote 只把空格换成 %20（原实现）。"""
+
+    @staticmethod
+    def quote(string):
+        return string.replace(" ", "%20")
+
+
+def _fresh_cocoa_fake():
+    """每个用例一份全新的假 BrowserView（补丁会改写类属性，避免跨用例串联）。"""
+
+    class FakeBrowserView(_FakeBrowserView):
+        pass
+
+    return types.SimpleNamespace(BrowserView=FakeBrowserView)
+
+
+class TestPatchCocoaQuote:
+    def test_absolute_file_path_kept_literal(self, monkeypatch):
+        """文件选择传给 NSURL.fileURLWithPath_ 的绝对路径不能被编码成 %20。"""
+        monkeypatch.setattr(sys, "platform", "darwin")
+        fake = _fresh_cocoa_fake()
+        launcher._patch_cocoa_quote(fake)
+        p = "/Users/x/Documents/vibecoding/LLM 猫工坊/原始测试数据/《美加墨世界杯》.md"
+        assert fake.BrowserView.quote(p) == p
+
+    def test_url_string_still_percent_encoded(self, monkeypatch):
+        """load_url / load_html 走 URLWithString_，URL 里的空格仍需编码。"""
+        monkeypatch.setattr(sys, "platform", "darwin")
+        fake = _fresh_cocoa_fake()
+        launcher._patch_cocoa_quote(fake)
+        assert fake.BrowserView.quote("http://h/a b") == "http://h/a%20b"
+
+    def test_noop_outside_darwin(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        fake = _fresh_cocoa_fake()
+        launcher._patch_cocoa_quote(fake)
+        assert fake.BrowserView.quote("/a b") == "/a%20b"      # 非 macOS 不改
+
+
 # ---- wait_for_ready ----
 
 class TestWaitForReady:
