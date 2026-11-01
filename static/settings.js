@@ -732,8 +732,7 @@ document.getElementById('btnSelectAll').addEventListener('click', () => {
   baseStatus();
 });
 
-// 添加：弹出选择菜单（文件 / 文件夹），真实 HTTP 上传到服务端 Raw，随后立即触发索引重建
-const fileInput = document.getElementById('fileInput');
+// 添加：弹出文件/文件夹选择窗口，真实 HTTP 上传到服务端 Raw，随后立即触发索引重建
 const folderInput = document.getElementById('folderInput');
 
 // 递归读取 DataTransferItem 的文件系统条目（支持文件夹递归）
@@ -764,41 +763,12 @@ function collectFilesFromEntry(entry, pathPrefix, out) {
   });
 }
 
-// "+ 添加"按钮：弹出菜单让用户选择添加文件还是文件夹
-// 复用全局 .ctx-menu 模式（预定义 DOM + .show 切换），避免 WKWebView 下动态元素时序问题
-const addMenu = document.getElementById('addMenu');
+// "+ 添加"按钮：直接弹出文件/文件夹选择窗口（不再先弹菜单）
+// folderInput 带 webkitdirectory：macOS 桌面端经 launcher 补丁后文件与文件夹
+// 均可选择；浏览器端（暴露到网络访问）仅能选文件夹，单文件请改用拖拽
 document.getElementById('btnAdd').addEventListener('click', (e) => {
-  e.stopPropagation();
   e.preventDefault();
-  if (addMenu.classList.contains('show')) {
-    addMenu.classList.remove('show');
-    return;
-  }
-  const rect = e.currentTarget.getBoundingClientRect();
-  const mp = window.menuPosFromRect ? window.menuPosFromRect(rect.left, rect.bottom + 2) : { x: rect.left, y: rect.bottom + 2 };
-  addMenu.style.left = mp.x + 'px';
-  addMenu.style.top = mp.y + 'px';
-  addMenu.classList.add('show');
-});
-// 点击菜单外关闭（与 sbCtxMenu/sessCtxMenu 保持一致的 document click 收口）
-document.addEventListener('click', e => {
-  if (!addMenu.contains(e.target) && e.target.id !== 'btnAdd') {
-    addMenu.classList.remove('show');
-  }
-});
-addMenu.querySelectorAll('button').forEach(btn => {
-  btn.addEventListener('click', () => {
-    addMenu.classList.remove('show');
-    if (btn.dataset.action === 'file') fileInput.click();
-    else if (btn.dataset.action === 'folder') folderInput.click();
-  });
-});
-
-fileInput.addEventListener('change', async () => {
-  const files = [...fileInput.files];
-  fileInput.value = '';  // 允许重复选择同一文件
-  if (!files.length) return;
-  await uploadFiles(files);
+  folderInput.click();
 });
 
 folderInput.addEventListener('change', async () => {
@@ -852,7 +822,7 @@ async function uploadFiles(fileList) {
     if (missing.length) {
       const names = [...new Set(missing.map(m => m.file))];
       msg += `\n⚠ 以下文档引用了 ${missing.length} 张本地图片但未随之上传：${names.join('、')}`
-           + `\n含图片的 Markdown 请拖入整个文件夹，或用「+ 文件夹」按钮选择目录。`;
+           + `\n含图片的 Markdown 请拖入整个文件夹，或用「+ 添加」按钮选择目录。`;
     }
     showToast(msg + '，开始建立索引…', conflicts.length > 0 || missing.length > 0);
     await loadRawFiles();  // 新文件立即出现在列表中（灰色，索引未建立）

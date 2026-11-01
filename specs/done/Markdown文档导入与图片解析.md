@@ -140,11 +140,11 @@ Raw 原文。
 | AC-13 | 全量测试回归通过 | 全量 pytest |
 | AC-14 | `.md` 预览时优先返回 source（含图片描述），图片路径走 `/wiki_images/`；source 不存在时回退 Raw，图片路径走 `/raw_images/` | `webui/test_api_files.py::test_md_content_prefers_source_when_exists` + `test_md_content_rewrites_image_path_to_raw_images` |
 | AC-15 | `/raw_images/<rel>` 路由从 `Raw/images/` 正确返回图片（200），文件不存在返回 404，`..` 越界返回 403 | `webui/test_api_files.py::test_raw_images_route_*` |
-| AC-16 | `+ 添加`按钮点击弹出菜单，可选"添加文件…"或"添加文件夹…"；拖拽文件夹时递归读取目录内全部文件（含 images 子目录），图片随 md 一并上传；macOS 下"添加文件夹…"对话框选中文件夹后"打开"按钮可点击（pywebview WKWebView 需补 allowsDirectories 支持） | 前端手工验证 |
+| AC-16 | `+ 添加`按钮点击**直接**弹出文件/文件夹选择窗口（不再先弹菜单）：macOS 桌面端文件与文件夹均可选择（pywebview WKWebView 需补 allowsDirectories 支持）；浏览器端仅能选文件夹；拖拽文件夹时递归读取目录内全部文件（含 images 子目录），图片随 md 一并上传 | 前端手工验证 |
 | AC-17 | 一次拖拽多个目录（或多个文件）时，全部目录内的文件都被收集并上传，不出现只导入第一个目录的情况（`webkitGetAsEntry` 须在 drop 事件同步阶段取出全部 entry） | 前端手工验证 |
 | AC-18 | 多目录同时上传且各目录内含同名图片时，按各 md 所在目录精确匹配，图片不串到其他文档 | `webui/test_api_files.py::test_upload_multiple_dirs_same_image_name_matches_each_dir` |
 | AC-19 | 从知识库删除 Markdown 时，其派生图片目录 `Wiki/images/<stem>/` 一并删除，无残留 | `webui/test_api_files.py::test_delete_raw_md_cleans_wiki_images_subdir` |
-| AC-20 | macOS 下用「添加文件…」「添加文件夹…」选择**含空格路径**（如 `.../LLM 猫工坊/原始测试数据/`）中的文件或目录，与无空格路径行为一致：文件正常上传、文件夹内文件全部收集，不出现「空文件」「没有可上传的文件」错误 | `entry/test_launcher_window.py::TestPatchCocoaQuote` |
+| AC-20 | macOS 下用「+ 添加」选择**含空格路径**（如 `.../LLM 猫工坊/原始测试数据/`）中的文件或目录，与无空格路径行为一致：文件正常上传、文件夹内文件全部收集，不出现「空文件」「没有可上传的文件」错误 | `entry/test_launcher_window.py::TestPatchCocoaQuote` |
 
 ## 三、涉及文件
 
@@ -155,11 +155,9 @@ Raw 原文。
   - `setupSidebarDrop`：放行 `application/x-asset-file`，资产文件走导入接口
   - 拖拽文件夹时用 `webkitGetAsEntry` 递归读取目录内全部文件（解决 WKWebView 下 `dataTransfer.files` 不含内部文件的问题）
   - drop 事件同步阶段先取出全部 entry 与 files 快照，再递归读取：避免进入 await 后 DataTransfer 失效导致多目录拖拽只收集到第一个
-  - `+ 添加`按钮点击弹出菜单，可选"添加文件…"或"添加文件夹…"，统一入口；菜单复用全局 `.ctx-menu` 模式（`index.html` 中预定义 `#addMenu`，通过 `.show` class 切换显隐），避免 WKWebView 下动态创建元素的时序问题
+  - `+ 添加`按钮点击直接触发 `folderInput.click()` 弹出选择窗口，不再有中间菜单：经 launcher 补丁后 macOS 桌面端该窗口文件与文件夹均可选择，单独的"添加文件"入口因此多余已移除
 - `static/index.html`
-  - `fileInput` 的 `accept` 增加图片扩展名（`.png/.jpg/.jpeg/...`），使"添加文件"可同时选择图片
-  - `folderInput`（`webkitdirectory`）用于"添加文件夹…"选项
-  - 预定义 `#addMenu` 下拉菜单（`.ctx-menu`），含"添加文件…"与"添加文件夹…"两个按钮
+  - 仅保留 `folderInput`（`webkitdirectory`）作为"+ 添加"的选择入口；已移除原 `fileInput` 与 `#addMenu` 下拉菜单
 
 后端：
 
