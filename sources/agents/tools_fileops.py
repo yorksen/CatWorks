@@ -43,14 +43,16 @@ _SESSION_IMAGE_MD_RE = re.compile(
 )
 
 
-def _migrate_session_images_in_md(content, assets_root, sid):
+def _migrate_session_images_in_md(content, assets_root, sid, md_rel=""):
     """把 Markdown 中引用的 SessionFiles 临时图片迁移到资产目录。
 
     扫描 ``![alt](/api/session_ext_image?sid=X&key=Y)``：
     - 仅处理 sid 与当前会话一致的引用；sid 不一致、无 key、图片不存在、复制失败
       时均保留原 URL，不中断写入。
-    - 命中时把图片从 SessionFiles 复制到 ``assets_root/images/<key>``
+    - 命中时把图片从 SessionFiles 复制到 ``<md 所在目录>/images/<key>``
       （已存在则跳过，key 含内容 md5，天然去重），并重写为 ``![alt](images/<key>)``。
+      图片落在 md 同级目录，使引用按 Markdown 通用约定（相对 md 所在目录）即可解析，
+      与导入知识库时按文档目录找图的规则一致。
 
     返回 (new_content, migrated_rel_paths)。
     """
@@ -61,6 +63,9 @@ def _migrate_session_images_in_md(content, assets_root, sid):
 
     migrated = []
     root = Path(assets_root)
+    # 多一层形参，避免与下方 repl 内拷贝使用过的 ``rel`` 变量重名
+    parent = Path(md_rel).parent.as_posix() if md_rel else ""
+    dest_dir = (root / parent / "images") if parent not in ("", ".") else (root / "images")
 
     def repl(m):
         alt = m.group(1)
@@ -74,7 +79,6 @@ def _migrate_session_images_in_md(content, assets_root, sid):
         if src is None:
             return m.group(0)
         try:
-            dest_dir = root / "images"
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest = dest_dir / key
             if not dest.exists():
@@ -88,6 +92,53 @@ def _migrate_session_images_in_md(content, assets_root, sid):
 
     new_content = _SESSION_IMAGE_MD_RE.sub(repl, content)
     return new_content, migrated
+
+
+_MD_IMAGE_REF_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
+
+
+def _localize_md_image_refs(content, assets_root, md_rel):
+    """把「资产根相对」的图片引用实体化到 md 所在目录，使引用按 md 目录即可解析。
+
+    LLM 生图工具返回的路径是资产根相对的（如 ``images/xxx.png``）；若 md 写在子目录，
+    直接引用会与 Markdown 通用约定（相对 md 所在目录）不一致。这里对每个本地图片引用：
+
+    - 以 md 所在目录解析已存在 → 保持不动（已符合约定）；
+    - 否则若资产根下存在同名文件 → 复制到 ``<md 所在目录>/<src>``，引用文本不变；
+    - 都找不到 → 保持原样（缺图交由后续流程处理）。
+
+    md 位于资产根时无前缀差异，直接返回原内容。
+    """
+    if not content or assets_root is None or not md_rel:
+        return content
+    from sources.docproc import md_parser
+
+    root = Path(assets_root)
+    parent = Path(md_rel).parent.as_posix()
+    if parent in ("", "."):
+        return content
+
+    def repl(m):
+        alt, raw = m.group(1), m.group(2)
+        src = (md_parser._split_image_ref(raw)[0] or "").strip()
+        if (not src or src.startswith("/")
+                or re.match(r"^(https?:|data:|mailto:|#)", src, re.IGNORECASE)):
+            return m.group(0)
+        md_target = root / parent / src
+        if md_target.exists():
+            return m.group(0)
+        root_target = root / src
+        if not root_target.is_file():
+            return m.group(0)
+        try:
+            md_target.parent.mkdir(parents=True, exist_ok=True)
+            if not md_target.exists():
+                shutil.copy2(root_target, md_target)
+        except Exception:
+            return m.group(0)
+        return m.group(0)  # 只做实体化，引用文本保持「相对 md 目录」的从简形式
+
+    return _MD_IMAGE_REF_RE.sub(repl, content)
 
 
 @tool
@@ -233,11 +284,12 @@ def create_file(path: str, content: str = "") -> str:
     try:
         root = _get_assets_root().resolve()
         sid = _get_session_id()
-        content, _ = _migrate_session_images_in_md(content or "", root, sid)
+        rel = target.relative_to(root).as_posix()
+        content, _ = _migrate_session_images_in_md(content or "", root, sid, rel)
+        content = _localize_md_image_refs(content, root, rel)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-        rel = target.relative_to(root)
-        _flag_file_ops({"tool": "create_file", "path": str(rel)})
+        _flag_file_ops({"tool": "create_file", "path": rel})
         return f"已创建文件：{rel}"
     except Exception as e:
         return f"创建文件失败：{type(e).__name__}: {e}"
@@ -309,9 +361,11 @@ def _write_asset_file(path: str, content: str, append: bool) -> str:
             new_content = base + content
         else:
             new_content = content
-        # 落盘前迁移 Markdown 中引用的 SessionFiles 临时图片到资产目录
-        # （对当前编辑态文件同样生效：内存中保存的是迁移后的内容）
-        new_content, _migrated = _migrate_session_images_in_md(new_content, root, sid)
+        # 落盘前迁移 Markdown 中引用的 SessionFiles 临时图片到资产目录，
+        # 并把资产根相对的图片引用实体化到 md 所在目录
+        # （对当前编辑态文件同样生效：内存中保存的是处理后的内容）
+        new_content, _migrated = _migrate_session_images_in_md(new_content, root, sid, rel)
+        new_content = _localize_md_image_refs(new_content, root, rel)
         if append:
             result = f"已追加写入：{rel}（本次 {len(content)} 字符，累计 {len(new_content)} 字符）"
         else:
@@ -812,7 +866,8 @@ def save_asset_file(path: str) -> str:
     dirty = editor_state.get_dirty(sid, path)
     assets_root = _get_assets_root()
     if dirty is not None and assets_root is not None:
-        migrated, _ = _migrate_session_images_in_md(dirty, assets_root, sid)
+        migrated, _ = _migrate_session_images_in_md(dirty, assets_root, sid, path)
+        migrated = _localize_md_image_refs(migrated, assets_root, path)
         res = editor_state.save(sid, path, content=migrated)
     else:
         res = editor_state.save(sid, path)

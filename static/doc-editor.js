@@ -472,12 +472,22 @@ function _enterDocEdit() {
   window.scrollTo(0, 0);
 }
 
+// 当前面板所显示资产文档的所在目录（相对资产根）：文档内相对图片/链接按它解析，
+// 符合 Markdown 通用约定，也与导入知识库时按文档目录找图的规则一致。
+function _docBaseDir(ctx) {
+  const v = (_assetView && (!ctx || _assetView.ctx === ctx)) ? _assetView : null;
+  if (!v || !v.relPath) return '';
+  const i = v.relPath.lastIndexOf('/');
+  return i >= 0 ? v.relPath.slice(0, i) : '';
+}
+
 // 用指定 md 源码渲染某面板的内容区（退出编辑态 / 外部变更刷新共用）
 function _renderAssetContent(ctx, md) {
   const content = _dvEl(ctx, 'content');
   if (!content) return;
   content.className = 'doc-content';
-  content.innerHTML = renderMarkdown(md || '');
+  content.innerHTML = renderMarkdown(md || '', _docBaseDir(ctx));
+  _attachAssetImgFallbacks(content);
   _renderMermaid(content);
   _resetDocPreview(ctx);
   const v = _dvEl(ctx, 'view');
@@ -569,7 +579,8 @@ function _setDocPreview(on) {
       pv.className = 'doc-content doc-preview-pane';
       wrap.appendChild(pv);
     }
-    pv.innerHTML = renderMarkdown(md);
+    pv.innerHTML = renderMarkdown(md, _docBaseDir(ctx));
+    _attachAssetImgFallbacks(pv);
     _renderMermaid(pv);
     previewBtn.classList.add('pressed');
     previewBtn.setAttribute('aria-pressed', 'true');
@@ -769,8 +780,12 @@ async function openAssetDocView(relPath, opts = {}) {
     } catch (e) { /* 注册失败不阻塞显示 */ }
     // 未保存内容优先显示（关闭/切换/迁移后内容不丢失）
     const md = (dirty !== null && dirty !== undefined) ? dirty : (data.md || '');
-    _renderAssetContent(ctx, md);
+    // 先登记当前文件再渲染：_renderAssetContent 依赖 _assetView.relPath 推出
+    // md 所在目录（baseDir），供图片引用按「md 同级目录」解析。若先渲染后登记，
+    // 首次打开时 baseDir 为空（或仍是上一个文件的目录），图片会解析到资产根而
+    // 显示为破图，需重新渲染（如编辑→完成）才恢复正常。
     _assetView = { ctx, sid, relPath };
+    _renderAssetContent(ctx, md);
     // 仅资产中的 .md 文件提供就地编辑
     if (relPath.toLowerCase().endsWith('.md')) {
       const hasUnsaved = (dirty !== null && dirty !== undefined);
@@ -846,7 +861,11 @@ function applyEditorPoll(p, sid) {
           _updateHistButtons();
         }
         const pv = document.getElementById('docPreviewPane');
-        if (pv) { pv.innerHTML = renderMarkdown(pend.content); _renderMermaid(pv); }
+        if (pv) {
+          pv.innerHTML = renderMarkdown(pend.content, _docBaseDir(_docEdit ? _docEdit.ctx : ''));
+          _attachAssetImgFallbacks(pv);
+          _renderMermaid(pv);
+        }
       }
     }
     // 非编辑态下同步渲染（编辑态保持编辑框，不重渲染）

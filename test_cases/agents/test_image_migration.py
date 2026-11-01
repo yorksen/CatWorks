@@ -156,3 +156,56 @@ def test_session_files_original_preserved_after_migration(ctx):
     sid, root, key = ctx
     _migrate_session_images_in_md(_ref(sid, key), root, sid)
     assert (uploads.SESSION_FILES_DIR / sid / key).exists()
+
+
+# ---- 图片引用以「md 所在目录」为基准（Markdown 通用约定）
+
+def test_migrate_writes_images_next_to_md(ctx):
+    """md 在子目录时：临时图片落到该子目录的 images/，引用仍是 images/<key>。"""
+    sid, root, key = ctx
+    rel = "大闸蟹百科/文档.md"
+    new_md, migrated = _migrate_session_images_in_md(_ref(sid, key), root, sid, rel)
+    assert migrated == [f"images/{key}"]
+    assert f"images/{key}" in new_md
+    assert (root / "大闸蟹百科" / "images" / key).exists()
+    assert not (root / "images").exists()
+
+
+def test_localize_copies_root_image_into_md_dir(tmp_path):
+    """根相对引用在 md 子目录下解析不到时，把根目录图片复制到 md 同目录。"""
+    root = tmp_path
+    (root / "images").mkdir()
+    (root / "images" / "x.png").write_bytes(_PNG)
+    md = "![图](images/x.png)"
+    out = tf._localize_md_image_refs(md, root, "百科/文档.md")
+    assert out == md  # 引用文本不变
+    assert (root / "百科" / "images" / "x.png").exists()
+
+
+def test_localize_keeps_existing_md_local_image(tmp_path):
+    """已在 md 目录下的图片不做重复复制。"""
+    root = tmp_path
+    (root / "百科" / "images").mkdir(parents=True)
+    (root / "百科" / "images" / "a.png").write_bytes(_PNG)
+    md = "![图](images/a.png)"
+    assert tf._localize_md_image_refs(md, root, "百科/文档.md") == md
+    assert (root / "images").exists() is False
+
+
+def test_localize_skips_remote_and_missing(tmp_path):
+    """网络图片、绝对路径、根目录也没有的文件均保持原样，不复制。"""
+    root = tmp_path
+    md = ("![网图](https://a.com/b.png)\n"
+          "![绝对](/assets/x/y.png)\n"
+          "![缺图](images/missing.png)")
+    assert tf._localize_md_image_refs(md, root, "百科/文档.md") == md
+    assert not (root / "百科").exists()
+
+
+def test_localize_noop_when_md_at_root(tmp_path):
+    """md 位于资产根时，根相对引用本就正确，不做任何复制。"""
+    root = tmp_path
+    (root / "images").mkdir()
+    (root / "images" / "x.png").write_bytes(_PNG)
+    md = "![图](images/x.png)"
+    assert tf._localize_md_image_refs(md, root, "文档.md") == md

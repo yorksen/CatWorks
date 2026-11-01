@@ -247,6 +247,41 @@ def _patch_should_terminate(window, cocoa_mod=None):
     cocoa_mod.BrowserView.AppDelegate.applicationShouldTerminate_ = applicationShouldTerminate_
 
 
+def _patch_cocoa_quote(cocoa_mod=None):
+    """修复 WKWebView 文件选择对含空格路径的处理（macOS）。
+
+    pywebview 的 ``webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_``
+    把用户选中的文件绝对路径先经 ``BrowserView.quote()``（只把空格替换成 ``%20``）
+    再交给 ``NSURL.fileURLWithPath_``。而 ``fileURLWithPath_`` 把入参当作**字面
+    文件路径**，``%20`` 因此成为路径的一部分，指向不存在的文件：
+
+    - 选择文件时浏览器侧得到 0 字节 ``File``，后端报「空文件」；
+    - 选择文件夹（``webkitdirectory``）时收集不到任何文件，前端报
+      「没有可上传的文件」。
+
+    含空格的目录（如 ``.../LLM 猫工坊/...``）必然触发，桌面等无空格路径则正常。
+
+    ``fileURLWithPath_`` 自身会做百分号编码，不需要预编码；而 ``load_url`` /
+    ``load_html`` 走 ``NSURL.URLWithString_``，URL 字符串中的空格必须编码。
+    故按入参形态区分：绝对文件路径（以 ``/`` 开头）原样返回，其余保持原逻辑。
+    """
+    if sys.platform != "darwin":
+        return
+    if cocoa_mod is None:
+        try:
+            from webview.platforms import cocoa as cocoa_mod
+        except Exception:
+            return
+    orig_quote = cocoa_mod.BrowserView.quote
+
+    def _quote(string):
+        s = str(string)
+        if s.startswith("/"):
+            return s
+        return orig_quote(s)
+
+    cocoa_mod.BrowserView.quote = staticmethod(_quote)
+
 
 def start_server(port: int):
     """在子线程中启动 gui_main 的 HTTP 服务，不阻塞主线程。
@@ -495,6 +530,8 @@ def main():
                 return self._file_name
 
             _cocoa.BrowserView.create_file_dialog = _patched_create_file_dialog
+            # 修复含空格路径：文件选择返回的 URL 不能预先百分号编码（见函数注释）
+            _patch_cocoa_quote(_cocoa)
         except Exception:
             # 非 macOS 原生环境或 pywebview 内部结构变化时，跳过不影响启动
             pass

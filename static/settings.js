@@ -963,16 +963,28 @@ async function importAssetFiles(paths) {
       try { paths = JSON.parse(raw || '[]'); } catch (_) { paths = []; }
       if (paths.length) await importAssetFiles(paths);
     } else {
-      // 优先用 webkitGetAsEntry 递归读取文件夹（WKWebView 拖拽文件夹时 dataTransfer.files 可能不含内部文件）
+      // 优先用 webkitGetAsEntry 递归读取文件夹（WKWebView 拖拽文件夹时 dataTransfer.files 可能不含内部文件）。
+      // 关键：必须在 drop 事件同步阶段取出全部 entry 与 files 快照。
+      // 一旦进入 await，宿主的 DataTransfer 会被失效，后续 item.webkitGetAsEntry()
+      // 返回 null（表现为拖入多个文件夹时只有第一个被收集）。
+      const dtFiles = [...(e.dataTransfer.files || [])];
       const items = e.dataTransfer.items;
-      let collected = [];
-      if (items && items.length && items[0].webkitGetAsEntry) {
+      const entries = [];
+      if (items && items.length) {
         for (const item of items) {
-          const entry = item.webkitGetAsEntry();
-          if (entry) await collectFilesFromEntry(entry, '', collected);
+          if (item.kind && item.kind !== 'file') continue;
+          if (!item.webkitGetAsEntry) continue;
+          try {
+            const entry = item.webkitGetAsEntry();
+            if (entry) entries.push(entry);
+          } catch (_) { /* 条目已失效则跳过 */ }
         }
       }
-      const files = collected.length ? collected : [...(e.dataTransfer.files || [])];
+      const collected = [];
+      for (const entry of entries) {
+        await collectFilesFromEntry(entry, '', collected);
+      }
+      const files = collected.length ? collected : dtFiles;
       if (files.length) await uploadFiles(files);
     }
   });
