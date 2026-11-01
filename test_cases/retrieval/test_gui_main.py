@@ -10,7 +10,7 @@
   1. 实体/概念提取（entity_retrieval.extract_entities）
   2. 文档召回（entity_retrieval.recall_docs）
   3. 集合决策（entity_retrieval.decide_documents）—— 交集 / 并集 / 补集 / 单实体 / 无实体
-  4. 端到端流程（entity_retrieval.process_entity_query）—— mock LLM
+  4. 端到端流程（entity_retrieval.process_entity_query）—— mock 术语表/召回/LLM/上下文构建
 
 运行方式:
   python test_gui_main.py
@@ -233,26 +233,28 @@ class TestProcessQuery(unittest.TestCase):
     """测试完整 process_entity_query 流程"""
 
     @patch("sources.retrieval.entity_retrieval.generate_answer")
+    @patch("sources.retrieval.entity_retrieval.build_context")
     @patch("sources.retrieval.entity_retrieval.decide_documents")
+    @patch("sources.retrieval.entity_retrieval.recall_docs")
     @patch("sources.retrieval.entity_retrieval.get_all_terms", _mock_get_all_terms)
-    def test_full_flow_intersection(self, mock_decide, mock_answer):
-        """多实体交集场景端到端"""
-        mock_decide.return_value = ["梅西的第一次以主力身份踢世界杯表现.md"]
+    def test_full_flow_intersection(self, mock_recall, mock_decide, mock_context, mock_answer):
+        """多实体交集场景端到端（召回/上下文均 mock，不依赖真实索引库与文档）"""
+        mock_recall.side_effect = lambda name: [("doc_A.md", 5), ("doc_B.md", 3)]
+        mock_decide.return_value = ["doc_A.md"]
+        mock_context.return_value = "梅西在世界杯赛事中的模拟上下文。"
         mock_answer.return_value = "梅西在世界杯上表现出色。"
 
         result = entity_retrieval.process_entity_query("梅西在世界杯的表现如何？")
 
         self.assertIn("梅西", [e["name"] for e in result["entities"]])
         self.assertIn("世界杯", [e["name"] for e in result["entities"]])
-        self.assertEqual(
-            result["selected_docs"],
-            ["梅西的第一次以主力身份踢世界杯表现.md"],
-        )
+        self.assertEqual(result["selected_docs"], ["doc_A.md"])
         self.assertIn("梅西", result["answer"])
         self.assertIn("梅西", result["context"])
 
     @patch("sources.retrieval.entity_retrieval.generate_answer")
     @patch("sources.retrieval.entity_retrieval.decide_documents")
+    @patch("sources.retrieval.entity_retrieval.get_all_terms", _mock_get_all_terms)
     def test_full_flow_no_entity(self, mock_decide, mock_answer):
         """无实体场景"""
         result = entity_retrieval.process_entity_query("今天天气怎么样？")

@@ -680,7 +680,8 @@ function _stopImageProgress(rec) {
   rec.imgProg = [];
 }
 
-// 把一个流式事件应用到问答记录的渲染节点上（实时流式与切回会话时的重放共用）
+
+// 把一个流式事件应用到问答记录的渲染节点上（实时流式与切回会话时的重放共用）
 function applyStreamEvent(rec, ev) {
   const list = document.getElementById('chatList');
   // 仅当该记录属于当前显示的会话时才跟随滚动
@@ -1001,7 +1002,7 @@ document.getElementById('query').addEventListener('keydown', e => {
 let _visualEditMode = false;
 const EDITOR_DEFAULT_WIDTH = 520;      // 编辑面板默认宽度（首次无保存值时使用）
 const EDITOR_MIN_WIDTH = 280;          // 最小宽度
-const EDITOR_MAIN_MIN = 240;           // 拖宽时给主面板（聊天区）保留的最小宽度（编辑面板宽度上限据此推导：窗口 − 资产栏 − 240）
+const EDITOR_MAIN_MIN = 28;            // 聊天区最小宽度：协作模式编辑面板宽度上限据此推导（窗口 − 资产栏 − 28）；普通/协作模式下聊天区 ≤ 该值时其界面元素整棵隐藏（见 updateChatNarrowHidden）
 const EDITOR_POLL_MS = 500;            // pending / 外部变更轮询间隔
 
 // 未保存内容本地镜像：`${sid}::${path}` → 内容
@@ -1125,6 +1126,8 @@ function onSidebarWidthChange(width) {
   // 宽度挤压到 0 的过程中重绘不彻底，左缘会残留上一帧的会话高亮/文字/滚动
   // 条竖条（拖拽路径实测复现），需整棵下树强制释放渲染层才能清干净。
   document.documentElement.classList.toggle('sb-collapsed', _visualEditMode);
+  // 侧栏宽度挤压聊天区：普通/协作模式下均联动判定聊天界面元素显隐
+  if (typeof updateChatNarrowHidden === 'function') updateChatNarrowHidden();
   if (!wasVisual && _visualEditMode) enterVisualMode();
   else if (wasVisual && !_visualEditMode) exitVisualMode();
 }
@@ -1134,6 +1137,16 @@ function onSidebarWidthChange(width) {
 // 强制释放渲染层（折叠把手本就位于面板外，不受影响）
 function onAssetsWidthChange(width) {
   document.documentElement.classList.toggle('assets-collapsed', width <= 0);
+  // 聊天区收窄在最小宽度（chat-narrow-hidden）时，资产栏宽度变化须由编辑面板
+  // 同步伸缩吸收，聊天区保持钉在最小宽度不弹开；宽度差量计入 editor_width
+  const panel = document.getElementById('editorPanel');
+  const qa = document.getElementById('qaView');
+  if (panel && !panel.hidden && qa && qa.classList.contains('chat-narrow-hidden')) {
+    const w = applyEditorWidth(window.innerWidth - Math.max(0, width) - EDITOR_MAIN_MIN);
+    if (typeof _layoutData === 'object' && _layoutData) _layoutData.editor_width = w;
+  }
+  // 资产栏宽度同样挤压聊天区：协作模式下联动判定聊天界面元素显隐
+  if (typeof updateChatNarrowHidden === 'function') updateChatNarrowHidden();
 }
 
 async function enterVisualMode() {
@@ -1159,15 +1172,28 @@ function exitVisualMode() {
 }
 
 // ----- 编辑面板显示/隐藏 -----
-// 宽度约束：280 ~ (窗口 − 资产栏 − 240)，始终给主面板（聊天区）保留至少 240px
+// 宽度约束：280 ~ (窗口 − 资产栏 − EDITOR_MAIN_MIN)，给主面板（聊天区）保留至少
+// EDITOR_MAIN_MIN（28px）；聊天区 ≤ 该值时其界面元素隐藏
 // （原 EDITOR_MAX_RATIO=0.6 在资产栏隐藏时过于保守：会把聊天窗口最小宽度锁在 40%
-//   窗口 ≫ 240px，导致用户无法拖宽编辑面板。去掉后仅靠 EDITOR_MAIN_MIN 兜底更合理）
+//   窗口 ≫ 保留值，导致用户无法拖宽编辑面板。去掉后仅靠 EDITOR_MAIN_MIN 兜底更合理）
 function _clampEditorWidth(w) {
   const root = document.documentElement;
   const assetsW = parseFloat(getComputedStyle(root).getPropertyValue('--assets-width')) || 0;
   const maxW = window.innerWidth - assetsW - EDITOR_MAIN_MIN;
   return Math.max(EDITOR_MIN_WIDTH, Math.min(w, maxW));
 }
+
+// 聊天区宽度 ≤ EDITOR_MAIN_MIN 时给 #qaView 打标 chat-narrow-hidden，CSS 据此
+// 整棵隐藏聊天界面元素（消息列表与输入区），宽度恢复后移除打标重新显示；
+// 普通/协作模式均生效（普通模式下把手位于聊天区外，仍可拖回恢复）
+function updateChatNarrowHidden() {
+  const qa = document.getElementById('qaView');
+  if (!qa) return;
+  qa.classList.toggle('chat-narrow-hidden', qa.getBoundingClientRect().width <= EDITOR_MAIN_MIN);
+}
+// 普通模式下侧栏拖拽、窗口缩放同样改变聊天区宽度，统一复评显隐
+// （协作模式的编辑面板/资产栏路径已在各自回调内调用）
+window.addEventListener('resize', updateChatNarrowHidden);
 
 // 打开面板时恢复上次拖出的宽度（无保存值用默认 520），不影响普通模式
 function _editorInitialWidth() {
@@ -1176,16 +1202,27 @@ function _editorInitialWidth() {
   return _clampEditorWidth(EDITOR_DEFAULT_WIDTH);
 }
 
+// 应用编辑面板宽度：夹取合法范围 → 写入 CSS 变量 → 联动聊天区显隐，返回实际宽度。
+// 供把手拖拽、双击收窄/恢复、资产栏/窗口尺寸变化时钉住聊天区等场景复用
+function applyEditorWidth(w) {
+  w = _clampEditorWidth(w);
+  document.documentElement.style.setProperty('--editor-width', w + 'px');
+  updateChatNarrowHidden();
+  return w;
+}
+
 function showEditorPanel() {
   const p = document.getElementById('editorPanel');
   if (p) p.hidden = false;
   document.documentElement.style.setProperty('--editor-width', _editorInitialWidth() + 'px');
+  updateChatNarrowHidden();
 }
 function closeEditorPanel() {
   const p = document.getElementById('editorPanel');
   if (p) p.hidden = true;
   document.documentElement.style.setProperty('--editor-width', '0px');
   _editorPanelFile = null;
+  updateChatNarrowHidden();
 }
 
 // 编辑栏宽度拖拽：把手与左右边栏/聊天框同款，向左拖增宽；拖动中防抖保存，释放立即保存
@@ -1193,18 +1230,16 @@ function closeEditorPanel() {
   const resizer = document.getElementById('editorResizer');
   if (!resizer) return;
   const root = document.documentElement;
-
-  function applyWidth(w) {
-    w = _clampEditorWidth(w);
-    root.style.setProperty('--editor-width', w + 'px');
-    return w;
-  }
+  const applyWidth = applyEditorWidth;  // 夹取 + 写 CSS 变量 + 联动聊天区显隐
 
   let startX = 0, startW = 0;
+  let dragMoved = false;      // 本次按下后是否发生过拖拽移动
+  let dragMovedAt = 0;        // 最近一次以拖拽收尾（有位移）的时间戳
   function onDown(e) {
     if (e.type === 'mousedown' && e.button !== 0) return;
     startX = (e.touches ? e.touches[0].clientX : e.clientX);
     startW = parseFloat(getComputedStyle(root).getPropertyValue('--editor-width')) || EDITOR_DEFAULT_WIDTH;
+    dragMoved = false;
     resizer.classList.add('dragging');
     document.body.classList.add('editor-resizing');
     e.preventDefault();
@@ -1212,6 +1247,7 @@ function closeEditorPanel() {
   function onMove(e) {
     if (!resizer.classList.contains('dragging')) return;
     const clientX = (e.touches ? e.touches[0].clientX : e.clientX);
+    if (Math.abs(clientX - startX) > 4) dragMoved = true;
     const w = applyWidth(startW - (clientX - startX));  // 向左拖增宽
     _layoutData.editor_width = w; saveLayout();
   }
@@ -1219,18 +1255,49 @@ function closeEditorPanel() {
     if (!resizer.classList.contains('dragging')) return;
     resizer.classList.remove('dragging');
     document.body.classList.remove('editor-resizing');
+    if (dragMoved) dragMovedAt = Date.now();
     saveLayoutNow();
   }
+  // 双击把手：聊天区宽于最小宽度 → 收窄到最小宽度（编辑面板扩到最宽，并记住当前
+  // 编辑宽度）；已是最小宽度 → 恢复上次调整的编辑宽度（无记录用默认宽度）。
+  // 拖拽结束后的短时间内忽略浏览器可能补发的 dblclick，避免"拖完自动收窄"
+  resizer.addEventListener('dblclick', (e) => {
+    if (Date.now() - dragMovedAt < 400) return;
+    const cur = parseFloat(getComputedStyle(root).getPropertyValue('--editor-width')) || EDITOR_DEFAULT_WIDTH;
+    const qa = document.getElementById('qaView');
+    const chatW = qa ? qa.getBoundingClientRect().width : 0;
+    let target;
+    if (chatW > EDITOR_MAIN_MIN) {
+      _layoutData.editor_last_width = Math.round(cur);
+      const assetsW = parseFloat(getComputedStyle(root).getPropertyValue('--assets-width')) || 0;
+      target = window.innerWidth - assetsW - EDITOR_MAIN_MIN;
+    } else {
+      const saved = parseInt(_layoutData && _layoutData.editor_last_width, 10);
+      target = (!isNaN(saved) && saved >= EDITOR_MIN_WIDTH) ? saved : EDITOR_DEFAULT_WIDTH;
+    }
+    const w = applyWidth(target);
+    _layoutData.editor_width = w;
+    saveLayoutNow();
+    e.preventDefault();
+  });
   resizer.addEventListener('mousedown', onDown);
   document.addEventListener('mousemove', onMove);
   document.addEventListener('mouseup', onUp);
   resizer.addEventListener('touchstart', onDown, { passive: false });
   document.addEventListener('touchmove', onMove, { passive: true });
   document.addEventListener('touchend', onUp);
-  // 窗口缩放时把编辑栏宽度夹回允许范围（面板隐藏时不动 --editor-width）
+  // 窗口缩放：聊天区收窄在最小宽度时由编辑面板吸收窗口差量（钉住不弹开）；
+  // 否则把编辑栏宽度夹回允许范围（面板隐藏时不动 --editor-width）
   window.addEventListener('resize', () => {
     const panel = document.getElementById('editorPanel');
     if (!panel || panel.hidden) return;
+    const qa = document.getElementById('qaView');
+    if (qa && qa.classList.contains('chat-narrow-hidden')) {
+      const assetsW = parseFloat(getComputedStyle(root).getPropertyValue('--assets-width')) || 0;
+      const w = applyWidth(window.innerWidth - assetsW - EDITOR_MAIN_MIN);
+      _layoutData.editor_width = w;
+      return;
+    }
     const cur = parseFloat(getComputedStyle(root).getPropertyValue('--editor-width')) || 0;
     if (cur > 0) applyWidth(cur);
   });

@@ -127,6 +127,7 @@ async function newSession() {
       // 新建会话同样属于「切换会话」：关闭旧会话已打开的资产文件并回到聊天页
       if (typeof closeOpenAssetPanels === 'function') await closeOpenAssetPanels();
       document.getElementById('settingsView').hidden = true;
+      document.getElementById('aboutView').hidden = true;
       document.getElementById('docView').hidden = true;
       document.getElementById('qaView').hidden = false;
       if (currentSessionId) sessionHistories.set(currentSessionId, chatHistory);
@@ -156,6 +157,7 @@ async function openSession(sid) {
     if (!j.ok) { showToast('会话不存在', 'error'); return; }
     // 切回聊天视图（设置页/文档页可能正在显示）
     document.getElementById('settingsView').hidden = true;
+    document.getElementById('aboutView').hidden = true;
     document.getElementById('docView').hidden = true;
     document.getElementById('qaView').hidden = false;
     // 离开前把当前会话的历史存入缓存（进行中问答持有同一数组引用，可继续回写）
@@ -267,6 +269,7 @@ async function openSessionLog(sid) {
   const qa = document.getElementById('qaView');
   const dv = document.getElementById('docView');
   const sv = document.getElementById('settingsView');
+  const av = document.getElementById('aboutView');
   const lv = document.getElementById('logView');
   const list = document.getElementById('logList');
   const titleEl = document.getElementById('logTitle');
@@ -276,6 +279,7 @@ async function openSessionLog(sid) {
   qa.hidden = true;
   dv.hidden = true;
   sv.hidden = true;
+  av.hidden = true;
   lv.hidden = false;
   window.scrollTo(0, 0);
   try {
@@ -355,6 +359,7 @@ async function doDeleteSession(sid) {
         // 后端当前文件记录由删除接口兜底清理，前端回到聊天页。
         if (typeof closeOpenAssetPanels === 'function') await closeOpenAssetPanels(true);
         document.getElementById('settingsView').hidden = true;
+        document.getElementById('aboutView').hidden = true;
         document.getElementById('docView').hidden = true;
         document.getElementById('qaView').hidden = false;
         // 删的是当前会话：在删除前记住同级里的索引，决定选中谁
