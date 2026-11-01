@@ -55,7 +55,6 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       </div>
     </div>
     <div id="sbList" class="sb-list"></div>
-    <input type="file" id="fileInput" accept=".md,.doc,.docx,.pdf,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff,.svg" multiple hidden>
     <input type="file" id="folderInput" webkitdirectory directory multiple hidden>
     <div class="sb-drop-overlay"><div class="sb-drop-tip">松开鼠标即可上传文件<span class="sb-drop-sub">支持 .md / .doc / .docx / .pdf 及图片（拖入文件夹可一并导入其中的图片）</span></div></div>
   </div>
@@ -77,11 +76,6 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   <button data-action="rebuild">🔄 重建</button>
   <button data-action="stop">⏹️ 停止</button>
   <button data-action="delete" class="danger">🗑️ 删除</button>
-</div>
-<!-- "+ 添加"下拉菜单：选择上传文件还是文件夹 -->
-<div class="ctx-menu" id="addMenu">
-  <button data-action="file">添加文件…</button>
-  <button data-action="folder">添加文件夹…</button>
 </div>
 <div class="ctx-menu" id="textCtxMenu">
   <button data-action="cut">✂️ 剪切</button>

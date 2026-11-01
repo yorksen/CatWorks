@@ -555,6 +555,10 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
       const input = document.getElementById('assetsUploadInput');
       input.value = '';
       input.dataset.targetDir = targetDir;
+      // macOS 桌面端补 webkitdirectory：选中目录被 WebKit 递归枚举（结构与拖拽一致）。
+      // pywebview 桥在页面加载完成后才注入，脚本加载时检测不到，必须在点击时判断；
+      // 浏览器端不支持目录选择，保持普通文件多选（目录请用拖拽）。
+      if (window.pywebview) input.setAttribute('webkitdirectory', '');
       input.click();
     } else if (action === 'delete') {
       // 根目录不允许删除
@@ -751,13 +755,15 @@ function _appendUploadPlaceholders(frag, parentPath) {
   }
 }
 
-// 资产上传：文件选择后走统一提交入口（文件名取原始 name，不含目录）
+// 资产上传：文件选择后走统一提交入口（webkitdirectory 在右键「上传文件」点击时
+// 按运行环境补充，见菜单 action 处理；上传名取 webkitRelativePath 保留目录结构）
 document.getElementById('assetsUploadInput').addEventListener('change', async (e) => {
   const input = e.target;
   const files = [...input.files];
   if (!files.length) return;
   const targetDir = input.dataset.targetDir || '';
-  await _submitAssetsUpload(targetDir, files.map(f => ({file: f, name: f.name})));
+  await _submitAssetsUpload(targetDir,
+    files.map(f => ({file: f, name: f.webkitRelativePath || f.name})));
   input.value = '';
 });
 
