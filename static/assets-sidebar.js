@@ -10,6 +10,8 @@ let _assetsCtxParent = ''; // 右键菜单操作的父目录路径
 
 let _assetsChecksum = null;  // 当前资产目录 checksum，用于变更检测
 let _assetsChecksumTimer = null;
+let _assetsSearchQuery = '';     // 搜索关键词（保留通配符原文，空=未搜索）
+let _assetsSearchMatches = [];   // 当前匹配结果 [{name, path}]
 
 async function loadAssetsTree() {
   if (!currentSessionId) {
@@ -27,6 +29,8 @@ async function loadAssetsTree() {
       // 树刷新后校正本地未保存状态：已被删除（用户或 LLM 触发）的文件不再标红
       if (typeof pruneDeletedDirty === 'function') pruneDeletedDirty(currentSessionId, _assetsTree);
       renderAssetsTree();
+      // 树数据变化后同步刷新文件名搜索结果
+      renderAssetsSearchResults();
       // 刷新时同步更新 checksum，避免刷新一次又触发一次
       pollAssetsChecksum(true);
     } else {
@@ -1185,3 +1189,121 @@ async function downloadAssets(paths, fmt, outputDir) {
   });
 })();
 
+
+// ===== 资产文件名搜索（支持 * ? 通配符）=====
+// 扁平化资产树：收集全部文件（不含目录），path 为相对会话资产根目录的路径
+function _flattenAssetFiles(nodes, parentPath, out) {
+  for (const node of nodes || []) {
+    const path = parentPath ? `${parentPath}/${node.name}` : node.name;
+    if (node.type === 'dir') _flattenAssetFiles(node.children, path, out);
+    else out.push({ name: node.name, path });
+  }
+  return out;
+}
+
+// 按当前关键词刷新结果面板；关键词为空时隐藏面板
+function renderAssetsSearchResults() {
+  const box = document.getElementById('assetsSearchResults');
+  const list = document.getElementById('assetsSearchResultsList');
+  if (!box || !list) return;
+  if (!_assetsSearchQuery) {
+    box.hidden = true;
+    list.innerHTML = '';
+    _assetsSearchMatches = [];
+    return;
+  }
+  _assetsSearchMatches = _flattenAssetFiles(_assetsTree, '', [])
+    .filter(f => matchWildcard(f.name, _assetsSearchQuery));
+  box.hidden = false;
+  if (!_assetsSearchMatches.length) {
+    list.innerHTML = `<div class="assets-search-empty">没有匹配“${escapeHtml(_assetsSearchQuery)}”的文件</div>`;
+    return;
+  }
+  list.innerHTML = _assetsSearchMatches.map((f, i) => {
+    const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '根目录';
+    return `<div class="assets-search-item" data-i="${i}" title="${escapeHtml(f.path)}">
+      <span class="assets-search-name">${escapeHtml(f.name)}</span>
+      <span class="assets-search-path">${escapeHtml(dir)}</span>
+    </div>`;
+  }).join('');
+  list.querySelectorAll('.assets-search-item').forEach(el => {
+    el.addEventListener('dblclick', () => {
+      const f = _assetsSearchMatches[Number(el.dataset.i)];
+      if (f) revealAssetInTree(f.path);
+    });
+  });
+}
+
+// 双击搜索结果：展开文件所在目录，并在资产树中选中该文件
+function revealAssetInTree(path) {
+  const parts = path.split('/');
+  _assetsRootExpanded = true;
+  let acc = '';
+  for (let i = 0; i < parts.length - 1; i++) {
+    acc = acc ? `${acc}/${parts[i]}` : parts[i];
+    _assetsExpanded.add(acc);
+  }
+  _assetsSelected.clear();
+  _assetsSelected.add(path);
+  renderAssetsTree();
+  const row = [...document.querySelectorAll('#assetsTree .tree-row')]
+    .find(r => r.dataset.path === path);
+  if (row) row.scrollIntoView({ block: 'nearest' });
+}
+
+(function setupAssetsSearch() {
+  const input = document.getElementById('assetsSearchInput');
+  const box = document.getElementById('assetsSearch');
+  const clearBtn = document.getElementById('assetsSearchClear');
+  const panel = document.getElementById('assetsSearchResults');
+  const grip = document.getElementById('assetsSearchResultsGrip');
+  if (!input || !box || !panel || !grip) return;
+
+  function apply() {
+    _assetsSearchQuery = input.value.trim();
+    box.classList.toggle('has-text', input.value.length > 0);
+    renderAssetsSearchResults();
+  }
+  input.addEventListener('input', apply);
+  clearBtn.addEventListener('click', () => {
+    input.value = '';
+    apply();
+    input.focus();
+  });
+  // Esc 清空搜索并收起结果面板
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && input.value) {
+      input.value = '';
+      apply();
+    }
+  });
+
+  // 结果面板高度拖拽：拖动上沿，向上为增高；上限与 CSS 的 max-height 一致
+  let startY = 0, startH = 0;
+  function onDown(e) {
+    if (e.type === 'mousedown' && e.button !== 0) return;
+    startY = e.touches ? e.touches[0].clientY : e.clientY;
+    startH = panel.getBoundingClientRect().height;
+    grip.classList.add('dragging');
+    document.body.classList.add('assets-search-resizing');
+    e.preventDefault();
+  }
+  function onMove(e) {
+    if (!grip.classList.contains('dragging')) return;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    const maxH = Math.round(window.innerHeight * 0.6);
+    const h = Math.max(60, Math.min(maxH, startH + (startY - clientY)));
+    panel.style.height = h + 'px';
+  }
+  function onUp() {
+    if (!grip.classList.contains('dragging')) return;
+    grip.classList.remove('dragging');
+    document.body.classList.remove('assets-search-resizing');
+  }
+  grip.addEventListener('mousedown', onDown);
+  document.addEventListener('mousemove', onMove);
+  document.addEventListener('mouseup', onUp);
+  grip.addEventListener('touchstart', onDown, { passive: false });
+  document.addEventListener('touchmove', onMove, { passive: true });
+  document.addEventListener('touchend', onUp);
+})();
