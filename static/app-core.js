@@ -216,6 +216,18 @@ function bubbleText(bubble) {
   return clone.textContent.trim();
 }
 
+// 侧栏搜索通配符匹配：* 匹配任意长度、? 匹配单个字符，其余字符按字面子串匹配，
+// 大小写不敏感。会话搜索与知识库搜索共用，避免各自实现一套。
+function matchWildcard(text, pattern) {
+  const p = (pattern || '').trim();
+  if (!p) return true;
+  const escaped = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rx = new RegExp(
+    escaped.replace(/\\\*/g, '.*').replace(/\\\?/g, '.'), 'i'
+  );
+  return rx.test(text || '');
+}
+
 // 复制气泡内容到剪贴板（AI 气泡只复制最终回答，不含推理过程和元数据）
 function copyMsg(el) {
   const bubble = el.closest('.msg-bubble');
