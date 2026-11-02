@@ -749,7 +749,7 @@ function applyStreamEvent(rec, ev) {
       rec.curBlock.classList.add('msg-answer', 'cursor');
       rec.ansRaw = rec.curBlock.textContent;
       rec.curBlock.innerHTML = renderMarkdown(rec.ansRaw);
-      _renderMermaid(rec.curBlock);
+      _decorateMarkdown(rec.curBlock);
       rec.finalAnswer = true;
       scroll();
       break;

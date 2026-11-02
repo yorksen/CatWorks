@@ -833,8 +833,7 @@ function _renderAssetContent(ctx, md) {
   if (!content) return;
   content.className = 'doc-content';
   content.innerHTML = renderMarkdown(md || '', _docBaseDir(ctx));
-  _attachAssetImgFallbacks(content);
-  _renderMermaid(content);
+  _decorateMarkdown(content);
   _resetDocPreview(ctx);
   const v = _dvEl(ctx, 'view');
   if (v) v.classList.remove('doc-editing');
@@ -995,8 +994,7 @@ function _setDocPreview(on) {
       wrap.appendChild(pv);
     }
     pv.innerHTML = renderMarkdown(md, _docBaseDir(ctx));
-    _attachAssetImgFallbacks(pv);
-    _renderMermaid(pv);
+    _decorateMarkdown(pv);
     try { pv.focus({ preventScroll: true }); } catch (e) { pv.focus(); }
     previewBtn.classList.add('pressed');
     previewBtn.setAttribute('aria-pressed', 'true');
@@ -1201,7 +1199,7 @@ async function openDocView(name, fromSource) {
       return;
     }
     content.innerHTML = renderMarkdown(data.md);
-    _renderMermaid(content);
+    _decorateMarkdown(content);
     // 知识库文件浏览沿用主面板比例
     _applyDocZoom('main');
     _syncDocZoomVisibility('main');
@@ -1230,7 +1228,7 @@ function openTextDocView(name, md) {
   const content = document.getElementById('docContent');
   content.className = 'doc-content';
   content.innerHTML = renderMarkdown(md || '');
-  _renderMermaid(content);
+  _decorateMarkdown(content);
   _applyDocZoom('main');
   _syncDocZoomVisibility('main');
   _updateDocZoomButtons('main');
@@ -1423,8 +1421,7 @@ function applyEditorPoll(p, sid) {
         const pv = document.getElementById('docPreviewPane');
         if (pv) {
           pv.innerHTML = renderMarkdown(pend.content, _docBaseDir(_docEdit ? _docEdit.ctx : ''));
-          _attachAssetImgFallbacks(pv);
-          _renderMermaid(pv);
+          _decorateMarkdown(pv);
         }
       }
     }
