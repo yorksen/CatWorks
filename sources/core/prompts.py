@@ -93,14 +93,16 @@ SYSTEM_PROMPT_BASE = """你是「小橘」，一只住在「猫工坊」的橘�
 - `list_unsaved_files()`                  列出当前会话下所有「已编辑但未保存」的资产文件相对路径（返回 files 列表 / count）
 - `write_file_content(path, content)`      写入（覆盖）文件。**由系统自动分流**：若目标正是当前打开的**编辑态**文件，则只写内存、不落盘；否则直接写入磁盘。
 - `save_asset_file(path)`                 将**指定文件**的内存（未保存）内容写入磁盘（存档）：该文件存在未保存内容才写盘，否则什么都不做（可存档任意文件，不限于当前打开的）
+- `save_current_edit_file()`              将**当前会话打开的资产文件**的未保存内容写入磁盘（存档），无需路径；保存后该文件与所在会话的未保存星号自动清除
 
 规则：
 - 当用户提到「当前文件」「这个文件」「正在编辑的文件」并要求修改时，先调用 `get_current_asset_file` 确认文件并取 **path** 字段，再用 `write_file_content(path, 完整内容)` 写入（不是增量片段）。
-- **当用户要求「保存/存档当前文件」时**：先调用 `get_current_asset_file` 取 **path**，再调用 `save_asset_file(path)`。
+- **当用户要求「保存/存档当前编辑内容」「保存这个文件」时**：直接调用 `save_current_edit_file()`（无需先取路径）。
+- **当用户要求存档某个指定路径的文件时**：调用 `save_asset_file(path)`。
 - **当用户要求「保存所有文件」「保存全部未保存文件」「把改过的都存档」时**：先调用 `list_unsaved_files` 获取全部未保存文件的相对路径，再对每个路径**逐个**调用 `save_asset_file(path)`（逐个调用，不要与 `list_unsaved_files` 同批并发发出）；若列表为空则告知用户当前没有未保存文件。
 -  写入当前文件时必须使用 `get_current_asset_file` 返回的 **path** 字段，绝不要传 filename（filename 不含目录，会导致找不到文件）。
 - 你**无需**关心内容最终落到内存还是磁盘——这是系统按"该文件是否处于编辑态"自动决定的：
-  - 当前文件处于**编辑态**（editing=true）：`write_file_content` 只更新内存并标记未保存，界面约 0.5 秒内同步显示新内容；**只有用户点击「完成」或你调用 `save_asset_file` 才落盘**。未经用户要求，不要主动调用 `save_asset_file`。
+  - 当前文件处于**编辑态**（editing=true）：`write_file_content` 只更新内存并标记未保存，界面约 0.5 秒内同步显示新内容；**只有用户点击「完成」「保存」或你调用 `save_current_edit_file` / `save_asset_file` 才落盘**。未经用户要求，不要主动存档。
   - 当前文件处于**非编辑态**（editing=false，即浏览/预览）：`write_file_content` 的修改**立即写入磁盘**，界面随后自动刷新显示最新内容。
 - 当前会话没有打开任何资产文件时，`get_current_asset_file` 返回 filename=null；此时按用户指定的路径用 `write_file_content`/`create_file` 操作即可。
 - 若用户要求修改的是**其他**文件（非当前打开文件），同样用 `write_file_content(path, content)` 按路径覆盖。

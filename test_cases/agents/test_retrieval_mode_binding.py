@@ -21,7 +21,7 @@ import pytest
 
 from sources.agents import react_agent as ra
 
-# 23 个文件操作工具（specs/大模型资产文件操作工具.md 与 specs/附件与引用上下文.md 工具清单）
+# 24 个文件操作工具（specs/大模型资产文件操作工具.md 与 specs/附件与引用上下文.md 工具清单）
 _FILEOPS_TOOL_NAMES = {
     "file_ops_guide",
     "create_directory", "delete_directory", "rename_directory",
@@ -30,6 +30,7 @@ _FILEOPS_TOOL_NAMES = {
     "list_directory", "read_file", "read_ext_file", "read_kb_file",
     "count_file_chars", "count_ext_file_chars", "count_kb_file_chars",
     "get_current_asset_file", "list_unsaved_files", "save_asset_file",
+    "save_current_edit_file",
 }
 # 与检索模式无关、任何模式下都必须暴露的工具
 _IMAGE_TOOL_NAMES = {"image_gen_guide", "generate_image", "edit_image"}
