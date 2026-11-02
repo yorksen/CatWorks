@@ -610,17 +610,30 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
 // 占位行文件名灰色 + 括号文字进度，各文件独立刷新、独立收尾，完成后移除。
 const _assetsUploads = new Map();
 
-// 资产上传统一提交入口（右键菜单文件选择 & 外部拖拽共用）：
-// entries: [{file: File, name: 上传用文件名（拖拽时可能含相对目录）}]
-// 每个文件独立 POST /api/assets/{sid}/upload（XHR 拿上传进度），
-// 成功后应用返回的资产树并移除占位行；失败/跳过项汇总弹框告知。
+// 并发上传多个文件并汇总结果（资产面板上传与编辑态插入图片共用）：
+// entries: [{file: File, name: 上传用文件名}]；返回 {uploaded, skipped, paths}
+// paths 为上传成功的实际相对资产根路径（后端 file_result.path），顺序与 entries 一致。
+async function _uploadAssetEntries(targetDir, entries) {
+  if (!entries.length) return {uploaded: 0, skipped: [], paths: []};
+  if (!currentSessionId) {
+    return {uploaded: 0, skipped: entries.map(({file, name}) => ({
+      name: name || (file && file.name) || '文件', reason: '请先选择会话'})), paths: []};
+  }
+  const results = await Promise.all(
+    entries.map(({file, name}) => _uploadOneAsset(targetDir, file, name)));
+  return {
+    uploaded: results.reduce((s, r) => s + r.uploaded, 0),
+    skipped: results.flatMap(r => r.skipped),
+    paths: results.flatMap(r => r.paths || []),
+  };
+}
+
+// 资产上传统一提交入口（右键菜单文件选择 & 外部拖拽共用）：上传成功后应用返回的资产树
+// 并移除占位行；失败/跳过项汇总弹框告知。
 async function _submitAssetsUpload(targetDir, entries) {
   if (!entries.length) { showToast('没有可上传的文件', true); return; }
   if (!currentSessionId) { showToast('请先选择会话', true); return; }
-  const results = await Promise.all(
-    entries.map(({file, name}) => _uploadOneAsset(targetDir, file, name)));
-  const nUp = results.reduce((s, r) => s + r.uploaded, 0);
-  const skipped = results.flatMap(r => r.skipped);
+  const {uploaded: nUp, skipped} = await _uploadAssetEntries(targetDir, entries);
   if (nUp) {
     let msg = `已上传 ${nUp} 个文件`;
     if (targetDir) msg += ` 到「${targetDir.split('/').pop()}」`;
@@ -647,7 +660,7 @@ function _uploadOneAsset(targetDir, file, name) {
   const base = i > 0 ? rel.slice(i + 1) : rel;
   const upKey = (dir ? dir + '/' : '') + base;
   if (_assetsUploads.has(upKey)) {
-    return Promise.resolve({uploaded: 0, skipped: [{name: rel, reason: '同名文件正在上传中'}]});
+    return Promise.resolve({uploaded: 0, skipped: [{name: rel, reason: '同名文件正在上传中'}], paths: []});
   }
   const up = {dir, base, pct: 0};
   _assetsUploads.set(upKey, up);
@@ -668,6 +681,7 @@ function _uploadOneAsset(targetDir, file, name) {
     };
     // 流式读取后端 NDJSON 进度（解析阶段 30-100%）
     let readLen = 0, done = false, resultEv = null, errEv = null;
+    const paths = [];   // 上传成功的实际相对资产根路径（编辑态插入图片据此生成引用）
     const drain = () => {
       const text = xhr.responseText || '';
       const chunk = text.slice(readLen);
@@ -682,7 +696,9 @@ function _uploadOneAsset(targetDir, file, name) {
           _updateAssetUploadRow(upKey);
         } else if (ev.type === 'result') {
           done = true; resultEv = ev;
-        } else if (ev.type === 'file_result') { /* 留作扩展 */ }
+        } else if (ev.type === 'file_result') {
+          if (ev.ok && ev.path) paths.push(ev.path);
+        }
         else if (ev.type === 'aborted' || ev.type === 'error') {
           done = true; errEv = ev;
         }
@@ -698,24 +714,24 @@ function _uploadOneAsset(targetDir, file, name) {
           _assetsTree = resultEv ? resultEv.tree : null;
           if (_assetsTree) renderAssetsTree();
           resolve({uploaded: (resultEv?.uploaded || []).length,
-                   skipped: resultEv?.skipped || []});
+                   skipped: resultEv?.skipped || [], paths});
         } else {
           _assetsUploads.delete(upKey);
           renderAssetsTree();
-          resolve({uploaded: 0, skipped: [{name: rel, reason: errEv?.error || ('HTTP ' + xhr.status)}]});
+          resolve({uploaded: 0, skipped: [{name: rel, reason: errEv?.error || ('HTTP ' + xhr.status)}], paths});
         }
       } else if (resultEv) {
         _assetsUploads.delete(upKey);
         _assetsTree = resultEv.tree;
         renderAssetsTree();
-        resolve({uploaded: (resultEv.uploaded || []).length, skipped: resultEv.skipped || []});
+        resolve({uploaded: (resultEv.uploaded || []).length, skipped: resultEv.skipped || [], paths});
       } else {
         _assetsUploads.delete(upKey);
         renderAssetsTree();
-        resolve({uploaded: 0, skipped: [{name: rel, reason: errEv?.error || '上传中断'}]});
+        resolve({uploaded: 0, skipped: [{name: rel, reason: errEv?.error || '上传中断'}], paths});
       }
     };
-    xhr.onerror = () => { _assetsUploads.delete(upKey); renderAssetsTree(); resolve({uploaded: 0, skipped: [{name: rel, reason: '网络错误'}]}); };
+    xhr.onerror = () => { _assetsUploads.delete(upKey); renderAssetsTree(); resolve({uploaded: 0, skipped: [{name: rel, reason: '网络错误'}], paths}); };
     xhr.send(fd);
   });
 }
