@@ -50,7 +50,8 @@ def _make_file(tmp_path, name="a.md", text="old", past=False):
 def test_tools_registered(agent):
     ra, tf, _ = agent
     names = {t.name for t in ra.TOOLS}
-    assert {"get_current_asset_file", "list_unsaved_files", "save_asset_file", "write_file_content"} <= names
+    assert {"get_current_asset_file", "list_unsaved_files", "save_asset_file",
+            "save_current_edit_file", "write_file_content"} <= names
 
 
 # ---------------------------------------------------------------- 会话上下文缺失
@@ -288,6 +289,51 @@ def test_save_asset_file_with_path_no_dirty_is_noop(agent):
     out = json.loads(tf.save_asset_file.func("a.md"))
     assert out["success"] is True and out["saved"] is False
     assert f.read_text(encoding="utf-8") == "A"
+    assert ra._file_ops_flagged() is False
+
+
+# ---------------------------------------------------------------- 保存当前编辑内容（无参工具）
+
+def test_save_current_edit_without_session(agent):
+    ra, tf, _ = agent
+    assert "会话" in tf.save_current_edit_file.func()
+
+
+def test_save_current_edit_without_open_file(agent):
+    ra, tf, _ = agent
+    ra._set_session_id("s1")
+    out = json.loads(tf.save_current_edit_file.func())
+    assert out["success"] is False
+    assert "没有打开" in out["error"]
+
+
+def test_save_current_edit_writes_open_file(agent):
+    """无参工具直接存档当前打开文件，并清除其未保存标记/触发文件树刷新。"""
+    ra, tf, tmp_path = agent
+    es = ra.editor_state.EditorState
+    f = _make_file(tmp_path, text="old")
+    es.set_current("s1", "a.md", "a.md", True, f)
+    ra._set_session_id("s1")
+    es.mark_dirty("s1", "a.md", "编辑中的内容", f)
+
+    out = json.loads(tf.save_current_edit_file.func())
+    assert out == {"success": True, "filename": "a.md", "path": "a.md", "saved": True}
+    assert f.read_text(encoding="utf-8") == "编辑中的内容"
+    assert es.get_dirty("s1", "a.md") is None
+    assert es.get_current("s1")["dirty"] is False
+    assert ra._file_ops_flagged() is True
+
+
+def test_save_current_edit_without_dirty_reports_saved_false(agent):
+    ra, tf, tmp_path = agent
+    es = ra.editor_state.EditorState
+    f = _make_file(tmp_path, "a.md", "A")
+    es.set_current("s1", "a.md", "a.md", True, f)
+    ra._set_session_id("s1")
+
+    out = json.loads(tf.save_current_edit_file.func())
+    assert out["success"] is True and out["saved"] is False
+    assert es.get_dirty("s1", "a.md") is None
     assert ra._file_ops_flagged() is False
 
 

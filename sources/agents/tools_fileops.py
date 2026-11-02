@@ -1,13 +1,14 @@
 #!/usr/bin/env python
 """tools_fileops.py — agent 的文件资产管理与协同编辑工具
 
-职责单一：定义 LLM 可调用的文件操作工具（23 个）与操作指南工具：
+职责单一：定义 LLM 可调用的文件操作工具（24 个）与操作指南工具：
   - 目录：create_directory / delete_directory / rename_directory
   - 文件：create_file / delete_file / write_file_content / rename_file
   - 复制/移动：copy_file / copy_directory / move_file / move_directory
   - 查看：list_directory / read_file / read_ext_file / read_kb_file
   - 统计：count_file_chars / count_ext_file_chars / count_kb_file_chars
-  - 协同编辑：get_current_asset_file / list_unsaved_files / save_asset_file
+  - 协同编辑：get_current_asset_file / list_unsaved_files / save_asset_file /
+    save_current_edit_file
   - 指南：file_ops_guide（改动文件系统前必须先调用）
 
 资产类工具（read_file / count_file_chars 等）作用范围锁死在当前会话资产目录内；
@@ -852,7 +853,8 @@ def save_asset_file(path: str) -> str:
       - 不存在：什么都不做（视为已是最新）。
     因此本工具可存档**任意**文件，不限于当前打开的文件。
     用法：
-      - 用户要求「保存/存档当前文件」：先调用 `get_current_asset_file` 取 **path**，再传入本工具。
+      - 用户要求「保存/存档当前编辑内容」：优先调用 `save_current_edit_file`（无需路径）。
+      - 用户要求存档某个指定路径的文件：直接传入本工具。
       - 用户要求「保存所有文件」：先用 `list_unsaved_files` 取出全部未保存路径，
         再对每个路径依次调用本工具（不要与 `list_unsaved_files` 放在同一批并发发出）。
     参数 path 为完整相对路径（如 "docs/a.md"）。
@@ -860,22 +862,54 @@ def save_asset_file(path: str) -> str:
     sid = _get_session_id()
     if not sid:
         return "错误：当前问答没有会话上下文，无法存档。"
-    # 落盘前迁移编辑态内存中引用的 SessionFiles 临时图片到资产目录。
-    # 若内容由 LLM 写入（_write_asset_file 已迁移），此处为幂等的二次校验；
-    # 若内容来自前端编辑器（用户粘贴了含临时图片引用的文本），此处完成迁移。
-    dirty = editor_state.get_dirty(sid, path)
-    assets_root = _get_assets_root()
-    if dirty is not None and assets_root is not None:
-        migrated, _ = _migrate_session_images_in_md(dirty, assets_root, sid, path)
-        migrated = _localize_md_image_refs(migrated, assets_root, path)
-        res = editor_state.save(sid, path, content=migrated)
-    else:
-        res = editor_state.save(sid, path)
+    res = _save_asset_to_disk(sid, path)
     if not res.get("ok"):
         return f"存档失败：{res.get('error', '未知错误')}"
     if res.get("saved"):
         _flag_file_ops({"tool": "save_asset_file", "path": res.get("path", "")})
     return json.dumps({"success": True, "path": res.get("path"),
+                       "saved": bool(res.get("saved"))}, ensure_ascii=False)
+
+
+def _save_asset_to_disk(sid, path):
+    """把指定路径的未保存内容写盘（供 save_asset_file / save_current_edit_file 共用）。
+
+    落盘前迁移编辑态内存中引用的 SessionFiles 临时图片到资产目录。
+    若内容由 LLM 写入（_write_asset_file 已迁移），此处为幂等的二次校验；
+    若内容来自前端编辑器（用户粘贴了含临时图片引用的文本），此处完成迁移。
+    """
+    dirty = editor_state.get_dirty(sid, path)
+    assets_root = _get_assets_root()
+    if dirty is not None and assets_root is not None:
+        migrated, _ = _migrate_session_images_in_md(dirty, assets_root, sid, path)
+        migrated = _localize_md_image_refs(migrated, assets_root, path)
+        return editor_state.save(sid, path, content=migrated)
+    return editor_state.save(sid, path)
+
+
+@tool
+def save_current_edit_file() -> str:
+    """将当前会话**正在打开/编辑的资产文件**的未保存内容写入磁盘（存档）。
+    当用户要求「保存当前编辑内容」「保存这个文件」「存档」「保存当前文件」时
+    直接调用本工具，无需先调用 `get_current_asset_file` 取路径。
+    保存后该文件与所在会话的未保存标记（红色星号）自动清除。
+    返回 JSON 字符串：success / filename / path / saved
+    （saved=false 表示该文件没有未保存内容、未发生写盘）；
+    当前会话没有打开任何资产文件时返回 success=false 与 error 说明。"""
+    sid = _get_session_id()
+    if not sid:
+        return "错误：当前问答没有会话上下文，无法存档。"
+    cur = editor_state.get_current(sid)
+    if not cur:
+        return json.dumps({"success": False, "error": "当前会话没有打开任何资产文件"},
+                          ensure_ascii=False)
+    res = _save_asset_to_disk(sid, cur["path"])
+    if not res.get("ok"):
+        return f"存档失败：{res.get('error', '未知错误')}"
+    if res.get("saved"):
+        _flag_file_ops({"tool": "save_current_edit_file", "path": res.get("path", "")})
+    return json.dumps({"success": True, "filename": cur["filename"],
+                       "path": res.get("path"),
                        "saved": bool(res.get("saved"))}, ensure_ascii=False)
 
 
@@ -888,4 +922,5 @@ FILEOPS_TOOLS = [
     list_directory, read_file, read_ext_file, read_kb_file,
     count_file_chars, count_ext_file_chars, count_kb_file_chars,
     get_current_asset_file, list_unsaved_files, save_asset_file,
+    save_current_edit_file,
 ]

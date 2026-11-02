@@ -4,10 +4,10 @@
 // 仍保持唯一 ID，通过 DOC_VIEWS[ctx] 解析各自的面板容器与按钮。
 const DOC_VIEWS = {
   main:   { view: 'docView',      content: 'docContent',     title: 'docTitle',
-            editBtn: 'btnDocEdit',    previewBtn: 'btnDocPreview',
+            editBtn: 'btnDocEdit',    cancelBtn: 'btnDocCancel',    previewBtn: 'btnDocPreview',
             zoomOut: 'btnDocZoomOut', zoomReset: 'btnDocZoomReset', zoomIn: 'btnDocZoomIn' },
   editor: { view: 'editorView',   content: 'editorContent',  title: 'editorTitle',
-            editBtn: 'btnEditorEdit', previewBtn: 'btnEditorPreview',
+            editBtn: 'btnEditorEdit', cancelBtn: 'btnEditorCancel', previewBtn: 'btnEditorPreview',
             zoomOut: 'btnEditorZoomOut', zoomReset: 'btnEditorZoomReset', zoomIn: 'btnEditorZoomIn' },
 };
 function _dvEl(ctx, key) { const v = DOC_VIEWS[ctx]; return v ? document.getElementById(v[key]) : null; }
@@ -37,24 +37,36 @@ function _scheduleDirtyReport() {
     reportDirty(_docEdit.sid, _docEdit.relPath, ta.value);
   }, 400);
 }
-function _flushDirtyReport() {
-  if (_dirtyReportTimer) { clearTimeout(_dirtyReportTimer); _dirtyReportTimer = null; }
+// 丢弃某文件在后端的未保存内容与本地星号（放弃编辑/改回原样时共用）
+function _discardEditorDirty(sid, relPath) {
+  clearDirty(sid, relPath);
+  fetch('/api/editor/discard', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sid, path: relPath })
+  }).catch(() => {});
+}
+
+// 立即按编辑框当前内容同步未保存状态（忽略防抖）：内容与磁盘基线一致则清星号，
+// 否则上报后端标记未保存。撤销/重做、退出前 flush 均复用（spec §3.8）。
+function _syncEditorDirtyNow() {
   if (!_docEdit || !_docEdit.editing) return null;
+  if (_dirtyReportTimer) { clearTimeout(_dirtyReportTimer); _dirtyReportTimer = null; }
   const ta = document.getElementById('docEditor');
-  const val = ta ? ta.value : null;
-  // 仅当编辑框内容与进入编辑态时的快照不同才上报：避免"进编辑态后未改动就返回"
-  // 被误标为未保存（红色星号）。与磁盘一致的判断由后端 save 兜底（spec §3.8）。
-  if (val !== null && val !== _docEdit.baseMd) {
-    reportDirty(_docEdit.sid, _docEdit.relPath, val);
+  if (!ta) return null;
+  if (ta.value !== _docEdit.baseMd) {
+    reportDirty(_docEdit.sid, _docEdit.relPath, ta.value);
   } else {
-    // 内容未变（含"改了又改回原样"）：清除本地与后端的未保存标记
-    clearDirty(_docEdit.sid, _docEdit.relPath);
-    fetch('/api/editor/discard', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: _docEdit.sid, path: _docEdit.relPath })
-    }).catch(() => {});
+    _discardEditorDirty(_docEdit.sid, _docEdit.relPath);
   }
-  return val;
+  return ta.value;
+}
+
+function _flushDirtyReport() {
+  if (!_docEdit || !_docEdit.editing) {
+    if (_dirtyReportTimer) { clearTimeout(_dirtyReportTimer); _dirtyReportTimer = null; }
+    return null;
+  }
+  return _syncEditorDirtyNow();
 }
 
 // 清空某面板的内容与编辑态（不触碰另一个面板）
@@ -65,6 +77,11 @@ function _clearDocViewCtx(ctx) {
     btn.textContent = '编辑';
     btn.classList.remove('primary');
     btn.disabled = false;
+  }
+  const cancelBtn = _dvEl(ctx, 'cancelBtn');
+  if (cancelBtn) {
+    cancelBtn.style.display = 'none';
+    cancelBtn.disabled = false;
   }
   _resetDocPreview(ctx);
   const view = _dvEl(ctx, 'view');
@@ -148,6 +165,7 @@ function _mdSvg(inner) {
   return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + '</svg>';
 }
 const _MD_SVG = {
+  save: _mdSvg('<path d="M3 2.5h7.6l3.4 3.4v7.6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1z"/><path d="M4.6 2.5v3.4h5.8V2.5"/><path d="M4.6 13.5v-3.9h6.8v3.9"/>'),
   undo: _mdSvg('<polyline points="5.8 3.6 2.8 6.6 5.8 9.6"/><path d="M2.8 6.6h7a3.7 3.7 0 0 1 0 7.4H7.6"/>'),
   redo: _mdSvg('<polyline points="10.2 3.6 13.2 6.6 10.2 9.6"/><path d="M13.2 6.6h-7a3.7 3.7 0 0 0 0 7.4h2.2"/>'),
   table: _mdSvg('<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.3"/><line x1="1.75" y1="8" x2="14.25" y2="8"/><line x1="6.1" y1="2.75" x2="6.1" y2="13.25"/><line x1="10.5" y1="2.75" x2="10.5" y2="13.25"/>'),
@@ -168,6 +186,8 @@ function _mdTbText(cmd, title, text) {
 function _mdTbSep() { return '<span class="md-tb-sep"></span>'; }
 const _MD_TOOLBAR_HTML =
   '<div class="md-toolbar" id="mdToolbar">' +
+  _mdTbBtn('save', '保存到磁盘 (⌘S / Ctrl+S，不退出编辑)', _MD_SVG.save) +
+  _mdTbSep() +
   _mdTbBtn('undo', '撤销 (⌘Z)', _MD_SVG.undo) +
   _mdTbBtn('redo', '重做 (⇧⌘Z)', _MD_SVG.redo) +
   _mdTbSep() +
@@ -194,7 +214,8 @@ const _MD_TOOLBAR_HTML =
   '</div>';
 
 // 撤销/重做历史栈：textarea 的 value 被程序化改写后原生 undo 会失效，故自行维护
-const _docHist = { undo: [], redo: [], lastVal: '', lastCoalescable: false, lastTime: 0, max: 300 };
+// key：历史栈所属文档（`会话ID::相对路径`），用于模式切换迁移面板时保留撤销历史
+const _docHist = { undo: [], redo: [], lastVal: '', lastCoalescable: false, lastTime: 0, max: 300, key: '' };
 
 function _histPush(val) {
   _docHist.undo.push(val);
@@ -232,13 +253,25 @@ function _afterManualEdit(ta) {
   ta.focus();
 }
 
+// 当前编辑文档是否有未保存改动（决定工具条「保存」按钮是否可用）：
+// 编辑框内容与磁盘基线（baseMd）不同，或该文件仍存在本地/后端未保存标记
+function _isDocEditDirty() {
+  if (!_docEdit || !_docEdit.editing) return false;
+  const ta = document.getElementById('docEditor');
+  if (ta && ta.value !== _docEdit.baseMd) return true;
+  return typeof dirtyPathsOfSession === 'function'
+    && dirtyPathsOfSession(_docEdit.sid).has(_docEdit.relPath);
+}
+
 function _updateHistButtons() {
   const tb = document.getElementById('mdToolbar');
   if (!tb) return;
   const u = tb.querySelector('[data-cmd="undo"]');
   const r = tb.querySelector('[data-cmd="redo"]');
+  const s = tb.querySelector('[data-cmd="save"]');
   if (u) u.disabled = !_docHist.undo.length;
   if (r) r.disabled = !_docHist.redo.length;
+  if (s) s.disabled = !_isDocEditDirty();   // 未改动/已保存时置灰
 }
 
 function _docUndo() {
@@ -252,7 +285,8 @@ function _docUndo() {
   _docHist.lastVal = val;
   _docHist.lastCoalescable = false;
   _syncDocEditorHl();
-  _updateHistButtons();
+  _syncEditorDirtyNow();   // 撤销回编辑前内容时清除红色星号（spec §3.8）
+  _updateHistButtons();    // 清脏后再刷新按钮：保存按钮随未保存状态联动
   ta.focus();
 }
 
@@ -267,6 +301,7 @@ function _docRedo() {
   _docHist.lastVal = val;
   _docHist.lastCoalescable = false;
   _syncDocEditorHl();
+  _syncEditorDirtyNow();   // 重做回编辑前内容时同样清除红色星号
   _updateHistButtons();
   ta.focus();
 }
@@ -372,6 +407,7 @@ function _mdApplyCmd(cmd) {
   if (!_docEdit || !_docEdit.editing) return;
   const ta = document.getElementById('docEditor');
   if (!ta) return;
+  if (cmd === 'save') return _saveDocEditFromToolbar();
   if (cmd === 'undo') return _docUndo();
   if (cmd === 'redo') return _docRedo();
   if (/^h[1-6]$/.test(cmd)) return _mdToggleHeading(Number(cmd.slice(1)));
@@ -397,6 +433,16 @@ function _docEditorKeydown(e) {
     return;
   }
   if ((mac || ctrl) && k === 'y' && !e.shiftKey && !e.altKey) { e.preventDefault(); _docRedo(); return; }
+  // 存盘快捷键：macOS ⌘S / Windows·Linux Ctrl+S，触发工具条「保存」（不退出编辑态）
+  // 浏览器默认会弹"另存网页"，pywebview 未绑定该菜单项（WebView2 亦始终关闭 Save Page），
+  // 统一在编辑框内拦截即可（spec §1.5）
+  if ((mac || ctrl) && k === 's' && !e.shiftKey && !e.altKey) {
+    e.preventDefault();
+    _mdApplyCmd('save');
+    return;
+  }
+  // 预览快捷键：macOS ⌘P / Windows·Linux Ctrl+P，切换源码 ↔ 渲染预览（spec §1.5）。
+  // 挂在外层文档容器上（见 _docPreviewKeydown）：预览态编辑框被隐藏、焦点丢失后仍可切回。
   if (mac && !e.altKey && !e.shiftKey && k === 'b') { e.preventDefault(); _mdApplyCmd('bold'); return; }
   if (mac && !e.altKey && !e.shiftKey && k === 'i') { e.preventDefault(); _mdApplyCmd('italic'); return; }
   if (mac && !e.altKey && !e.shiftKey && k === 'u') { e.preventDefault(); _mdApplyCmd('underline'); return; }
@@ -420,7 +466,10 @@ function _docEditorKeydown(e) {
 }
 
 // 进入编辑态：工具条 + 透明 textarea 叠加高亮层，展示带语法着色的 md 源码
-function _enterDocEdit() {
+// preserveHist：面板迁移（普通模式 ⇄ 协作模式）重开同一文件时保留撤销/重做历史，
+// 否则清空。仅当历史栈确属该文件且末尾内容与重开内容一致时才保留（内容可能被
+// 外部改写时不得沿用旧历史），因此模式切换时撤销按钮不会因重建编辑框变灰。
+function _enterDocEdit(preserveHist) {
   if (!_docEdit) return;
   const ctx = _docEdit.ctx;
   const content = _dvEl(ctx, 'content');
@@ -434,8 +483,13 @@ function _enterDocEdit() {
     '<textarea id="docEditor" class="doc-editor hl-input" spellcheck="false"></textarea></div>';
   const ta = document.getElementById('docEditor');
   const hl = document.getElementById('docEditorHl');
-  _docHist.undo.length = 0;
-  _docHist.redo.length = 0;
+  const histKey = _docEdit.sid + '::' + _docEdit.relPath;
+  const keepHist = !!preserveHist && _docHist.key === histKey && _docHist.lastVal === _docEdit.rawMd;
+  if (!keepHist) {
+    _docHist.undo.length = 0;
+    _docHist.redo.length = 0;
+  }
+  _docHist.key = histKey;
   _docHist.lastVal = _docEdit.rawMd;
   _docHist.lastCoalescable = false;
   _docHist.lastTime = 0;
@@ -457,14 +511,19 @@ function _enterDocEdit() {
     const btn = ev.target.closest('button[data-cmd]');
     if (btn && !btn.disabled) _mdApplyCmd(btn.dataset.cmd);
   });
+  _docEdit.editing = true;   // 先置编辑态，_updateHistButtons 据此判定保存按钮是否可用
   _updateHistButtons();
-  _docEdit.editing = true;
   editBtn.textContent = '完成';
   editBtn.classList.add('primary');
   _dvEl(ctx, 'view').classList.add('doc-editing');
   // 源码编辑态不缩放正文（编辑框与高亮层须保持原样），按钮随之隐藏
   _applyDocZoom(ctx);
   _syncDocZoomVisibility(ctx);
+  const cancelBtn = _dvEl(ctx, 'cancelBtn');
+  if (cancelBtn) {
+    cancelBtn.style.display = 'inline-flex';
+    cancelBtn.disabled = false;
+  }
   previewBtn.style.display = 'inline-flex';
   previewBtn.classList.remove('pressed');
   previewBtn.setAttribute('aria-pressed', 'false');
@@ -508,45 +567,98 @@ function _renderDocMd(md) {
   _renderAssetContent(ctx, md);
 }
 
-// 点击"完成"：存档到原文件（后端一并清除未保存标记），成功后重新渲染
-async function _finishDocEdit() {
-  if (!_docEdit || !_docEdit.editing) return;
-  const ctx = _docEdit.ctx;
+// 提交编辑框内容到后端存档。不按 text === rawMd 本地短路：编辑过程中的每次改动
+// 都已上报后端，「改了又改回原样」「LLM 写回与磁盘一致的内容」时后端仍残留未保存
+// 标记，必须统一提交、由后端比对磁盘裁决（内容一致则不写盘但清标记，返回
+// saved=false/unchanged=true）。成功后同步基线并清除本地星号（spec §3.8）。
+async function _commitDocEdit() {
   const sid = _docEdit.sid;
   const relPath = _docEdit.relPath;
-  const editBtn = _dvEl(ctx, 'editBtn');
   const ta = document.getElementById('docEditor');
   const text = ta ? ta.value : _docEdit.rawMd;
-  // 不在前端按 text === rawMd 短路：编辑过程中的每次改动都已上报后端，
-  // 「改了又改回原样」「LLM 写回与磁盘一致的内容」时后端仍残留未保存标记，
-  // 前端短路会导致不请求后端、红星无法清除。统一提交，由后端比对磁盘裁决
-  // （内容一致则不写盘但清标记，返回 saved=false/unchanged=true）。
-  editBtn.disabled = true;
-  editBtn.textContent = '保存中…';
-  try {
-    const resp = await fetch('/api/editor/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: sid, path: relPath, content: text })
-    });
-    const data = await resp.json();
-    if (!resp.ok || !data.ok) throw new Error(data.error || '保存失败');
-    _docEdit.rawMd = text;
-    _docEdit.baseMd = text;
-    _docEdit.editing = false;
-    clearDirty(sid, relPath);          // 清除未保存标记（星号还原）
+  const resp = await fetch('/api/editor/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sid, path: relPath, content: text })
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data.ok) throw new Error(data.error || '保存失败');
+  if (_dirtyReportTimer) { clearTimeout(_dirtyReportTimer); _dirtyReportTimer = null; }
+  _docEdit.rawMd = text;
+  _docEdit.baseMd = text;
+  clearDirty(sid, relPath);            // 清除未保存标记（文档/会话星号还原）
+  _updateHistButtons();                // 已保存 → 工具条保存按钮置灰
+  return { data, text };
+}
+
+// 退出编辑态并用 text 重新渲染（不请求后端）
+function _exitDocEditing(text) {
+  if (!_docEdit) return;
+  const ctx = _docEdit.ctx;
+  const sid = _docEdit.sid;
+  const editBtn = _dvEl(ctx, 'editBtn');
+  _docEdit.editing = false;
+  if (editBtn) {
+    editBtn.disabled = false;
     editBtn.textContent = '编辑';
     editBtn.classList.remove('primary');
-    _renderDocMd(text);
-    _notifyEditingState(sid, false);
-    window.scrollTo(0, 0);
-    if (data.saved) showToast('已保存');   // 内容与磁盘一致时不弹保存提示
+  }
+  const cancelBtn = _dvEl(ctx, 'cancelBtn');
+  if (cancelBtn) cancelBtn.style.display = 'none';
+  _renderDocMd(text);
+  _notifyEditingState(sid, false);
+  window.scrollTo(0, 0);
+}
+
+// 点击"完成"：存档到原文件（后端一并清除未保存标记），成功后退出编辑并重新渲染
+async function _finishDocEdit() {
+  if (!_docEdit || !_docEdit.editing) return;
+  const editBtn = _dvEl(_docEdit.ctx, 'editBtn');
+  if (editBtn) { editBtn.disabled = true; editBtn.textContent = '保存中…'; }
+  try {
+    const r = await _commitDocEdit();
+    _exitDocEditing(r.text);
+    if (r.data.saved) showToast('已保存');   // 内容与磁盘一致时不弹保存提示
   } catch (e) {
     showToast('保存失败：' + e.message, true);
-    editBtn.textContent = '完成';
-  } finally {
-    editBtn.disabled = false;
+    if (editBtn) { editBtn.textContent = '完成'; editBtn.disabled = false; }
   }
+}
+
+// 工具条"保存"：存档当前编辑内容但不退出编辑态（spec §1.5）
+async function _saveDocEditFromToolbar() {
+  if (!_docEdit || !_docEdit.editing) return;
+  if (!_isDocEditDirty()) return;   // 未改动/已保存：与置灰按钮一致，不发起无意义存档
+  const btn = document.querySelector('#mdToolbar [data-cmd="save"]');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await _commitDocEdit();
+    showToast(r.data.saved ? '已保存' : '内容已是最新');
+  } catch (e) {
+    showToast('保存失败：' + e.message, true);
+  } finally {
+    _updateHistButtons();   // 保存成功后置灰；失败仍脏则保持可用
+  }
+}
+
+// 顶部"取消"：未改动则直接退出；已改动先确认，确认后丢弃编辑内容并退出，
+// 同时清除该文件与所在会话的未保存星号（spec §1.5 / §3.8）
+async function _cancelDocEdit() {
+  if (!_docEdit || !_docEdit.editing) return;
+  const sid = _docEdit.sid;
+  const relPath = _docEdit.relPath;
+  const ta = document.getElementById('docEditor');
+  const cur = ta ? ta.value : _docEdit.rawMd;
+  if (cur !== _docEdit.baseMd) {
+    const go = await appConfirm(
+      '当前被编辑的内容尚未保存，退出编辑将丢失这些修改。是否继续？',
+      { okText: '丢弃并退出', danger: true });
+    if (!go) return;
+  }
+  if (_dirtyReportTimer) { clearTimeout(_dirtyReportTimer); _dirtyReportTimer = null; }
+  _discardEditorDirty(sid, relPath);   // 丢弃后端未保存内容与本地星号
+  _docEdit.rawMd = _docEdit.baseMd;
+  _exitDocEditing(_docEdit.baseMd);    // 回到磁盘基线内容
 }
 
 // 通知后端编辑态变化
@@ -570,6 +682,18 @@ function _bindDocEditBtn(ctx) {
 _bindDocEditBtn('main');
 _bindDocEditBtn('editor');
 
+// 取消按钮：编辑态下放弃本次编辑（主面板与编辑面板各一个）
+function _bindDocCancelBtn(ctx) {
+  const btn = _dvEl(ctx, 'cancelBtn');
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    if (!_docEdit || _docEdit.ctx !== ctx || !_docEdit.editing) return;
+    _cancelDocEdit();
+  });
+}
+_bindDocCancelBtn('main');
+_bindDocCancelBtn('editor');
+
 // ===== 预览切换：编辑框 ↔ 渲染后的 markdown =====
 function _setDocPreview(on) {
   const ctx = _docEdit ? _docEdit.ctx : 'main';
@@ -585,17 +709,22 @@ function _setDocPreview(on) {
       pv = document.createElement('div');
       pv.id = 'docPreviewPane';
       pv.className = 'doc-content doc-preview-pane';
+      pv.tabIndex = -1;   // 可聚焦：预览态编辑框隐藏后焦点不丢，⌘P/Ctrl+P 可再切回源码
       wrap.appendChild(pv);
     }
     pv.innerHTML = renderMarkdown(md, _docBaseDir(ctx));
     _attachAssetImgFallbacks(pv);
     _renderMermaid(pv);
+    try { pv.focus({ preventScroll: true }); } catch (e) { pv.focus(); }
     previewBtn.classList.add('pressed');
     previewBtn.setAttribute('aria-pressed', 'true');
   } else {
     wrap.classList.remove('previewing');
     previewBtn.classList.remove('pressed');
     previewBtn.setAttribute('aria-pressed', 'false');
+    // 回到源码编辑态：焦点还给编辑框，便于继续键入
+    const ta = document.getElementById('docEditor');
+    if (ta) ta.focus();
   }
   // 预览态显示缩放按钮并只缩放预览面板；退回源码编辑态时按钮重新隐藏
   _applyDocZoom(ctx);
@@ -619,16 +748,40 @@ function _resetDocPreview(ctx) {
   _syncDocZoomVisibility(ctx);
 }
 
+// 切换指定面板的预览态（按钮点击与 ⌘P / Ctrl+P 快捷键共用）
+function _toggleDocPreview(ctx) {
+  if (!_docEdit || _docEdit.ctx !== ctx || !_docEdit.editing) return;
+  const btn = _dvEl(ctx, 'previewBtn');
+  if (!btn) return;
+  _setDocPreview(!btn.classList.contains('pressed'));
+}
+
 function _bindDocPreviewBtn(ctx) {
   const btn = _dvEl(ctx, 'previewBtn');
   if (!btn) return;
-  btn.addEventListener('click', () => {
-    if (!_docEdit || _docEdit.ctx !== ctx || !_docEdit.editing) return;
-    _setDocPreview(!btn.classList.contains('pressed'));
-  });
+  btn.addEventListener('click', () => { _toggleDocPreview(ctx); });
 }
 _bindDocPreviewBtn('main');
 _bindDocPreviewBtn('editor');
+
+// 预览快捷键：macOS ⌘P / Windows·Linux Ctrl+P，在编辑面板内切换源码 ↔ 渲染预览。
+// 挂在外层文档容器而非 textarea：预览态编辑框被隐藏（display:none）会丢失焦点，
+// 若只绑 textarea，切到预览后无法再用同一快捷键切回。仅在编辑态生效。
+// 浏览器下 preventDefault 阻止打印对话框；封装层无该菜单绑定，且 WebView2 在非调试
+// 模式的 AreBrowserAcceleratorKeysEnabled=False（pywebview 默认），按键直达页面。
+function _docPreviewKeydown(e, ctx) {
+  if (!_docEdit || !_docEdit.editing || _docEdit.ctx !== ctx) return;
+  const k = (e.key || '').toLowerCase();
+  const mac = e.metaKey && !e.ctrlKey;
+  const ctrl = e.ctrlKey && !e.metaKey;
+  if (!(mac || ctrl) || e.shiftKey || e.altKey || k !== 'p') return;
+  e.preventDefault();
+  _toggleDocPreview(ctx);
+}
+['main', 'editor'].forEach(ctx => {
+  const view = _dvEl(ctx, 'view');
+  if (view) view.addEventListener('keydown', (e) => _docPreviewKeydown(e, ctx));
+});
 
 // ===== 文档浏览缩放：只缩放正文，等价浏览器页面缩放（25%~500%，步进 10%） =====
 // 上下限取值与 Chrome 页面缩放一致；比例按面板上下文（主面板/编辑面板）独立维护，
@@ -913,7 +1066,7 @@ async function openAssetDocView(relPath, opts = {}) {
       if (hasUnsaved) {
         markDirty(sid, relPath, md);
         // 该文件有未保存内容：直接进入编辑态，省去用户手动点"编辑"按钮
-        _enterDocEdit();
+        _enterDocEdit(opts.preserveHist);
       }
     }
     // 非 .md（或本次未进入编辑态）：按当前面板比例应用缩放并恢复按钮常显
@@ -991,6 +1144,20 @@ function applyEditorPoll(p, sid) {
     const editing = !!(_docEdit && _docEdit.editing);
     if (!editing && _assetView && _assetView.sid === sid && _assetView.relPath === pend.path) {
       _renderAssetContent(_assetView.ctx, pend.content);
+    }
+  }
+  // LLM 通过 save_current_edit_file / save_asset_file 存档后：后端已清未保存标记，
+  // 但编辑框内容与磁盘基线此时已一致，需同步本地基线，避免「取消」误判为有未保存
+  // 改动、或撤销回到该内容时被误标未保存。仅在无本地未保存镜像且在途上报已清空时同步。
+  if (_docEdit && p.current && p.current.path === _docEdit.relPath
+      && p.current.editing === true && p.current.dirty === false) {
+    const ta = document.getElementById('docEditor');
+    const localDirty = typeof dirtyPathsOfSession === 'function'
+      && dirtyPathsOfSession(sid).has(_docEdit.relPath);
+    if (ta && !localDirty && !_dirtyReportTimer && ta.value !== _docEdit.baseMd) {
+      _docEdit.rawMd = ta.value;
+      _docEdit.baseMd = ta.value;
+      _updateHistButtons();   // 已落盘：保存按钮置灰
     }
   }
   const ext = p.external;

@@ -441,6 +441,7 @@ const TOOL_LABELS = {
   get_current_asset_file: '获取当前文件',
   list_unsaved_files: '列出未保存文件',
   save_asset_file: '保存文件',
+  save_current_edit_file: '保存当前编辑内容',
   // 图像生成与编辑
   image_gen_guide: '图像生成指南',
   generate_image: '文生图', edit_image: '图生图'
@@ -910,7 +911,12 @@ async function ask() {
           reader.cancel().catch(() => {});  // 主动关闭流，避免连接长期占用
           // LLM 调用了文件操作工具（含图像生成落盘）时刷新资产树；
           // 仅当该问答属于当前显示的会话才刷新，避免 A 会话的生成结果覆盖 B 会话的资产视图
-          if (ev.file_ops && rec.sid === currentSessionId) loadAssetsTree();
+          if (ev.file_ops && rec.sid === currentSessionId) {
+            loadAssetsTree();
+            // 工具可能已存档未保存文件（save_asset_file / save_current_edit_file）：
+            // 无打开面板时没有轮询，需主动刷新未保存星号（文档树 + 会话列表）
+            if (typeof refreshEditorDirty === 'function') refreshEditorDirty(rec.sid);
+          }
         } else {
           applyStreamEvent(rec, ev);
         }
@@ -1158,7 +1164,8 @@ async function enterVisualMode() {
   if (_mainPanelFile && typeof openAssetDocView === 'function') {
     const f = _mainPanelFile;
     if (typeof _closeAssetPanel === 'function') await _closeAssetPanel('main');
-    openAssetDocView(f.relPath, { ctx: 'editor', sid: f.sid });
+    // preserveHist：同一文件迁移到编辑面板，保留撤销/重做历史
+    openAssetDocView(f.relPath, { ctx: 'editor', sid: f.sid, preserveHist: true });
   }
 }
 
@@ -1167,7 +1174,7 @@ function exitVisualMode() {
   const f = _editorPanelFile;
   if (typeof closeEditorPanel === 'function') closeEditorPanel();
   if (f && typeof openAssetDocView === 'function') {
-    openAssetDocView(f.relPath, { ctx: 'main', sid: f.sid });
+    openAssetDocView(f.relPath, { ctx: 'main', sid: f.sid, preserveHist: true });
   }
 }
 
@@ -1351,15 +1358,8 @@ function reportDirty(sid, path, content) {
 }
 let _lastDirtyReportReq = null;
 
-async function _editorPollOnce() {
-  const sid = _editorPollSid;
-  if (!sid) return;
-  let p;
-  try {
-    const r = await fetch('/api/editor/poll?session_id=' + encodeURIComponent(sid));
-    p = await r.json();
-  } catch (e) { return; }
-  if (!p || !p.ok) return;
+// 应用一次 poll 的未保存集合（后端为权威 + 本地乐观窗口），并按签名变化重绘
+function _applyDirtyPoll(p, sid) {
   // 未保存集合：后端为权威；保留刚上报、后端尚未反映的本地条目（避免星号闪烁）
   const now = Date.now();
   const paths = new Set(p.dirty_paths || []);
@@ -1385,8 +1385,34 @@ async function _editorPollOnce() {
     _editorDirtySig = sig;
     _scheduleDirtyRender();
   }
+}
+
+async function _editorPollOnce() {
+  const sid = _editorPollSid;
+  if (!sid) return;
+  let p;
+  try {
+    const r = await fetch('/api/editor/poll?session_id=' + encodeURIComponent(sid));
+    p = await r.json();
+  } catch (e) { return; }
+  if (!p || !p.ok) return;
+  _applyDirtyPoll(p, sid);
   // 交 doc-editor 处理 pending（LLM 编辑态写入）与外部变更
   if (typeof applyEditorPoll === 'function') applyEditorPoll(p, sid);
+}
+
+// 无打开面板（无轮询）时也刷新未保存星号：LLM 通过工具存档文件后，
+// 后端已清未保存标记，但前端本地镜像不会自行消失，需主动拉一次权威状态并强制重绘
+// （签名可能与前一次一致，例如上次轮询早于本轮编辑，故此处不依赖签名变化）。
+async function refreshEditorDirty(sid) {
+  if (!sid) return;
+  try {
+    const r = await fetch('/api/editor/poll?session_id=' + encodeURIComponent(sid));
+    const p = await r.json();
+    if (!p || !p.ok) return;
+    _applyDirtyPoll(p, sid);
+    _scheduleDirtyRender();
+  } catch (e) { /* 忽略 */ }
 }
 
 // ----- 退出应用时的未保存确认 -----
