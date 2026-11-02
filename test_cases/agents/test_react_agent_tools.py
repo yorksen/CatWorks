@@ -129,6 +129,52 @@ def test_editing_append_is_memory_only(agent):
     assert ra._file_ops_flagged() is True
 
 
+# ---------------------------------------------------------------- 未保存内容（面板已关闭）
+
+def test_dirty_write_without_open_panel_is_memory_only(agent):
+    """普通模式关闭面板后仍未保存：LLM 写入须基于编辑缓存，不得直接改磁盘。"""
+    ra, tf, tmp_path = agent
+    es = ra.editor_state.EditorState
+    f = _make_file(tmp_path, text="磁盘旧版")
+    ra._set_session_id("s1")
+    es.mark_dirty("s1", "a.md", "用户未保存版", f)
+    assert es.get_current("s1") is None
+
+    msg = tf.write_file_content.func("a.md", "LLM 修改版")
+    assert "未保存" in msg
+    assert f.read_text(encoding="utf-8") == "磁盘旧版"         # 未落盘
+    assert es.get_dirty("s1", "a.md") == "LLM 修改版"          # 写入内存缓存
+    assert es.pop_pending("s1") is None                       # 面板已关闭，无需 pending
+
+
+def test_dirty_append_without_open_panel_uses_unsaved_base(agent):
+    """面板关闭但存在未保存内容：追加以未保存内容为基准，而不是磁盘旧版。"""
+    ra, tf, tmp_path = agent
+    es = ra.editor_state.EditorState
+    f = _make_file(tmp_path, text="磁盘旧版")
+    ra._set_session_id("s1")
+    es.mark_dirty("s1", "a.md", "用户未保存版", f)
+
+    tf.append_file_content.func("a.md", "追加")
+    assert f.read_text(encoding="utf-8") == "磁盘旧版"         # 未落盘
+    assert es.get_dirty("s1", "a.md") == "用户未保存版追加"
+    assert es.pop_pending("s1") is None
+
+
+def test_read_file_prefers_unsaved_content(agent):
+    """read_file 优先返回未保存内容，保证 LLM 基于编辑缓存修改；存档后回到磁盘内容。"""
+    ra, tf, tmp_path = agent
+    es = ra.editor_state.EditorState
+    f = _make_file(tmp_path, text="磁盘旧版")
+    ra._set_session_id("s1")
+    es.mark_dirty("s1", "a.md", "未保存最新版", f)
+
+    assert tf.read_file.func("a.md") == "未保存最新版"
+    tf.save_asset_file.func("a.md")
+    assert f.read_text(encoding="utf-8") == "未保存最新版"
+    assert tf.read_file.func("a.md") == "未保存最新版"
+
+
 # ---------------------------------------------------------------- 存档工具
 
 def test_save_asset_file_writes_memory_to_disk(agent):

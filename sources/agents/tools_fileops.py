@@ -347,14 +347,19 @@ def _write_asset_file(path: str, content: str, append: bool) -> str:
         rel = target.relative_to(root).as_posix()
         sid = _get_session_id()
         cur = editor_state.get_current(sid) if sid else None
+        # 未保存内容即编辑缓存：面板关闭后 dirty 仍保留（如普通模式下切回聊天再操作），
+        # 此时内存内容仍是用户最新编辑版，LLM 写入必须继续以内存为准，否则会绕过缓存
+        # 直接改磁盘，重开面板后看不到本次修改，甚至覆盖掉用户未保存的改动。
+        dirty = editor_state.get_dirty(sid, rel) if sid else None
         # 目标是否恰为当前处于**编辑态**的文件：命中则只写内存（dirty + pending），
         # 不写磁盘——编辑态下内存内容优先，由用户点"完成"或 save_asset_file 落盘。
         editing = bool(cur and cur.get("path") == rel and cur.get("editing"))
+        in_memory = dirty is not None or editing
         tool_name = "append_file_content" if append else "write_file_content"
         if append:
-            # 追加：以「内存未保存内容 → 磁盘内容」为基准，保证编辑态下仍基于最新内容
-            if editing:
-                base = editor_state.get_dirty(sid, rel)
+            # 追加：以「内存未保存内容 → 磁盘内容」为基准，保证始终基于最新内容
+            if in_memory:
+                base = dirty
                 if base is None:
                     base = target.read_text(encoding="utf-8") if target.is_file() else ""
             else:
@@ -371,14 +376,17 @@ def _write_asset_file(path: str, content: str, append: bool) -> str:
             result = f"已追加写入：{rel}（本次 {len(content)} 字符，累计 {len(new_content)} 字符）"
         else:
             result = f"已写入文件：{rel}（{len(content)} 字符）"
-        if editing:
+        if in_memory:
             editor_state.mark_dirty(sid, rel, new_content, target)
-            editor_state.set_pending(sid, rel, new_content)
+            # pending 仅对「已打开面板」有意义；面板已关闭时 dirty 会在下次
+            # /api/editor/open 时回显，无需排队待刷新内容
+            if cur and cur.get("path") == rel:
+                editor_state.set_pending(sid, rel, new_content)
             _flag_file_ops({"tool": tool_name, "path": rel})
             if not append:
-                return f"已更新当前编辑中的文件：{rel}（{len(content)} 字符，未保存）"
+                return f"已更新文件：{rel}（{len(content)} 字符，未保存，保存后落盘）"
             return result
-        # 非当前编辑文件或非编辑态：直接写入磁盘
+        # 无未保存内容且非编辑态（包括目标是其他文件）：直接写入磁盘
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(new_content, encoding="utf-8")
         # 若写入的是当前打开但非编辑态的文件，也设 pending 让 UI 刷新（非编辑态无未保存标记）
@@ -399,8 +407,8 @@ def write_file_content(path: str, content: str) -> str:
     文件不存在时自动创建；父目录不存在时自动创建。
     本工具为**覆盖**语义，第二次调用会冲掉第一次内容；写长文档请改用
     「先 create_file 写首段，再逐段 append_file_content 追加」，切勿重复调用本工具追加。
-    写入位置由系统自动判断：若目标正是当前打开的**编辑态**文件，则只更新内存
-    （标记未保存，等待 save_asset_file 或用户点「完成」才落盘）；否则直接写入磁盘。
+    写入位置由系统自动判断：若目标存在**未保存内容**（编辑中，或面板已关闭但改动尚未存档），
+    则只更新内存（标记未保存，等待 save_asset_file 或用户点「完成」才落盘）；否则直接写入磁盘。
     你无需关心最终写入内存还是磁盘。"""
     return _write_asset_file(path, content, append=False)
 
@@ -413,8 +421,8 @@ def append_file_content(path: str, content: str) -> str:
       文件扩展名始终为 .md（自动补全）。content 为 Markdown 格式。
     文件或父目录不存在时自动创建。与 write_file_content 的覆盖写入互补：
     写长文档时用「先 create_file 写首段，再用本工具逐段追加」，禁止用省略标记代替正文。
-    写入位置由系统自动判断：若目标正是当前打开的**编辑态**文件，则只更新内存
-    （标记未保存，等待 save_asset_file 或用户点「完成」才落盘）；否则直接追加到磁盘。
+    写入位置由系统自动判断：若目标存在**未保存内容**（编辑中，或面板已关闭但改动尚未存档），
+    则只更新内存（标记未保存，等待 save_asset_file 或用户点「完成」才落盘）；否则直接追加到磁盘。
     返回本次追加与累计字符数。"""
     return _write_asset_file(path, content, append=True)
 
@@ -651,6 +659,8 @@ def read_file(path: str, offset: int = 0, limit: int = 8000) -> str:
       get_current_asset_file 返回的 path 字段，不要只传文件名。
     offset：起始字符位置（默认 0，从头读）；limit：本次最多读取的字符数（默认 8000）。
     用于查看已有文件的内容，以便基于其内容回答问题、修改文件或创建新文件。
+    若该文件存在已编辑但未保存的内容，优先返回内存中的最新内容（与用户编辑框一致），
+    保证修改基于编辑缓存而不是磁盘旧版。
     若返回末尾提示「尚未读完 / 剩余可用 offset=xxx」，请用该 offset 继续分段读取直到读全。"""
     if _get_assets_root() is None:
         return "错误：未指定当前会话资产目录，无法操作。"
@@ -660,7 +670,11 @@ def read_file(path: str, offset: int = 0, limit: int = 8000) -> str:
     if not target.is_file():
         return f"错误：「{path}」不是文件。"
     try:
-        content = target.read_text(encoding="utf-8")
+        root = _get_assets_root().resolve()
+        rel = target.relative_to(root).as_posix()
+        sid = _get_session_id()
+        dirty = editor_state.get_dirty(sid, rel) if sid else None
+        content = dirty if dirty is not None else target.read_text(encoding="utf-8")
         return _paginated_read(content, offset, limit, legacy_short=True)
     except Exception as e:
         return f"读取文件失败：{type(e).__name__}: {e}"
