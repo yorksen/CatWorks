@@ -566,6 +566,8 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 </div>
 <!-- 资产上传文件选择器 -->
 <input type="file" id="assetsUploadInput" accept=".md,.doc,.docx,.pdf,.zip,.png,.jpg,.jpeg,.webp,.gif,.bmp" multiple hidden>
+<!-- md 编辑态「添加图片」选择器：仅图片，选中后上传到 md 同目录 images/ 并插入引用 -->
+<input type="file" id="docImageInput" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp" multiple hidden>
 <div id="toast" class="toast"></div>
 
 <script src="/static/app-core.js?v=__ASSET_VER__"></script>

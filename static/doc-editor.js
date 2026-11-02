@@ -172,7 +172,8 @@ const _MD_SVG = {
   ul: _mdSvg('<circle cx="2.8" cy="3.6" r="1.1" fill="currentColor" stroke="none"/><circle cx="2.8" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="2.8" cy="12.4" r="1.1" fill="currentColor" stroke="none"/><line x1="6.4" y1="3.6" x2="13.8" y2="3.6"/><line x1="6.4" y1="8" x2="13.8" y2="8"/><line x1="6.4" y1="12.4" x2="13.8" y2="12.4"/>'),
   ol: _mdSvg('<text x="2.8" y="5.3" text-anchor="middle" font-size="5.4" font-weight="700" font-family="sans-serif" fill="currentColor" stroke="none">1</text><text x="2.8" y="9.7" text-anchor="middle" font-size="5.4" font-weight="700" font-family="sans-serif" fill="currentColor" stroke="none">2</text><text x="2.8" y="14.1" text-anchor="middle" font-size="5.4" font-weight="700" font-family="sans-serif" fill="currentColor" stroke="none">3</text><line x1="6.4" y1="3.6" x2="13.8" y2="3.6"/><line x1="6.4" y1="8" x2="13.8" y2="8"/><line x1="6.4" y1="12.4" x2="13.8" y2="12.4"/>'),
   task: _mdSvg('<rect x="1.8" y="2.2" width="3.6" height="3.6" rx="0.9"/><polyline points="2.7 3.9 3.5 4.8 4.8 3.2"/><rect x="1.8" y="9.4" width="3.6" height="3.6" rx="0.9"/><line x1="7.2" y1="4" x2="13.8" y2="4"/><line x1="7.2" y1="11.2" x2="13.8" y2="11.2"/>'),
-  hr: _mdSvg('<line x1="2.2" y1="8" x2="13.8" y2="8"/><line x1="4.5" y1="3.4" x2="11.5" y2="3.4" stroke-dasharray="1.6 2.2" opacity="0.55"/><line x1="4.5" y1="12.6" x2="11.5" y2="12.6" stroke-dasharray="1.6 2.2" opacity="0.55"/>')
+  hr: _mdSvg('<line x1="2.2" y1="8" x2="13.8" y2="8"/><line x1="4.5" y1="3.4" x2="11.5" y2="3.4" stroke-dasharray="1.6 2.2" opacity="0.55"/><line x1="4.5" y1="12.6" x2="11.5" y2="12.6" stroke-dasharray="1.6 2.2" opacity="0.55"/>'),
+  image: _mdSvg('<rect x="1.8" y="2.2" width="12.4" height="11.6" rx="1.3"/><circle cx="5.4" cy="5.8" r="1.1" fill="currentColor" stroke="none"/><path d="M2.4 12.4l3.3-3.5 2.2 2.2 1.9-1.9 3.7 3.4"/>')
 };
 function _mdTbBtn(cmd, title, icon) {
   return '<button type="button" class="md-tb-btn" data-cmd="' + cmd + '" title="' + title + '" onmousedown="event.preventDefault()">' + icon + '</button>';
@@ -211,6 +212,8 @@ const _MD_TOOLBAR_HTML =
   _mdTbText('para', '段落 (Ctrl+0)', '¶') +
   _mdTbSep() +
   _mdTbBtn('hr', '行分隔符 (⌥⌘S)', _MD_SVG.hr) +
+  _mdTbSep() +
+  _mdTbBtn('image', '插入图片（上传到资产并插入引用）', _MD_SVG.image) +
   '</div>';
 
 // 撤销/重做历史栈：textarea 的 value 被程序化改写后原生 undo 会失效，故自行维护
@@ -418,8 +421,287 @@ function _mdApplyCmd(cmd) {
   if (cmd === 'strike') return _mdWrapSelection('~~', '~~');
   if (cmd === 'table') return _mdInsertBlock('| 列1 | 列2 | 列3 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |');
   if (cmd === 'hr') return _mdInsertBlock('---');
+  if (cmd === 'image') return _pickImagesToInsert();
   if (cmd === 'ul' || cmd === 'ol' || cmd === 'task') return _mdToggleList(cmd);
 }
+
+// ===== 编辑态插入图片：工具条选择 / 外部拖拽 / 资产树拖拽 =====
+// 三种入口都在编辑框当前光标处逐张插入 ![alt](path)：每张单独走一次 _mdInsertBlock，
+// 因此每张引用各占撤销栈中的一步（spec §3.3：撤销/重做粒度为单条图片引用）。
+const _MD_IMG_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+const _MD_IMG_INSERT_MAX = 50;
+let _imgInsertPending = false;
+
+function _isMdImageFile(f) { return !!f && _MD_IMG_EXT_RE.test(String(f.name || '')); }
+
+// 文件名安全化：只保留 Unicode 字母/数字与 - _ .，其余替换为 -；连续折叠、掐头去尾；
+// 主名替换后为空时用「图片」。避免空格/圆括号破坏 Markdown 渲染、导入与 Word 导出解析。
+function _safeMdImageName(name) {
+  const raw = String(name || '');
+  const dot = raw.lastIndexOf('.');
+  const stemRaw = dot > 0 ? raw.slice(0, dot) : raw;
+  const ext = dot > 0 ? raw.slice(dot) : '';
+  const stem = stemRaw.replace(/[^\p{L}\p{N}._-]/gu, '-').replace(/-+/g, '-').replace(/^[-.]+|[-.]+$/g, '');
+  return (stem || '图片') + ext;
+}
+
+// 入口 C 的安全边界：既有资产名只有完全符合安全字符集才允许直接引用（不隐式改名）
+function _isMarkdownSafeImageName(name) {
+  const n = String(name || '');
+  if (!n || /[^\p{L}\p{N}._-]/u.test(n)) return false;
+  const dot = n.lastIndexOf('.');
+  const stem = dot > 0 ? n.slice(0, dot) : n;
+  return !!stem && !/^[-.]+$/.test(stem);
+}
+
+function _mdImageAlt(name) {
+  const n = String(name || '');
+  const dot = n.lastIndexOf('.');
+  const stem = dot > 0 ? n.slice(0, dot) : n;
+  return (stem || '图片').replace(/[\[\]\r\n]/g, '-');
+}
+
+// 资产树中某目录（相对资产根）的子节点；目录不存在返回 null（区分「空目录 = []」）
+function _treeNodesAt(dirRel) {
+  let nodes = _assetsTree || [];
+  const parts = String(dirRel || '').split('/').filter(Boolean);
+  for (const part of parts) {
+    const found = (nodes || []).find(n => n && n.type === 'dir' && n.name === part);
+    if (!found) return null;
+    nodes = found.children || [];
+  }
+  return nodes;
+}
+
+// 按 spec §4.2 预去重：忽略大小写，冲突时依次尝试 <stem>-2.<ext> … -999，返回与输入等长的数组（null=无可用名）
+function _reserveAssetNames(targetDir, names) {
+  const nodes = _treeNodesAt(targetDir) || [];
+  const taken = new Set((nodes || []).map(n => String(n.name || '').toLowerCase()));
+  return (names || []).map(raw => {
+    const safe = _safeMdImageName(raw);
+    const dot = safe.lastIndexOf('.');
+    const stem = dot > 0 ? safe.slice(0, dot) : safe;
+    const ext = dot > 0 ? safe.slice(dot) : '';
+    let candidate = safe;
+    let n = 1;
+    while (taken.has(candidate.toLowerCase()) && n < 999) {
+      n += 1;
+      candidate = stem + '-' + n + ext;
+    }
+    if (taken.has(candidate.toLowerCase())) return null;
+    taken.add(candidate.toLowerCase());
+    return candidate;
+  });
+}
+
+// 确保 md 所在目录下存在 images/ 子目录（不存在则调用既有 create 接口创建；409 视为已存在）
+async function _ensureDocImagesDir(sid, ctx) {
+  const mdDir = _docBaseDir(ctx);
+  const imagesDir = mdDir ? mdDir + '/images' : 'images';
+  if (_treeNodesAt(imagesDir)) return imagesDir;
+  try {
+    const r = await fetch(`/api/assets/${encodeURIComponent(sid)}/create`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: imagesDir, is_dir: true})
+    });
+    const j = await r.json().catch(() => ({}));
+    if (j && j.ok) {
+      if (j.tree) { _assetsTree = j.tree; renderAssetsTree(); }
+      return imagesDir;
+    }
+    if (r.status === 409) {
+      if (typeof loadAssetsTree === 'function') await loadAssetsTree();
+      return _treeNodesAt(imagesDir) ? imagesDir : null;
+    }
+    return null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// 资产路径相对当前 md 目录的引用路径（spec §5.3）：公共前缀去掉，剩余 md 目录每段补 ../
+function _assetPathRelFromDoc(targetRel, docDir) {
+  const docParts = String(docDir || '').split('/').filter(Boolean);
+  const targetParts = String(targetRel || '').split('/').filter(Boolean);
+  let common = 0;
+  while (common < docParts.length && common < targetParts.length - 1
+         && docParts[common] === targetParts[common]) common += 1;
+  return '../'.repeat(docParts.length - common) + targetParts.slice(common).join('/');
+}
+
+function _canInsertInto(ctx) {
+  if (!_docEdit || !_docEdit.editing || _docEdit.ctx !== ctx) return false;
+  const content = _dvEl(ctx, 'content');
+  return !!content && !content.classList.contains('previewing');
+}
+
+// 同一文档处于编辑态但切到预览：拖拽既不插入也不交给浏览器打开图片，而是提示切回源码
+function _isPreviewingSameDoc(ctx) {
+  if (!_docEdit || !_docEdit.editing || _docEdit.ctx !== ctx) return false;
+  const content = _dvEl(ctx, 'content');
+  return !!content && content.classList.contains('previewing');
+}
+
+function _isSameDocEditing(snap) {
+  if (!snap || _docEdit !== snap.doc || !_docEdit.editing) return false;
+  if (_docEdit.ctx !== snap.ctx || _docEdit.relPath !== snap.relPath) return false;
+  const content = _dvEl(snap.ctx, 'content');
+  return !!content && !content.classList.contains('previewing');
+}
+
+// 统一执行一次插入动作：单动作在途保护 + 完成后校验上下文未切换（避免插到错误文件/位置）
+async function _runImageInsert(ctx, buildRefs) {
+  if (!_canInsertInto(ctx)) return;
+  if (_imgInsertPending) { showToast('正在上传图片，请稍候', true); return; }
+  const snap = {ctx: ctx, sid: _docEdit.sid, relPath: _docEdit.relPath, doc: _docEdit};
+  _imgInsertPending = true;
+  try {
+    const refs = await buildRefs(snap);
+    if (!refs || !refs.length) return;
+    if (!_isSameDocEditing(snap)) {
+      showToast('图片已上传到资产，但当前编辑内容已切换/重命名，未插入引用', true);
+      return;
+    }
+    _insertImageRefs(refs);
+  } catch (e) {
+    showToast('插入图片失败：' + ((e && e.message) || '未知错误'), true);
+  } finally {
+    _imgInsertPending = false;
+  }
+}
+
+// 逐张插入，每张一条引用各占一步撤销；插入前收拢选区，避免 _mdInsertBlock 删除选中文本
+function _insertImageRefs(refs) {
+  const ta = document.getElementById('docEditor');
+  if (!ta) return;
+  ta.focus();
+  ta.selectionEnd = ta.selectionStart;
+  for (const ref of refs) {
+    _mdInsertBlock('![' + _mdImageAlt(ref.name) + '](' + ref.path + ')');
+  }
+  _syncEditorDirtyNow();
+  showToast(`已插入 ${refs.length} 张图片`);
+}
+
+// 入口 A/B：选择或拖入的外部图片文件 → 确保 images/ → 安全命名与预去重 → 上传 → 插入
+async function _insertImagesFromFiles(ctx, files) {
+  const picked = [...(files || [])].filter(_isMdImageFile);
+  if (!picked.length) { showToast('未发现可插入的图片', true); return; }
+  const capped = picked.slice(0, _MD_IMG_INSERT_MAX);
+  if (picked.length > _MD_IMG_INSERT_MAX) {
+    showToast(`单次最多插入 ${_MD_IMG_INSERT_MAX} 张图片，超出部分已忽略`, true);
+  }
+  await _runImageInsert(ctx, async (snap) => {
+    const imagesDir = await _ensureDocImagesDir(snap.sid, snap.ctx);
+    if (!imagesDir) { showToast('无法创建图片目录 images（可能已被同名文件占用），已取消插入', true); return []; }
+    const safeNames = _reserveAssetNames(imagesDir, capped.map(f => f.name));
+    const entries = [];
+    capped.forEach((f, i) => { if (safeNames[i]) entries.push({file: f, name: safeNames[i]}); });
+    if (!entries.length) { showToast('同名文件过多，未插入图片', true); return []; }
+    const res = await _uploadAssetEntries(imagesDir, entries);
+    const refs = [], badNames = [];
+    for (const p of (res.paths || [])) {
+      const base = String(p).split('/').pop();
+      if (!_isMarkdownSafeImageName(base)) { badNames.push(base); continue; }
+      refs.push({name: base, path: 'images/' + base});
+    }
+    if (res.skipped && res.skipped.length) {
+      const lines = res.skipped.map(s => `• ${s.name}：${s.reason}`).join('\n');
+      setTimeout(() => {
+        appConfirm(`以下图片上传失败/不支持，已跳过：\n\n${lines}`, {okText: '知道了'});
+      }, 300);
+    }
+    if (badNames.length) showToast('部分图片上传名不合规，未插入：' + badNames.join('、'), true);
+    return refs;
+  });
+}
+
+// 入口 C：拖拽资产树中的图片 → 不复制/不上传，计算相对路径后直接插入
+async function _insertAssetImages(ctx, paths) {
+  const list = [...(paths || [])].filter(p => typeof p === 'string' && p);
+  const imgs = list.filter(p => _MD_IMG_EXT_RE.test(p) && !_isDirPath(p));
+  if (!imgs.length) { showToast('仅支持插入图片文件', true); return; }
+  if (list.length > imgs.length) showToast('已忽略非图片或目录项', true);
+  const capped = imgs.slice(0, _MD_IMG_INSERT_MAX);
+  if (imgs.length > _MD_IMG_INSERT_MAX) {
+    showToast(`单次最多插入 ${_MD_IMG_INSERT_MAX} 张图片，超出部分已忽略`, true);
+  }
+  await _runImageInsert(ctx, async (snap) => {
+    const docDir = _docBaseDir(snap.ctx);
+    const refs = [], bad = [];
+    for (const p of capped) {
+      const base = p.split('/').pop();
+      if (!_isMarkdownSafeImageName(base)) { bad.push(base); continue; }
+      refs.push({name: base, path: _assetPathRelFromDoc(p, docDir)});
+    }
+    if (bad.length) {
+      showToast(`图片文件名包含空格或特殊字符，请先在资产面板重命名后再插入（${bad.length} 项）`, true);
+    }
+    return refs;
+  });
+}
+
+function _pickImagesToInsert() {
+  if (!_docEdit || !_docEdit.editing) return;
+  const input = document.getElementById('docImageInput');
+  if (!input) return;
+  input.value = '';
+  input.click();
+}
+
+// 两个编辑内容容器的拖拽绑定（元素常驻，仅 class 在浏览/编辑/预览间切换，故只绑一次）
+function _bindDocImageDragDrop() {
+  Object.keys(DOC_VIEWS).forEach(ctx => {
+    const el = _dvEl(ctx, 'content');
+    if (!el || el.dataset.imgDropBound === '1') return;
+    el.dataset.imgDropBound = '1';
+    el.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer) return;
+      const isAsset = [...(e.dataTransfer.types || [])].includes('application/x-asset-file');
+      const external = typeof _isExternalFileDrop === 'function' && _isExternalFileDrop(e);
+      if (!isAsset && !external) return;
+      // 预览态：吞掉默认行为，避免浏览器直接打开图片；松手时再提示切回源码
+      if (_isPreviewingSameDoc(ctx)) { e.preventDefault(); return; }
+      if (!_canInsertInto(ctx)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      el.classList.add('img-drop-over');
+    });
+    el.addEventListener('dragleave', (e) => {
+      if (e.relatedTarget && el.contains(e.relatedTarget)) return;
+      el.classList.remove('img-drop-over');
+    });
+    el.addEventListener('drop', (e) => {
+      el.classList.remove('img-drop-over');
+      if (!e.dataTransfer) return;
+      const isAsset = [...(e.dataTransfer.types || [])].includes('application/x-asset-file');
+      const external = typeof _isExternalFileDrop === 'function' && _isExternalFileDrop(e);
+      if (!isAsset && !external) return;
+      if (_isPreviewingSameDoc(ctx)) {
+        e.preventDefault();
+        e.stopPropagation();
+        showToast('请切换回源码编辑后再插入图片', true);
+        return;
+      }
+      if (!_canInsertInto(ctx)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (isAsset) {
+        let paths = [];
+        try {
+          paths = JSON.parse(e.dataTransfer.getData('application/x-asset-file')
+                             || e.dataTransfer.getData('text/plain') || '[]');
+        } catch (_) { paths = []; }
+        if (Array.isArray(paths) && paths.length) _insertAssetImages(ctx, paths);
+        else showToast('仅支持插入图片文件', true);
+        return;
+      }
+      _insertImagesFromFiles(ctx, [...(e.dataTransfer.files || [])]);
+    });
+  });
+} 
+
+
 
 // 编辑区快捷键：撤销/重做 + 与工具条一致的格式化快捷键
 function _docEditorKeydown(e) {
@@ -1195,4 +1477,17 @@ document.getElementById('chatList').addEventListener('dblclick', (e) => {
   // 召回文档名是转换分页后的 source md，直接在 SOURCE_DIR 查找
   if (name) openDocView(name, true);
 });
+
+// 编辑态「添加图片」选择器与两个编辑内容容器的图片拖拽：元素在加载时已存在，绑定一次即可
+_bindDocImageDragDrop();
+(function () {
+  const input = document.getElementById('docImageInput');
+  if (!input) return;
+  input.addEventListener('change', (e) => {
+    const files = [...(e.target.files || [])];
+    e.target.value = '';
+    if (!files.length || !_docEdit || !_docEdit.editing) return;
+    _insertImagesFromFiles(_docEdit.ctx, files);
+  });
+})();
 

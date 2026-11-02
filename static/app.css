@@ -266,6 +266,8 @@
   .btn-edit.primary { background: #667eea; border-color: #667eea; color: #fff; }
   .btn-edit:disabled { opacity: .6; cursor: default; }
   .doc-editor-wrap { position: relative; max-width: 1000px; margin: 0 auto; padding: 18px 24px 60px; }
+  /* 拖拽外部图片/资产图片到编辑框时的落点提示：仅描边与浅底，不改变布局、不遮挡文本 */
+  .doc-editor-wrap.img-drop-over { outline: 2px dashed #667eea; outline-offset: -2px; background: rgba(102, 126, 234, .06); }
   /* 编辑框无边框（含聚焦态），避免灰框与蓝色高亮框分散阅读；高亮层同步去掉边框
      以保持与透明 textarea 的文字像素对齐 */
   .doc-editor { width: 100%; box-sizing: border-box; min-height: calc(100% - 150px); padding: 14px 16px; border: none; font: 13px/1.7 "SF Mono", Menlo, Consolas, "PingFang SC", monospace; color: #1f2937; resize: vertical; outline: none; tab-size: 4; }
