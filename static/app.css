@@ -560,6 +560,22 @@
   .assets-panel.ext-over .assets-tree { outline: 2px dashed #667eea; outline-offset: -6px; background: rgba(102,126,234,.07); }
   .assets-panel.ext-over .assets-header { background: rgba(102,126,234,.12); }
   .assets-empty { padding: 24px 12px; text-align: center; color: #9ca3af; font-size: 12px; }
+  /* 资产文件名搜索：搜索框固定在面板底部，匹配结果在其上方 */
+  .assets-search { padding: 6px 10px 8px; background: #fff; }
+  .assets-search-results { flex: none; display: flex; flex-direction: column; height: 180px; min-height: 60px; max-height: 60vh; background: #fff; overflow: hidden; }
+  .assets-search-results[hidden] { display: none; }
+  /* 调整把手：三点把手在上，其下方为单条灰色细线；把手中心距细线约 7px，
+     与侧栏纵向把手离分割线的间距一致 */
+  .assets-search-results-grip { flex: none; height: 16px; display: flex; align-items: center; justify-content: center; cursor: ns-resize; background: transparent; border-bottom: 1px solid #e5e7eb; }
+  .assets-search-results-grip::before { content: ''; width: 3.5px; height: 3.5px; border-radius: 50%; background: #b8bfd8; box-shadow: -10px 0 0 #b8bfd8, 10px 0 0 #b8bfd8; transition: background .15s, box-shadow .15s, transform .15s; }
+  .assets-search-results-grip:hover::before, .assets-search-results-grip.dragging::before { background: #667eea; transform: scale(1.25); box-shadow: -10px 0 0 #667eea, 10px 0 0 #667eea; }
+  .assets-search-results-list { flex: 1; overflow-y: auto; padding: 2px 0; }
+  .assets-search-item { display: flex; align-items: baseline; gap: 8px; padding: 5px 12px; cursor: pointer; font-size: 12px; }
+  .assets-search-item:hover { background: #f0f1f5; }
+  .assets-search-name { flex: none; color: #374151; }
+  .assets-search-path { flex: 1; min-width: 0; color: #9ca3af; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .assets-search-empty { padding: 12px; color: #9ca3af; font-size: 12px; text-align: center; }
+  body.assets-search-resizing { cursor: ns-resize; user-select: none; }
   .tree-row { display: flex; align-items: center; gap: 4px; padding: 3px 8px; cursor: pointer; border-radius: 4px; white-space: nowrap; user-select: none; }
   .tree-row:hover { background: #f0f1f5; }
   .tree-row.selected { background: #dbe4fb; }

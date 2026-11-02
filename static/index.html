@@ -565,6 +565,17 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   </div>
   <div class="assets-tree" id="assetsTree"></div>
   <div class="assets-empty" id="assetsEmpty" style="display:none;">暂无文件资产</div>
+  <!-- 资产搜索匹配结果：位于搜索框上方，可拖拽上沿调整高度 -->
+  <div class="assets-search-results" id="assetsSearchResults" hidden>
+    <div class="assets-search-results-grip" id="assetsSearchResultsGrip" title="拖动调整结果列表高度"></div>
+    <div class="assets-search-results-list" id="assetsSearchResultsList"></div>
+  </div>
+  <div class="sb-search assets-search" id="assetsSearch">
+    <div class="sb-search-row">
+      <input type="text" id="assetsSearchInput" placeholder="搜索资产文件名…（支持 * ?）" autocomplete="off">
+      <button type="button" class="sb-search-clear" id="assetsSearchClear" title="清空搜索">×</button>
+    </div>
+  </div>
 </aside>
 <!-- 资产右键菜单 -->
 <div class="assets-ctx-menu" id="assetsCtxMenu">
