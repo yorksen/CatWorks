@@ -385,7 +385,7 @@ def _write_asset_file(path: str, content: str, append: bool) -> str:
             _flag_file_ops({"tool": tool_name, "path": rel})
             if not append:
                 return f"已更新文件：{rel}（{len(content)} 字符，未保存，保存后落盘）"
-            return result
+            return result + "（未保存，保存后落盘）"
         # 无未保存内容且非编辑态（包括目标是其他文件）：直接写入磁盘
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(new_content, encoding="utf-8")
@@ -409,7 +409,7 @@ def write_file_content(path: str, content: str) -> str:
     「先 create_file 写首段，再逐段 append_file_content 追加」，切勿重复调用本工具追加。
     写入位置由系统自动判断：若目标存在**未保存内容**（编辑中，或面板已关闭但改动尚未存档），
     则只更新内存（标记未保存，等待 save_asset_file 或用户点「完成」才落盘）；否则直接写入磁盘。
-    你无需关心最终写入内存还是磁盘。"""
+    只更新内存时返回「已更新文件：…（未保存，保存后落盘）」，已落盘时返回「已写入文件：…」。"""
     return _write_asset_file(path, content, append=False)
 
 
@@ -423,7 +423,8 @@ def append_file_content(path: str, content: str) -> str:
     写长文档时用「先 create_file 写首段，再用本工具逐段追加」，禁止用省略标记代替正文。
     写入位置由系统自动判断：若目标存在**未保存内容**（编辑中，或面板已关闭但改动尚未存档），
     则只更新内存（标记未保存，等待 save_asset_file 或用户点「完成」才落盘）；否则直接追加到磁盘。
-    返回本次追加与累计字符数。"""
+    返回本次追加与累计字符数；只更新内存时返回末尾会带「（未保存，保存后落盘）」，
+    无此后缀表示已直接落盘。"""
     return _write_asset_file(path, content, append=True)
 
 
