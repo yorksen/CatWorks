@@ -68,7 +68,10 @@ function renderMarkdown(src, baseDir) {
         // Mermaid 图表：输出为 <div class="mermaid"> 占位，稍后由 mermaid.run() 渲染为 SVG
         out.push('<div class="mermaid">' + buf.join('\n') + '</div>');
       } else {
-        out.push('<pre><code>' + buf.join('\n') + '</code></pre>');
+        // 保留围栏语言供 highlight.js 高亮；只允许语言名安全字符，避免拼接出非法属性
+        const hlLang = lang.replace(/[^\w+#.-]/g, '').slice(0, 32);
+        out.push('<pre><code' + (hlLang ? ' class="language-' + hlLang + '"' : '') + '>' +
+          buf.join('\n') + '</code></pre>');
       }
       continue;
     }
@@ -288,4 +291,32 @@ function _attachAssetImgFallbacks(el) {
       if (fb) img.src = fb;
     });
   });
+}
+
+// 代码块语法高亮：highlight.js 随 app 本地打包（defer 加载），缺失时静默降级为纯文本。
+// 仅在渲染完成后执行，不参与流式增量刷新；超大代码块跳过高亮以免阻塞界面。
+const _HLJS_MAX_CHARS = 200000;
+const _HLJS_MAX_LINES = 5000;
+
+function _highlightCode(root) {
+  if (!root || typeof hljs === 'undefined' || !hljs.highlightElement) return;
+  root.querySelectorAll('pre > code[class*="language-"]').forEach((code) => {
+    if (code.dataset.hljsDone === '1') return;
+    const text = code.textContent || '';
+    if (text.length > _HLJS_MAX_CHARS ||
+        text.split('\n').length > _HLJS_MAX_LINES) return;
+    try {
+      hljs.highlightElement(code);
+      code.dataset.hljsDone = '1';
+    } catch (e) { /* 高亮失败不影响阅读 */ }
+  });
+}
+
+// Markdown 渲染后的统一装饰：图片兜底 + mermaid 图表 + 代码高亮。
+// 聊天回答、知识库/资产文件浏览与编辑预览共用，避免各调用点重复实现。
+function _decorateMarkdown(root) {
+  if (!root) return;
+  _attachAssetImgFallbacks(root);
+  _renderMermaid(root);
+  _highlightCode(root);
 }
