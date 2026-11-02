@@ -1126,9 +1126,15 @@ function applyEditorPoll(p, sid) {
       if (_docEdit.editing) {
         const ta = document.getElementById('docEditor');
         if (ta) {
+          // LLM 对内存内容的修改前先入撤销栈，使工具条「撤销」/⌘Z 可回退本次改动
+          // （此前直接清空历史，导致修改后撤销按钮一直置灰，spec §3.8）
+          if (ta.value !== pend.content) {
+            _histPush(ta.value);
+            _docHist.lastVal = pend.content;
+            _docHist.lastCoalescable = false;
+            _docHist.lastTime = Date.now();
+          }
           ta.value = pend.content;
-          _docHist.undo.length = 0; _docHist.redo.length = 0;
-          _docHist.lastVal = pend.content; _docHist.lastCoalescable = false; _docHist.lastTime = 0;
           _syncDocEditorHl();
           _updateHistButtons();
         }

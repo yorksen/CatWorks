@@ -93,6 +93,16 @@ def test_undo_and_redo_resync_dirty_state():
     assert "_discardEditorDirty(" in body
 
 
+def test_llm_pending_memory_edit_is_undoable():
+    """LLM 对编辑态内存内容的修改前内容入撤销栈，工具条撤销按钮不再置灰。"""
+    body = _js_func("applyEditorPoll")
+    # 应用 LLM 写入前把当前编辑框内容压入撤销栈
+    assert "_histPush(ta.value)" in body
+    # 不得再清空历史（清空会导致撤销/重做按钮一直置灰）
+    assert "_docHist.undo.length = 0" not in body
+    assert "_docHist.redo.length = 0" not in body
+
+
 def test_toolbar_save_disabled_when_not_dirty():
     """工具条「保存」按钮随脏状态联动：未改动/已保存时置灰。"""
     body = _js_func("_isDocEditDirty")

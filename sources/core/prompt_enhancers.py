@@ -267,7 +267,7 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
 
 - 选用规则
 1. 路径一律用**完整相对路径**（如 "docs/a.md"）；不确定就先 list_directory("") 查看结构。
-2. 改「当前打开的文件」：先 get_current_asset_file 取 **path**，再 write_file_content(path, content=完整内容)；切勿传 filename。是否落盘由系统按该文件是否处于编辑态自动决定，你无需关心。
+2. 改「当前打开的文件」：先 get_current_asset_file 取 **path**，再 write_file_content(path, content=完整内容)；切勿传 filename。若该文件有已编辑未保存内容（含面板已关闭但未存档），系统会只改内存缓存、不落盘，需再 save_asset_file(path) 才会写入磁盘；你无需关心当前写入内存还是磁盘。修改前用 read_file(path) 读取，它会优先返回未保存的最新内容。
 3. 改「其他指定文件」同样用 write_file_content(path,content)；新建文件用 create_file(path,content)。
 4. 重命名/删除文件用 rename_file / delete_file；目录操作同理。复制/移动到其他目录用 copy_file/copy_directory/move_file/move_directory（见上方规则，不要用 read+create 变通处理文件夹或非 Markdown 文件）。
 5. 用户要求「保存/存档当前编辑内容」时：直接调用 save_current_edit_file()（无需先取路径）。
