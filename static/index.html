@@ -34,6 +34,20 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   <div class="sb-tab-pane active" id="paneSessions">
     <div class="sb-pane-title">会话管理</div>
     <button class="sess-new-btn" id="btnNewSession" title="新建一个会话">＋ 新建会话</button>
+    <div class="sb-search" id="sessSearch">
+      <div class="sb-search-row">
+        <input type="text" id="sessSearchInput" placeholder="搜索会话名…" autocomplete="off">
+        <button type="button" class="sb-search-clear" id="sessSearchClear" title="清空搜索">×</button>
+      </div>
+    </div>
+    <div class="sb-status sess-status">
+      <span class="sb-status-text" id="sessStatusText">共 <span id="sessCount">0</span> 个会话</span>
+      <div class="sb-status-actions">
+        <a id="btnSessSelectAll" class="sb-link-btn sess-edit-only" href="javascript:void(0)">全选</a>
+        <a id="btnSessDelete" class="sb-link-btn sb-link-del sess-edit-only disabled" href="javascript:void(0)" title="删除选中的会话">删除</a>
+        <a id="btnSessEdit" class="sb-link-btn" href="javascript:void(0)" title="进入/退出会话管理">编辑</a>
+      </div>
+    </div>
     <div class="sess-list" id="sessList"></div>
   </div>
   <!-- 文件 Tab -->
@@ -70,11 +84,13 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 <!-- 会话右键/...弹出菜单 -->
 <div class="ctx-menu" id="sessCtxMenu">
   <button data-action="rename">✏️ 重命名</button>
+  <button data-action="copy-name">📋 复制名称</button>
   <button data-action="log">📋 日志</button>
   <button data-action="delete" class="danger">🗑️ 删除</button>
 </div>
 <div class="ctx-menu" id="sbCtxMenu">
   <button data-action="open">📂 打开</button>
+  <button data-action="copy-name">📋 复制名称</button>
   <button data-action="rebuild">🔄 重建</button>
   <button data-action="stop">⏹️ 停止</button>
   <button data-action="delete" class="danger">🗑️ 删除</button>

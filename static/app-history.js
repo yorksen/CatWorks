@@ -122,9 +122,9 @@ function renderRawFiles() {
   const el = document.getElementById('sbList');
   const cnt = document.getElementById('sbCount');
   if (cnt) cnt.textContent = rawFiles.length;
-  // 按搜索关键词筛选（大小写不敏感的子串匹配）；空关键词显示全部
+  // 按搜索关键词筛选（大小写不敏感，支持 * ? 通配符）；空关键词显示全部
   const filtered = fileFilter
-    ? rawFiles.filter(n => n.toLowerCase().includes(fileFilter))
+    ? rawFiles.filter(n => matchWildcard(n, fileFilter))
     : rawFiles;
   // 渲染输入签名：覆盖所有影响条目 HTML 的状态
   const sig = JSON.stringify({
@@ -264,7 +264,7 @@ function updateToolbar() {
   btnEdit.classList.toggle('active', selectMode);
   const btnAll = document.getElementById('btnSelectAll');
   const visible = fileFilter
-    ? rawFiles.filter(n => n.toLowerCase().includes(fileFilter))
+    ? rawFiles.filter(n => matchWildcard(n, fileFilter))
     : rawFiles;
   btnAll.textContent = (visible.length > 0 && visible.every(n => selected.has(n))) ? '反选' : '全选';
   const btnDelete = document.getElementById('btnDelete');
@@ -356,6 +356,8 @@ sbCtxMenu.querySelectorAll('button').forEach(btn => {
     if (!name) return;
     if (action === 'open') {
       openDocView(name);
+    } else if (action === 'copy-name') {
+      await _copyText(name, '已复制');
     } else if (action === 'delete') {
       const ok = await appConfirm(
         `确认删除文件「${name}」？\n\n将级联删除 pipeline 为其建立的全部数据，该操作不可恢复。`,

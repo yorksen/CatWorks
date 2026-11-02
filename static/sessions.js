@@ -76,28 +76,81 @@ function replayMsg(msgId, events) {
 // 都会销毁正被 :hover 的条目节点，导致 hover 灰底闪烁——签名一致时直接跳过。
 let _sessionsRenderSig = '';
 
+// 会话面板的搜索与批量管理状态（交互方式对齐知识库管理面板）
+let _sessSelectMode = false;
+let _sessFilter = '';
+const _sessSelected = new Set();
+
+function _visibleSessions() {
+  if (!_sessFilter) return sessions;
+  // 支持 * 任意长度、? 单个字符的通配符（复用全局 matchWildcard）
+  return sessions.filter(s => matchWildcard(s.name || '', _sessFilter));
+}
+
+// 工具条状态统一收口：编辑/完成、全选/反选、删除可用性、总数与已选提示
+function updateSessionToolbar() {
+  const pane = document.getElementById('paneSessions');
+  const editBtn = document.getElementById('btnSessEdit');
+  if (!pane || !editBtn) return;
+  const visible = _visibleSessions();
+  editBtn.textContent = _sessSelectMode ? '完成' : '编辑';
+  editBtn.classList.toggle('active', _sessSelectMode);
+  pane.classList.toggle('selecting', _sessSelectMode);
+  const allBtn = document.getElementById('btnSessSelectAll');
+  if (allBtn) {
+    allBtn.textContent = (visible.length > 0 && visible.every(s => _sessSelected.has(s.id)))
+      ? '反选' : '全选';
+  }
+  const delBtn = document.getElementById('btnSessDelete');
+  if (delBtn) delBtn.classList.toggle('disabled', _sessSelected.size === 0);
+  const text = document.getElementById('sessStatusText');
+  if (text) {
+    let suffix = '';
+    if (_sessFilter) suffix += ` · 匹配 ${visible.length} 个`;
+    if (_sessSelectMode && _sessSelected.size) suffix += ` · 已选 ${_sessSelected.size} 个`;
+    text.innerHTML = `共 <span id="sessCount">${sessions.length}</span> 个会话${suffix}`;
+  }
+}
+
 function renderSessions() {
   const list = document.getElementById('sessList');
-  if (!sessions.length) {
-    if (_sessionsRenderSig === '__empty__') return;
-    _sessionsRenderSig = '__empty__';
-    list.innerHTML = '<div style="text-align:center;color:#9ca3af;font-size:12px;padding:24px 12px;">暂无会话，点击上方新建</div>';
+  if (!list) return;
+  // 已删除会话的选中项及时清理，避免工具条计数与删除目标残留
+  for (const sid of [..._sessSelected]) {
+    if (!sessions.some(s => s.id === sid)) _sessSelected.delete(sid);
+  }
+  updateSessionToolbar();
+  const visible = _visibleSessions();
+  const sig = JSON.stringify({
+    filter: _sessFilter,
+    mode: _sessSelectMode ? 1 : 0,
+    picked: [..._sessSelected].sort(),
+    rows: visible.map(s => [
+      s.id, s.name || '',
+      s.id === currentSessionId ? 1 : 0,
+      (typeof hasDirty === 'function' && hasDirty(s.id)) ? 1 : 0
+    ]),
+  });
+  // 渲染输入未变且 DOM 条目数吻合：保留现有节点（含 :hover 态与事件绑定），不重建
+  if (sig === _sessionsRenderSig &&
+      list.querySelectorAll('.sess-item').length === visible.length) return;
+  _sessionsRenderSig = sig;
+  if (!visible.length) {
+    list.innerHTML = sessions.length
+      ? `<div class="sb-empty">没有匹配“${escapeHtml(_sessFilter)}”的会话</div>`
+      : '<div style="text-align:center;color:#9ca3af;font-size:12px;padding:24px 12px;">暂无会话，点击上方新建</div>';
     return;
   }
-  const sig = sessions.map(s => [
-    s.id, s.name || '',
-    s.id === currentSessionId ? 1 : 0,
-    (typeof hasDirty === 'function' && hasDirty(s.id)) ? 1 : 0
-  ].join('|')).join('||');
-  // 渲染输入未变且 DOM 条目数吻合：保留现有节点（含 :hover 态与事件绑定），不重建
-  if (sig === _sessionsRenderSig && list.querySelectorAll('.sess-item').length === sessions.length) return;
-  _sessionsRenderSig = sig;
-  list.innerHTML = sessions.map(s => {
-    const active = s.id === currentSessionId ? ' active' : '';
+  list.innerHTML = visible.map(s => {
+    const cls = ['sess-item'];
+    if (s.id === currentSessionId) cls.push('active');
+    if (_sessSelectMode) cls.push('selectable');
+    if (_sessSelected.has(s.id)) cls.push('selected');
     // 未保存标记：该会话下存在未存档资产文件时名称变红并追加 *（spec §1.8）
     const dirty = typeof hasDirty === 'function' && hasDirty(s.id);
     const name = escapeHtml(s.name || '新会话') + (dirty ? ' *' : '');
-    return `<div class="sess-item${active}" data-sid="${s.id}">
+    return `<div class="${cls.join(' ')}" data-sid="${s.id}">
+      <span class="sb-check">${_sessSelected.has(s.id) ? '✓' : ''}</span>
       <span class="sess-icon">💬</span>
       <span class="sess-name${dirty ? ' unsaved' : ''}" title="${escapeHtml(s.name || '新会话')}">${name}</span>
       <button class="sess-menu-btn" data-sid="${s.id}" title="更多操作">⋯</button>
@@ -106,6 +159,12 @@ function renderSessions() {
   list.querySelectorAll('.sess-item').forEach(el => {
     el.addEventListener('click', e => {
       if (e.target.classList.contains('sess-menu-btn')) return;
+      if (_sessSelectMode) {
+        const sid = el.dataset.sid;
+        if (_sessSelected.has(sid)) _sessSelected.delete(sid); else _sessSelected.add(sid);
+        renderSessions();
+        return;
+      }
       openSession(el.dataset.sid);
     });
   });
@@ -243,6 +302,10 @@ sessCtxMenu.querySelectorAll('button').forEach(btn => {
     hideSessionMenu();
     if (!sid) return;
     if (action === 'rename') doRenameSession(sid);
+    else if (action === 'copy-name') {
+      const sess = sessions.find(s => s.id === sid);
+      if (sess) _copyText(sess.name || '新会话', '已复制');
+    }
     else if (action === 'log') openSessionLog(sid);
     else if (action === 'delete') doDeleteSession(sid);
   });
@@ -335,6 +398,51 @@ function renderSessionLog(container, entries) {
   container.innerHTML = html;
 }
 
+// 删除单个会话（含前端缓存清理）；失败抛错，供单条删除与批量删除复用
+async function _deleteSessionRequest(sid) {
+  const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}/delete`, { method: 'POST' });
+  const j = await r.json().catch(() => ({}));
+  if (!j.ok) throw new Error('删除失败');
+  // 该会话若有进行中的问答，一并终止并清理其缓存
+  const rec = inflight.get(sid);
+  if (rec) {
+    rec.stopped = true;
+    if (rec.abortCtrl) rec.abortCtrl.abort();
+    inflight.delete(sid);
+  }
+  sessionHistories.delete(sid);
+  _sessSelected.delete(sid);
+  return j;
+}
+
+// 当前会话被删后：关闭其资产面板，按「下一个 → 上一个 → 第一个」切换
+async function _switchAfterSessionDelete(deletedIds, oldList, curIdx, newSession) {
+  if (typeof closeOpenAssetPanels === 'function') await closeOpenAssetPanels(true);
+  document.getElementById('settingsView').hidden = true;
+  document.getElementById('aboutView').hidden = true;
+  document.getElementById('docView').hidden = true;
+  document.getElementById('qaView').hidden = false;
+  let targetId = '';
+  for (let i = curIdx + 1; i < oldList.length; i++) {
+    if (!deletedIds.has(oldList[i].id)) { targetId = oldList[i].id; break; }
+  }
+  if (!targetId) {
+    for (let i = curIdx - 1; i >= 0; i--) {
+      if (!deletedIds.has(oldList[i].id)) { targetId = oldList[i].id; break; }
+    }
+  }
+  // 保持旧 currentSessionId 直到列表刷新完成，避免 loadSessions 自动打开会话
+  await loadSessions();
+  // 后端若因删空而自动补建「空会话」，优先选中它
+  if (newSession && sessions.some(s => s.id === newSession.id)) targetId = newSession.id;
+  if (!targetId || !sessions.some(s => s.id === targetId)) {
+    targetId = sessions.length ? sessions[0].id : '';
+  }
+  // 先置空再切：避免 openSession 把已删会话的历史回存进缓存
+  currentSessionId = null;
+  if (targetId) await openSession(targetId);
+}
+
 async function doDeleteSession(sid) {
   const sess = sessions.find(s => s.id === sid);
   const okDel = await appConfirm(
@@ -343,49 +451,98 @@ async function doDeleteSession(sid) {
   );
   if (!okDel) return;
   try {
-    const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}/delete`, { method: 'POST' });
-    const j = await r.json();
-    if (j.ok) {
-      // 该会话若有进行中的问答，一并终止并清理其缓存
-      const rec = inflight.get(sid);
-      if (rec) {
-        rec.stopped = true;
-        if (rec.abortCtrl) rec.abortCtrl.abort();
-        inflight.delete(sid);
-      }
-      sessionHistories.delete(sid);
-      if (currentSessionId === sid) {
-        // 会话与其资产目录已删除：关闭该会话打开的资产文件面板（跳过 dirty 回报），
-        // 后端当前文件记录由删除接口兜底清理，前端回到聊天页。
-        if (typeof closeOpenAssetPanels === 'function') await closeOpenAssetPanels(true);
-        document.getElementById('settingsView').hidden = true;
-        document.getElementById('aboutView').hidden = true;
-        document.getElementById('docView').hidden = true;
-        document.getElementById('qaView').hidden = false;
-        // 删的是当前会话：在删除前记住同级里的索引，决定选中谁
-        const idx = sessions.findIndex(s => s.id === sid);
-        await loadSessions();
-        // 后端若自动补建了「空会话」，直接选中它（已在 sessions 列表里）
-        // 否则按规则选择：下一个 → 上一个 → 第一个（loadSessions 保证列表非空）
-        const newList = sessions;
-        let targetId;
-        if (j.new_session) targetId = j.new_session.id;
-        else if (idx < newList.length) targetId = newList[idx].id;      // 下一个
-        else if (idx > 0) targetId = newList[idx - 1].id;               // 上一个
-        else targetId = newList[0].id;                                  // 兜底第一个
-        // 先置空再切：避免 openSession 把已删会话的历史回存进缓存
-        currentSessionId = null;
-        // 复用 openSession：拉取并渲染新会话消息（不能只读内存缓存，否则
-        // 未打开过的会话聊天区空白），并联动资产树/按钮/UI 偏好
-        await openSession(targetId);
-      } else {
-        // 删的不是当前会话，只需刷新列表
-        await loadSessions();
-      }
-      showToast('已删除');
-    } else showToast('删除失败', 'error');
+    const oldList = sessions.slice();
+    const idx = oldList.findIndex(s => s.id === sid);
+    const j = await _deleteSessionRequest(sid);
+    if (currentSessionId === sid) {
+      await _switchAfterSessionDelete(new Set([sid]), oldList, idx, j.new_session);
+    } else {
+      await loadSessions();
+    }
+    showToast('已删除');
   } catch (e) { showToast('删除失败', 'error'); }
 }
+
+// 批量删除选中的会话：逐个请求（后端 sessions.json 有锁，串行最稳妥）
+async function deleteSelectedSessions() {
+  const ids = sessions.filter(s => _sessSelected.has(s.id)).map(s => s.id);
+  if (!ids.length) return;
+  const okDel = await appConfirm(
+    `确定删除选中的 ${ids.length} 个会话？此操作不可恢复。`,
+    { okText: '删除', danger: true }
+  );
+  if (!okDel) return;
+  const oldList = sessions.slice();
+  const curIdx = oldList.findIndex(s => s.id === currentSessionId);
+  const deleted = new Set();
+  let newSession = null;
+  for (const sid of ids) {
+    try {
+      const j = await _deleteSessionRequest(sid);
+      deleted.add(sid);
+      if (j.new_session) newSession = j.new_session;
+    } catch (e) { /* 单条失败不阻断其余会话删除 */ }
+  }
+  _sessSelected.clear();
+  if (deleted.has(currentSessionId)) {
+    await _switchAfterSessionDelete(deleted, oldList, curIdx, newSession);
+  } else {
+    await loadSessions();
+  }
+  const failCount = ids.length - deleted.size;
+  const msg = failCount
+    ? `已删除 ${deleted.size} 个会话，${failCount} 个失败`
+    : `已删除 ${deleted.size} 个会话`;
+  showToast(msg, failCount > 0);
+}
+
+// ===== 会话搜索与批量管理：交互对齐知识库管理面板 =====
+(function setupSessionSearch() {
+  const input = document.getElementById('sessSearchInput');
+  const box = document.getElementById('sessSearch');
+  const clearBtn = document.getElementById('sessSearchClear');
+  if (!input) return;
+  const apply = () => {
+    _sessFilter = input.value.trim().toLowerCase();
+    box.classList.toggle('has-text', input.value.length > 0);
+    renderSessions();
+  };
+  input.addEventListener('input', apply);
+  clearBtn.addEventListener('click', () => {
+    input.value = '';
+    _sessFilter = '';
+    box.classList.remove('has-text');
+    input.focus();
+    renderSessions();
+  });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && input.value) {
+      input.value = '';
+      _sessFilter = '';
+      box.classList.remove('has-text');
+      renderSessions();
+    }
+  });
+})();
+
+document.getElementById('btnSessEdit').addEventListener('click', () => {
+  _sessSelectMode = !_sessSelectMode;
+  if (!_sessSelectMode) _sessSelected.clear();
+  renderSessions();
+});
+
+document.getElementById('btnSessSelectAll').addEventListener('click', () => {
+  const visible = _visibleSessions();
+  const allPicked = visible.length > 0 && visible.every(s => _sessSelected.has(s.id));
+  visible.forEach(s => {
+    if (allPicked) _sessSelected.delete(s.id); else _sessSelected.add(s.id);
+  });
+  renderSessions();
+});
+
+document.getElementById('btnSessDelete').addEventListener('click', () => {
+  if (_sessSelected.size) deleteSelectedSessions();
+});
 
 // 启动初始化：拉取会话列表后，恢复上次退出时选中的会话；
 // 该会话已不存在（被删）时回退到列表第一个；一个会话都没有时

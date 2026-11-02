@@ -133,6 +133,17 @@
   .sess-name { flex: 1; min-width: 0; font-size: 13px; color: #374151; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sess-menu-btn { flex: none; width: 22px; height: 22px; border: none; background: transparent; border-radius: 5px; color: #9ca3af; font-size: 16px; line-height: 1; cursor: pointer; display: flex; visibility: hidden; align-items: center; justify-content: center; }
   .sess-item:hover .sess-menu-btn, .sess-item.active .sess-menu-btn { visibility: visible; }
+  /* 会话面板搜索/编辑工具条：操作按钮常驻，全选与删除仅在编辑态显示 */
+  .sess-status .sb-status-actions { display: inline-flex; }
+  .sess-status .sess-edit-only { display: none; }
+  #paneSessions.selecting .sess-status .sess-edit-only { display: inline-block; }
+  /* 会话选择圆框：复用知识库 .sb-check 样式，仅编辑态显示 */
+  .sess-item.selectable { cursor: pointer; }
+  .sess-item.selectable .sb-check { display: inline-flex; }
+  .sess-item.selected { background: #eaf2fe; }
+  .sess-item.selected .sb-check { background: #3b82f6; }
+  /* 编辑态保留行尾菜单按钮并常显：勾选区与菜单互不遮挡 */
+  .sess-item.selectable .sess-menu-btn { visibility: visible; }
   .sess-menu-btn:hover { background: #e5e7eb; color: #374151; }
   /* 弹出菜单 */
   .ctx-menu { position: fixed; z-index: 200; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); min-width: 130px; padding: 4px; display: none; }
