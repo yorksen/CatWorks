@@ -123,6 +123,7 @@ def test_editing_append_is_memory_only(agent):
 
     msg = tf.append_file_content.func("a.md", "追加")
     assert "已追加写入" in msg and "累计 5 字符" in msg
+    assert "未保存，保存后落盘" in msg                    # 告知模型写入落点为内存
     assert f.read_text(encoding="utf-8") == "old"           # 未落盘
     assert es.get_dirty("s1", "a.md") == "old追加"           # 以磁盘内容为基准追加
     assert es.pop_pending("s1") == {"path": "a.md", "content": "old追加"}
