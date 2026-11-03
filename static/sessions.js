@@ -231,7 +231,9 @@ async function openSession(sid) {
     chatHistory = sessionHistories.get(sid)
       || msgs.map(m => ({
         mid: m.mid, role: m.role,
-        content: m.role === 'user' ? (m.content + attSourceHint(m.attachments)) : m.content,
+        content: m.role === 'user'
+          ? (m.content + attSourceHint(m.attachments))
+          : (m.content + (typeof toolTraceSummary === 'function' ? toolTraceSummary(m.events) : '')),
       }));
     // _msgSeq 只能增不能减：进行中的问答已占用了较大的 mid
     if (msgs.length) _msgSeq = Math.max(_msgSeq, ...msgs.map(m => m.mid));
