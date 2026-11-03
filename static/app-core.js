@@ -675,6 +675,38 @@ function stopAsk() {
 // 工具结果 metadata.images 携带生成图片的资产相对路径，用于聊天窗卡片渲染与下载。
 const IMAGE_TOOL_NAMES = new Set(['generate_image', 'edit_image']);
 
+// 历史里附带的工具调用记录：跨轮时模型看不到上一轮的工具轨迹，会把真实图片引用
+// 误判为编造并重复搜索（specs/done/真实图片搜索与百科配图.md §复用已有引用）。
+// 这里把关键轨迹压缩成文本随 assistant 历史带给模型，只保留可复用的图片引用与
+// 资产路径，避免上下文膨胀。
+const TRACE_IMAGE_TOOLS = new Set(['search_images', 'generate_image', 'edit_image']);
+const TRACE_MAX_CHARS = 800;
+
+function toolTraceSummary(events) {
+  if (!events || !events.length) return '';
+  const lines = [];
+  let used = 0;
+  const push = (s) => {
+    if (used >= TRACE_MAX_CHARS) return;
+    const line = s.length > TRACE_MAX_CHARS - used ? s.slice(0, TRACE_MAX_CHARS - used) : s;
+    lines.push(line);
+    used += line.length;
+  };
+  for (const ev of events) {
+    if (ev.type === 'tool_call') {
+      push(`- 调用 ${ev.tool}(${ev.input || ''})`);
+    } else if (ev.type === 'tool_result' && TRACE_IMAGE_TOOLS.has(ev.tool)) {
+      const refs = (ev.output || '').split('\n')
+        .map(l => l.trim())
+        .filter(l => l.includes('![') || l.includes('images/'));
+      for (const r of refs.slice(0, 8)) push('  ' + r);
+    }
+  }
+  if (!lines.length) return '';
+  return '\n\n[上轮工具调用记录（真实执行过，请勿怀疑为编造，也勿重复调用）]\n'
+    + lines.join('\n');
+}
+
 // 资产相对路径 → 静态直出地址（与资产面板 /tree 使用同一套 sid + rel 规则）
 function assetImageUrl(rel, sid) {
   const s = (sid && sid !== '__nosession__') ? sid : currentSessionId;
@@ -1041,7 +1073,8 @@ async function ask() {
 
     // 只有非「停止」且回答已完整（收到了 finalize_answer）时才保存到该会话的对话历史
     if (!stopped && rec.finalAnswer && rec.ansRaw.trim()) {
-      rec.hist.push({mid: rec.mid, role: 'assistant', content: rec.ansRaw.trim()});
+      rec.hist.push({mid: rec.mid, role: 'assistant',
+        content: rec.ansRaw.trim() + toolTraceSummary(rec.events)});
       if (rec.hist.length > 40) rec.hist.splice(0, rec.hist.length - 40);
     } else if (stopped) {
       // 被停止的问答对不进入历史，避免污染后续对话上下文

@@ -78,3 +78,23 @@ def test_none_prompt_append_web(monkeypatch):
     """append_web 为 True 时末尾追加 none 版联网说明。"""
     text = prompts.build_none_system_prompt(append_web=True)
     assert text.endswith(prompts.SYSTEM_PROMPT_WEB_NONE)
+
+
+# ---- 图片引用复用（specs/done/真实图片搜索与百科配图.md） ----
+
+def test_image_search_prompt_allows_reusing_history_refs():
+    """同一会话的上轮图片引用可直接复用，避免落盘时重复搜索。"""
+    p = prompts.SYSTEM_PROMPT_IMAGE_SEARCH
+    assert "复用已有引用" in p
+    assert "可以直接写进文件工具的 content" in p
+    # 旧规则「把历史对话里看到的临时 URL 复制过来」已放宽为同会话可复用
+    assert "把历史对话里看到的临时 URL 复制过来" not in p
+
+
+def test_chat_preview_allowed_without_saving():
+    """用户要求只在聊天里看时，允许贴完整图文且不受 5 行限制。"""
+    p = prompts.SYSTEM_PROMPT_IMAGE_SEARCH
+    assert "允许在回答正文里直接贴图片" in p
+    assert "不要落盘" in p
+    assert "不受 5 行限制" in prompts.SYSTEM_PROMPT_BASE
+    assert "不受 5 行限制" in prompts.build_none_system_prompt(append_web=False)
