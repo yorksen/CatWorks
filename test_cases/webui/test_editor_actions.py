@@ -93,6 +93,20 @@ def test_undo_and_redo_resync_dirty_state():
     assert "_discardEditorDirty(" in body
 
 
+def test_after_manual_edit_resyncs_dirty_state():
+    """工具条/快捷键/Tab 等程序化改动（统一经 _afterManualEdit 收尾）后立即同步未保存状态。
+
+    程序化赋值不触发 textarea 的 input 事件，若不在此上报，轮询的「LLM 存档后同步基线」
+    分支会把未上报的用户改动误判为已落盘内容并吸收为新基线（改动后无红星、保存按钮
+    不使能，撤销反而出现红星）。须先同步脏状态再刷新按钮，保证保存按钮当下使能。
+    """
+    body = _js_func("_afterManualEdit")
+    assert body.index("_syncEditorDirtyNow()") < body.index("_updateHistButtons()")
+    # 所有程序化改动路径都必须汇经 _afterManualEdit（包裹/行编辑/块插入/Tab 缩进）
+    for func in ("_mdWrapSelection", "_mdEditSelectedLines", "_mdInsertBlock", "_docEditorKeydown"):
+        assert "_afterManualEdit(ta)" in _js_func(func), f"{func} 未经 _afterManualEdit 收尾"
+
+
 def test_llm_pending_memory_edit_is_undoable():
     """LLM 对编辑态内存内容的修改前内容入撤销栈，工具条撤销按钮不再置灰。"""
     body = _js_func("applyEditorPoll")

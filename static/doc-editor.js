@@ -252,6 +252,10 @@ function _afterManualEdit(ta) {
   _docHist.lastVal = ta.value;
   _docHist.lastTime = Date.now();
   _syncDocEditorHl();
+  // 工具条/快捷键/Tab 等程序化改动不触发 input 事件，必须在此立即同步未保存状态：
+  // 否则脏上报缺失时轮询的「LLM 存档后同步基线」分支会把用户改动误判为已落盘内容，
+  // 吞掉红星与保存按钮使能（且随后撤销反而被误标未保存）。
+  _syncEditorDirtyNow();
   _updateHistButtons();
   ta.focus();
 }
