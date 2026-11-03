@@ -76,9 +76,10 @@ def ask_mocks(monkeypatch, tmp_path):
     def fake_append_log(sid, entry_type, **fields):
         calls["append_log"].append({"sid": sid, "type": entry_type, **fields})
 
-    def fake_persist(sid, query, answer, events, attachments):
+    def fake_persist(sid, query, answer, events, attachments, reasoning_content=""):
         calls["persist"].append({"sid": sid, "query": query, "answer": answer,
-                                 "events": events, "attachments": attachments})
+                                 "events": events, "attachments": attachments,
+                                 "reasoning_content": reasoning_content})
 
     monkeypatch.setattr(mod.react_agent, "run_query", fake_run_query)
     monkeypatch.setattr(mod.react_agent, "stream_query", fake_stream_query)

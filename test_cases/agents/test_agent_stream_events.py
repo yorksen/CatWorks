@@ -118,7 +118,7 @@ def test_run_query_passes_recursion_limit(monkeypatch):
     """run_query 把设置页轮数作为 recursion_limit 传入 agent.invoke。"""
     _patch_config(monkeypatch, agent_max_rounds=45)
     agent = _FakeInvokeAgent(result={"messages": [_msg("ai", "答案")]})
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     ra.run_query("问题")
     assert agent.config == {"recursion_limit": 45}
 
@@ -132,7 +132,7 @@ def test_stream_query_passes_recursion_limit(monkeypatch):
                "data": {"output": SimpleNamespace(tool_calls=[], content="答案")}}
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     _run_stream(agent)
     assert agent.config == {"recursion_limit": 80}
 
@@ -152,7 +152,7 @@ def test_run_query_returns_answer_tool_calls_metadata(monkeypatch):
         ra._append_metadata({"tool": "vector_retrieve", "query": "问题"})
 
     agent = _FakeInvokeAgent(result={"messages": messages}, side_effect=_side)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     out = ra.run_query("问题")
     assert out["answer"] == "最终答案"
     assert out["tool_calls"] == ["vector_retrieve"]
@@ -162,7 +162,7 @@ def test_run_query_returns_answer_tool_calls_metadata(monkeypatch):
 def test_run_query_empty_answer_fallback(monkeypatch):
     """无有效回答消息时答案为兜底文案。"""
     agent = _FakeInvokeAgent(result={"messages": [_msg("tool", "只有工具输出")]})
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     assert ra.run_query("问题")["answer"] == "（未能生成回答）"
 
 
@@ -175,7 +175,7 @@ def test_run_query_resets_turn_metadata_and_file_ops(monkeypatch):
         ra._append_metadata({"tool": "本轮"})
 
     agent = _FakeInvokeAgent(result={"messages": [_msg("ai", "答案")]}, side_effect=_side)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     out = ra.run_query("问题")
     assert out["metadata"] == [{"tool": "本轮"}]
     assert ra._file_ops_flagged() is False  # 本轮未发生文件操作，标记已被重置
@@ -186,7 +186,7 @@ def test_invalid_mode_falls_back_to_auto(monkeypatch, entry):
     """非法 mode 回退为 auto（get_agent 收到的模式为 auto）。"""
     seen = {}
 
-    def fake_get_agent(web_search=False, mode="auto"):
+    def fake_get_agent(web_search=False, mode="auto", level="off", extra_body=None):
         seen["mode"] = mode
         if entry == "run_query":
             return _FakeInvokeAgent(result={"messages": [_msg("ai", "答案")]})
@@ -230,7 +230,7 @@ def test_stream_full_event_sequence(monkeypatch):
                "data": {"output": SimpleNamespace(tool_calls=[], content="最终答案")}}
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     events = _run_stream(agent)
 
     assert [e["type"] for e in events] == [
@@ -245,9 +245,10 @@ def test_stream_full_event_sequence(monkeypatch):
     assert events[2]["output"] == "检索结果文本"
     # finalize_answer 携带完整答案全文
     assert events[3] == {"type": "finalize_answer", "text": "最终答案"}
-    # done 携带本轮 metadata、文件操作列表与 token 用量
+    # done 携带本轮 metadata、文件操作列表、token 用量与完整思考过程
     assert events[4] == {"type": "done", "metadata": [meta],
-                         "file_ops": [], "token_usage": {}}
+                         "file_ops": [], "token_usage": {},
+                         "reasoning_content": ""}
 
 
 def test_stream_tool_result_metadata_only_for_retrieval_tools(monkeypatch):
@@ -261,7 +262,7 @@ def test_stream_tool_result_metadata_only_for_retrieval_tools(monkeypatch):
                "data": {"output": SimpleNamespace(content="2026-10-18 12:00:00 星期日")}}
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     events = _run_stream(agent)
     results = [e for e in events if e["type"] == "tool_result"]
     assert results[0]["metadata"] == {"tool": "vector_retrieve", "query": "q"}
@@ -286,7 +287,7 @@ def test_stream_tool_call_input_summary(monkeypatch):
                "data": {"input": "x" * 150}}
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     inputs = [e["input"] for e in _run_stream(agent) if e["type"] == "tool_call"]
     assert inputs[0] == "查一下"
     assert inputs[1] == "a.md（3 字符）"
@@ -307,7 +308,7 @@ def test_stream_tool_result_output_truncated_and_blocks_joined(monkeypatch):
                    content=[{"text": "部分一"}, "部分二", {"other": 1}])}}
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     results = [e for e in _run_stream(agent) if e["type"] == "tool_result"]
     assert results[0]["output"].startswith("长" * 100)
     assert results[0]["output"].endswith("…（内容已截断）")
@@ -324,7 +325,7 @@ def test_stream_error_event_then_done(monkeypatch):
         raise ValueError("爆炸")
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     events = _run_stream(agent)
     assert [e["type"] for e in events] == ["thinking_token", "error", "done"]
     assert events[1]["message"] == "ValueError: 爆炸"
@@ -343,7 +344,7 @@ def test_stream_invalid_tool_calls_emits_error_not_finalize(monkeypatch):
                    content="")}}
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     events = _run_stream(agent)
     types = [e["type"] for e in events]
     assert "error" in types
@@ -360,7 +361,7 @@ def test_run_query_invalid_tool_calls_surfaces_hint(monkeypatch):
                         invalid_tool_calls=[{"name": "write_file_content"}]),
     ]
     agent = _FakeInvokeAgent(result={"messages": messages})
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     out = ra.run_query("问题")
     assert "截断" in out["answer"] and "append_file_content" in out["answer"]
 
@@ -373,7 +374,7 @@ def test_run_query_valid_answer_not_overridden(monkeypatch):
                         invalid_tool_calls=[{"name": "write_file_content"}]),
     ]
     agent = _FakeInvokeAgent(result={"messages": messages})
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     assert ra.run_query("问题")["answer"] == "最终答案"
 
 
@@ -386,7 +387,7 @@ def test_stream_done_carries_file_ops_flag(monkeypatch):
                "data": {"output": SimpleNamespace(tool_calls=[], content="答案")}}
 
     agent = _FakeStreamAgent(_events_with_op)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     done = [e for e in _run_stream(agent) if e["type"] == "done"][0]
     assert isinstance(done["file_ops"], list) and len(done["file_ops"]) == 1
 
@@ -398,7 +399,7 @@ def test_stream_done_carries_file_ops_flag(monkeypatch):
                "data": {"output": SimpleNamespace(tool_calls=[], content="答案")}}
 
     agent2 = _FakeStreamAgent(_events_no_op)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent2)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent2)
     done2 = [e for e in _run_stream(agent2) if e["type"] == "done"][0]
     assert done2["file_ops"] == []
 
@@ -414,7 +415,7 @@ def test_stream_recursion_limit_hint_appended(monkeypatch):
         raise GraphRecursionError("Recursion limit of 30 reached")
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     events = _run_stream(agent)
     texts = [e.get("text", "") for e in events if e["type"] == "finalize_answer"]
     assert any("最大执行轮次" in t for t in texts)
@@ -423,7 +424,7 @@ def test_stream_recursion_limit_hint_appended(monkeypatch):
 def test_run_query_recursion_limit_hint_appended(monkeypatch):
     """spec §5：run_query 达到最大执行轮次时答案末尾应出现提示文案。"""
     agent = _FakeInvokeAgent(exc=GraphRecursionError("Recursion limit of 30 reached"))
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     out = ra.run_query("问题")
     assert "最大执行轮次" in out["answer"]
 
@@ -436,7 +437,7 @@ def test_done_file_ops_is_operation_list(monkeypatch):
                "data": {"output": SimpleNamespace(tool_calls=[], content="答案")}}
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     done = [e for e in _run_stream(agent) if e["type"] == "done"][0]
     assert isinstance(done["file_ops"], list)
 
@@ -448,7 +449,7 @@ def test_done_contains_token_usage(monkeypatch):
                "data": {"output": SimpleNamespace(tool_calls=[], content="答案")}}
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     done = [e for e in _run_stream(agent) if e["type"] == "done"][0]
     payload = json.dumps(done, ensure_ascii=False).lower()
     assert "token" in payload or "usage" in payload
@@ -515,7 +516,7 @@ def test_image_tool_result_metadata_only_current_call(monkeypatch):
                "data": {"output": SimpleNamespace(content="错误：图像生成失败")}}
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     results = [e for e in _run_stream(agent) if e["type"] == "tool_result"]
     assert results[0]["metadata"] == first_meta
     assert results[1]["metadata"] is None
@@ -540,7 +541,7 @@ def test_image_fail_circuit_breaks_turn(monkeypatch):
                "data": {"output": SimpleNamespace(tool_calls=[], content="正常回答")}}
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     events = _run_stream(agent)
     types = [e["type"] for e in events]
     assert types == ["tool_call", "tool_result", "tool_call", "tool_result",
@@ -562,7 +563,7 @@ def test_image_single_failure_does_not_break(monkeypatch):
                "data": {"output": SimpleNamespace(tool_calls=[], content="抱歉生成失败")}}
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     events = _run_stream(agent)
     types = [e["type"] for e in events]
     fin = [e for e in events if e["type"] == "finalize_answer"][0]
@@ -586,7 +587,7 @@ def test_image_tool_result_carries_elapsed(monkeypatch):
                "data": {"output": SimpleNamespace(tool_calls=[], content="完成")}}
 
     agent = _FakeStreamAgent(_events)
-    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto": agent)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     results = [e for e in _run_stream(agent) if e["type"] == "tool_result"]
     assert len(results) == 2
     assert isinstance(results[0].get("img_elapsed"), int) and results[0]["img_elapsed"] >= 0

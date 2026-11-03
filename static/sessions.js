@@ -238,7 +238,7 @@ async function openSession(sid) {
     for (const m of msgs) {
       if (m.role === 'user') appendMsg('user', m.content, null, m.mid, m.attachments || [], []);
       else if (m.events && m.events.length) replayMsg(m.mid, m.events);
-      else appendMsg('ai', m.content, null, m.mid, [], []);
+      else appendMsg('ai', m.content, null, m.mid, [], [], m.reasoning_content);
     }
     // 该会话有进行中的问答：补渲染本轮用户消息，重建 AI 气泡并重放已缓冲的事件
     const rec = inflight.get(sid);
@@ -385,6 +385,10 @@ function renderSessionLog(container, entries) {
       }
     } else if (e.type === 'answer') {
       body = '<div class="log-body">' + escapeHtml(e.text || '') + '</div>';
+      if (e.reasoning_content) {
+        body += '<details class="log-reasoning"><summary>深度思考</summary>'
+          + '<div class="log-body log-reasoning-body">' + escapeHtml(e.reasoning_content) + '</div></details>';
+      }
     } else if (e.type === 'tool_call') {
       body = '<div class="log-body log-mono">' + escapeHtml(e.input || '(无输入)') + '</div>';
     } else if (e.type === 'tool_result') {

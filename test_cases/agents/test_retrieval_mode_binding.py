@@ -44,8 +44,8 @@ def agent_factory(monkeypatch):
     """记录 _build_agent 调用参数并以廉价对象冒充 agent，避免真实构建 LangChain agent。"""
     calls = []
 
-    def _fake_build(web_search=False, mode="auto"):
-        calls.append((web_search, mode))
+    def _fake_build(web_search=False, mode="auto", level="off", extra_body=None):
+        calls.append((web_search, mode, level))
         return object()
 
     monkeypatch.setattr(ra, "_build_agent", _fake_build)
@@ -109,13 +109,13 @@ def test_agent_cached_per_mode(agent_factory):
     a3 = ra.get_agent(web_search=False, mode="hybrid")
     assert a1 is a2
     assert a1 is not a3
-    assert agent_factory == [(False, "vector"), (False, "hybrid")]
+    assert agent_factory == [(False, "vector", "off"), (False, "hybrid", "off")]
 
 
 def test_agent_unknown_mode_falls_back_to_auto(agent_factory):
     """get_agent 收到未知模式时按 auto 档构建并缓存。"""
     ra.get_agent(web_search=False, mode="bogus")
-    assert agent_factory == [(False, "auto")]
+    assert agent_factory == [(False, "auto", "off")]
 
 
 def test_agent_cache_distinguishes_web_search(agent_factory, monkeypatch):
@@ -126,14 +126,14 @@ def test_agent_cache_distinguishes_web_search(agent_factory, monkeypatch):
     on_again = ra.get_agent(web_search=True, mode="auto")
     assert off is not on
     assert on is on_again
-    assert agent_factory == [(False, "auto"), (True, "auto")]
+    assert agent_factory == [(False, "auto", "off"), (True, "auto", "off")]
 
 
 def test_agent_web_search_falls_back_when_tavily_unavailable(agent_factory, monkeypatch):
     """web_search=True 但 Tavily 工具不可用（未配置 key）时回退到无联网档。"""
     monkeypatch.setattr(ra, "_tavily_tool", None)
     ra.get_agent(web_search=True, mode="auto")
-    assert agent_factory == [(False, "auto")]
+    assert agent_factory == [(False, "auto", "off")]
 
 
 # ---- 模式指令前缀

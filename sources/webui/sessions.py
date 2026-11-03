@@ -280,6 +280,8 @@ def append_session_messages(sid: str, messages: list) -> bool:
                     entry["events"] = m["events"]
                 if m.get("attachments"):
                     entry["attachments"] = m["attachments"]
+                if m.get("reasoning_content"):
+                    entry["reasoning_content"] = m["reasoning_content"]
                 msgs.append(entry)
             s["updated_at"] = _now_iso()
             _save_sessions(data)
@@ -323,7 +325,8 @@ def generate_session_name(user_text: str, ai_text: str) -> str:
         return (user_text[:20] or "新会话")
 
 
-def _persist_session_messages(session_id, query, answer_text, events=None, attachments=None):
+def _persist_session_messages(session_id, query, answer_text, events=None, attachments=None,
+                              reasoning_content=""):
     """把一轮问答持久化到会话；若是首条对话则用 LLM 自动命名。"""
     if not session_id or not query.strip() or not answer_text:
         return
@@ -332,10 +335,10 @@ def _persist_session_messages(session_id, query, answer_text, events=None, attac
     user_msg = {"role": "user", "content": query}
     if attachments:
         user_msg["attachments"] = attachments
-    append_session_messages(session_id, [
-        user_msg,
-        {"role": "assistant", "content": answer_text, "events": events or []},
-    ])
+    ai_msg = {"role": "assistant", "content": answer_text, "events": events or []}
+    if reasoning_content:
+        ai_msg["reasoning_content"] = reasoning_content
+    append_session_messages(session_id, [user_msg, ai_msg])
     if was_empty:
         new_name = generate_session_name(query, answer_text)
         rename_session(session_id, new_name)

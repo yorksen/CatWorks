@@ -281,6 +281,7 @@ class AskApiMixin:
             pinned_files = _parse_pinned_files(data)
             external_docs = _parse_external_docs(data)
             web_search = bool(data.get("web_search", False))
+            deep_think = data.get("deep_think", "off")
             session_id = (data.get("session_id") or "").strip() or None
             # 会话不存在时自动补建，保证资产目录与消息容器可用
             if session_id and not get_session(session_id):
@@ -294,12 +295,13 @@ class AskApiMixin:
             external_docs = resolve_ref_docs(None, external_docs, None)
             print(f"\n[提问] ({mode}) {query}" + (f" 附文件: {pinned_files}" if pinned_files else "")
                   + (f" 外部文档: {[d['name'] for d in external_docs]}" if external_docs else "")
-                  + (f" 联网搜索: 开" if web_search else ""))
+                  + (f" 联网搜索: 开" if web_search else "")
+                  + (f" 深度思考: {deep_think}" if deep_think != "off" else ""))
             t0 = time.time()
             try:
                 result = react_agent.run_query(query, mode=mode, history=history,
                                                files=pinned_files, external_docs=external_docs,
-                                               web_search=web_search)
+                                               web_search=web_search, deep_think=deep_think)
             except Exception as e:
                 result = {"answer": f"问答失败：{type(e).__name__}: {e}", "tool_calls": []}
             print(f"[完成] 耗时 {time.time()-t0:.1f}s，调用工具 {result['tool_calls']}")
@@ -321,6 +323,7 @@ class AskApiMixin:
             pinned_files = _parse_pinned_files(data)
             external_docs = _parse_external_docs(data)
             web_search = bool(data.get("web_search", False))
+            deep_think = data.get("deep_think", "off")
             session_id = (data.get("session_id") or "").strip() or None
             # 会话不存在时自动补建，保证资产目录与消息容器可用
             if session_id and not get_session(session_id):
@@ -359,6 +362,7 @@ class AskApiMixin:
             print(f"\n[提问·流式] ({mode}) {query}" + (f" 附文件: {pinned_files}" if pinned_files else "")
                   + (f" 外部文档: {[d['name'] for d in external_docs]}" if external_docs else "")
                   + (f" 联网搜索: 开" if web_search else "")
+                  + (f" 深度思考: {deep_think}" if deep_think != "off" else "")
                   + (f" 会话: {session_id}" if session_id else ""))
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -385,7 +389,8 @@ class AskApiMixin:
                                                              files=pinned_files, external_docs=external_docs,
                                                              web_search=web_search,
                                                              assets_root=_assets_root(session_id) if session_id else None,
-                                                             session_id=session_id):
+                                                             session_id=session_id,
+                                                             deep_think=deep_think):
                         turn_events.append(ev)
                         etype = ev.get("type")
                         if etype == "finalize_answer":
@@ -404,10 +409,13 @@ class AskApiMixin:
                             stream_meta = ev.get("metadata", [])
                             # 4) 记录大模型最终回答（排在工具调用/结果之后，符合时间顺序）
                             _final_answer = "".join(answer_parts).strip()
+                            _reasoning = ev.get("reasoning_content", "") or ""
                             if session_id and _final_answer:
-                                append_session_log(session_id, "answer", text=_final_answer)
+                                append_session_log(session_id, "answer", text=_final_answer,
+                                                   reasoning_content=_reasoning)
                             # 拦截 done：先完成会话持久化（保存消息 + 事件 + 附件 + 首条自动命名），再发给前端
-                            _persist_session_messages(session_id, query, _final_answer, turn_events, msg_attachments)
+                            _persist_session_messages(session_id, query, _final_answer, turn_events,
+                                                      msg_attachments, reasoning_content=_reasoning)
                         line = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
                         self.wfile.write(line.encode("utf-8"))
                         self.wfile.flush()
