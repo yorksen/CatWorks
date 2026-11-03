@@ -650,7 +650,8 @@
   .plus-menu-item .pm-check { flex: none; width: 16px; color: #667eea; font-weight: 700; visibility: hidden; }
   .plus-menu-item.checked .pm-check { visibility: visible; }
   .plus-menu-sep { height: 1px; background: #eceef5; margin: 5px 6px; }
-  .tool-icon { font-size: 14px; }
+  .tool-icon { font-size: 14px; display: inline-flex; align-items: center; }
+  .tool-icon svg { width: 14px; height: 14px; display: block; }
 
   /* 推理过程（灰色小字）与最终回答（黑色大字） */
   .msg-reasoning { color: #9aa3b2; font-size: 12.5px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; margin-bottom: 6px; }
