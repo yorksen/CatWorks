@@ -890,6 +890,68 @@ def _tool_args_truncated_hint() -> str:
             "也可在设置页调高「单轮输出上限」后重试。")
 
 
+# DashScope / 通用 OpenAI 兼容端点常见错误码 → 人类可读中文提示
+# 参考：https://help.aliyun.com/zh/model-studio/developer-reference/error-codes
+_DASHSCOPE_ERROR_CODE_HINTS = {
+    "DataSecurityCheckFailed": "请求或回答触发了内容安全管控，请修改问题表述后重试。",
+    "DataSecurityCheckFailed.Content": "回答内容触发了安全管控，模型未生成有效回复。",
+    "InvalidParameter": "请求参数有误，请检查模型名称、API Key 等配置是否正确。",
+    "InvalidParameter.ApiKey": "API Key 无效或已过期，请在设置页重新配置。",
+    "InvalidParameter.Timeout": "模型响应超时，请稍后重试或检查网络。",
+    "InvalidParameter.ServiceTimeout": "模型服务超时，请稍后重试。",
+    "ServiceUnavailable": "模型服务暂时不可用，请稍后重试。",
+    "Throttling": "请求过于频繁，请稍后再试。",
+    "Throttling.RateLimit": "请求频率超过限制，请降低并发或稍后重试。",
+    "Throttling.Quota": "调用额度已用完，请在阿里云控制台充值后重试。",
+    "InsufficientQuota": "账户可用额度不足，请在阿里云控制台充值。",
+    "PaymentRequired": "账户已欠费，请完成充值后重试。",
+    "AuthenticationError": "API Key 认证失败，请检查 Key 是否正确。",
+    "PermissionDenied": "当前账户无权访问该模型，请在阿里云控制台开通权限。",
+    "ModelNotFound": "所选模型不存在或未开通，请更换模型后重试。",
+}
+
+
+def _humanize_llm_exception(exc: Exception) -> str:
+    """把 LLM 调用过程中抛出的异常翻译成人类可读的中文提示。
+
+    DashScope OpenAI 兼容端点报错时，OpenAI SDK / LangChain ChatOpenAI
+    会把 HTTP 状态码 + JSON 错误体塞进异常的 str(e) 里，形态为：
+        "Error code: 400 - {'error': {'code': 'xxx', 'message': 'yyy'}}"
+    本函数从中提取 error.code / error.message，对照白名单给出中文；
+    未命中时降级为「异常类型: 原始错误信息」，保证前端总能展示。
+    """
+    raw = str(exc)
+    # 尝试提取 JSON 错误体：openai-python 的 BadRequestError 格式
+    m = re.search(r"Error code:\s*\d+\s*-\s*(\{.*\})", raw)
+    code = None
+    detail = None
+    if m:
+        try:
+            payload = json.loads(m.group(1).replace("'", '"'))
+            err = payload.get("error", {}) if isinstance(payload, dict) else {}
+            code = err.get("code")
+            detail = err.get("message")
+        except Exception:
+            pass
+    # 兜底：在 raw 字符串里直接搜常见错误码
+    if not code:
+        for candidate in _DASHSCOPE_ERROR_CODE_HINTS:
+            if candidate in raw:
+                code = candidate
+                break
+
+    hint = _DASHSCOPE_ERROR_CODE_HINTS.get(code) if code else None
+    if hint:
+        msg = hint
+        if detail and detail not in hint:
+            msg = f"{hint}（{detail}）"
+    else:
+        # 未识别到已知错误码：输出原始信息但去掉 "Error code: 400 - " 这类冗长前缀
+        msg = re.sub(r"^Error code:\s*\d+\s*-\s*", "", raw)
+        msg = f"{type(exc).__name__}: {msg}"
+    return msg
+
+
 def _extract_token_usage(msg):
     """从 LLM 消息中提取 token 用量，统一为 prompt/completion/total 三个键。
 
@@ -1150,7 +1212,10 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
         _safe_print(f"[react_agent] 已达到最大执行轮次（{_recursion_limit()}），提前收尾")
         yield {"type": "finalize_answer", "text": text}
     except Exception as e:
-        yield {"type": "error", "message": f"{type(e).__name__}: {e}"}
+        # LLM 调用异常（含安全管控、API Key 失效、网络错误等）统一翻译成可读提示，
+        # 并继续 yield done 让前端正确收尾（不会卡死在"回答中"状态）
+        _safe_print(f"[react_agent] LLM 调用异常：{type(e).__name__}: {e}")
+        yield {"type": "error", "message": _humanize_llm_exception(e)}
 
     # 最终回答已通过 thinking_token + finalize_answer 流式输出给前端，
     # 这里发送结束信号与汇总的工具元数据、本轮文件操作列表与 token 用量。
