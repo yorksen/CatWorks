@@ -349,6 +349,26 @@ def save_session_ext_file(sid, name, text):
         return None
 
 
+def save_session_ext_file_as(sid, key, text):
+    """按显式 key 落盘外部文件解析文本（富解析链路的 key 在解析期已确定）。
+
+    与 save_session_ext_file 的区别仅在于 key 由调用方给定——其哈希取自
+    「改写图片引用前的文本」，与同批内嵌图片目录名 <stem>.<hash8> 保持一致，
+    使删除 key 时可反推图片目录；其余安全校验与幂等语义相同。
+    """
+    try:
+        if (not _EXT_KEY_RE.match(key) or '..' in key
+                or Path(key).suffix.lower() != ".md"):
+            return None
+        d = session_ext_dir(sid)
+        p = d / key
+        if not p.exists():
+            atomic_write_text(p, text)
+        return key
+    except Exception:
+        return None
+
+
 def load_session_ext_file(sid, key):
     """按 key 读取会话外部文件文本；不存在/非法返回 None。
 
@@ -420,6 +440,35 @@ def load_session_ext_image(sid, key):
         return None
 
 
+def load_session_ext_rel_image(sid, rel):
+    """按 images/<子目录>/<文件名> 嵌套 key 定位富解析图片；非法/不存在返回 None。
+
+    与 load_session_ext_image（平铺 key，聊天粘贴图）互补：富解析内嵌图片按
+    images/<stem>.<hash8>/ 子目录组织。逐段校验防路径穿越，最终必须落在
+    SessionFiles/<sid>/images/ 之下。
+    """
+    if not isinstance(sid, str) or not isinstance(rel, str):
+        return None
+    if not _SID_RE.match(sid) or ".." in sid:
+        return None
+    rel = rel.replace("\\", "/")
+    if not rel.startswith("images/") or not is_image_ext_key(rel):
+        return None
+    segs = rel.split("/")
+    if any(s in ("", ".", "..") for s in segs):
+        return None
+    images_root = SESSION_FILES_DIR / sid / "images"
+    try:
+        p = (images_root / "/".join(segs[1:])).resolve()
+        p.relative_to(images_root.resolve())   # 防路径穿越
+    except (ValueError, OSError):
+        return None
+    try:
+        return p if p.is_file() else None
+    except OSError:
+        return None
+
+
 def _session_ext_stem(name):
     """外部文件名 → 落盘 key 使用的清洗 stem（与 save_session_ext_file 保持一致）。"""
     stem = _BAD_STEM_CHARS.sub('_', Path(name).stem).replace('..', '_').strip('._ ') or 'file'
@@ -482,6 +531,10 @@ def delete_session_ext_file(sid, key):
     调用方必须先用 sessions.is_session_ext_key_referenced 确认无历史气泡引用，
     否则历史消息双击将无法回读。文件不存在视为删除成功（幂等）；
     sid/key 非法或删除失败返回 False。
+
+    对 .md 类型 key 自动联动清理其富解析内嵌图片目录（images/<stem>.<hash8>/，
+    目录名与 key 的哈希同源）；目录不存在（轻量解析产物）时静默跳过；
+    图片等其他类型 key 不触发任何目录清理。
     """
     if not isinstance(sid, str) or not isinstance(key, str):
         return False
@@ -495,11 +548,38 @@ def delete_session_ext_file(sid, key):
         return False
     try:
         p.unlink()
-        return True
     except FileNotFoundError:
-        return True
+        pass
     except OSError:
         return False
+    _cleanup_session_ext_images(sid, key)
+    return True
+
+
+# 富解析 .md key 的内嵌图片目录名模式：<stem>.<hash8>.md → images/<stem>.<hash8>/
+_EXT_MD_KEY_RE = re.compile(r'^(.*)\.([0-9a-f]{8})\.md$', re.IGNORECASE)
+
+
+def _cleanup_session_ext_images(sid, key):
+    """删除 .md 落盘 key 关联的富解析图片目录（存在才删，幂等）。
+
+    最后一个图片子目录删除后顺手收掉空的 images/ 父目录，不留空壳残留。
+    """
+    m = _EXT_MD_KEY_RE.match(key)
+    if not m:
+        return
+    dir_name = f"{m.group(1)}.{m.group(2)}"
+    try:
+        images_root = (SESSION_FILES_DIR / sid / "images").resolve()
+        d = (images_root / dir_name).resolve()
+        d.relative_to(SESSION_FILES_DIR.resolve())   # 防路径穿越
+    except (ValueError, OSError):
+        return
+    shutil.rmtree(d, ignore_errors=True)
+    try:
+        images_root.rmdir()   # 仅当为空时生效
+    except OSError:
+        pass
 
 
 def drop_session_ext_dir(sid):
@@ -657,15 +737,30 @@ class ParseAborted(Exception):
     """解析任务被用户取消（前端移除占位 chip / 连接中断）时抛出，中止解析流程。"""
 
 
-def _extract_context_file_text(name, payload, work_dir, progress=None, should_stop=None):
-    """把单个外部文件解析为纯文本（Markdown 形式）。
+def _extract_context_file_text(name, payload, work_dir, progress=None, should_stop=None,
+                               save_images=False, translate=False,
+                               images_dest_root=None, images_dest_name=None):
+    """把单个外部文件解析为纯文本（Markdown 形式），返回 (text, 图片子目录名或 None)。
 
     - .md：直接按 UTF-8 读取；
-    - .doc/.docx：复用 word_to_md 的解析逻辑（doc→docx→块→分页 md），
-      但输出到临时目录、enhance=False（跳过图片 LLM 描述/翻译），再拼回文本；
-    - .pdf：复用 pdf_to_md 的同一解析模块（enhance=False，图片仅占位），
-      拼回各物理页文本。
-    解析产物全部落在 work_dir，调用方负责整体删除。
+    - .doc/.docx：复用 word_to_md 的解析逻辑（doc→docx→块→分页 md），再拼回文本；
+    - .pdf：复用 pdf_to_md 的同一解析模块，拼回各物理页文本。
+    解析中间产物全部落在 work_dir，调用方负责整体删除。
+
+    save_images=True（「上传解析」开关开启）时提取内嵌图片、落盘并调用视觉模型
+    生成描述；translate 控制非中文翻译（聊天框/资产面板链路始终 False，翻译仅
+    服务知识库 Pipeline）。images_dest_root 给出图片最终落盘根目录（聊天框：
+    SessionFiles/<sid>/images；资产面板：<目标目录>/images），子目录名规则：
+      - images_dest_name 显式给出时直接使用（资产面板：与最终 .md 同 stem）；
+      - 否则取「净化 stem + . + md5(改写前文本)[:8]」，与 save_session_ext_file
+        的 key 哈希同源——同名不同内容的文件各自独立、互不覆盖，删除 .md key 时
+        可由 key 反推该子目录（见 delete_session_ext_file）。
+    md 文本中的图片相对引用同步改写为 images/<子目录名>/xxx.png，与最终落盘
+    位置一致。未提供 images_dest_root 时按轻量档位解析（图片 [图片] 占位），
+    避免产出悬空引用。
+
+    富解析失败（如视觉模型配置异常）时自动降级为轻量档位重试，保住文本与表格，
+    文件仍按解析成功返回（调用方无感知）。
 
     progress(pct)：可选进度回调，在 A~D 检查点分别上报解析进度 15/30/50/70
     （E=90 落盘、F=100 结果就绪由调用方负责）；should_stop()：可选停止标记
@@ -684,32 +779,65 @@ def _extract_context_file_text(name, payload, work_dir, progress=None, should_st
         _ckpt(30)   # B：格式识别完成（纯文本无需转换）
         _ckpt(50)   # C：正文转换完成
         _ckpt(70)   # D：后处理与拼接完成
-        return text
+        return text, None
 
-    if suffix in pdf_to_md.SUPPORTED_EXTENSIONS:
-        raw_path = work_dir / Path(name).name
-        raw_path.write_bytes(payload)
-        _ckpt(30)   # B：格式识别完成、开始转换
-        md_files = pdf_to_md.convert_pdf_to_md(
-            raw_path,
-            out_dir=work_dir / "md",
-            images_root=work_dir / "images",
-            enhance=False,
-        )
-    elif suffix in word_to_md.SUPPORTED_EXTENSIONS:
-        raw_path = work_dir / Path(name).name
-        raw_path.write_bytes(payload)
-        _ckpt(30)   # B：格式识别完成、开始转换
-        md_files = word_to_md.convert_word_to_md(
-            raw_path,
-            out_dir=work_dir / "md",
-            images_root=work_dir / "images",
-            convert_dir=work_dir / "convert",
-            enhance=False,
-        )
-    else:
+    # 富解析需要最终落盘根目录才能产出有效图片引用；未给出时按轻量档位处理
+    rich = bool(save_images and images_dest_root is not None)
+
+    # 解析/翻译阶段进度映射：解析器内部以 0~1 上报（word：解析完成 0.6、
+    # 翻译完成 0.9；pdf：逐页线性），映射到 30~C 区间。开启翻译时翻译占额外
+    # 份额，C 从 50 推迟到 65，让翻译耗时在进度条上可见；单调递增，避免
+    # 降级重试时进度回退。
+    conv_hi = 65 if translate else 50
+    last_pct = [30]
+
+    def _conv_progress(frac):
+        if should_stop is not None and should_stop():
+            raise ParseAborted(name)
+        pct = round(30 + max(0.0, min(1.0, frac)) * (conv_hi - 30))
+        if pct > last_pct[0]:
+            last_pct[0] = pct
+            if progress is not None:
+                progress(pct)
+
+    def _convert(with_images, with_translate):
+        if suffix in pdf_to_md.SUPPORTED_EXTENSIONS:
+            raw_path = work_dir / Path(name).name
+            raw_path.write_bytes(payload)
+            return pdf_to_md.convert_pdf_to_md(
+                raw_path,
+                out_dir=work_dir / "md",
+                images_root=work_dir / "images",
+                save_images=with_images,
+                translate=with_translate,
+                progress=_conv_progress,
+            )
+        if suffix in word_to_md.SUPPORTED_EXTENSIONS:
+            raw_path = work_dir / Path(name).name
+            raw_path.write_bytes(payload)
+            return word_to_md.convert_word_to_md(
+                raw_path,
+                out_dir=work_dir / "md",
+                images_root=work_dir / "images",
+                convert_dir=work_dir / "convert",
+                save_images=with_images,
+                translate=with_translate,
+                progress=_conv_progress,
+            )
         raise ValueError("不支持的扩展名")
-    _ckpt(50)   # C：正文/分页转换完成
+
+    _ckpt(30)   # B：格式识别完成、开始转换
+    try:
+        md_files = _convert(rich, translate)
+    except Exception as e:
+        if not rich:
+            raise
+        # AC-30：富解析失败（视觉模型不可用等）自动降级轻量档位（图片、翻译
+        # 一并关闭，保证降级尽量成功），文件不进 skipped
+        safe_print(f"[富解析降级] {name}：{type(e).__name__}: {e}，改用轻量档位重试")
+        rich = False
+        md_files = _convert(False, False)
+    _ckpt(conv_hi)   # C：正文/分页转换（与翻译）完成
 
     def _page_no(p):
         m = re.search(r"page_(\d+)", p.name)
@@ -719,7 +847,60 @@ def _extract_context_file_text(name, payload, work_dir, progress=None, should_st
              for p in sorted(md_files, key=_page_no)]
     text = "\n\n".join(parts)
     _ckpt(70)   # D：文本后处理与拼接完成
-    return text
+    image_subdir = None
+    if rich:
+        text, image_subdir = _relocate_context_images(
+            name, work_dir, text, images_dest_root, images_dest_name)
+    return text, image_subdir
+
+
+def encode_md_image_url(url):
+    """把 md 图片引用 URL 中的空格与括号按 URL 规范百分号编码。
+
+    Markdown 规范要求 URL 中的空格必须编码（否则标准解析器会在空格处截断）；
+    括号虽在配对时合法，但会让「到最近的 ) 为止」的简易解析提前截断（资产
+    重名后缀「 (1)」正是如此）。编码后形如 images/%E5%...%20%281%29/img.jpg，
+    服务端路由 unquote 一次即可还原为磁盘原始路径。中文等非 ASCII 字符保留
+    原样，保证 md 源码可读。
+    """
+    if not isinstance(url, str):
+        return url
+    return url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+
+
+def _relocate_context_images(name, work_dir, text, images_dest_root, images_dest_name):
+    """把解析期落在 work_dir/images/<stem>/ 的内嵌图片迁移到最终目录，并把 md
+    文本中的相对引用改写为 images/<子目录名>/。
+
+    返回 (改写后的 text, 图片子目录名)；解析未产出任何图片或迁移失败时返回
+    (原文本, None)。子目录名：images_dest_name 显式给出时直接使用；否则为
+    「净化 stem + . + md5(改写前文本)[:8]」——与 save_session_ext_file 的 key
+    哈希同源，同名不同内容的文件各自独立，删除 .md key 时可由 key 反推该目录。
+    """
+    src_dir = Path(work_dir) / "images" / Path(name).stem
+    if not src_dir.is_dir():
+        return text, None
+    if images_dest_name:
+        dir_name = images_dest_name
+    else:
+        stem = _session_ext_stem(name)
+        h8 = hashlib.md5(text.encode("utf-8")).hexdigest()[:8]
+        dir_name = f"{stem}.{h8}"
+    dest_root = Path(images_dest_root)
+    dest = dest_root / dir_name
+    try:
+        dest_root.mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            shutil.rmtree(dest, ignore_errors=True)   # 同内容重传：整体替换，幂等
+        shutil.move(str(src_dir), str(dest))
+    except OSError:
+        return text, None
+    # 解析器生成的引用形如 ../images/<原stem>/xxx.png（relpath：work_dir/md →
+    # work_dir/images/<stem>），改写为相对最终 .md 所在目录的 images/<子目录>/
+    # 子目录名（含资产重名后缀「 (1)」等）按 URL 规范编码，保证 md 引用合法
+    new_text = text.replace(f"../images/{Path(name).stem}/",
+                            f"images/{encode_md_image_url(dir_name)}/")
+    return new_text, dir_name
 
 
 def _unique_path(dest_dir, name):
@@ -784,12 +965,31 @@ def _safe_zip_member_path(member_name, dest_dir):
     return target
 
 
-def _process_zip_upload(zip_data, dest_dir, skipped):
+def _zip_rich_convert(member, name, data, md_target, skipped):
+    """zip 内 doc/docx/pdf 的富解析：与单文件上传同一链路，内嵌图片落盘到
+    md 同级的 images/<stem>/ 子目录并生成视觉模型描述，同时执行英译中翻译。
+    失败时把成员记入 skipped（不静默）。"""
+    try:
+        with tempfile.TemporaryDirectory(prefix="wiki_zip_") as work:
+            md_text, _sub = _extract_context_file_text(
+                name, data, Path(work),
+                save_images=True, translate=True,
+                images_dest_root=md_target.parent / "images",
+                images_dest_name=md_target.stem)
+        md_target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(md_target, md_text)
+    except Exception as e:
+        skipped.append({"name": member,
+                        "reason": f"转换失败：{type(e).__name__}: {e}"})
+
+
+def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False):
     """递归解压 zip 到 dest_dir，转换 doc/docx/pdf 为 md，嵌套 zip 继续解压。
 
     - .md       直接写入
-    - .doc/.docx 转换为 .md 写入
-    - .pdf      按物理页解析后拼接为单个 .md 写入
+    - .doc/.docx 转换为 .md 写入（save_images=True 时走富解析链路，图片落盘到
+      images/<stem>/；False 时保持 doc_to_md 轻量转换）
+    - .pdf      按物理页解析后拼接为单个 .md 写入（save_images=True 时同样富解析）
     - .zip      递归解压到同名子目录
     - 其他文件   加入 skipped 列表，不写入
 
@@ -826,6 +1026,9 @@ def _process_zip_upload(zip_data, dest_dir, skipped):
             elif suffix in (".doc", ".docx"):
                 # 转换为 .md，用唯一路径避免与已有 .md 重名覆盖
                 md_target = _unique_path(target.parent, target.stem + ".md")
+                if save_images:
+                    _zip_rich_convert(member, target.name, data, md_target, skipped)
+                    continue
                 try:
                     with tempfile.NamedTemporaryFile(
                             suffix=suffix, delete=False) as tmp:
@@ -849,9 +1052,12 @@ def _process_zip_upload(zip_data, dest_dir, skipped):
             elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS:
                 # 转换为 .md（复用外部文件解析链路：分页解析后拼为单篇）
                 md_target = _unique_path(target.parent, target.stem + ".md")
+                if save_images:
+                    _zip_rich_convert(member, target.name, data, md_target, skipped)
+                    continue
                 try:
                     with tempfile.TemporaryDirectory(prefix="wiki_zip_") as work:
-                        md_text = _extract_context_file_text(
+                        md_text, _sub = _extract_context_file_text(
                             target.name, data, Path(work))
                     md_target.parent.mkdir(parents=True, exist_ok=True)
                     md_target.write_text(md_text, encoding="utf-8")
@@ -862,7 +1068,7 @@ def _process_zip_upload(zip_data, dest_dir, skipped):
                 # 嵌套 zip：解压到同名子目录（去掉 .zip 后缀）
                 sub_dest = target.with_suffix("")
                 sub_dest.mkdir(parents=True, exist_ok=True)
-                _process_zip_upload(data, sub_dest, skipped)
+                _process_zip_upload(data, sub_dest, skipped, save_images=save_images)
             else:
                 skipped.append({"name": member, "reason": "不支持的文件类型"})
 

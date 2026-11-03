@@ -126,6 +126,10 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
           <input type="checkbox" id="webSearchInput" hidden>
           <span class="tool-icon">🌐</span><span class="tool-label">联网搜索</span>
         </label>
+        <label class="web-toggle" id="docParseToggle" title="开启后，上传/拖入的文档将解析其中图片并翻译英文内容；解析完成前文件进度不会到 100%">
+          <input type="checkbox" id="docParseInput" hidden>
+          <span class="tool-icon">🖼️</span><span class="tool-label">上传解析</span>
+        </label>
         <button type="button" id="askBtn" title="发送">
           <svg class="ic-send" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.4 5.5 18.6 11.35a.8.8 0 0 1 0 1.3L7.4 18.5a.8.8 0 0 1-1.2-.65V6.15a.8.8 0 0 1 1.2-.65z"/></svg>
           <svg class="ic-stop" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.8"/></svg>

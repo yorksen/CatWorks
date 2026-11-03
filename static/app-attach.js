@@ -220,6 +220,8 @@ function _startContextParse(file) {
   const fd = new FormData();
   fd.append('files', file);
   fd.append('task_id', taskId);
+  // 「上传解析」开关状态：后端据此切换轻量/富解析档位
+  fd.append('enhance', window._docParseEnhanced ? 'true' : 'false');
   // 会话上下文：后端把解析文本落盘到会话临时目录（跨启动可回读）
   if (currentSessionId) fd.append('session_id', currentSessionId);
   const xhr = new XMLHttpRequest();
@@ -580,6 +582,20 @@ async function readSessionExtFile(sid, key, name) {
   }
 }
 
+// 外部附件查看：把落盘 md 里的富解析图片相对引用（images/<子目录>/<文件>）
+// 改写为会话临时图片回读路由。renderMarkdown 会把相对图片路径当作资产路径
+// 解析到 /assets/<sid>/ 下，而富解析图片实际在 SessionFiles/<sid>/images/，
+// 不改写会 404 破图。改写仅在查看层进行，extTextCache 与上下文文本保持原文。
+function rewriteExtImageRefs(text, sid) {
+  if (!text || !sid) return text;
+  return String(text).replace(/\]\((images\/[^)\s]+)\)/g, (_m, rel) => {
+    // 引用可能已按 URL 规范编码（空格→%20），先解码再整段编码，避免 % 二次编码
+    try { rel = decodeURIComponent(rel); } catch (_e) { /* 原样 */ }
+    return '](/api/session_ext_image?sid=' + encodeURIComponent(sid)
+      + '&key=' + encodeURIComponent(rel) + ')';
+  });
+}
+
 // 双击卡片打开内容：知识库→主面板文档视图；外部→主面板临时视图；
 // 资产→等同资产面板打开（普通模式替换聊天页，交互模式走文件预览编辑窗口）
 async function openAttachChipContent(chip) {
@@ -619,7 +635,7 @@ async function openAttachChipContent(chip) {
     // 回读失败（无落盘副本/会话已删）再退回内存，保证老数据仍可查看。
     if (currentSessionId) {
       const full = await readSessionExtFile(currentSessionId, key, name);
-      if (full !== null) { openTextDocView(name, full); return; }
+      if (full !== null) { openTextDocView(name, rewriteExtImageRefs(full, currentSessionId)); return; }
     }
     const doc = externalDocs.find(d => _attIdent(d) === ident);
     const cached = extTextCache[ident];
@@ -629,7 +645,7 @@ async function openAttachChipContent(chip) {
       showToast('临时附件内容已不在内存，且无落盘副本可回读，请重新添加该文件查看', true);
       return;
     }
-    openTextDocView(name, text);
+    openTextDocView(name, rewriteExtImageRefs(text, currentSessionId));
     return;
   }
   openDocView(name);   // 知识库文件（气泡内引用同样按名打开）

@@ -403,7 +403,8 @@ def test_upload_docx_converted_to_md(assets_api_env, monkeypatch):
     root, Handler = assets_api_env
     import sources.docproc.word_to_md as w2m
 
-    def fake_convert(src, out_dir, images_root, convert_dir=None, enhance=False):
+    def fake_convert(src, out_dir=None, images_root=None, convert_dir=None,
+                     save_images=False, translate=False, progress=None):
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "page_1.md").write_text("docx文本", encoding="utf-8")
         return [out_dir / "page_1.md"]

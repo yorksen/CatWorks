@@ -16,8 +16,9 @@ from .sessions import is_session_ext_key_referenced
 from .multipart import parse_multipart_files
 from .uploads import (UPLOAD_EXTENSIONS,
                       delete_session_ext_file,
+                      encode_md_image_url,
                       load_session_ext_by_name, load_session_ext_file,
-                      load_session_ext_image,
+                      load_session_ext_image, load_session_ext_rel_image,
                       raw_images_dir, rewrite_md_image_refs,
                       safe_print, sanitize_upload_name_for_os,
                       scan_md_local_image_refs)
@@ -59,19 +60,26 @@ class FilesApiMixin:
                              "ambiguous": ambiguous})
         elif path == "/api/session_ext_image":
             # 外部参考图片回读（跨启动）：直接输出图片字节，MIME 按真实魔数决定。
+            # key 两种形态：
+            #  - 平铺（聊天粘贴图）：SessionFiles/<sid>/<key>；
+            #  - 嵌套（富解析内嵌图）：images/<子目录>/<文件>，按相对路径校验后回读。
             # 兜底：SessionFiles 临时目录的图片可能已被清理，此时尝试从该会话的
-            # 资产目录 images/ 子目录下查找（search_images 复制到资产目录的备份）。
+            # 资产目录 images/ 子目录下查找（search_images 复制到资产目录的备份），
+            # 仅对平铺 key 生效（嵌套 key 的资产备份无对应布局，直接 404）。
             qs = parse_qs(urlparse(self.path).query)
             sid = unquote(qs.get("sid", [""])[0])
             key = unquote(qs.get("key", [""])[0])
             p = load_session_ext_image(sid, key)
-            if p is None and sid and key:
+            if p is None and key.startswith("images/"):
+                p = load_session_ext_rel_image(sid, key)
+            if p is None and sid and key and not key.startswith("images/"):
                 # SessionFiles 找不到 → 资产目录 images/<key> 下找备份
                 try:
                     root = _assets_root(sid)
-                    cand = root / "images" / key
-                    if cand.is_file() and _safe_assets_path(cand):
-                        p = cand
+                    if root is not None:
+                        cand = root / "images" / key
+                        if cand.is_file() and _safe_assets_path(root, "images/" + key):
+                            p = cand
                 except Exception:
                     p = None
             if p is None:
@@ -281,13 +289,15 @@ class FilesApiMixin:
                         missing_images.append({"file": name, "src": src})
                         continue
                     data = image_pool[matched_rel]
+                    # 落盘用原始文件名（保留空格），引用 URL 按规范编码空格/括号
                     target = img_dir / Path(src).name
                     try:
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(data)
                     except OSError:
                         continue
-                    rewrite_map[src] = f"images/{stem}/{Path(src).name}"
+                    rewrite_map[src] = encode_md_image_url(
+                        f"images/{stem}/{Path(src).name}")
                 if rewrite_map:
                     new_text = rewrite_md_image_refs(md_text, rewrite_map)
                     try:
@@ -376,7 +386,8 @@ class FilesApiMixin:
                         target.write_bytes(img_path.read_bytes())
                     except OSError:
                         continue
-                    rewrite_map[src] = f"images/{stem}/{Path(src).name}"
+                    rewrite_map[src] = encode_md_image_url(
+                        f"images/{stem}/{Path(src).name}")
                 if rewrite_map:
                     new_text = rewrite_md_image_refs(md_text, rewrite_map)
                     try:

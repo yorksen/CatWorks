@@ -45,18 +45,23 @@ def test_extract_md_direct_utf8(tmp_path):
     """ .md 直接按 UTF-8 解码。"""
     d = tmp_path / "w"
     d.mkdir()
-    text = uploads._extract_context_file_text("笔记.md", "中文正文".encode("utf-8"), d)
+    text, image_sub = uploads._extract_context_file_text(
+        "笔记.md", "中文正文".encode("utf-8"), d)
     assert text == "中文正文"
+    assert image_sub is None
 
 
 def test_extract_docx_calls_convert_with_enhance_false(tmp_path, monkeypatch):
-    """.docx 走 word_to_md.convert_word_to_md，enhance=False，按页序拼接。"""
+    """.docx 走 word_to_md.convert_word_to_md，轻量档位（save_images=False,
+    translate=False），按页序拼接。"""
     d = tmp_path / "w"
     d.mkdir()
     captured = {}
 
-    def fake_convert(raw_path, out_dir, images_root, convert_dir, enhance):
-        captured["enhance"] = enhance
+    def fake_convert(raw_path, out_dir=None, images_root=None, convert_dir=None,
+                     save_images=False, translate=False, progress=None):
+        captured["save_images"] = save_images
+        captured["translate"] = translate
         captured["out_dir"] = out_dir
         captured["images_root"] = images_root
         captured["convert_dir"] = convert_dir
@@ -66,22 +71,26 @@ def test_extract_docx_calls_convert_with_enhance_false(tmp_path, monkeypatch):
         return [out_dir / "page_1.md", out_dir / "page_2.md"]
 
     monkeypatch.setattr(uploads.word_to_md, "convert_word_to_md", fake_convert)
-    text = uploads._extract_context_file_text("报告.docx", b"fake", d)
+    text, image_sub = uploads._extract_context_file_text("报告.docx", b"fake", d)
     assert text == "第一页\n\n第二页"
-    assert captured["enhance"] is False
+    assert image_sub is None
+    assert captured["save_images"] is False
+    assert captured["translate"] is False
     assert captured["out_dir"] == d / "md"
     assert captured["images_root"] == d / "images"
     assert captured["convert_dir"] == d / "convert"
 
 
 def test_extract_pdf_light_conversion(tmp_path, monkeypatch):
-    """AC-10：.pdf 走 pdf_to_md.convert_pdf_to_md，enhance=False，按页序拼接。"""
+    """AC-10：.pdf 走 pdf_to_md.convert_pdf_to_md，轻量档位，按页序拼接。"""
     d = tmp_path / "w"
     d.mkdir()
     captured = {}
 
-    def fake_convert(raw_path, out_dir, images_root, enhance):
-        captured.update(enhance=enhance, out_dir=out_dir, images_root=images_root)
+    def fake_convert(raw_path, out_dir=None, images_root=None,
+                     save_images=False, translate=False, progress=None):
+        captured.update(save_images=save_images, translate=translate,
+                        out_dir=out_dir, images_root=images_root)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "x_page_002.md").write_text("第二页", encoding="utf-8")
         (out_dir / "x_page_001.md").write_text("第一页", encoding="utf-8")
@@ -89,10 +98,13 @@ def test_extract_pdf_light_conversion(tmp_path, monkeypatch):
         return [out_dir / "x_page_002.md", out_dir / "x_page_001.md"]
 
     monkeypatch.setattr(uploads.pdf_to_md, "convert_pdf_to_md", fake_convert)
-    text = uploads._extract_context_file_text("报告.pdf", b"%PDF-1.4", d)
+    text, image_sub = uploads._extract_context_file_text(
+        "报告.pdf", b"%PDF-1.4", d)
 
     assert text == "第一页\n\n第二页"
-    assert captured["enhance"] is False
+    assert image_sub is None
+    assert captured["save_images"] is False
+    assert captured["translate"] is False
     assert captured["out_dir"] == d / "md"
     assert captured["images_root"] == d / "images"
 
@@ -231,7 +243,8 @@ def test_process_zip_pdf_converted_to_md(tmp_path, monkeypatch):
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("manual.pdf", b"%PDF-1.4")
 
-    def fake_convert(raw_path, out_dir, images_root, enhance):
+    def fake_convert(raw_path, out_dir=None, images_root=None,
+                     save_images=False, translate=False, progress=None):
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "manual_page_001.md").write_text("第一页", encoding="utf-8")
         (out_dir / "manual_page_002.md").write_text("第二页", encoding="utf-8")
@@ -564,7 +577,8 @@ def test_parse_abort_via_cancel(parse_env, monkeypatch):
     """解析中调用 cancel：停止标记在检查点命中，推送 aborted，不落盘不留 result。"""
     mod, uploads_mod, Handler = parse_env
 
-    def fake_extract(name, payload, work_dir, progress=None, should_stop=None):
+    def fake_extract(name, payload, work_dir, progress=None, should_stop=None,
+                     **kwargs):
         # 模拟解析到一半用户点 ×：通过 cancel 路由设置停止标记
         h2 = Handler()
         h2._route_post_ask("/api/context/parse/cancel",
@@ -706,9 +720,10 @@ def test_parse_error_event_format(parse_env, monkeypatch):
 def test_extract_progress_checkpoints_and_stop(tmp_path):
     """_extract_context_file_text 的 progress 回调与 should_stop 检查点行为。"""
     pcts = []
-    text = uploads._extract_context_file_text(
+    text, image_sub = uploads._extract_context_file_text(
         "a.md", "你好".encode("utf-8"), tmp_path, progress=pcts.append)
     assert text == "你好"
+    assert image_sub is None
     assert pcts == [15, 30, 50, 70]
     # 停止标记命中即抛 ParseAborted
     with pytest.raises(uploads.ParseAborted):

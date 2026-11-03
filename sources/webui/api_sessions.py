@@ -69,6 +69,7 @@ class SessionsApiMixin:
                 web_search=payload.get("webSearch") if "webSearch" in payload
                 else payload.get("web_search"),
                 session_id=payload.get("sessionId"),
+                doc_parse=payload.get("docParse") if "docParse" in payload else None,
             )
             self._send_json({"ok": True, "prefs": prefs})
         elif path == "/api/sessions":

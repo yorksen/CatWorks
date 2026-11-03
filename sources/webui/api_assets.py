@@ -505,6 +505,9 @@ class AssetsApiMixin:
                     self._send_json({"ok": False, "error": "需要 multipart/form-data"}, 400)
                     return True
                 files, fields = parse_multipart(body, ctype)
+                # 可选字段 enhance=true：开启「上传解析」富解析档位（图片落盘
+                # 到资产目录 images/<stem>/ + 视觉模型描述 + 英译中翻译）
+                enhance = (fields.get("enhance") or "").strip().lower() == "true"
                 target_rel = (fields.get("target_dir") or "").strip().strip('/')
                 if target_rel:
                     target_dir = _safe_assets_path(root, target_rel)
@@ -609,14 +612,21 @@ class AssetsApiMixin:
                                    "path": out.relative_to(root).as_posix()})
                         elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS or suffix in (".doc", ".docx"):
                             # 统一走 _extract_context_file_text（已处理 pdf/doc/docx 三条链路，带 A~D 进度检查点）
+                            # enhance 开启时内嵌图片落盘到 <目标目录>/images/<stem>/，
+                            # 子目录名与最终 .md 同 stem（out 已唯一化，同名不同内容不互相覆盖）
                             target.parent.mkdir(parents=True, exist_ok=True)
                             out = _unique_path(target.parent, target.stem + ".md")
                             try:
                                 with tempfile.TemporaryDirectory(prefix="wiki_asset_") as tmp:
-                                    md_text = _extract_context_file_text(
+                                    md_text, _image_sub = _extract_context_file_text(
                                         target.name, data, Path(tmp),
                                         progress=_progress,
                                         should_stop=task["stop"].is_set,
+                                        save_images=enhance,
+                                        translate=enhance,
+                                        images_dest_root=(target.parent / "images")
+                                                         if enhance else None,
+                                        images_dest_name=out.stem if enhance else None,
                                     )
                                 if task["stop"].is_set():
                                     break
@@ -670,7 +680,8 @@ class AssetsApiMixin:
                             sub_dir.mkdir(parents=True, exist_ok=True)
                             _emit({"type": "progress", "task_id": task_id,
                                    "pct": round(base + 10 * share / 100)})
-                            _process_zip_upload(data, sub_dir, skipped)
+                            _process_zip_upload(data, sub_dir, skipped,
+                                                save_images=enhance)
                             if task["stop"].is_set():
                                 break
                             for p in sub_dir.rglob("*"):

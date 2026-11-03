@@ -115,7 +115,7 @@ const MODE_LABELS = {
   none: '无知识库', auto: '自动检索', entity: '实体检索', vector: '向量检索', hybrid: 'BM25向量检索'
 };
 
-// UI 偏好持久化：检索模式 + 联网搜索开关 + 当前会话，由后端存 JSON，重启 app 后注入还原
+// UI 偏好持久化：检索模式 + 联网搜索开关 + 上传解析开关 + 当前会话，由后端存 JSON，重启 app 后注入还原
 function saveUiPrefs() {
   try {
     fetch('/api/ui_prefs', {
@@ -124,6 +124,7 @@ function saveUiPrefs() {
       body: JSON.stringify({
         mode: currentMode,
         webSearch: document.getElementById('webSearchInput')?.checked === true,
+        docParse: document.getElementById('docParseInput')?.checked === true,
         sessionId: currentSessionId
       })
     });
@@ -144,6 +145,13 @@ function restoreUiPrefs() {
       if (input) {
         input.checked = true;
         document.getElementById('webSearchToggle')?.classList.add('active');
+      }
+    }
+    if (prefs.docParse) {
+      const input = document.getElementById('docParseInput');
+      if (input) {
+        input.checked = true;
+        document.getElementById('docParseToggle')?.classList.add('active');
       }
     }
   } catch (e) { /* 偏好损坏时回退默认 */ }
@@ -181,6 +189,22 @@ document.querySelectorAll('.plus-menu-item[data-mode]').forEach(btn => {
   // label 包裹 input，点击任意位置都会原生切换 checkbox；change 时同步高亮态
   input.addEventListener('change', () => {
     wrap.classList.toggle('active', input.checked);
+    saveUiPrefs();
+  });
+  wrap.classList.toggle('active', input.checked);
+})();
+
+// 上传解析开关：开启后上传/拖入的 doc/docx/pdf 走富解析（图片落盘+视觉模型
+// 描述+英译中翻译）；状态经 window._docParseEnhanced 供两条上传链路读取，
+// 与联网搜索一致持久化到 ui_prefs，切换会话不重置
+(function setupDocParseToggle() {
+  const wrap = document.getElementById('docParseToggle');
+  const input = document.getElementById('docParseInput');
+  if (!wrap || !input) return;
+  window._docParseEnhanced = input.checked;
+  input.addEventListener('change', () => {
+    wrap.classList.toggle('active', input.checked);
+    window._docParseEnhanced = input.checked;
     saveUiPrefs();
   });
   wrap.classList.toggle('active', input.checked);

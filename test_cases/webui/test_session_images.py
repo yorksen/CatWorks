@@ -14,6 +14,7 @@
 import json
 import re
 from io import BytesIO
+from urllib.parse import quote as urlquote
 
 import pytest
 
@@ -370,3 +371,85 @@ def test_resolve_ref_asset_folder_images_only_text_empty(session_env, png_bytes,
         assets_root=str(root))
     assert out[0]["text"] == ""
     assert out[0]["image_paths"][0]["name"] == "album/a.png"
+
+
+# ---- 富解析嵌套图片回读（外部附件「点击打开」查看链路）
+
+def _mk_nested_image(uploads_mod, sub="报告.1234abcd", name="img.png",
+                     data=None, sid="s1"):
+    d = uploads_mod.SESSION_FILES_DIR / sid / "images" / sub
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_bytes(data if data is not None else b"PNGDATA")
+    return f"images/{sub}/{name}"
+
+
+def test_load_session_ext_rel_image_returns_nested_path(session_env):
+    uploads_mod, _Handler = session_env
+    rel = _mk_nested_image(uploads_mod)
+    p = uploads_mod.load_session_ext_rel_image("s1", rel)
+    assert p is not None and p.is_file() and p.name == "img.png"
+
+
+def test_load_session_ext_rel_image_supports_spaced_subdir(session_env):
+    """子目录名含空格/括号（资产重名后缀风格）：路由 unquote 后按原始名命中。"""
+    uploads_mod, _Handler = session_env
+    rel = _mk_nested_image(uploads_mod, sub="报告 (1)")
+    p = uploads_mod.load_session_ext_rel_image("s1", rel)
+    assert p is not None and p.is_file() and p.name == "img.png"
+
+
+def test_load_session_ext_rel_image_rejects_illegal(session_env):
+    uploads_mod, _Handler = session_env
+    _mk_nested_image(uploads_mod)
+    for rel in ("images/../x.png",                    # 穿越段
+                "images/./img.png",                   # 当前段
+                "images//img.png",                    # 空段
+                "images/报告.1234abcd/img.txt",       # 非图片扩展名
+                "notes/报告.1234abcd/img.png",        # 非 images/ 前缀
+                "images/报告.1234abcd/none.png"):     # 文件不存在
+        assert uploads_mod.load_session_ext_rel_image("s1", rel) is None, rel
+    # 反斜杠被归一化为路径分隔符（resolve + relative_to 仍约束在 images 根内）
+    p = uploads_mod.load_session_ext_rel_image("s1", "images/报告.1234abcd\\img.png")
+    assert p is not None and p.name == "img.png"
+    # 非法 sid 与非字符串入参
+    assert uploads_mod.load_session_ext_rel_image(
+        "../s1", "images/报告.1234abcd/img.png") is None
+    assert uploads_mod.load_session_ext_rel_image("s1", None) is None
+
+
+def test_session_ext_image_nested_key_serves_bytes(session_env, png_bytes):
+    """富解析 md 的 images/<子目录>/<文件> 引用经回读路由正常出图。"""
+    uploads_mod, Handler = session_env
+    rel = _mk_nested_image(uploads_mod, data=png_bytes)
+    h = _image_get(Handler, "sid=s1&key=" + urlquote(rel, safe=""))
+    assert h.status == 200
+    assert h.headers_sent["Content-Type"] == "image/png"
+    assert h.wfile.getvalue() == png_bytes
+
+
+def test_session_ext_image_nested_key_missing_404(session_env):
+    uploads_mod, Handler = session_env
+    _mk_nested_image(uploads_mod)
+    h = _image_get(Handler, "sid=s1&key="
+                   + urlquote("images/报告.1234abcd/none.png", safe=""))
+    assert h.responses[-1][1] == 404
+
+
+def test_session_ext_image_nested_key_skips_assets_fallback(session_env, tmp_path,
+                                                            monkeypatch):
+    """嵌套 key 不走资产目录平铺兜底（布局不对应，直接 404），平铺 key 兜底不受影响。"""
+    uploads_mod, Handler = session_env
+    _mk_nested_image(uploads_mod)
+    root = tmp_path / "assets"
+    root.mkdir()
+    (root / "images").mkdir()
+    (root / "images" / "flat.png").write_bytes(b"ASSET")
+    import sources.webui.api_files as af
+    monkeypatch.setattr(af, "_assets_root", lambda sid: root)
+    # 嵌套 key：SessionFiles 缺文件 → 404，不落到资产目录
+    h = _image_get(Handler, "sid=s1&key="
+                   + urlquote("images/报告.1234abcd/none.png", safe=""))
+    assert h.responses[-1][1] == 404
+    # 平铺 key：SessionFiles 缺文件 → 资产目录 images/<key> 兜底命中
+    h2 = _image_get(Handler, "sid=s1&key=flat.png")
+    assert h2.status == 200 and h2.wfile.getvalue() == b"ASSET"

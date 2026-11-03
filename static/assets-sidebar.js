@@ -676,6 +676,8 @@ function _uploadOneAsset(targetDir, file, name) {
     fd.append('target_dir', targetDir);
     fd.append('files', file, rel);
     fd.append('task_id', taskId);
+    // 「上传解析」开关状态：后端据此切换轻量/富解析档位
+    fd.append('enhance', window._docParseEnhanced ? 'true' : 'false');
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/assets/${sid}/upload`);
     xhr.upload.onprogress = e => {
