@@ -58,11 +58,22 @@ class FilesApiMixin:
             self._send_json({"ok": True, "name": matched_key or key, "text": text,
                              "ambiguous": ambiguous})
         elif path == "/api/session_ext_image":
-            # 外部参考图片回读（跨启动）：直接输出图片字节，MIME 按真实魔数决定
+            # 外部参考图片回读（跨启动）：直接输出图片字节，MIME 按真实魔数决定。
+            # 兜底：SessionFiles 临时目录的图片可能已被清理，此时尝试从该会话的
+            # 资产目录 images/ 子目录下查找（search_images 复制到资产目录的备份）。
             qs = parse_qs(urlparse(self.path).query)
             sid = unquote(qs.get("sid", [""])[0])
             key = unquote(qs.get("key", [""])[0])
             p = load_session_ext_image(sid, key)
+            if p is None and sid and key:
+                # SessionFiles 找不到 → 资产目录 images/<key> 下找备份
+                try:
+                    root = _assets_root(sid)
+                    cand = root / "images" / key
+                    if cand.is_file() and _safe_assets_path(cand):
+                        p = cand
+                except Exception:
+                    p = None
             if p is None:
                 self._send_json({"error": "图片不存在或已过期"}, 404)
                 return True
