@@ -223,6 +223,11 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
           <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
         </div>
       </div>
+      <div class="form-row">
+        <label for="cfgLlmTemperature">采样温度</label>
+        <select id="cfgLlmTemperature"></select>
+        <div class="form-hint">越低越稳定精确（工具调用、检索问答），越高越发散（创意写作）；超过 1.5 为高风险区。</div>
+      </div>
       <div class="form-row" id="llmLocalModelRow" style="display:none;">
         <label for="cfgLlmLocalModel" class="required">模型名称</label>
         <input type="text" id="cfgLlmLocalModel" autocomplete="off"
@@ -360,6 +365,11 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         <label for="cfgVisionLocalKey" class="key-label">API Key</label>
         <input type="text" id="cfgVisionLocalKey" autocomplete="off"
                placeholder="本地服务不校验时可留空">
+      </div>
+      <div class="form-row" id="visionTemperatureRow" style="display:none;">
+        <label for="cfgVisionTemperature">采样温度</label>
+        <select id="cfgVisionTemperature"></select>
+        <div class="form-hint">仅 OpenAI 兼容端点生效；DashScope 原生 SDK 无此参数。图片识别类任务推荐 0.0~0.3。</div>
       </div>
     </div>
     <div class="settings-card">

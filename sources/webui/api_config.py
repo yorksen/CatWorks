@@ -52,6 +52,8 @@ class ConfigApiMixin:
                     "expose_network": bool(cfg.get("expose_network", False)),
                     "retrieval_threshold": cfg.get("retrieval_threshold", 0.3),
                     "hybrid_bm25_weight": cfg.get("hybrid_bm25_weight", 0.5),
+                    "llm_temperature": cfg.get("llm_temperature", 0.1),
+                    "vision_temperature": cfg.get("vision_temperature", 0.2),
                 },
                 "version": APP_VERSION,
                 "lan_ip": _lan_ip(),
@@ -173,6 +175,8 @@ class ConfigApiMixin:
                 "expose_network": bool(expose_network),
                 "retrieval_threshold": payload.get("retrieval_threshold", 0.3),
                 "hybrid_bm25_weight": payload.get("hybrid_bm25_weight", 0.5),
+                "llm_temperature": payload.get("llm_temperature", 0.1),
+                "vision_temperature": payload.get("vision_temperature", 0.2),
             })
             # 监听地址是否需要热切换（延迟到响应送达后执行）
             rebind_needed = bool(saved["expose_network"]) != bool(old_cfg.get("expose_network", False))
@@ -223,6 +227,8 @@ class ConfigApiMixin:
                 "expose_network": bool(saved["expose_network"]),
                 "retrieval_threshold": saved["retrieval_threshold"],
                 "hybrid_bm25_weight": saved["hybrid_bm25_weight"],
+                "llm_temperature": saved["llm_temperature"],
+                "vision_temperature": saved["vision_temperature"],
             }})
             if rebind_needed:
                 # 响应已写入发送缓冲，延迟关闭/重绑监听 socket，避免中断本次响应

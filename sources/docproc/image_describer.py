@@ -144,11 +144,13 @@ class ImageDescriber:
 
         def _call():
             from openai import OpenAI
+            from sources.core import app_config as _ac
 
             client = OpenAI(base_url=vc["base_url"], api_key=vc["api_key"],
                             timeout=180)
             return client.chat.completions.create(
                 model=vc["model"], messages=messages, max_tokens=2048,
+                temperature=float(_ac.get("vision_temperature") or 0.2),
             )
 
         try:

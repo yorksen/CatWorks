@@ -123,6 +123,25 @@ function bindProviderToggle(providerSelId, cloudRowId, dashRowId, localRowIds) {
 bindProviderToggle('cfgLlmProvider', 'llmModelRow', 'llmDashKeyRow', ['llmLocalModelRow', 'llmLocalUrlRow', 'llmLocalKeyRow']);
 bindProviderToggle('cfgEmbProvider', 'embModelRow', 'embDashKeyRow', ['embLocalModelRow', 'embLocalUrlRow', 'embLocalKeyRow']);
 bindProviderToggle('cfgVisionProvider', 'visionModelRow', 'visionDashKeyRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);
+// 视觉模型 temperature 仅 local（OpenAI 兼容）端点生效，需在 provider 切换时联动显隐
+document.getElementById('cfgVisionProvider').addEventListener('change', () => {
+  document.getElementById('visionTemperatureRow').style.display =
+    document.getElementById('cfgVisionProvider').value === 'local' ? '' : 'none';
+});
+
+// 采样温度档位：0.0 ~ 1.5（步进 0.1），超 1.5 为高风险区不暴露
+// 带分档描述，帮助用户理解各档适用场景
+const TEMPERATURE_OPTIONS = (() => {
+  const out = [];
+  for (let v = 0.0; v <= 1.5 + 0.001; v = +(v + 0.1).toFixed(1)) {
+    let label;
+    if (v <= 0.3) label = '精确稳定档：结构化输出、工具调用、识别类任务';
+    else if (v <= 0.6) label = '平衡档：日常对话、轻度创意、改写';
+    else label = '发散档：纯创意写作、头脑风暴、多种风格尝试';
+    out.push({ value: v.toFixed(1), label: v.toFixed(1) + '  ' + label });
+  }
+  return out;
+})();
 
 // DashScope API Key 必填标识：对应提供方为 DashScope 云端时，其密钥标签后显示红星
 // config = 后端配置字段名（四类密钥分开存储，允许不同值）
@@ -298,6 +317,15 @@ async function openSettings() {
     document.getElementById('cfgVisionLocalKey').value = c.vision_local_api_key || '';
     document.getElementById('cfgImgProvider').value = 'dashscope';
     document.getElementById('cfgSystemPrompt').value = c.system_prompt || '';
+    // 采样温度：LLM（主+辅助共用）、Vision（仅 local 端点）
+    fillChoiceSelect(document.getElementById('cfgLlmTemperature'),
+                     TEMPERATURE_OPTIONS.map(o => o.value),
+                     (c.llm_temperature != null ? c.llm_temperature : 0.1),
+                     v => TEMPERATURE_OPTIONS.find(o => o.value === String(v))?.label || String(v));
+    fillChoiceSelect(document.getElementById('cfgVisionTemperature'),
+                     TEMPERATURE_OPTIONS.map(o => o.value),
+                     (c.vision_temperature != null ? c.vision_temperature : 0.2),
+                     v => TEMPERATURE_OPTIONS.find(o => o.value === String(v))?.label || String(v));
     // 版本号 / 暴露到网络开关 / 局域网访问地址
     document.getElementById('cfgVersion').textContent = j.version || 'v1.0.0';
     document.getElementById('cfgExposeNetwork').checked = !!c.expose_network;
@@ -306,6 +334,9 @@ async function openSettings() {
     syncProviderUI('cfgLlmProvider', 'llmModelRow', 'llmDashKeyRow', ['llmLocalModelRow', 'llmLocalUrlRow', 'llmLocalKeyRow']);
     syncProviderUI('cfgEmbProvider', 'embModelRow', 'embDashKeyRow', ['embLocalModelRow', 'embLocalUrlRow', 'embLocalKeyRow']);
     syncProviderUI('cfgVisionProvider', 'visionModelRow', 'visionDashKeyRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);
+    // Vision temperature 仅 local 端点生效
+    document.getElementById('visionTemperatureRow').style.display =
+      (c.vision_provider || 'dashscope') === 'local' ? '' : 'none';
     syncDashscopeRequired();
     // 以当前配置为"默认配置"快照（所有 API Key 置空），供"恢复默认配置"按钮使用
     _defaultConfigSnapshot = {
@@ -341,6 +372,8 @@ async function openSettings() {
       llm_max_tokens: c.llm_max_tokens || 8192,
       retrieval_threshold: c.retrieval_threshold != null ? c.retrieval_threshold : 0.3,
       hybrid_bm25_weight: c.hybrid_bm25_weight != null ? c.hybrid_bm25_weight : 0.5,
+      llm_temperature: c.llm_temperature != null ? c.llm_temperature : 0.1,
+      vision_temperature: c.vision_temperature != null ? c.vision_temperature : 0.2,
       system_prompt: c.system_prompt || '',
       expose_network: false,
       llm_model_choices: j.llm_model_choices || [],
@@ -406,9 +439,19 @@ function resetToDefaultConfig() {
   document.getElementById('cfgExposeNetwork').checked = !!d.expose_network;
   document.getElementById('cfgThreshold').value = String(d.retrieval_threshold != null ? d.retrieval_threshold : 0.3);
   document.getElementById('cfgBm25Weight').value = String(d.hybrid_bm25_weight != null ? d.hybrid_bm25_weight : 0.5);
+  fillChoiceSelect(document.getElementById('cfgLlmTemperature'),
+                   TEMPERATURE_OPTIONS.map(o => o.value),
+                   d.llm_temperature != null ? d.llm_temperature : 0.1,
+                   v => TEMPERATURE_OPTIONS.find(o => o.value === String(v))?.label || String(v));
+  fillChoiceSelect(document.getElementById('cfgVisionTemperature'),
+                   TEMPERATURE_OPTIONS.map(o => o.value),
+                   d.vision_temperature != null ? d.vision_temperature : 0.2,
+                   v => TEMPERATURE_OPTIONS.find(o => o.value === String(v))?.label || String(v));
   syncProviderUI('cfgLlmProvider', 'llmModelRow', 'llmDashKeyRow', ['llmLocalModelRow', 'llmLocalUrlRow', 'llmLocalKeyRow']);
   syncProviderUI('cfgEmbProvider', 'embModelRow', 'embDashKeyRow', ['embLocalModelRow', 'embLocalUrlRow', 'embLocalKeyRow']);
   syncProviderUI('cfgVisionProvider', 'visionModelRow', 'visionDashKeyRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);
+  document.getElementById('visionTemperatureRow').style.display =
+    (d.vision_provider || 'dashscope') === 'local' ? '' : 'none';
   syncDashscopeRequired();
   showToast('已恢复默认配置，记得点击「应用」保存');
 }
@@ -620,6 +663,8 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     expose_network: document.getElementById('cfgExposeNetwork').checked,
     retrieval_threshold: Number(document.getElementById('cfgThreshold').value),
     hybrid_bm25_weight: Number(document.getElementById('cfgBm25Weight').value),
+    llm_temperature: Number(document.getElementById('cfgLlmTemperature').value),
+    vision_temperature: Number(document.getElementById('cfgVisionTemperature').value),
   };
   btn.disabled = true;
   const oldText = btn.textContent;
