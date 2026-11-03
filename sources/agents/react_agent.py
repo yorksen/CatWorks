@@ -1127,6 +1127,17 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
                     # 不带 tool_calls 的 LLM 消息 = 最终回答；把完整文本一并传出，供后端持久化到会话
                     ans_text = getattr(msg, "content", "") or ""
                     final_answer = ans_text
+                    # 兜底备份：若 LLM 在回答正文里直接输出了 search_images 返回的临时
+                    # 图片 URL（/api/session_ext_image?sid=X&key=Y），这里把对应图片
+                    # 主动复制到资产目录 images/ 下——即使 SessionFiles 被清理了，资产
+                    # 目录仍有备份（后续 /api/session_ext_image 也会 fallback 查这里）。
+                    # 注意：只复制图片，不改 ans_text 里的 URL（保持前端可正常渲染的绝对路径）。
+                    if assets_root is not None and session_id:
+                        try:
+                            tools_fileops._migrate_session_images_in_md(
+                                ans_text, assets_root, session_id, md_rel="")
+                        except Exception:
+                            pass  # 备份失败不阻断回答下发
                     yield {"type": "finalize_answer", "text": ans_text}
 
             elif etype == "on_tool_start":
