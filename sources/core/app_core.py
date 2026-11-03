@@ -375,7 +375,8 @@ def call_llm(messages, max_tokens=2048):
 
             client = OpenAI(base_url=lc["base_url"], api_key=api_key, timeout=180)
             resp = client.chat.completions.create(
-                model=lc["model"], messages=messages, max_tokens=budget
+                model=lc["model"], messages=messages, max_tokens=budget,
+                temperature=float(app_config.get("llm_temperature") or 0.1),
             )
             text = resp.choices[0].message.content
             if text:

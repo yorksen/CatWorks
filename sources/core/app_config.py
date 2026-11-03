@@ -82,6 +82,13 @@ DEFAULTS = {
     # BM25向量检索的融合权重（0~1）：融合分 = (1-w)*向量余弦 + w*BM25 归一化分。
     # 值越大越偏 BM25 词面匹配，越小越偏向量语义检索。
     "hybrid_bm25_weight": 0.5,
+    # 大模型（主 LLM + 辅助 LLM 共用）采样温度：0.0 ~ 1.5，默认 0.1
+    # 越低越稳定精确（适合工具调用、检索问答），越高越发散（适合创意）；
+    # 超过 1.5 为高风险区（很多模型会胡言乱语），故上限限到 1.5。
+    "llm_temperature": 0.1,
+    # 视觉模型（仅 OpenAI 兼容端点生效，DashScope 原生 SDK 无此参数）采样温度：0.0 ~ 1.5
+    # 图片描述/Mermaid 识别类任务追求准确，默认 0.2
+    "vision_temperature": 0.2,
 }
 
 # 模型提供方取值
@@ -256,6 +263,20 @@ def _coerce(values: dict) -> dict:
         out["hybrid_bm25_weight"] = w
     except (TypeError, ValueError):
         out["hybrid_bm25_weight"] = DEFAULTS["hybrid_bm25_weight"]
+    # 大模型采样温度：0.0 ~ 1.5 的浮点数，非法值回退默认
+    try:
+        lt = float(values.get("llm_temperature", DEFAULTS["llm_temperature"]))
+        lt = max(0.0, min(1.5, lt))
+        out["llm_temperature"] = lt
+    except (TypeError, ValueError):
+        out["llm_temperature"] = DEFAULTS["llm_temperature"]
+    # 视觉模型采样温度：0.0 ~ 1.5 的浮点数，非法值回退默认
+    try:
+        vt = float(values.get("vision_temperature", DEFAULTS["vision_temperature"]))
+        vt = max(0.0, min(1.5, vt))
+        out["vision_temperature"] = vt
+    except (TypeError, ValueError):
+        out["vision_temperature"] = DEFAULTS["vision_temperature"]
     return out
 
 

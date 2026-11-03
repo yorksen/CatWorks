@@ -99,7 +99,7 @@ def _build_llm():
         model=lc["model"],
         base_url=lc["base_url"],
         api_key=api_key,
-        temperature=0.1,
+        temperature=float(app_config.get("llm_temperature") or 0.1),
         timeout=120,
         max_tokens=int(app_config.get("llm_max_tokens") or 8192),  # 单轮输出上限，设置页可配（默认 8k）
         streaming=True,
