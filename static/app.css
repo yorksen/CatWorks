@@ -199,7 +199,7 @@
   .sidebar.drag-over .sb-drop-overlay { display: flex; }
   .sb-drop-overlay .sb-drop-tip { background: #fff; color: #4b5563; font-size: 14px; font-weight: 600; padding: 14px 22px; border-radius: 10px; box-shadow: 0 4px 18px rgba(0,0,0,.12); }
   .sb-drop-overlay .sb-drop-sub { display: block; margin-top: 6px; font-size: 12px; font-weight: 400; color: #9ca3af; }
-  .sb-list { flex: 1; overflow-y: auto; padding: 8px; min-width: 0; }
+  .sb-list { flex: 1; overflow-y: auto; padding: 0 8px 8px; min-width: 0; }
   /* 文件项显示手形光标（提示可双击打开/拖拽）；
      user-select 防止双击打开文档时文件名被浏览器选中 */
   .sb-item { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 6px; font-size: 13px; color: #374151; min-width: 0; cursor: pointer; user-select: none; }
@@ -564,11 +564,10 @@
   .assets-search { padding: 6px 10px 8px; background: #fff; }
   .assets-search-results { flex: none; display: flex; flex-direction: column; height: 180px; min-height: 60px; max-height: 60vh; background: #fff; overflow: hidden; }
   .assets-search-results[hidden] { display: none; }
-  /* 调整把手：三点把手在上，其下方为单条灰色细线；把手中心距细线约 7px，
-     与侧栏纵向把手离分割线的间距一致 */
+  /* 调整把手：五点把手在上（与侧栏/输入框把手样式统一，横向排列），其下方为单条灰色细线 */
   .assets-search-results-grip { flex: none; height: 16px; display: flex; align-items: center; justify-content: center; cursor: ns-resize; background: transparent; border-bottom: 1px solid #e5e7eb; }
-  .assets-search-results-grip::before { content: ''; width: 3.5px; height: 3.5px; border-radius: 50%; background: #b8bfd8; box-shadow: -10px 0 0 #b8bfd8, 10px 0 0 #b8bfd8; transition: background .15s, box-shadow .15s, transform .15s; }
-  .assets-search-results-grip:hover::before, .assets-search-results-grip.dragging::before { background: #667eea; transform: scale(1.25); box-shadow: -10px 0 0 #667eea, 10px 0 0 #667eea; }
+  .assets-search-results-grip::before { content: ''; width: 3.5px; height: 3.5px; border-radius: 50%; background: #b8bfd8; box-shadow: -16.2px 0 0 #b8bfd8, -8.1px 0 0 #b8bfd8, 8.1px 0 0 #b8bfd8, 16.2px 0 0 #b8bfd8; transition: background .15s, box-shadow .15s, transform .15s; }
+  .assets-search-results-grip:hover::before, .assets-search-results-grip.dragging::before { background: #667eea; transform: scale(1.25); box-shadow: -16.2px 0 0 #667eea, -8.1px 0 0 #667eea, 8.1px 0 0 #667eea, 16.2px 0 0 #667eea; }
   .assets-search-results-list { flex: 1; overflow-y: auto; padding: 2px 0; }
   .assets-search-item { display: flex; align-items: baseline; gap: 8px; padding: 5px 12px; cursor: pointer; font-size: 12px; }
   .assets-search-item:hover { background: #f0f1f5; }
