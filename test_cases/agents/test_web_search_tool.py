@@ -138,8 +138,8 @@ def test_agent_rebuilt_when_web_search_toggles(tavily_env, monkeypatch):
     ra_._init_tavily_tool()
     calls = []
 
-    def _fake_build(web_search=False, mode="auto"):
-        calls.append((web_search, mode))
+    def _fake_build(web_search=False, mode="auto", level="off", extra_body=None):
+        calls.append((web_search, mode, level))
         return object()
 
     monkeypatch.setattr(ra_, "_build_agent", _fake_build)
@@ -150,7 +150,7 @@ def test_agent_rebuilt_when_web_search_toggles(tavily_env, monkeypatch):
         on_again = ra_.get_agent(web_search=True, mode="auto")
         assert on is not off
         assert on is on_again
-        assert calls == [(True, "auto"), (False, "auto")]
+        assert calls == [(True, "auto", "off"), (False, "auto", "off")]
     finally:
         ra_._agent_cache.clear()
 

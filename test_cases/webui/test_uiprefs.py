@@ -29,18 +29,18 @@ def test_load_ui_prefs_returns_defaults_when_missing(prefs_file):
     """文件不存在时返回默认偏好。"""
     prefs = uiprefs.load_ui_prefs()
     assert prefs == {"mode": "none", "webSearch": False, "docParse": False,
-                     "sessionId": None}
+                     "sessionId": None, "deepThink": "off"}
 
 
 def test_load_ui_prefs_returns_saved_values(prefs_file):
     """已保存的偏好能被正确读取。"""
     prefs_file.write_text(json.dumps({
         "mode": "hybrid", "webSearch": True, "docParse": True,
-        "sessionId": "abc123"
+        "sessionId": "abc123", "deepThink": "max"
     }), encoding="utf-8")
     prefs = uiprefs.load_ui_prefs()
     assert prefs == {"mode": "hybrid", "webSearch": True, "docParse": True,
-                     "sessionId": "abc123"}
+                     "sessionId": "abc123", "deepThink": "max"}
 
 
 def test_load_ui_prefs_invalid_mode_falls_back(prefs_file):
@@ -62,10 +62,10 @@ def test_load_ui_prefs_corrupted_json_returns_defaults(prefs_file):
 def test_save_ui_prefs_writes_file(prefs_file):
     """保存后文件内容正确。"""
     uiprefs.save_ui_prefs(mode="vector", web_search=True, session_id="s1",
-                          doc_parse=True)
+                          doc_parse=True, deep_think="high")
     data = json.loads(prefs_file.read_text(encoding="utf-8"))
     assert data == {"mode": "vector", "webSearch": True, "docParse": True,
-                    "sessionId": "s1"}
+                    "sessionId": "s1", "deepThink": "high"}
 
 
 def test_save_ui_prefs_partial_update(prefs_file):
@@ -109,3 +109,25 @@ def test_save_ui_prefs_write_failure_returns_current(prefs_file, monkeypatch):
     monkeypatch.setattr(uiprefs, "_UI_PREFS_FILE", mock_file)
     prefs = uiprefs.save_ui_prefs(mode="vector")
     assert prefs["mode"] == "vector"
+
+
+# ---- 深度思考档位 ----
+
+def test_save_ui_prefs_all_valid_deep_think_levels(prefs_file):
+    """所有合法深度思考档位均可保存并读回。"""
+    for level in ("off", "low", "high", "max"):
+        uiprefs.save_ui_prefs(deep_think=level)
+        assert uiprefs.load_ui_prefs()["deepThink"] == level
+
+
+def test_save_ui_prefs_invalid_deep_think_ignored(prefs_file):
+    """非法深度思考档位被忽略，保留旧值。"""
+    uiprefs.save_ui_prefs(deep_think="high")
+    prefs = uiprefs.save_ui_prefs(deep_think="invalid")
+    assert prefs["deepThink"] == "high"   # 旧值保留
+
+
+def test_load_ui_prefs_missing_deep_think_defaults_off(prefs_file):
+    """旧偏好文件无 deepThink 字段时默认 off。"""
+    prefs_file.write_text(json.dumps({"mode": "none"}), encoding="utf-8")
+    assert uiprefs.load_ui_prefs()["deepThink"] == "off"

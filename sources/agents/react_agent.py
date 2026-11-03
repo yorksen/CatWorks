@@ -38,6 +38,7 @@ os.environ.pop("LANGCHAIN_API_KEY", None)
 
 import dashscope
 from langchain_openai import ChatOpenAI
+from langchain_core.messages import AIMessageChunk
 from langchain_core.tools import tool
 from langgraph.errors import GraphRecursionError
 
@@ -54,6 +55,10 @@ from sources.docproc import doc_deleter
 from sources.core import prompt_enhancers
 from sources.core import prompts
 from sources.agents import tools_fileops
+from sources.agents.thinking_strategy import (
+    select_strategy, normalize_level, LEVEL_OFF,
+)
+from sources.agents import thinking_capability
 from sources.agents.agent_context import (
     _append_metadata, _file_ops_flagged, _file_ops_list, _flag_file_ops,
     _get_assets_root, _get_reference_images, _get_session_id, _metadata_list,
@@ -91,11 +96,72 @@ def _safe_print(*args, **kwargs):
         pass
 
 
-def _build_llm():
-    """按当前配置创建 ChatModel（DashScope 或本地部署，均走 OpenAI 兼容协议）。"""
+class _ReasoningChatOpenAI(ChatOpenAI):
+    """保留第三方兼容接口返回的 reasoning_content 的 ChatOpenAI 子类。
+
+    langchain-openai 的 ChatOpenAI 只提取 OpenAI 官方规范字段，会把流式
+    delta 中的 reasoning_content 直接丢弃（见 langchain_openai/chat_models/base.py
+    模块文档顶部说明），导致深度思考过程无法展示。这里在父类完成消息块转换后，
+    把原始 delta 的 reasoning_content 回填进 additional_kwargs，供
+    thinking_strategy.extract_reasoning 读取。
+    """
+
+    def _convert_chunk_to_generation_chunk(self, chunk, default_chunk_class,
+                                           base_generation_info):
+        generation_chunk = super()._convert_chunk_to_generation_chunk(
+            chunk, default_chunk_class, base_generation_info)
+        if generation_chunk is not None:
+            choices = (chunk.get("choices", [])
+                       or chunk.get("chunk", {}).get("choices", []))
+            if choices:
+                delta = choices[0].get("delta") or {}
+                reasoning = delta.get("reasoning_content")
+                if reasoning and isinstance(generation_chunk.message, AIMessageChunk):
+                    generation_chunk.message.additional_kwargs["reasoning_content"] = reasoning
+        return generation_chunk
+
+
+class _ParamRejection(Exception):
+    """模型拒绝了本次请求中的深度思考参数（携带去参后的下一次参数）。"""
+
+    def __init__(self, new_body: dict, original: Exception):
+        super().__init__(str(original))
+        self.new_body = new_body
+        self.original = original
+
+
+# 自适应重试上限：参数逐个被拒绝时最多重试几轮，避免异常情况下的死循环
+_MAX_ADAPTIVE_ATTEMPTS = 4
+
+
+def _llm_identity() -> tuple:
+    """当前 LLM 的 (provider, model)，用于能力缓存的键。"""
+    lc = app_core.get_llm_config()
+    return lc["provider"], lc["model"]
+
+
+def _initial_extra_body(level: str, model: str, provider: str) -> dict:
+    """按当前模型生成「理想参数」，并按已知能力缓存剔除被拒绝的参数/取值。
+
+    平台上的模型与能力随时可能调整，因此这里不依赖固定模型清单：
+    策略只输出理想参数，实际是否被接受由运行时探测（thinking_capability）决定。
+    """
+    strategy = select_strategy(model, provider)
+    body = strategy.build_extra_body(normalize_level(level), model) or {}
+    return thinking_capability.prune(body, provider, model)
+
+
+def _build_llm(level: str = LEVEL_OFF, extra_body: dict = None):
+    """按当前配置创建 ChatModel（DashScope 或本地部署，均走 OpenAI 兼容协议）。
+
+    level: 深度思考档位（off/low/high/max）。
+    extra_body: 显式指定的思考参数；为空时按策略与能力缓存自动生成。
+    """
     lc = app_core.get_llm_config()
     api_key = lc["api_key"] or "sk-placeholder"  # 空 key 用占位符避免构造时崩溃，实际请求会报错提示用户
-    return ChatOpenAI(
+    if extra_body is None:
+        extra_body = _initial_extra_body(level, lc["model"], lc["provider"])
+    return _ReasoningChatOpenAI(
         model=lc["model"],
         base_url=lc["base_url"],
         api_key=api_key,
@@ -107,6 +173,7 @@ def _build_llm():
         # （如先创建后重命名/写入）被放进同一批而被框架并行执行导致竞态失败"。
         # 代价是多个独立操作会跨多轮依次执行，换来依赖操作的正确顺序。
         model_kwargs={"parallel_tool_calls": False},
+        extra_body=extra_body or None,
     )
 
 
@@ -521,28 +588,34 @@ def _build_tools(web_search: bool = False, mode: str = "auto") -> list:
     return tools
 
 
-def _build_agent(web_search: bool = False, mode: str = "auto"):
+def _build_agent(web_search: bool = False, mode: str = "auto", level: str = LEVEL_OFF,
+                 extra_body: dict = None):
     from langchain.agents import create_agent
+    agent_llm = (_build_llm(level, extra_body)
+                 if (level != LEVEL_OFF or extra_body is not None) else llm)
     return create_agent(
-        llm,
+        agent_llm,
         _build_tools(web_search, mode),
         system_prompt=_build_system_prompt(web_search, mode != "none"),
     )
 
 
-# 按「是否开启联网搜索 × 检索模式」缓存 agent，避免每次请求重建。
-# 各检索模式注册的检索工具不同，需分档构建。
+# 按「是否开启联网搜索 × 检索模式 × 深度思考档位 × 思考参数」缓存 agent，避免每次请求重建。
+# 各检索模式注册的检索工具不同，需分档构建；思考参数不同时 LLM 参数也不同。
 _agent_cache = {}
 
 
-def get_agent(web_search: bool = False, mode: str = "auto"):
+def get_agent(web_search: bool = False, mode: str = "auto", level: str = LEVEL_OFF,
+              extra_body: dict = None):
     # web_search=True 但 Tavily 不可用时回退到无联网档（与原行为一致）
     ws = bool(web_search and _tavily_tool is not None)
     if mode not in _MODE_ALLOWED_RETRIEVAL:
         mode = "auto"
-    key = (ws, mode)
+    level = normalize_level(level)
+    key = (ws, mode, level, json.dumps(extra_body or {}, sort_keys=True))
     if key not in _agent_cache:
-        _agent_cache[key] = _build_agent(web_search=ws, mode=mode)
+        _agent_cache[key] = _build_agent(
+            web_search=ws, mode=mode, level=level, extra_body=extra_body)
     return _agent_cache[key]
 
 
@@ -974,10 +1047,11 @@ def _extract_token_usage(msg):
     return None
 
 
-def run_query(query: str, mode: str = "auto", history: list = None, files: list = None,
+def _run_once(query: str, mode: str = "auto", history: list = None, files: list = None,
               external_docs: list = None, web_search: bool = False, assets_root: Path = None,
-              session_id: str = None):
-    """执行一次问答（同步），返回 {answer, tool_calls, metadata}。"""
+              session_id: str = None, deep_think: str = LEVEL_OFF,
+              extra_body: dict = None):
+    """执行一次同步问答（单次尝试）；参数被拒时抛 _ParamRejection 交由上层重试。"""
     if mode not in MODE_INSTRUCTION:
         mode = "auto"
     _reset_metadata_ctx()
@@ -985,7 +1059,8 @@ def run_query(query: str, mode: str = "auto", history: list = None, files: list 
     _set_assets_root(assets_root)
     _set_session_id(session_id)
     _set_reference_images(_build_reference_registry(external_docs))
-    agent = get_agent(web_search=web_search, mode=mode)
+    agent = get_agent(web_search=web_search, mode=mode, level=normalize_level(deep_think),
+                      extra_body=extra_body)
     pinned = build_pinned_context(files, external_docs)
     try:
         result = agent.invoke(
@@ -997,6 +1072,13 @@ def run_query(query: str, mode: str = "auto", history: list = None, files: list 
         # 以提示文案作为答案兜底（spec：答案末尾追加「最大执行轮次」提示）
         return {"answer": _recursion_limit_hint(), "tool_calls": [],
                 "metadata": _metadata_list()}
+    except Exception as e:
+        # 参数不被当前模型支持：交给上层按能力缓存降级重试
+        new_body, retryable = thinking_capability.plan_retry(
+            e, extra_body or {}, *_llm_identity())
+        if extra_body is not None and retryable:
+            raise _ParamRejection(new_body, e) from e
+        raise
     messages = result.get("messages", [])
 
     tool_calls = []
@@ -1029,34 +1111,66 @@ def run_query(query: str, mode: str = "auto", history: list = None, files: list 
     return {"answer": answer, "tool_calls": tool_calls, "metadata": _metadata_list()}
 
 
+def run_query(query: str, mode: str = "auto", history: list = None, files: list = None,
+              external_docs: list = None, web_search: bool = False, assets_root: Path = None,
+              session_id: str = None, deep_think: str = LEVEL_OFF):
+    """执行一次问答（同步），返回 {answer, tool_calls, metadata}。
+
+    深度思考参数按当前模型自适应：理想参数被接口拒绝时，自动去参/降档重试。
+    """
+    level = normalize_level(deep_think)
+    provider, model = _llm_identity()
+    body = _initial_extra_body(level, model, provider)
+    for _ in range(_MAX_ADAPTIVE_ATTEMPTS):
+        try:
+            return _run_once(query, mode=mode, history=history, files=files,
+                             external_docs=external_docs, web_search=web_search,
+                             assets_root=assets_root, session_id=session_id,
+                             deep_think=level, extra_body=body)
+        except _ParamRejection as rj:
+            _safe_print(f"[react_agent] 深度思考参数 {body} 不被当前模型支持，"
+                        f"已自适应降级为 {rj.new_body} 后重试")
+            body = rj.new_body
+    # 重试上限内仍未成功：以无思考参数做最后一次尝试（保证问答可继续）
+    return _run_once(query, mode=mode, history=history, files=files,
+                     external_docs=external_docs, web_search=web_search,
+                     assets_root=assets_root, session_id=session_id,
+                     deep_think=level, extra_body={})
+
+
 # 写入会话交互日志时，单个工具返回结果保留的最大字符数（超出截断，避免日志膨胀）
 _TOOL_OUTPUT_LOG_LIMIT = 2000
 
 
-async def stream_query(query: str, mode: str = "auto", history: list = None, files: list = None,
-                       external_docs: list = None, web_search: bool = False, assets_root: Path = None,
-                       session_id: str = None):
+async def _stream_once(query: str, mode: str = "auto", history: list = None, files: list = None,
+                       external_docs: list = None, web_search: bool = False,
+                       assets_root: Path = None, session_id: str = None,
+                       deep_think: str = LEVEL_OFF, extra_body: dict = None):
     """流式执行问答，逐条 yield 事件字典。
 
     事件类型：
+      {"type": "reasoning_token", "text": str}  深度思考过程 token（灰色小字，可折叠）
       {"type": "thinking_token", "text": str}   LLM 推理过程 token（灰色显示）
       {"type": "answer_token", "text": str}     最终回答 token（黑色显示）
       {"type": "tool_call", "tool": str, "input": str}  工具开始调用
       {"type": "tool_result", "tool": str, "metadata": dict}  工具执行完毕，含实体/文档/关系图
       {"type": "finalize_answer"}   标记当前推理块为最终回答（前端转黑色）
-      {"type": "done", "metadata": list, "file_ops": list, "token_usage": dict}  全部结束；
-        file_ops 为本轮成功文件操作列表，token_usage 为本轮 token 用量
-        （LLM 未返回 usage 时为空 dict）
+      {"type": "done", "metadata": list, "file_ops": list, "token_usage": dict,
+       "reasoning_content": str}  全部结束；reasoning_content 为本轮完整思考过程文本
     """
     if mode not in MODE_INSTRUCTION:
         mode = "auto"
+    level = normalize_level(deep_think)
     _reset_metadata_ctx()
     _reset_file_ops_ctx()
     _set_assets_root(assets_root)
     _set_session_id(session_id)
     _set_reference_images(_build_reference_registry(external_docs))
-    agent = get_agent(web_search=web_search, mode=mode)
+    agent = get_agent(web_search=web_search, mode=mode, level=level, extra_body=extra_body)
     pinned = build_pinned_context(files, external_docs)
+    # 深度思考策略：用于提取思考过程（屏蔽各模型返回方式差异）
+    lc = app_core.get_llm_config()
+    strategy = select_strategy(lc["model"], lc["provider"])
 
     # 图像工具元数据基线：记录每次工具调用前的 metadata 长度，
     # on_tool_end 仅透传本次调用新增的条目，避免失败调用误挂上一次的图片卡片
@@ -1078,6 +1192,7 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
     cur_has_tools = False
     streamed_parts = []  # 本轮已流出的全部 LLM 文本（递归超限时兜底为答案）
     final_answer = ""    # 已确认的最终回答全文（最后一条不带 tool_calls 的消息）
+    reasoning_content = ""  # 本轮完整深度思考过程文本，done 事件携带并写入会话日志
     token_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     usage_seen = False   # 本轮是否有任一 LLM 消息返回了 usage 信息
 
@@ -1095,6 +1210,12 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
 
             elif etype == "on_chat_model_stream":
                 chunk = data.get("chunk")
+                # 深度思考过程：通过策略提取（屏蔽各模型返回方式差异）
+                reasoning = strategy.extract_reasoning(chunk)
+                if reasoning:
+                    reasoning_content += reasoning
+                    yield {"type": "reasoning_token", "text": reasoning}
+                # ReAct 推理 / 最终回答（content）
                 content = getattr(chunk, "content", "") or ""
                 if content:
                     streamed_parts.append(content)
@@ -1223,13 +1344,55 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
         _safe_print(f"[react_agent] 已达到最大执行轮次（{_recursion_limit()}），提前收尾")
         yield {"type": "finalize_answer", "text": text}
     except Exception as e:
+        # 参数不被当前模型支持：仅在尚未产出任何内容时交给上层降级重试，
+        # 避免前端收到重复的思考/回答片段；重试仍失败则按普通异常处理。
+        if extra_body is not None and not streamed_parts and not reasoning_content:
+            new_body, retryable = thinking_capability.plan_retry(
+                e, extra_body, *_llm_identity())
+            if retryable:
+                raise _ParamRejection(new_body, e) from e
         # LLM 调用异常（含安全管控、API Key 失效、网络错误等）统一翻译成可读提示，
         # 并继续 yield done 让前端正确收尾（不会卡死在"回答中"状态）
         _safe_print(f"[react_agent] LLM 调用异常：{type(e).__name__}: {e}")
         yield {"type": "error", "message": _humanize_llm_exception(e)}
 
     # 最终回答已通过 thinking_token + finalize_answer 流式输出给前端，
-    # 这里发送结束信号与汇总的工具元数据、本轮文件操作列表与 token 用量。
+    # 这里发送结束信号与汇总的工具元数据、本轮文件操作列表、token 用量与完整思考过程。
     yield {"type": "done", "metadata": _metadata_list(),
            "file_ops": _file_ops_list(),
-           "token_usage": token_usage if usage_seen else {}}
+           "token_usage": token_usage if usage_seen else {},
+           "reasoning_content": reasoning_content}
+
+
+async def stream_query(query: str, mode: str = "auto", history: list = None, files: list = None,
+                       external_docs: list = None, web_search: bool = False,
+                       assets_root: Path = None, session_id: str = None,
+                       deep_think: str = LEVEL_OFF):
+    """流式执行问答（自适应包装）。
+
+    按当前模型生成理想思考参数；若接口明确拒绝其中某个参数/取值，
+    自动降级重试（能力探测结果会被缓存，后续请求不再重复失败）。
+    """
+    level = normalize_level(deep_think)
+    provider, model = _llm_identity()
+    body = _initial_extra_body(level, model, provider)
+    for _ in range(_MAX_ADAPTIVE_ATTEMPTS):
+        try:
+            async for ev in _stream_once(
+                    query, mode=mode, history=history, files=files,
+                    external_docs=external_docs, web_search=web_search,
+                    assets_root=assets_root, session_id=session_id,
+                    deep_think=level, extra_body=body):
+                yield ev
+            return
+        except _ParamRejection as rj:
+            _safe_print(f"[react_agent] 深度思考参数 {body} 不被当前模型支持，"
+                        f"已自适应降级为 {rj.new_body} 后重试")
+            body = rj.new_body
+    # 重试上限内仍未成功：以无思考参数做最后一次尝试（保证问答可继续）
+    async for ev in _stream_once(
+            query, mode=mode, history=history, files=files,
+            external_docs=external_docs, web_search=web_search,
+            assets_root=assets_root, session_id=session_id,
+            deep_think=level, extra_body={}):
+        yield ev

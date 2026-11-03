@@ -375,6 +375,16 @@
   .log-ts { flex: none; font-size: 12px; color: #a2a8b5; font-variant-numeric: tabular-nums; }
   .log-body { padding: 12px 15px; font-size: 14px; line-height: 1.8; color: #243044; white-space: pre-wrap; word-break: break-word; }
   .log-body.log-mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; background: #f8fafc; color: #334155; }
+  /* 交互日志中的思考过程：与聊天气泡一致的灰色小字折叠块 */
+  .log-reasoning { margin: 0 15px 12px; border: 1px solid #eceef5; border-radius: 8px; background: #f7f8fc; }
+  .log-reasoning > summary { padding: 7px 10px; font-size: 12px; color: #8a93a8;
+                             cursor: pointer; user-select: none; list-style: none; }
+  .log-reasoning > summary::-webkit-details-marker { display: none; }
+  .log-reasoning > summary::before { content: '▸'; display: inline-block; margin-right: 5px;
+                                     transition: transform .15s; color: #aab4c8; }
+  .log-reasoning[open] > summary::before { transform: rotate(90deg); }
+  .log-reasoning .log-reasoning-body { padding: 8px 12px; font-size: 12.5px; line-height: 1.7;
+                                       color: #99a0b3; border-top: 1px solid #eceef5; }
   .log-attachments { padding: 0 15px 12px; font-size: 12.5px; color: #64748b; }
   .log-user { border-left: 3px solid #3b82f6; }
   .log-answer { border-left: 3px solid #10b981; }
@@ -645,6 +655,24 @@
   .web-toggle:hover { border-color: #aab4d4; background: #eef1ff; }
   .web-toggle.active { border-color: #667eea; background: #667eea; color: #fff; }
   .web-toggle.active:hover { background: #5568d3; }
+
+  /* 深度思考按钮：固定宽度、文案左对齐，复用 .web-toggle 外观 */
+  .deep-think-btn { width: 130px; flex-shrink: 0; justify-content: flex-start;
+                     font-family: inherit; outline: none; }
+  .deep-think-btn .tool-label { flex: 1; text-align: left; }
+
+  /* 深度思考过程：灰色小字可折叠块 */
+  .msg-deep-thinking { margin: 0 0 8px 0; border: 1px solid #eceef5; border-radius: 8px;
+                       background: #f7f8fc; overflow: hidden; }
+  .msg-deep-thinking > summary { padding: 6px 10px; font-size: 12px; color: #8a93a8;
+                                 cursor: pointer; user-select: none; list-style: none; }
+  .msg-deep-thinking > summary::-webkit-details-marker { display: none; }
+  .msg-deep-thinking > summary::before { content: '▸'; display: inline-block; margin-right: 5px;
+                                         transition: transform .15s; color: #aab4c8; }
+  .msg-deep-thinking[open] > summary::before { transform: rotate(90deg); }
+  .msg-deep-thinking .dt-content { padding: 8px 12px; font-size: 0.82em; line-height: 1.6;
+                                   color: #99a0b3; white-space: pre-wrap; word-break: break-word;
+                                   border-top: 1px solid #eceef5; }
 
   /* ＋ 弹出菜单：向上展开的浮层卡片（附件 + 检索模式互斥勾选项） */
   .plus-menu { position: absolute; left: 10px; bottom: 50px; z-index: 6; width: 200px; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; box-shadow: 0 8px 28px rgba(30,36,66,.16); padding: 6px; }

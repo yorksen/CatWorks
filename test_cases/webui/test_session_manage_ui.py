@@ -24,6 +24,15 @@ def _css():
     return (STATIC_DIR / "app.css").read_text(encoding="utf-8")
 
 
+def test_log_panel_renders_reasoning_block():
+    """交互日志中的模型回答展示思考过程（默认折叠）。"""
+    js = _js()
+    assert "e.type === 'answer'" in js
+    assert 'e.reasoning_content' in js
+    assert '<details class="log-reasoning">' in js
+    assert "log-reasoning" in _css()
+
+
 def test_panel_layout_below_new_session_button():
     html = _html()
     assert '<input type="text" id="sessSearchInput" placeholder="搜索会话名…"' in html

@@ -319,6 +319,19 @@ def test_persist_messages_assigns_incrementing_mid(sess_env):
     assert msgs[1]["events"] == [{"type": "done"}]
 
 
+def test_persist_messages_keeps_reasoning_content(sess_env):
+    """思考过程随消息一并落盘，会话恢复时据此重建思考块。"""
+    sess = sess_env.create_session()
+    sess_env.append_session_messages(sess["id"], [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a", "reasoning_content": "先分析问题…"},
+        {"role": "assistant", "content": "b"},
+    ])
+    msgs = sess_env.get_session(sess["id"])["messages"]
+    assert msgs[1]["reasoning_content"] == "先分析问题…"
+    assert "reasoning_content" not in msgs[2]
+
+
 # ---- 路由契约（Handler 替身）
 
 @pytest.fixture()
@@ -440,6 +453,14 @@ def test_route_delete_purges_editor_state(api_env, sess_env, editor_state_module
     _post(h, f"/api/sessions/{sid}/delete", {})
     assert es.get_current(sid) is None
     assert es.dirty_paths(sid) == []
+
+
+def test_read_session_log_keeps_reasoning_content(sess_env):
+    """交互日志的 answer 条目保留思考过程，供日志面板展示。"""
+    sid = sess_env.create_session("s")["id"]
+    sess_env.append_session_log(sid, "answer", text="答", reasoning_content="想了 99 字")
+    entries = sess_env.read_session_log(sid)
+    assert entries[-1]["reasoning_content"] == "想了 99 字"
 
 
 def test_route_unknown_subpath_404(api_env, sess_env):

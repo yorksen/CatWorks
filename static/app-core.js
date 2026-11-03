@@ -115,6 +115,11 @@ const MODE_LABELS = {
   none: '无知识库', auto: '自动检索', entity: '实体检索', vector: '向量检索', hybrid: 'BM25向量检索'
 };
 
+// 深度思考档位：循环切换 关闭→低→高→最高→关闭
+const DEEP_THINK_LEVELS = ['off', 'low', 'high', 'max'];
+const DEEP_THINK_LABELS = {off: '关闭', low: '低', high: '高', max: '最高'};
+let currentDeepThink = 'off';
+
 // UI 偏好持久化：检索模式 + 联网搜索开关 + 上传解析开关 + 当前会话，由后端存 JSON，重启 app 后注入还原
 function saveUiPrefs() {
   try {
@@ -125,7 +130,8 @@ function saveUiPrefs() {
         mode: currentMode,
         webSearch: document.getElementById('webSearchInput')?.checked === true,
         docParse: document.getElementById('docParseInput')?.checked === true,
-        sessionId: currentSessionId
+        sessionId: currentSessionId,
+        deepThink: currentDeepThink
       })
     });
   } catch (e) { /* 保存失败静默 */ }
@@ -153,6 +159,10 @@ function restoreUiPrefs() {
         input.checked = true;
         document.getElementById('docParseToggle')?.classList.add('active');
       }
+    }
+    if (prefs.deepThink && DEEP_THINK_LEVELS.includes(prefs.deepThink)) {
+      currentDeepThink = prefs.deepThink;
+      updateDeepThinkBtn();
     }
   } catch (e) { /* 偏好损坏时回退默认 */ }
 }
@@ -192,6 +202,31 @@ document.querySelectorAll('.plus-menu-item[data-mode]').forEach(btn => {
     saveUiPrefs();
   });
   wrap.classList.toggle('active', input.checked);
+})();
+
+// 深度思考按钮：循环切换 关闭→低→高→最高→关闭，宽度固定，进行中时禁止切换
+function updateDeepThinkBtn() {
+  const btn = document.getElementById('deepThinkBtn');
+  if (!btn) return;
+  const label = btn.querySelector('.tool-label');
+  if (label) label.textContent = '深度思考：' + DEEP_THINK_LABELS[currentDeepThink];
+  btn.classList.toggle('active', currentDeepThink !== 'off');
+}
+(function setupDeepThinkBtn() {
+  const btn = document.getElementById('deepThinkBtn');
+  if (!btn) return;
+  updateDeepThinkBtn();
+  btn.addEventListener('click', () => {
+    // 问答进行中时禁止切换
+    if (curInflight()) {
+      if (typeof showToast === 'function') showToast('问答进行中，无法切换深度思考');
+      return;
+    }
+    const idx = DEEP_THINK_LEVELS.indexOf(currentDeepThink);
+    currentDeepThink = DEEP_THINK_LEVELS[(idx + 1) % DEEP_THINK_LEVELS.length];
+    updateDeepThinkBtn();
+    saveUiPrefs();
+  });
 })();
 
 // 上传解析开关：开启后上传/拖入的 doc/docx/pdf 走富解析（图片落盘+视觉模型
@@ -379,7 +414,7 @@ function editMsg(el) {
 }
 
 // 向聊天列表追加一条消息
-function appendMsg(role, text, tools, msgId, attachments, extAttachments) {
+function appendMsg(role, text, tools, msgId, attachments, extAttachments, reasoningContent) {
   const list = document.getElementById('chatList');
   const wrap = document.createElement('div');
   wrap.className = 'msg msg-' + role;
@@ -403,7 +438,12 @@ function appendMsg(role, text, tools, msgId, attachments, extAttachments) {
     const toolsHtml = (tools && tools.length)
       ? `<div class="msg-tools">调用工具：${tools.map(t => `<span class="tool-chip">${escapeHtml(t)}</span>`).join('')}</div>`
       : '';
-    html = `<div class="msg-bubble">${textHtml}${toolsHtml}${actionsHtml({})}</div>`;
+    // 深度思考过程：灰色小字可折叠块，仅当有内容时渲染
+    const reasoningHtml = (role === 'ai' && reasoningContent)
+      ? `<details class="msg-deep-thinking"><summary>深度思考</summary>`
+        + `<div class="dt-content">${escapeHtml(reasoningContent)}</div></details>`
+      : '';
+    html = `<div class="msg-bubble">${reasoningHtml}${textHtml}${toolsHtml}${actionsHtml({})}</div>`;
   }
   wrap.innerHTML = html;
   list.appendChild(wrap);
@@ -724,6 +764,23 @@ function applyStreamEvent(rec, ev) {
   // 仅当该记录属于当前显示的会话时才跟随滚动
   const scroll = () => { if (rec.sid === currentSessionId) scrollToBottom(list, false); };
   switch (ev.type) {
+    case 'reasoning_token':
+      // 深度思考过程：灰色小字、可折叠，插入在回答块之前
+      if (!rec.reasoningBlock) {
+        rec.reasoningBlock = document.createElement('details');
+        rec.reasoningBlock.className = 'msg-deep-thinking';
+        rec.reasoningBlock.open = false;  // 默认折叠
+        const summary = document.createElement('summary');
+        summary.textContent = '深度思考';
+        rec.reasoningBlock.appendChild(summary);
+        rec.reasoningContent = document.createElement('div');
+        rec.reasoningContent.className = 'dt-content';
+        rec.reasoningBlock.appendChild(rec.reasoningContent);
+        rec.bubble.insertBefore(rec.reasoningBlock, rec.curBlock);
+      }
+      rec.reasoningContent.textContent += ev.text;
+      scroll();
+      break;
     case 'thinking_token':
       rec.curBlock.textContent += ev.text;
       scroll();
@@ -912,7 +969,8 @@ async function ask() {
         session_id: currentSessionId,
         history: rec.hist.map(h => ({role: h.role, content: h.content})),
         // 附件元信息（仅名称+类型，不含全文），用于会话恢复时重建附件胶囊
-        msg_attachments: fileAtts.concat(docAtts)
+        msg_attachments: fileAtts.concat(docAtts),
+        deep_think: currentDeepThink
       }),
       signal: rec.abortCtrl.signal
     });
