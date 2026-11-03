@@ -137,6 +137,29 @@ def test_stream_query_passes_recursion_limit(monkeypatch):
     assert agent.config == {"recursion_limit": 80}
 
 
+def test_finalize_does_not_backup_chat_images(monkeypatch, tmp_path):
+    """聊天正文里的临时图片引用不做资产备份（未落盘时资产目录不应出现图片）。"""
+    calls = []
+    monkeypatch.setattr(
+        ra.tools_fileops, "_migrate_session_images_in_md",
+        lambda *a, **k: calls.append(a) or ("", []),
+    )
+    answer = "![图](/api/session_ext_image?sid=s1&key=k.jpg)"
+
+    async def _events():
+        yield {"event": "on_chat_model_end",
+               "data": {"output": SimpleNamespace(tool_calls=[], content=answer)}}
+
+    agent = _FakeStreamAgent(_events)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
+    events = _run_stream(agent, assets_root=tmp_path, session_id="s1")
+
+    finals = [e for e in events if e["type"] == "finalize_answer"]
+    assert finals == [{"type": "finalize_answer", "text": answer}]
+    assert calls == []                       # 不再触发任何图片迁移/备份
+    assert not (tmp_path / "images").exists()  # 资产目录未落任何预览图
+
+
 # ---- run_query 同步问答
 
 def test_run_query_returns_answer_tool_calls_metadata(monkeypatch):
