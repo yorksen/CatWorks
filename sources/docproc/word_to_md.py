@@ -542,7 +542,8 @@ def _write_plaintext_pages(text, stem, src_dir, page_chars):
 
 def convert_word_to_md(word_path, page_chars=PAGE_CHAR_LIMIT,
                        out_dir=None, images_root=None, convert_dir=None,
-                       enhance=True):
+                       enhance=True, save_images=None, translate=None,
+                       progress=None):
     """将单个 .doc/.docx 转为多个 md 文件，返回输出路径列表。
 
     线程安全前提：每个文档的 stem 唯一，拥有独立的 images/<stem>/ 目录和
@@ -552,9 +553,19 @@ def convert_word_to_md(word_path, page_chars=PAGE_CHAR_LIMIT,
       out_dir      md 输出目录（默认 SOURCE_DIR）
       images_root  图片根目录（默认 IMAGES_ROOT），其下按 stem 分子目录
       convert_dir  .doc→.docx 临时转换目录（默认 DOC_CONVERT_DIR）
-    enhance=False 时跳过图片提取/LLM 描述与翻译，仅解析文本与表格，
-    适合"临时文件转 md 作为上下文、即用即删"的快速场景。
+    解析档位由 save_images / translate 两个独立开关控制：
+      save_images  图片提取、落盘与视觉模型描述；
+      translate    非中文内容批量附中文翻译。
+    两者缺省（None）时回退到 enhance 取值——enhance=True 等价于两者均 True，
+    保持既有调用点零改动；enhance=False 时仅解析文本与表格，图片输出
+    [图片] 占位，适合"临时文件转 md 作为上下文"的快速场景。
+    progress(frac)：可选进度回调（0~1），在解析完成（0.6）与翻译完成（0.9）
+    两个节点上报，供上传链路把解析/翻译耗时折算进进度条。
     """
+    if save_images is None:
+        save_images = enhance
+    if translate is None:
+        translate = enhance
     word_path = Path(word_path)
     stem = word_path.stem
 
@@ -588,22 +599,27 @@ def convert_word_to_md(word_path, page_chars=PAGE_CHAR_LIMIT,
 
     doc = Document(str(docx_path))
 
-    if enhance:
+    if save_images:
         images_dir = (Path(images_root) if images_root else IMAGES_ROOT) / stem
         images_dir.mkdir(parents=True, exist_ok=True)
         # md 文件到图片目录的相对路径
         img_rel = os.path.relpath(images_dir, src_dir)
         describer = get_image_describer()
-        translator = get_translator()
 
         parallel_utils.log(f"[{stem}] 解析文档...")
         blocks = parse_blocks(doc, images_dir, img_rel, describer, save_images=True)
-
-        parallel_utils.log(f"[{stem}] 翻译非中文内容...")
-        apply_translations(blocks, translator)
     else:
-        # 快速路径：不碰图片，无需 describer/translator/图片目录
+        # 快速路径：不碰图片，无需 describer/图片目录
         blocks = parse_blocks(doc, src_dir, ".", None, save_images=False)
+
+    if progress:
+        progress(0.6)   # 正文/图片解析完成
+
+    if translate:
+        parallel_utils.log(f"[{stem}] 翻译非中文内容...")
+        apply_translations(blocks, get_translator())
+        if progress:
+            progress(0.9)   # 翻译完成
 
     pages = split_pages(blocks, page_chars)
     width = max(3, len(str(len(pages))))

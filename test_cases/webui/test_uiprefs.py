@@ -28,16 +28,19 @@ def prefs_file(tmp_path, monkeypatch):
 def test_load_ui_prefs_returns_defaults_when_missing(prefs_file):
     """文件不存在时返回默认偏好。"""
     prefs = uiprefs.load_ui_prefs()
-    assert prefs == {"mode": "none", "webSearch": False, "sessionId": None}
+    assert prefs == {"mode": "none", "webSearch": False, "docParse": False,
+                     "sessionId": None}
 
 
 def test_load_ui_prefs_returns_saved_values(prefs_file):
     """已保存的偏好能被正确读取。"""
     prefs_file.write_text(json.dumps({
-        "mode": "hybrid", "webSearch": True, "sessionId": "abc123"
+        "mode": "hybrid", "webSearch": True, "docParse": True,
+        "sessionId": "abc123"
     }), encoding="utf-8")
     prefs = uiprefs.load_ui_prefs()
-    assert prefs == {"mode": "hybrid", "webSearch": True, "sessionId": "abc123"}
+    assert prefs == {"mode": "hybrid", "webSearch": True, "docParse": True,
+                     "sessionId": "abc123"}
 
 
 def test_load_ui_prefs_invalid_mode_falls_back(prefs_file):
@@ -58,19 +61,22 @@ def test_load_ui_prefs_corrupted_json_returns_defaults(prefs_file):
 
 def test_save_ui_prefs_writes_file(prefs_file):
     """保存后文件内容正确。"""
-    uiprefs.save_ui_prefs(mode="vector", web_search=True, session_id="s1")
+    uiprefs.save_ui_prefs(mode="vector", web_search=True, session_id="s1",
+                          doc_parse=True)
     data = json.loads(prefs_file.read_text(encoding="utf-8"))
-    assert data == {"mode": "vector", "webSearch": True, "sessionId": "s1"}
+    assert data == {"mode": "vector", "webSearch": True, "docParse": True,
+                    "sessionId": "s1"}
 
 
 def test_save_ui_prefs_partial_update(prefs_file):
     """仅更新传入的字段，未传入字段保留旧值。"""
     prefs_file.write_text(json.dumps({
-        "mode": "hybrid", "webSearch": True, "sessionId": "old"
+        "mode": "hybrid", "webSearch": True, "docParse": True, "sessionId": "old"
     }), encoding="utf-8")
     prefs = uiprefs.save_ui_prefs(mode="entity")
     assert prefs["mode"] == "entity"
     assert prefs["webSearch"] is True       # 未传入，保留
+    assert prefs["docParse"] is True        # 未传入，保留
     assert prefs["sessionId"] == "old"      # 未传入，保留
 
 

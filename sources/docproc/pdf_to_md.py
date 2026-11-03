@@ -691,8 +691,13 @@ def _make_renderer(pdf_path, page_count):
     return renderer
 
 
-def _convert(pdf_path, out_dir, images_root, enhance):
-    """解析 PDF 为分页 md，返回 (输出路径列表, 失败页序号列表)。"""
+def _convert(pdf_path, out_dir, images_root, save_images, translate,
+             progress=None):
+    """解析 PDF 为分页 md，返回 (输出路径列表, 失败页序号列表)。
+
+    progress(frac)：可选进度回调（0~1），每页完成（含该页图片处理与翻译）
+    后按页推进，供上传链路把解析/翻译耗时折算进进度条。
+    """
     pdf_path = Path(pdf_path)
     _require_pdf(pdf_path)
     stem = pdf_path.stem
@@ -708,17 +713,19 @@ def _convert(pdf_path, out_dir, images_root, enhance):
         raise RuntimeError(f"PDF 没有可解析的页面：{pdf_path.name}")
 
     renderer = None
-    if enhance:
+    translator = None
+    if save_images:
         images_dir = (Path(images_root) if images_root else IMAGES_ROOT) / stem
         images_dir.mkdir(parents=True, exist_ok=True)
         img_rel = os.path.relpath(images_dir, src_dir)
         describer = get_image_describer()
-        translator = get_translator()
         # 矢量图形与无法解码的扫描页图片，按需用 pdfium 渲染兜底
         renderer = _make_renderer(pdf_path, page_count)
         parallel_utils.log(f"[{stem}] 解析 PDF（共 {page_count} 页）...")
     else:
-        images_dir, img_rel, describer, translator = src_dir, ".", None, None
+        images_dir, img_rel, describer = src_dir, ".", None
+    if translate:
+        translator = get_translator()
 
     width = max(3, len(str(page_count)))
     out_files, failed = [], []
@@ -727,7 +734,7 @@ def _convert(pdf_path, out_dir, images_root, enhance):
         for i, page in enumerate(_iter_page_layouts(pdf_path), 1):
             try:
                 blocks = _page_blocks(page, i, renderer, images_dir, img_rel,
-                                      describer, enhance, state)
+                                      describer, save_images, state)
                 if translator is not None:
                     word_to_md.apply_translations(blocks, translator)
                 text = "\n".join(word_to_md.render_block(b) for b in blocks)
@@ -740,6 +747,8 @@ def _convert(pdf_path, out_dir, images_root, enhance):
             md_path = src_dir / f"{stem}_page_{i:0{width}d}.md"
             md_path.write_text(text, encoding="utf-8")
             out_files.append(md_path)
+            if progress:
+                progress(i / page_count)   # 逐页推进（含图片描述与翻译耗时）
     finally:
         if renderer is not None:
             renderer.close()
@@ -752,7 +761,8 @@ def _convert(pdf_path, out_dir, images_root, enhance):
     return out_files, failed
 
 
-def convert_pdf_to_md(pdf_path, out_dir=None, images_root=None, enhance=True):
+def convert_pdf_to_md(pdf_path, out_dir=None, images_root=None, enhance=True,
+                      save_images=None, translate=None, progress=None):
     """将单个 PDF 转为多个分页 md 文件，返回输出路径列表。
 
     线程安全前提：每个文档的 stem 唯一，拥有独立的 images/<stem>/ 目录和
@@ -761,10 +771,18 @@ def convert_pdf_to_md(pdf_path, out_dir=None, images_root=None, enhance=True):
     可选目录参数（缺省走正式 Wiki 目录）：
       out_dir      md 输出目录（默认 SOURCE_DIR）
       images_root  图片根目录（默认 IMAGES_ROOT），其下按 stem 分子目录
-    enhance=False 时跳过图片提取/落盘/LLM 描述与翻译，仅解析文本与表格，
-    适合"临时文件转 md 作为上下文、即用即删"的快速场景。
+    解析档位由 save_images / translate 两个独立开关控制（语义同
+    word_to_md.convert_word_to_md）；缺省（None）时回退到 enhance 取值，
+    保持既有调用点零改动。enhance=False 时跳过图片提取/落盘/LLM 描述与翻译，
+    仅解析文本与表格，适合"临时文件转 md 作为上下文、即用即删"的快速场景。
+    progress(frac)：可选进度回调（0~1），逐页推进（含翻译耗时）。
     """
-    return _convert(pdf_path, out_dir, images_root, enhance)[0]
+    if save_images is None:
+        save_images = enhance
+    if translate is None:
+        translate = enhance
+    return _convert(pdf_path, out_dir, images_root, save_images, translate,
+                    progress=progress)[0]
 
 
 def process_file(file_path):
@@ -773,7 +791,8 @@ def process_file(file_path):
     存在失败页时返回 None，使 ingest 的失败清单包含该文件（不静默成功）；
     失败页仍会产出占位提示文档，其余页正常入库。
     """
-    files, failed = _convert(file_path, None, None, enhance=True)
+    files, failed = _convert(file_path, None, None, save_images=True,
+                             translate=True)
     return None if failed else files
 
 

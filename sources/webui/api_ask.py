@@ -24,7 +24,8 @@ from .uploads import (
     CONTEXT_MAX_UPLOAD_BYTES, ParseAborted, _extract_context_file_text,
     _parse_external_docs, _parse_pinned_files,
     delete_session_ext_file, resolve_ref_docs, save_session_ext_file,
-    save_session_ext_image, store_session_docs,
+    save_session_ext_file_as, save_session_ext_image, session_ext_dir,
+    store_session_docs,
 )
 
 # 流式问答共用的长期事件循环（懒启动、守护线程，随进程退出）
@@ -36,6 +37,23 @@ _stream_loop_lock = threading.Lock()
 _PARSE_TASKS = {}
 _parse_tasks_lock = threading.Lock()
 _TASK_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+
+
+def _purge_parse_task_artifacts(task):
+    """清理解析任务已落盘的半成品（取消 / 中止 / 连接中断时调用，幂等）。
+
+    delete_session_ext_file 对 .md key 会自动联动删除其富解析图片目录
+    （images/<stem>.<hash8>/）；task["image_dirs"] 兜底覆盖「图片已迁移但
+    key 尚未写入」的孤儿目录。
+    """
+    sid = task.get("sid")
+    for key in task.get("keys", []):
+        if sid:
+            delete_session_ext_file(sid, key)
+    task["keys"] = []
+    for d in task.get("image_dirs", []):
+        shutil.rmtree(d, ignore_errors=True)
+    task["image_dirs"] = []
 
 
 def _get_stream_loop():
@@ -73,17 +91,16 @@ class AskApiMixin:
                 if task is not None:
                     task["stop"].set()
             if task is not None:
-                for key in task["keys"]:
-                    if task.get("sid"):
-                        delete_session_ext_file(task["sid"], key)
-                task["keys"] = []
+                _purge_parse_task_artifacts(task)
             self._send_json({"ok": True})
         elif path == "/api/context/parse":
             # 临时上下文文件：仅解析为文本回传给前端作为问答上下文，
             # 不落 Raw、不建索引，转换产物全部放在临时目录并用完即删。
             # task_id 必填，响应为流式 NDJSON：
-            #   {"type":"progress","task_id":..,"pct":15|30|50|70|90} 若干行
+            #   {"type":"progress","task_id":..,"pct":15~90} 若干行
             #   {"type":"result",...} / {"type":"aborted",..} / {"type":"error",..} 收尾
+            # 可选字段 enhance=true：开启「上传解析」富解析档位（图片落盘+视觉
+            # 模型描述+英译中翻译），内嵌图片持久化到 SessionFiles/<sid>/images/
             ctype = self.headers.get("Content-Type", "")
             if not ctype.startswith("multipart/form-data"):
                 self._send_json({"ok": False, "error": "需要 multipart/form-data"}, 400)
@@ -91,10 +108,12 @@ class AskApiMixin:
             pairs, mfields = parse_multipart(body, ctype)
             session_id = (mfields.get("session_id") or "").strip() or None
             task_id = (mfields.get("task_id") or "").strip()
+            enhance = (mfields.get("enhance") or "").strip().lower() == "true"
             if not _TASK_ID_RE.match(task_id):
                 self._send_json({"ok": False, "error": "缺少或非法的 task_id"}, 400)
                 return True
-            task = {"stop": threading.Event(), "keys": [], "sid": session_id}
+            task = {"stop": threading.Event(), "keys": [], "image_dirs": [],
+                    "sid": session_id}
             with _parse_tasks_lock:
                 _PARSE_TASKS[task_id] = task
 
@@ -116,6 +135,9 @@ class AskApiMixin:
             work_root = None
             try:
                 work_root = tempfile.mkdtemp(prefix="wiki_ctx_")
+                # 富解析图片最终落盘根目录（无会话时退化为轻量档位，见 uploads）
+                images_dest = (session_ext_dir(session_id) / "images") \
+                    if (enhance and session_id) else None
                 docs, skipped = [], []
                 seen = set()
                 aborted = False
@@ -176,9 +198,15 @@ class AskApiMixin:
                     sub = Path(work_root) / f"f{idx}"
                     sub.mkdir(parents=True, exist_ok=True)
                     try:
-                        text = _extract_context_file_text(
+                        text, image_sub = _extract_context_file_text(
                             safe, payload, sub,
-                            progress=_progress, should_stop=task["stop"].is_set)
+                            progress=_progress, should_stop=task["stop"].is_set,
+                            save_images=enhance, translate=enhance,
+                            images_dest_root=images_dest)
+                        if image_sub:
+                            # 图片已迁移到 SessionFiles：立即登记，保证取消时
+                            # 能清理（即使后续 key 写入前被中止）
+                            task["image_dirs"].append(str(images_dest / image_sub))
                     except ParseAborted:
                         aborted = True
                         break
@@ -195,7 +223,13 @@ class AskApiMixin:
                         if task["stop"].is_set():
                             aborted = True
                             break
-                        key = save_session_ext_file(session_id, safe, text)
+                        if image_sub:
+                            # 富解析：key 哈希在解析期已确定，与图片目录同名
+                            # （<stem>.<hash8>），删除 key 时可反推图片目录
+                            key = save_session_ext_file_as(
+                                session_id, image_sub + ".md", text)
+                        else:
+                            key = save_session_ext_file(session_id, safe, text)
                         if key:
                             task["keys"].append(key)
                         _progress(90)
@@ -214,10 +248,7 @@ class AskApiMixin:
                     print(f"[临时上下文] {safe}（{len(payload)} 字节 → {len(text)} 字符）")
                 if aborted:
                     # 中止：清理本任务已落盘的全部半成品
-                    for key in task["keys"]:
-                        if session_id:
-                            delete_session_ext_file(session_id, key)
-                    task["keys"] = []
+                    _purge_parse_task_artifacts(task)
                     _emit({"type": "aborted", "task_id": task_id})
                 else:
                     # F 检查点（100%）：结果就绪
@@ -225,10 +256,7 @@ class AskApiMixin:
                            "docs": docs, "skipped": skipped})
             except (BrokenPipeError, ConnectionResetError):
                 # 连接中断（刷新页面/点 × 中止 XHR）视为取消：清理半成品
-                for key in task["keys"]:
-                    if task.get("sid"):
-                        delete_session_ext_file(task["sid"], key)
-                task["keys"] = []
+                _purge_parse_task_artifacts(task)
             except Exception as e:
                 try:
                     _emit({"type": "error", "task_id": task_id,

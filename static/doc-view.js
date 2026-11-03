@@ -18,7 +18,18 @@ function renderMarkdown(src, baseDir) {
     return /\.(md|markdown|png|jpe?g|gif|svg|webp|bmp|pdf|txt|doc|docx|xls|xlsx|ppt|pptx|csv|json|yaml|yml)$/i.test(trimmed)
       || /\.(md|markdown|png|jpe?g|gif|svg|webp|bmp|pdf|txt)$/i.test(trimmed);
   };
-  const assetUrl = path => currentSessionId ? '/assets/' + encodeURIComponent(currentSessionId) + '/' + encodeURIComponent(path.trim()) : path;
+  // 资产路由 URL：逐段「先解码再编码」。md 引用可能已按 URL 规范编码（写入侧
+  // 空格→%20、括号→%28/%29），也可能为历史裸空格/中文引用；统一解码后按段编码，
+  // 服务端 unquote 一次即还原为磁盘路径。解码失败（孤立 % 等）按原段编码。
+  const assetUrl = path => {
+    if (!currentSessionId) return path;
+    const enc = seg => {
+      try { seg = decodeURIComponent(seg); } catch (_e) { /* 原样 */ }
+      return encodeURIComponent(seg);
+    };
+    return '/assets/' + encodeURIComponent(currentSessionId) + '/'
+      + String(path).trim().split('/').map(enc).join('/');
+  };
   // 把相对路径按 baseDir 解析成资产根内的相对路径（支持 ./ 与 ../）
   const resolvePath = p => {
     const rel = (p || '').trim();
@@ -32,9 +43,12 @@ function renderMarkdown(src, baseDir) {
     }
     return out.join('/');
   };
+  // URL 部分允许一层成对括号（如历史引用 images/xxx (1)/a.jpg），否则会在
+  // 「 (1)」的 ) 处提前截断；写入侧新引用已按 URL 规范编码，不含裸括号
+  const MD_URL = '([^()]+(?:\\([^()]*\\)[^()]*)*)';
   const inline = s => s
     .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt, url) => {
+    .replace(new RegExp('!\\[([^\\]]*)\\]\\(' + MD_URL + '\\)', 'g'), (_m, alt, url) => {
       if (!isAssetPath(url)) return '<img src="' + url + '" alt="' + esc(alt) + '" loading="lazy">';
       // 主路径按 md 所在目录解析；文档未按该目录组织图片时（历史资产），
       // 由 data-fallback 回退到资产根相对路径，避免旧文档图片失效
@@ -43,7 +57,7 @@ function renderMarkdown(src, baseDir) {
       const attr = fb === primary ? '' : ' data-fallback="' + fb + '"';
       return '<img src="' + primary + '" alt="' + esc(alt) + '" loading="lazy"' + attr + '>';
     })
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, text, url) => {
+    .replace(new RegExp('\\[([^\\]]+)\\]\\(' + MD_URL + '\\)', 'g'), (_m, text, url) => {
       if (isAssetPath(url)) return '<a href="' + assetUrl(resolvePath(url)) + '" target="_blank" rel="noopener">' + text + '</a>';
       return '<a href="' + url + '" target="_blank" rel="noopener">' + text + '</a>';
     })
