@@ -123,11 +123,29 @@ function bindProviderToggle(providerSelId, cloudRowId, dashRowId, localRowIds) {
 bindProviderToggle('cfgLlmProvider', 'llmModelRow', 'llmDashKeyRow', ['llmLocalModelRow', 'llmLocalUrlRow', 'llmLocalKeyRow']);
 bindProviderToggle('cfgEmbProvider', 'embModelRow', 'embDashKeyRow', ['embLocalModelRow', 'embLocalUrlRow', 'embLocalKeyRow']);
 bindProviderToggle('cfgVisionProvider', 'visionModelRow', 'visionDashKeyRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);
+// LLM provider 切换时，把温度行节点移动到"当前显示的 API Key 行"后面（始终紧贴 Key 设置）
+document.getElementById('cfgLlmProvider').addEventListener('change', () => {
+  repositionLlmTemperatureRow();
+});
 // 视觉模型 temperature 仅 local（OpenAI 兼容）端点生效，需在 provider 切换时联动显隐
 document.getElementById('cfgVisionProvider').addEventListener('change', () => {
   document.getElementById('visionTemperatureRow').style.display =
     document.getElementById('cfgVisionProvider').value === 'local' ? '' : 'none';
 });
+
+// 将温度行节点移动到"当前显示的 API Key 行"的正后方（DashScope → DashScope Key 行，local → local Key 行）
+// 这样温度行始终紧贴对应 provider 的 API Key 设置，而不是固定死在某个位置
+function repositionLlmTemperatureRow() {
+  const isLocal = document.getElementById('cfgLlmProvider').value === 'local';
+  const keyRowId = isLocal ? 'llmLocalKeyRow' : 'llmDashKeyRow';
+  const keyRow = document.getElementById(keyRowId);
+  const tempRow = document.getElementById('llmTemperatureRow');
+  if (!keyRow || !tempRow) return;
+  const parent = keyRow.parentNode;
+  if (tempRow.nextSibling !== keyRow.nextSibling) {
+    parent.insertBefore(tempRow, keyRow.nextSibling);
+  }
+}
 
 // 采样温度档位：0.0 ~ 1.5（步进 0.1），超 1.5 为高风险区不暴露
 // 带分档描述，帮助用户理解各档适用场景
@@ -337,6 +355,9 @@ async function openSettings() {
     // Vision temperature 仅 local 端点生效
     document.getElementById('visionTemperatureRow').style.display =
       (c.vision_provider || 'dashscope') === 'local' ? '' : 'none';
+    // LLM 温度行始终显示（DashScope / local 都支持），并移动到当前显示的 API Key 行后面
+    document.getElementById('llmTemperatureRow').style.display = '';
+    repositionLlmTemperatureRow();
     syncDashscopeRequired();
     // 以当前配置为"默认配置"快照（所有 API Key 置空），供"恢复默认配置"按钮使用
     _defaultConfigSnapshot = {
@@ -452,6 +473,8 @@ function resetToDefaultConfig() {
   syncProviderUI('cfgVisionProvider', 'visionModelRow', 'visionDashKeyRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);
   document.getElementById('visionTemperatureRow').style.display =
     (d.vision_provider || 'dashscope') === 'local' ? '' : 'none';
+  document.getElementById('llmTemperatureRow').style.display = '';
+  repositionLlmTemperatureRow();
   syncDashscopeRequired();
   showToast('已恢复默认配置，记得点击「应用」保存');
 }
