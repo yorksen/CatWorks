@@ -409,6 +409,96 @@ function _mdInsertBlock(text) {
   _afterManualEdit(ta);
 }
 
+// ===== 划网格快速创建表格（仿 Word 网格选择插入） =====
+// 点击工具条「表格」按钮或按 ⌘T：在按钮下方弹出 10 列 × 8 行网格，
+// 悬停高亮左上预选区并实时显示「列 × 行」，点击确认后在光标处插入对应尺寸 Markdown 表格。
+const _MD_TP_MAX_COLS = 10, _MD_TP_MAX_ROWS = 8;
+
+function _mdTablePickerHtml() {
+  let cells = '';
+  for (let r = 1; r <= _MD_TP_MAX_ROWS; r++)
+    for (let c = 1; c <= _MD_TP_MAX_COLS; c++)
+      cells += '<span class="md-tp-cell" data-c="' + c + '" data-r="' + r + '"></span>';
+  return '<div class="md-table-picker" id="mdTablePicker" hidden onmousedown="event.preventDefault()">' +
+    '<div class="md-tp-grid">' + cells + '</div>' +
+    '<div class="md-tp-label">1 × 1</div></div>';
+}
+
+// 生成 C 列 × R 内容行（含表头）的 Markdown 表格源码；R=1 时仍保留 1 行数据行（最小合法结构）
+function _mdTableMd(cols, rows) {
+  const head = '| ' + Array.from({ length: cols }, (_, i) => '列' + (i + 1)).join(' | ') + ' |';
+  const sep = '| ' + Array(cols).fill('---').join(' | ') + ' |';
+  const body = '| ' + Array(cols).fill('内容').join(' | ') + ' |';
+  return [head, sep].concat(Array(Math.max(rows - 1, 1)).fill(body)).join('\n');
+}
+
+// 高亮左上 c×r 预选区并刷新尺寸文字；c/r 为 0 时清除高亮、恢复默认显示
+function _mdTpHighlight(p, c, r) {
+  const cells = p.querySelectorAll('.md-tp-cell');
+  for (const cell of cells) {
+    const on = c > 0 && Number(cell.dataset.c) <= c && Number(cell.dataset.r) <= r;
+    cell.classList.toggle('on', on);
+  }
+  p.querySelector('.md-tp-label').textContent = (c > 0 ? c : 1) + ' × ' + (r > 0 ? r : 1);
+}
+
+function _mdTpOutside(ev) {
+  const p = document.getElementById('mdTablePicker');
+  if (!p) { _mdTpUnbindGlobal(); return; }   // 退出编辑态后弹框随面板销毁，兜底解绑
+  if (ev.target.closest('#mdTablePicker') || ev.target.closest('[data-cmd="table"]')) return;
+  _mdCloseTablePicker();
+}
+
+function _mdTpEsc(ev) {
+  if (ev.key === 'Escape') { ev.stopPropagation(); _mdCloseTablePicker(); }
+}
+
+function _mdTpUnbindGlobal() {
+  document.removeEventListener('mousedown', _mdTpOutside, true);
+  document.removeEventListener('keydown', _mdTpEsc, true);
+}
+
+function _mdCloseTablePicker() {
+  const p = document.getElementById('mdTablePicker');
+  if (p) p.hidden = true;
+  _mdTpUnbindGlobal();
+}
+
+function _mdBindTablePicker(p) {
+  const grid = p.querySelector('.md-tp-grid');
+  grid.addEventListener('mouseover', (ev) => {
+    const cell = ev.target.closest('.md-tp-cell');
+    if (cell) _mdTpHighlight(p, Number(cell.dataset.c), Number(cell.dataset.r));
+  });
+  grid.addEventListener('mouseleave', () => _mdTpHighlight(p, 0, 0));
+  grid.addEventListener('click', (ev) => {
+    const cell = ev.target.closest('.md-tp-cell');
+    if (!cell) return;
+    const md = _mdTableMd(Number(cell.dataset.c), Number(cell.dataset.r));
+    _mdCloseTablePicker();
+    _mdInsertBlock(md);   // 复用既有插入：空行隔离 + 撤销快照 + 光标落到表格末尾
+  });
+}
+
+function _mdToggleTablePicker() {
+  const tb = document.getElementById('mdToolbar');
+  if (!tb) return;
+  let p = document.getElementById('mdTablePicker');
+  if (p && !p.hidden) return _mdCloseTablePicker();
+  if (!p) {
+    tb.insertAdjacentHTML('beforeend', _mdTablePickerHtml());
+    p = document.getElementById('mdTablePicker');
+    _mdBindTablePicker(p);
+  }
+  const btn = tb.querySelector('[data-cmd="table"]');
+  p.style.left = btn.offsetLeft + 'px';
+  p.style.top = (btn.offsetTop + btn.offsetHeight + 4) + 'px';
+  _mdTpHighlight(p, 0, 0);
+  p.hidden = false;
+  document.addEventListener('mousedown', _mdTpOutside, true);
+  document.addEventListener('keydown', _mdTpEsc, true);
+}
+
 // 工具条命令分发
 function _mdApplyCmd(cmd) {
   if (!_docEdit || !_docEdit.editing) return;
@@ -423,7 +513,7 @@ function _mdApplyCmd(cmd) {
   if (cmd === 'italic') return _mdWrapSelection('*', '*');
   if (cmd === 'underline') return _mdWrapSelection('<u>', '</u>');
   if (cmd === 'strike') return _mdWrapSelection('~~', '~~');
-  if (cmd === 'table') return _mdInsertBlock('| 列1 | 列2 | 列3 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |');
+  if (cmd === 'table') return _mdToggleTablePicker();
   if (cmd === 'hr') return _mdInsertBlock('---');
   if (cmd === 'image') return _pickImagesToInsert();
   if (cmd === 'ul' || cmd === 'ol' || cmd === 'task') return _mdToggleList(cmd);
