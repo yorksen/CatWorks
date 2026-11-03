@@ -643,7 +643,7 @@ function renderImageCards(meta, sid) {
 // 进度圈：图像工具调用期间在气泡内展示，按秒计时，回答结束后统一清理
 function _imgProgressText(tool, sec) {
   const action = tool === 'edit_image' ? '正在编辑图片' : '正在生成图片';
-  const extra = sec >= 30 ? '，图片生成通常需要数十秒' : '';
+  const extra = sec >= 30 ? '，图片生成通常需要数分钟' : '';
   return action + '… 已用时 ' + sec + ' 秒' + extra;
 }
 // 完成后的静态耗时行（保留在聊天区，随事件持久化，恢复会话后仍可见）
