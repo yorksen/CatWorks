@@ -241,7 +241,6 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       <div class="form-row" id="llmTemperatureRow" style="display:none;">
         <label for="cfgLlmTemperature">采样温度</label>
         <select id="cfgLlmTemperature"></select>
-        <div class="form-hint">越低越稳定精确（工具调用、检索问答），越高越发散（创意写作）；超过 1.5 为高风险区。</div>
       </div>
       <div class="form-subgroup-title">向量化模型</div>
       <div class="form-row">
@@ -369,7 +368,6 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       <div class="form-row" id="visionTemperatureRow" style="display:none;">
         <label for="cfgVisionTemperature">采样温度</label>
         <select id="cfgVisionTemperature"></select>
-        <div class="form-hint">仅 OpenAI 兼容端点生效；DashScope 原生 SDK 无此参数。图片识别类任务推荐 0.0~0.3。</div>
       </div>
     </div>
     <div class="settings-card">
