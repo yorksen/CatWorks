@@ -124,7 +124,7 @@
   .sess-new-btn.solid { border-style: solid; }
   .sess-new-btn.solid.active { background: #667eea; color: #fff; border-color: #667eea; }
   .sess-new-btn.solid:disabled { opacity: .5; cursor: not-allowed; }
-  .sess-list { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+  .sess-list { flex: 1; overflow-y: auto; padding: 0 8px 8px; -webkit-user-select: none; user-select: none; }
   .sess-item { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 2px; transition: background .12s; position: relative; }
   .sess-item:hover { background: #f3f4f6; }
   .sess-item.active { background: #eef1ff; }
