@@ -234,12 +234,29 @@ def test_edit_image_with_asset_reference(tool_env, monkeypatch):
     (["a.png", "b.png", "c.png", "d.png"], "最多支持 3 张"),
 ])
 def test_edit_image_reference_count(tool_env, monkeypatch, refs, expect):
-    """AC-17：0 张或超过 3 张参考图直接拒绝，不发起请求。"""
+    """AC-17：0 张或超过当前模型上限（默认 qwen-image 系列 3 张）直接拒绝，不发起请求。"""
     tools, ctx, root = tool_env
     calls = _install_client(monkeypatch, tools)
     out = tools.edit_image.func("改一下", refs)
     assert out.startswith("错误：") and expect in out
     assert calls == []
+
+
+def test_edit_image_reference_limit_follows_model(tool_env, monkeypatch):
+    """AC-17：参考图上限随模型自适应——wan2.7-image-pro 允许 9 张，第 10 张拒绝。"""
+    tools, ctx, root = tool_env
+    _patch_config(monkeypatch, edit_model="wan2.7-image-pro")
+    refs = [f"images/r{i}.png" for i in range(1, 10)]
+    for rel in refs:
+        _asset_image(root, rel)
+    calls = _install_client(monkeypatch, tools)
+    out = tools.edit_image.func("合成一张", refs)
+    assert out.startswith("已生成编辑后的图片") and "参考 9 张" in out
+    assert len(calls[0]["references"]) == 9
+
+    out = tools.edit_image.func("合成一张", refs + ["images/r10.png"])
+    assert out.startswith("错误：") and "最多支持 9 张" in out
+    assert len(calls) == 1
 
 
 def test_edit_image_resolves_external_name_and_key(tool_env, monkeypatch):
