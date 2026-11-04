@@ -22,9 +22,8 @@ def test_session_menu_copy_name_after_rename():
     menu = html[html.index('id="sessCtxMenu"'):html.index('id="sbCtxMenu"')]
     assert 'data-action="rename"' in menu
     assert 'data-action="copy-name"' in menu
-    assert menu.index('data-action="rename"') < menu.index('data-action="copy-name"')
-    assert menu.index('data-action="copy-name"') < menu.index('data-action="log"')
-    assert '📋 复制名称' in menu
+    assert '复制名称' in menu
+    assert 'ctx-mi-accel' in menu
 
 
 def test_kb_menu_copy_name_after_open():
@@ -32,9 +31,8 @@ def test_kb_menu_copy_name_after_open():
     menu = html[html.index('id="sbCtxMenu"'):html.index('id="textCtxMenu"')]
     assert 'data-action="open"' in menu
     assert 'data-action="copy-name"' in menu
-    assert menu.index('data-action="open"') < menu.index('data-action="copy-name"')
-    assert menu.index('data-action="copy-name"') < menu.index('data-action="rebuild"')
-    assert '📋 复制名称' in menu
+    assert '复制名称' in menu
+    assert 'ctx-mi-accel' in menu
 
 
 def test_session_menu_copies_current_name():

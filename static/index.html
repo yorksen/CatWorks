@@ -83,25 +83,25 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 
 <!-- 会话右键/...弹出菜单 -->
 <div class="ctx-menu" id="sessCtxMenu">
-  <button data-action="rename">✏️ 重命名</button>
-  <button data-action="copy-name">📋 复制名称</button>
-  <button data-action="log">📋 日志</button>
-  <button data-action="delete" class="danger">🗑️ 删除</button>
+  <button data-action="rename">重命名<span class="ctx-mi-accel">F2</span></button>
+  <button data-action="copy-name">复制名称<span class="ctx-mi-accel">Ctrl+Shift+C</span></button>
+  <button data-action="log">日志</button>
+  <button data-action="delete" class="danger">删除<span class="ctx-mi-accel">Delete</span></button>
 </div>
 <div class="ctx-menu" id="sbCtxMenu">
-  <button data-action="open">📂 打开</button>
-  <button data-action="copy-name">📋 复制名称</button>
-  <button data-action="rebuild">🔄 重建</button>
-  <button data-action="stop">⏹️ 停止</button>
-  <button data-action="delete" class="danger">🗑️ 删除</button>
+  <button data-action="open">打开<span class="ctx-mi-accel">Enter</span></button>
+  <button data-action="copy-name">复制名称<span class="ctx-mi-accel">Ctrl+Shift+C</span></button>
+  <button data-action="rebuild">重建</button>
+  <button data-action="stop">停止<span class="ctx-mi-accel">Esc</span></button>
+  <button data-action="delete" class="danger">删除<span class="ctx-mi-accel">Delete</span></button>
 </div>
 <div class="ctx-menu" id="textCtxMenu">
-  <button data-action="cut">✂️ 剪切</button>
-  <button data-action="copy">📋 拷贝</button>
-  <button data-action="paste">📌 粘贴</button>
-  <button data-action="delete">🗑️ 删除</button>
+  <button data-action="cut">剪切<span class="ctx-mi-accel">Ctrl+X</span></button>
+  <button data-action="copy">拷贝<span class="ctx-mi-accel">Ctrl+C</span></button>
+  <button data-action="paste">粘贴<span class="ctx-mi-accel">Ctrl+V</span></button>
+  <button data-action="delete">删除<span class="ctx-mi-accel">Delete</span></button>
   <div class="ctx-sep"></div>
-  <button data-action="selectAll">🔗 全选</button>
+  <button data-action="selectAll">全选<span class="ctx-mi-accel">Ctrl+A</span></button>
 </div>
 <div class="main">
 <div id="qaView" class="qa-chat">
@@ -594,19 +594,19 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 </aside>
 <!-- 资产右键菜单 -->
 <div class="assets-ctx-menu" id="assetsCtxMenu">
-  <button data-action="new-file" id="ctxNewFile">📄 新建文件</button>
-  <button data-action="new-dir" id="ctxNewDir">📁 新建目录</button>
+  <button data-action="new-file" id="ctxNewFile">新建文件<span class="ctx-mi-accel">Ctrl+N</span></button>
+  <button data-action="new-dir" id="ctxNewDir">新建目录<span class="ctx-mi-accel">Ctrl+Shift+N</span></button>
   <div class="ctx-sep" id="ctxSepRename"></div>
-  <button data-action="reveal-in-finder" id="ctxRevealInFinder">📂 在 Finder 中显示</button>
-  <button data-action="rename" id="ctxRename">✏️ 重命名</button>
-  <button data-action="copy-name" id="ctxCopyName">📋 复制名称</button>
-  <button data-action="copy-path" id="ctxCopyPath">🔗 复制路径</button>
+  <button data-action="reveal-in-finder" id="ctxRevealInFinder">在 Finder 中显示<span class="ctx-mi-accel">F8</span></button>
+  <button data-action="rename" id="ctxRename">重命名<span class="ctx-mi-accel">F2</span></button>
+  <button data-action="copy-name" id="ctxCopyName">复制名称<span class="ctx-mi-accel">Ctrl+Shift+C</span></button>
+  <button data-action="copy-path" id="ctxCopyPath">复制路径<span class="ctx-mi-accel">Ctrl+Shift+P</span></button>
   <div class="ctx-sep" id="ctxSepDownload"></div>
-  <button data-action="download-md" id="ctxDownloadMd"><span class="ctx-mi-shrink">⬇️</span> 下载 Markdown</button>
-  <button data-action="download-docx" id="ctxDownloadDocx">📝 下载为 Word</button>
-  <button data-action="upload" id="ctxUpload">📤 上传文件</button>
+  <button data-action="download-md" id="ctxDownloadMd">下载 Markdown</button>
+  <button data-action="download-docx" id="ctxDownloadDocx">下载为 Word</button>
+  <button data-action="upload" id="ctxUpload">上传文件</button>
   <div class="ctx-sep" id="ctxSepDelete"></div>
-  <button data-action="delete" id="ctxDelete" class="danger">🗑️ 删除</button>
+  <button data-action="delete" id="ctxDelete" class="danger">删除<span class="ctx-mi-accel">Delete</span></button>
 </div>
 <!-- 资产上传文件选择器 -->
 <input type="file" id="assetsUploadInput" accept=".md,.doc,.docx,.pdf,.zip,.png,.jpg,.jpeg,.webp,.gif,.bmp" multiple hidden>

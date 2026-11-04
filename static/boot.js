@@ -84,8 +84,8 @@ window.fixShortcutHints = function (root) {
   allEls.forEach(el => { el.title = _apply(el.title); });
   const ariaEls = root.querySelectorAll ? root.querySelectorAll('[aria-label]') : [];
   ariaEls.forEach(el => { el.setAttribute('aria-label', _apply(el.getAttribute('aria-label') || '')); });
-  // 2. 文本节点（hint 区域、按钮文字等显示快捷键文案的容器）
-  const hintEls = root.querySelectorAll ? root.querySelectorAll('.assets-title-hint, .assets-title') : [];
+  // 2. 文本节点（hint 区域、菜单项右侧快捷键标签等显示快捷键文案的容器）
+  const hintEls = root.querySelectorAll ? root.querySelectorAll('.assets-title-hint, .assets-title, .ctx-mi-accel') : [];
   hintEls.forEach(el => {
     el.childNodes.forEach(cn => {
       if (cn.nodeType === 3) cn.nodeValue = _apply(cn.nodeValue || '');
