@@ -242,6 +242,7 @@ function _renderTreeNodes(nodes, parentPath, dirtyDirs) {
   for (const node of nodes) {
     const path = parentPath ? `${parentPath}/${node.name}` : node.name;
     const isDir = node.type === 'dir';
+    const isImgFile = !isDir && typeof isImageName === 'function' && isImageName(node.name);
     const expanded = _assetsExpanded.has(path);
     const selected = _assetsSelected.has(path);
     const row = document.createElement('div');
