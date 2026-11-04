@@ -149,13 +149,13 @@
   /* 弹出菜单 */
   .ctx-menu { position: fixed; z-index: 200; background: #f8f9fa; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); min-width: 130px; padding: 4px; display: none; }
   .ctx-menu.show { display: block; }
-  .ctx-menu button { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; padding: 6px 10px; border: none; background: transparent; font-size: 13px; color: #374151; border-radius: 5px; cursor: pointer; column-gap: 8px; }
+  .ctx-menu button { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; padding: 6px 10px; border: none; background: transparent; font-size: 13px; color: #374151; border-radius: 5px; cursor: pointer; column-gap: 8px; white-space: nowrap; overflow: visible; }
   .ctx-menu button:hover { background: #e9ecef; }
   .ctx-menu button.danger { color: #dc2626; }
   .ctx-menu button.danger:hover { background: #fef2f2; }
   .ctx-menu button:disabled { color: #cbd5e1; cursor: not-allowed; }
   .ctx-menu button:disabled:hover { background: transparent; }
-  .ctx-mi-label { flex: 1; min-width: 0; }
+  .ctx-mi-label { flex: 0 1 auto; white-space: nowrap; overflow: visible; }
   .ctx-mi-accel { font-size: 11px; color: #6b7280; flex: none; letter-spacing: 0.5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; border: 1px solid #e5e7eb; border-radius: 3px; padding: 1px 5px 0; background: #fff; line-height: 16px; }
   .ctx-mi-ic { width: 14px; height: 14px; flex: none; opacity: .65; stroke: currentColor; }
   /* 空占位 SVG（无 path 元素）：透明但保留 14px 宽度，让菜名起始位置与带图标项一致 */
@@ -634,7 +634,7 @@
   /* 资产右键菜单 */
   .assets-ctx-menu { position: fixed; z-index: 200; min-width: 160px; background: #f8f9fa; border: 1px solid #e5e7eb; border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,0.15); padding: 4px 0; display: none; }
   .assets-ctx-menu.show { display: block; }
-  .assets-ctx-menu button { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; padding: 6px 10px; border: none; background: transparent; font-size: 13px; color: #374151; cursor: pointer; column-gap: 8px; }
+  .assets-ctx-menu button { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; padding: 6px 10px; border: none; background: transparent; font-size: 13px; color: #374151; cursor: pointer; column-gap: 8px; white-space: nowrap; overflow: visible; }
   .assets-ctx-menu button:hover { background: #e9ecef; }
   .assets-ctx-menu button.danger { color: #e74c3c; }
   .assets-ctx-menu button.danger:hover { background: #fef2f2; }
