@@ -417,6 +417,8 @@ function _syncDownloadMenuVisibility() {
     ctxRename: showRename,
     ctxCopyName: showRename,
     ctxCopyPath: showRename,
+    // reveal-in-finder：仅 pywebview 封装环境下显示；有可操作目标即可（不限文件/目录/多选/跨目录）
+    ctxRevealInFinder: !!window.pywebview && targets.length > 0,
     ctxSepDownload: canDownload,
     ctxDownloadMd: canDownload,
     ctxDownloadDocx: canDownload && !imgOnly,
@@ -546,6 +548,19 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
     } else if (action === 'copy-path') {
       if (!_assetsCtxPath) return;
       await _copyText(_assetsCtxPath, '已复制路径');
+    } else if (action === 'reveal-in-finder') {
+      // 后端按父目录分组去重 + 跨平台 reveal；不阻止继续操作
+      const targets = _downloadTargetPaths();  // 与下载/删除共用的目标集合逻辑
+      if (!targets.length || !currentSessionId) return;
+      try {
+        const r = await fetch('/api/system/reveal', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({sid: currentSessionId, paths: targets})
+        });
+        const j = await r.json();
+        if (!j.ok) showToast(j.error || 'reveal 失败', true);
+        // 成功时不提示——系统文件管理器已弹出即反馈
+      } catch (e) { showToast('reveal 请求失败', true); }
     } else if (action === 'download-md' || action === 'download-docx') {
       const targets = _downloadTargetPaths();
       if (!targets.length) { showToast('请先选择要下载的文件或目录', true); return; }
