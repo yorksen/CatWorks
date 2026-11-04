@@ -261,7 +261,10 @@ SYSTEM_PROMPT_IMAGE_SEARCH = """
 - 同一会话内，上轮 `search_images` 返回的临时引用
   （`/api/session_ext_image?sid=...&key=...`）可以直接写进文件工具的 content，
   写入时系统会自动转存到资产目录；
-- 上轮 `generate_image` 返回的资产相对路径（如 `images/images-xxx.png`）可直接复用；
+- 上轮 `generate_image` 默认返回临时引用
+  （`/api/session_ext_image?sid=...&key=images/...`），可直接贴进回答或写入文件；
+  只有传了 `path` 落盘时才返回资产相对路径（如 `images/images-xxx.png`），同样可直接复用；
+- 临时图片如果事后才要求落盘，调用 `save_image_to_assets` 复制，不要重新生成；
 - 只有引用来自其它会话、或写入时提示图片已失效（会话已被清理）时，才重新搜索
   或重新生成。
 
@@ -330,6 +333,34 @@ _NONE_SECTIONS = {
 }
 
 
+SYSTEM_PROMPT_VIDEO = """
+
+## 视频生成能力（始终可用）
+你拥有 `video_gen_guide`、`generate_video` 与 `save_video_to_assets` 三个工具，
+可调用 DashScope 云端模型生成 MP4 视频，并把临时结果落盘到资产目录。
+
+### 何时使用
+- 用户明确要「视频 / 片段 / 动起来 / 几秒钟画面」→ 用 `generate_video`。
+- 只要静态画面、海报、插画 → 用图像生成，不要调用视频工具。
+- 第一次生成视频前，先调用 `video_gen_guide` 了解参数格式、模型能力差异与限制。
+
+### 必须遵守
+1. **默认临时、按需落盘**：`path` 留空时视频只写入本次会话的临时目录，随会话清理；
+   仅当用户直接或间接要求保存/留档/放进资产/以后还要用时，才传 `path`
+   （如 `videos/cat.mp4`）。不要主动把视频写进资产。
+   若视频已经生成、用户事后才要求落盘，直接调用 `save_video_to_assets` 复制临时文件，
+   **不要重新生成**。
+2. **一次只生成一次**：视频生成通常需要数分钟到数十分钟，生成期间不要重复调用，
+   也不要与图像生成混用同一 prompt。
+3. **能力按模型如实告知**：首尾帧、参考图、参考音频等能力受当前模型限制；
+   工具报「错误：」时如实说明原因，不得声称已生成，不得编造视频路径。
+4. **参考音频只接受公网地址**：`audio_url` 仅支持公网 `https://` 或 `oss://` 的
+   wav/mp3；本地拖入的音频只能播放/管理，不能直接作为参考音频。
+5. **文件写入边界**：不要用通用文件工具搬运视频；临时视频落盘只能用
+   `save_video_to_assets`，视频的保存位置以工具返回为准。
+"""
+
+
 def build_none_system_prompt(append_web: bool = False, append_image_search: bool = False) -> str:
     """从 SYSTEM_PROMPT_BASE 派生「禁用知识库」版系统提示词。
 
@@ -381,6 +412,8 @@ def build_system_prompt(web_search: bool = False, web_search_available: bool = F
             base += SYSTEM_PROMPT_IMAGE_SEARCH
     else:
         base = SYSTEM_PROMPT_BASE
+    # 视频工具始终注册，故该段始终追加（禁用知识库时同样保留）
+    base += SYSTEM_PROMPT_VIDEO
     custom = (custom or "").strip()
     if custom:
         return base + "\n\n## 用户自定义系统提示词\n" + custom

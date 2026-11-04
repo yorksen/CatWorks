@@ -208,4 +208,52 @@
     probe.alt = alt || '';
     probe.src = src;
   };
+
+  // ===== 音频/视频播放遮罩（聊天附件与资产列表双击共用） =====
+  // kind 由文件名后缀判定；src 必须支持 Range（播放器拖动/按需加载）。
+  const mediaViewer = document.getElementById('mediaViewer');
+  const mvStage = document.getElementById('mvStage');
+  const mvTitle = document.getElementById('mvTitle');
+  const mvDownload = document.getElementById('mvDownload');
+
+  function closeMediaViewer() {
+    if (!mediaViewer.classList.contains('open')) return;
+    mediaViewer.classList.remove('open');
+    mvStage.innerHTML = '';   // 停止播放并释放解码资源
+    mvDownload.removeAttribute('href');
+    document.body.style.overflow = '';
+  }
+
+  window.openMediaViewer = function (src, name, downloadUrl) {
+    if (!src) return;
+    closeMediaViewer();
+    const isAudio = /\.(mp3|wav|m4a|aac)$/i.test(name || '');
+    const node = document.createElement(isAudio ? 'audio' : 'video');
+    node.controls = true;
+    node.autoplay = true;
+    node.preload = 'metadata';
+    node.src = src;
+    if (!isAudio) node.playsInline = true;
+    node.className = isAudio ? 'mv-audio' : 'mv-video';
+    mvStage.appendChild(node);
+    mvTitle.textContent = name || '';
+    mvDownload.href = '#';
+    mvDownload.removeAttribute('download');
+    mvDownload.onclick = function (e) {
+      e.preventDefault();
+      if (typeof window.downloadMediaUrl === 'function') {
+        window.downloadMediaUrl(downloadUrl || src, (name || '').split('/').pop() || '');
+      }
+    };
+    document.body.style.overflow = 'hidden';
+    mediaViewer.classList.add('open');
+  };
+
+  document.getElementById('mvClose').addEventListener('click', closeMediaViewer);
+  mediaViewer.addEventListener('click', function (e) {
+    if (e.target === mediaViewer || e.target === mvStage) closeMediaViewer();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && mediaViewer.classList.contains('open')) closeMediaViewer();
+  });
 })();

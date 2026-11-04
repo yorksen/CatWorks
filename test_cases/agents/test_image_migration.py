@@ -95,6 +95,21 @@ def test_migrate_dedup_same_key(ctx):
     assert new_md.count(f"images/{key}") == 2
 
 
+def test_migrate_nested_generated_image_key(ctx):
+    """嵌套 key（生成图片 images/<文件>）迁移时不产生 images/images 双层路径。"""
+    sid, root, _ = ctx
+    nested = uploads.SESSION_FILES_DIR / sid / "images" / "gen.png"
+    nested.parent.mkdir(parents=True, exist_ok=True)
+    nested.write_bytes(_PNG)
+    md = _ref(sid, "images/gen.png")
+    new_md, migrated = _migrate_session_images_in_md(md, root, sid)
+    assert migrated == ["images/gen.png"]
+    assert "![图](images/gen.png)" in new_md
+    assert "session_ext_image" not in new_md
+    assert (root / "images" / "gen.png").is_file()
+    assert not (root / "images" / "images").exists()
+
+
 # ---- 集成测试：四个写入路径
 
 def test_create_file_migrates(ctx):

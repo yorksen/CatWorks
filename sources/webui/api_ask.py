@@ -12,6 +12,7 @@ from pathlib import Path
 from sources.core import chat_history
 from sources.agents import react_agent
 from sources.imggen import image_io
+from sources.media.media_io import MEDIA_MAX_UPLOAD_BYTES, media_kind, validate_media
 
 from .assets import _assets_root
 from .multipart import parse_multipart
@@ -24,8 +25,8 @@ from .uploads import (
     CONTEXT_MAX_UPLOAD_BYTES, ParseAborted, _extract_context_file_text,
     _parse_external_docs, _parse_pinned_files,
     delete_session_ext_file, resolve_ref_docs, save_session_ext_file,
-    save_session_ext_file_as, save_session_ext_image, session_ext_dir,
-    store_session_docs,
+    save_session_ext_file_as, save_session_ext_image, save_session_ext_media,
+    session_ext_dir, store_session_docs,
 )
 
 # 流式问答共用的长期事件循环（懒启动、守护线程，随进程退出）
@@ -148,9 +149,10 @@ class AskApiMixin:
                         continue
                     ext = Path(safe).suffix.lower()
                     is_image = ext in image_io.IMAGE_INPUT_SUFFIXES
-                    if ext not in CONTEXT_EXTENSIONS and not is_image:
+                    media = media_kind(safe)
+                    if ext not in CONTEXT_EXTENSIONS and not is_image and not media:
                         skipped.append({"file": safe,
-                                        "reason": "不支持的扩展名（仅 .md/.doc/.docx/.pdf 与图片）"})
+                                        "reason": "不支持的扩展名（仅 .md/.doc/.docx/.pdf、图片与音频/视频）"})
                         continue
                     if not payload:
                         skipped.append({"file": safe, "reason": "空文件"})
@@ -188,6 +190,42 @@ class AskApiMixin:
                                      "image": True, **({"key": key} if key else {})})
                         _progress(90)
                         print(f"[临时上下文·图片] {safe}（{len(payload)} 字节）")
+                        continue
+                    if media:
+                        # 音频/视频：只原样落盘为会话临时媒体，供播放与引用，
+                        # 不解析内容（DashScope 参考音频另有公网 URL 限制，故上传
+                        # 仅能管理/试听，不能直接当作参考音频）
+                        if len(payload) > MEDIA_MAX_UPLOAD_BYTES:
+                            skipped.append({"file": safe, "reason": "音频/视频超过 200MB 大小限制"})
+                            continue
+                        reason = validate_media(safe, payload[:64])
+                        if reason:
+                            skipped.append({"file": safe, "reason": reason})
+                            continue
+                        if len(docs) >= CONTEXT_MAX_DOCS:
+                            skipped.append({"file": safe,
+                                            "reason": f"最多 {CONTEXT_MAX_DOCS} 个"})
+                            continue
+                        _progress(20)
+                        if task["stop"].is_set():
+                            aborted = True
+                            break
+                        key = save_session_ext_media(session_id, safe, payload) \
+                            if session_id else None
+                        if key:
+                            task["keys"].append(key)
+                        _progress(90)
+                        ident = key or safe
+                        if ident in seen:
+                            skipped.append({"file": safe,
+                                            "reason": "与已添加的附件内容相同" if key
+                                                      else "同名文件重复"})
+                            continue
+                        seen.add(ident)
+                        docs.append({"name": safe, "size": len(payload),
+                                     "media": media, "ref": True,
+                                     **({"key": key} if key else {})})
+                        print(f"[临时上下文·媒体] {safe}（{media}，{len(payload)} 字节）")
                         continue
                     if len(payload) > CONTEXT_MAX_UPLOAD_BYTES:
                         skipped.append({"file": safe, "reason": "超过 20MB 大小限制"})

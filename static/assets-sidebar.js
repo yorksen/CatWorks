@@ -103,13 +103,20 @@ function treeIconSvg(kind, secondColor) {
   const LINK =
     '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>' +
     '<path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>';
+  // 音频：音符；视频：胶片。与图片/文件图标同为灰色线条风格
+  const AUDIO =
+    '<path d="M9 18V6l10-2v12"/>' +
+    '<circle cx="6" cy="18" r="3"/><circle cx="19" cy="16" r="3"/>';
+  const VIDEO =
+    '<rect x="3" y="5" width="18" height="14" rx="2"/>' +
+    '<path d="M3 9h18M3 15h18M8 5v14M16 5v14"/>';
   const body = {
     folder: FOLDER, 'folder-open': FOLDER_OPEN, image: IMAGE,
-    file: FILE, link: LINK,
+    file: FILE, link: LINK, audio: AUDIO, video: VIDEO,
   }[kind] || FILE;
   const color = secondColor || ({
     folder: '#d9a33a', 'folder-open': '#d9a33a', image: '#22c55e',
-    file: '#94a3b8', link: '#94a3b8',
+    file: '#94a3b8', link: '#94a3b8', audio: '#94a3b8', video: '#94a3b8',
   }[kind] || '#94a3b8');
   return '<svg class="tree-icon-svg" viewBox="0 0 24 24" fill="none" stroke="' + color +
     '" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>';
@@ -118,6 +125,8 @@ function treeIconSvg(kind, secondColor) {
 // 资产树节点图标类型：目录按展开态区分；文件按扩展名区分图片 / 通用
 function treeIconKind(name, isDir, expanded) {
   if (isDir) return expanded ? 'folder-open' : 'folder';
+  if (typeof isVideoName === 'function' && isVideoName(name)) return 'video';
+  if (typeof isAudioName === 'function' && isAudioName(name)) return 'audio';
   if (typeof isImageName === 'function' && isImageName(name)) return 'image';
   return 'file';
 }
@@ -299,13 +308,19 @@ function _renderTreeNodes(nodes, parentPath, dirtyDirs) {
       renderAssetsTree();
     });
 
-    // 双击文件 → 图片走图片预览面板，其余打开内容查看页
+    // 双击文件 → 图片走图片预览面板，音频/视频走播放遮罩，其余打开内容查看页
     if (!isDir) {
       row.addEventListener('dblclick', () => {
+        if (!currentSessionId) return;
+        const src = '/assets/' + encodeURIComponent(currentSessionId) + '/'
+          + path.split('/').map(encodeURIComponent).join('/');
         if (isImgFile && typeof window.openImageViewer === 'function') {
-          const src = '/assets/' + encodeURIComponent(currentSessionId) + '/'
-            + path.split('/').map(encodeURIComponent).join('/');
           window.openImageViewer(src, node.name);
+          return;
+        }
+        if (typeof isMediaName === 'function' && isMediaName(node.name)
+            && typeof window.openMediaViewer === 'function') {
+          window.openMediaViewer(src, node.name, src);
           return;
         }
         openAssetDocView(path);

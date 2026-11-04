@@ -8,10 +8,12 @@ import subprocess
 import sys
 from collections import defaultdict
 from io import StringIO
+from urllib.parse import parse_qs, urlparse
 
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
 from sources.kb import pipeline
+from sources.video import progress
 
 from .assets import _assets_root, _safe_assets_path
 
@@ -21,6 +23,10 @@ class MiscApiMixin:
         """GET /api/rebuild/status + 其余未匹配路径 404"""
         if path == "/api/rebuild/status":
             self._send_json(doc_rebuilder.get_status())
+        elif path == "/api/video/progress":
+            # 视频生成进度：按 sid 读取进程内注册表；无任务返回 {"active": false}
+            sid = parse_qs(urlparse(self.path).query).get("sid", [""])[0]
+            self._send_json(progress.snapshot(sid))
         else:
             self.send_response(404)
             self.end_headers()

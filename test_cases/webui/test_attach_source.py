@@ -23,9 +23,10 @@ def test_attach_has_kind_source_label_map():
 
 
 def test_chip_meta_uses_source_label():
-    """chip 元信息行以来源开头，而非仅显示文件扩展名。"""
+    """chip 元信息行以来源开头，而非仅显示文件扩展名；媒体额外标注临时/资产音视频。"""
     src = _read("app-attach.js")
-    assert "const typeLabel = attSourceLabel(kind, orig);" in src
+    assert "attSourceLabel(kind, orig)" in src
+    assert "mediaKindOf(name) === 'audio' ? '音频' : '视频'" in src
     assert "（知识库文件，随本条消息注入正文）" in src  # in 类型也有来源悬浮提示
 
 

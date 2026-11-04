@@ -41,5 +41,5 @@ def test_apply_success_refills_all_model_selects():
 
 
 def test_image_select_keeps_empty_option_after_refill():
-    """模型列表重填（含手动刷新与失焦自动刷新）时图像分组保留「（不启用）」空选项。"""
-    assert "sel && sel.id === 'cfgImgModel'" in SETTINGS_JS
+    """模型列表重填（含手动刷新与失焦自动刷新）时图像/视频分组保留「（不启用）」空选项。"""
+    assert "sel && (sel.id === 'cfgImgModel' || sel.id === 'cfgVideoModel')" in SETTINGS_JS

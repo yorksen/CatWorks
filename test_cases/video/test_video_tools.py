@@ -1,0 +1,320 @@
+"""generate_video / video_gen_guide @tool 测试（sources/video/tools.py）。
+
+覆盖《视频生成》AC-1~AC-12、AC-14、AC-15、AC-18~AC-21、AC-24~AC-30、
+AC-32~AC-37、AC-40、AC-41：
+- 配置 / 会话 / 提示词 / 路径的前置校验，失败不产生请求、不落盘；
+- 默认写会话临时 videos/，显式 path 才写资产；
+- 首尾帧、参考图、音频的互斥与能力守卫；
+- 规格就近降级与「已降级」告知；
+- metadata.videos 的 storage 标记与 file_ops 差异；
+- 指南工具内容可指导调用。
+
+client.generate_video 与 video_io.download_to_target 一律用替身。
+"""
+
+import pytest
+
+from test_cases.conftest import build_png_bytes
+
+CONFIG = {"provider": "dashscope", "model": "wan3.0-video",
+          "api_key": "sk-test", "timeout": 1800}
+MP4_BYTES = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    """注入会话 ID、临时目录、资产根与视频配置，并清理请求级上下文。"""
+    from sources.agents import agent_context as ctx
+    from sources.core import app_core, asset_paths
+    from sources.video import tools
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    session_files = tmp_path / "SessionFiles"
+    session_files.mkdir()
+    ctx._set_assets_root(assets)
+    ctx._set_session_id("s1")
+    ctx._reset_file_ops_ctx()
+    ctx._reset_metadata_ctx()
+    ctx._set_reference_images(None)
+    monkeypatch.setattr(asset_paths, "SESSION_FILES_DIR", session_files)
+    monkeypatch.setattr(app_core, "get_video_config", lambda: dict(CONFIG))
+    yield tools, ctx, assets, session_files
+    ctx._set_assets_root(None)
+    ctx._set_session_id(None)
+    ctx._reset_file_ops_ctx()
+    ctx._reset_metadata_ctx()
+    ctx._set_reference_images(None)
+
+
+def _install(monkeypatch, tools, *, video_url="https://example.com/a.mp4",
+             gen_exc=None, download_exc=None):
+    """替身：记录生成调用参数；下载时真实写入一个 MP4 文件。"""
+    calls = []
+
+    def fake_gen(prompt, *, model, profile, api_key, duration, resolution, ratio,
+                 first_frame=None, last_frame=None, references=None,
+                 audio_url="", timeout=1800, on_progress=None):
+        calls.append({"prompt": prompt, "model": model, "api_key": api_key,
+                      "duration": duration, "resolution": resolution, "ratio": ratio,
+                      "first_frame": first_frame, "last_frame": last_frame,
+                      "references": list(references or []), "audio_url": audio_url,
+                      "timeout": timeout})
+        if gen_exc is not None:
+            raise gen_exc
+        return {"task_id": "t1", "video_url": video_url, "elapsed": 12}
+
+    def fake_download(url, root, target, on_chunk=None):
+        if download_exc is not None:
+            return None, 0, download_exc
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(MP4_BYTES)
+        if on_chunk:
+            on_chunk(len(MP4_BYTES), len(MP4_BYTES))
+        return target, len(MP4_BYTES), None
+
+    monkeypatch.setattr(tools.client, "generate_video", fake_gen)
+    monkeypatch.setattr(tools.video_io, "download_to_target", fake_download)
+    return calls
+
+
+# ---- 前置校验 ----
+
+def test_missing_api_key(env, monkeypatch):
+    monkeypatch.setattr(env[0].app_core, "get_video_config",
+                        lambda: {"provider": "dashscope", "model": "wan3.0-video",
+                                 "api_key": "", "timeout": 1800})
+    out = env[0].generate_video.invoke({"prompt": "一只猫"})
+    assert out.startswith("错误") and "API Key" in out
+
+
+def test_missing_model(env, monkeypatch):
+    monkeypatch.setattr(env[0].app_core, "get_video_config",
+                        lambda: {"provider": "dashscope", "model": "", "api_key": "sk-test"})
+    out = env[0].generate_video.invoke({"prompt": "一只猫"})
+    assert out.startswith("错误") and "模型" in out
+
+
+def test_missing_session(env, monkeypatch):
+    from sources.agents import agent_context as ctx
+    ctx._set_session_id(None)
+    out = env[0].generate_video.invoke({"prompt": "一只猫"})
+    assert out.startswith("错误") and "会话" in out
+
+
+def test_empty_and_overlong_prompt(env):
+    out = env[0].generate_video.invoke({"prompt": "   "})
+    assert out.startswith("错误") and "不能为空" in out
+    out = env[0].generate_video.invoke({"prompt": "x" * 5001})
+    assert out.startswith("错误") and "过长" in out
+
+
+def test_path_traversal_rejected(env):
+    """AC-10：越界路径直接拒绝，不生成任何文件。"""
+    out = env[0].generate_video.invoke({"prompt": "一只猫", "path": "../escape.mp4"})
+    assert out.startswith("错误") and "越界" in out
+
+
+def test_last_frame_requires_first(env):
+    """AC-18：只有尾帧时拒绝。"""
+    out = env[0].generate_video.invoke({"prompt": "一只猫", "last_frame": "a.png"})
+    assert out.startswith("错误") and "首帧" in out
+
+
+def test_last_frame_unsupported_model(env, monkeypatch):
+    """AC-19：wan2.7 不支持尾帧，错误提示更换模型。"""
+    monkeypatch.setattr(env[0].app_core, "get_video_config",
+                        lambda: dict(CONFIG, model="wan2.7-i2v"))
+    out = env[0].generate_video.invoke({"prompt": "一只猫", "first_frame": "a.png",
+                                        "last_frame": "b.png"})
+    assert out.startswith("错误") and "不支持尾帧" in out
+
+
+def test_first_frame_and_references_are_exclusive(env):
+    out = env[0].generate_video.invoke({"prompt": "一只猫", "first_frame": "a.png",
+                                        "references": ["b.png"]})
+    assert out.startswith("错误") and "不能同时" in out
+
+
+def test_reference_image_limit(env):
+    """AC-21：wan3.0 只允许 1 张参考图。"""
+    out = env[0].generate_video.invoke({"prompt": "一只猫", "references": ["a.png", "b.png"]})
+    assert out.startswith("错误") and "1 张参考图" in out
+
+
+def test_references_unsupported_model(env, monkeypatch):
+    monkeypatch.setattr(env[0].app_core, "get_video_config",
+                        lambda: dict(CONFIG, model="wan2.7-t2v"))
+    out = env[0].generate_video.invoke({"prompt": "一只猫", "references": ["a.png"]})
+    assert out.startswith("错误") and "不支持参考图" in out
+
+
+def test_audio_requires_capable_model(env, monkeypatch):
+    """AC-34：非音频模型拒绝参考音频。"""
+    monkeypatch.setattr(env[0].app_core, "get_video_config",
+                        lambda: dict(CONFIG, model="wan2.7-t2v"))
+    out = env[0].generate_video.invoke({"prompt": "一只猫",
+                                        "audio_url": "https://example.com/a.mp3"})
+    assert out.startswith("错误") and "不支持参考音频" in out
+
+
+@pytest.mark.parametrize("url,needle", [
+    ("file:///tmp/a.mp3", "公网"),
+    ("http://example.com/a.mp3", "公网"),
+    ("https://example.com/a.m4a", "wav / mp3"),
+    ("data:audio/mp3;base64,AA", "公网"),
+])
+def test_audio_url_guards(env, url, needle):
+    """AC-35/AC-36：仅公网 https/oss 的 wav/mp3 可用。"""
+    out = env[0].generate_video.invoke({"prompt": "一只猫", "audio_url": url})
+    assert out.startswith("错误") and needle in out
+
+
+# ---- 落盘行为 ----
+
+def test_default_writes_session_temp(env, monkeypatch):
+    """AC-8/AC-40：默认写入 <sid>/videos/，metadata storage=temp，不登记文件操作。"""
+    tools, ctx, assets, session_files = env
+    calls = _install(monkeypatch, tools)
+    out = tools.generate_video.invoke({"prompt": "一只猫在草地上奔跑"})
+    assert "临时" in out and "已生成视频" in out
+    vids = ctx._metadata_list()[0]["videos"]
+    assert vids[0]["storage"] == "temp"
+    assert vids[0]["path"].startswith("videos/") and vids[0]["path"].endswith(".mp4")
+    written = session_files / "s1" / vids[0]["path"]
+    assert written.exists()
+    assert ctx._file_ops_list() == []
+    assert calls and calls[0]["model"] == "wan3.0-video"
+    assert not (assets / "videos").exists()
+
+
+def test_explicit_path_writes_assets(env, monkeypatch):
+    """AC-9/AC-12：显式 path 才写资产，并登记 file_ops。"""
+    tools, ctx, assets, session_files = env
+    _install(monkeypatch, tools)
+    out = tools.generate_video.invoke({"prompt": "一只猫", "path": "videos/cat.mp4"})
+    assert "已保存到资产" in out
+    vids = ctx._metadata_list()[0]["videos"]
+    assert vids[0]["storage"] == "asset" and vids[0]["path"] == "videos/cat.mp4"
+    assert (assets / "videos" / "cat.mp4").exists()
+    ops = ctx._file_ops_list()
+    assert ops and ops[0]["path"] == "videos/cat.mp4"
+
+
+def test_asset_path_without_suffix_gets_mp4(env, monkeypatch):
+    tools, ctx, assets, _ = env
+    _install(monkeypatch, tools)
+    out = tools.generate_video.invoke({"prompt": "一只猫", "path": "videos/cat"})
+    assert out.startswith("已生成视频")
+    assert (assets / "videos" / "cat.mp4").exists()
+
+
+def test_directory_path_uses_default_name(env, monkeypatch):
+    tools, ctx, assets, _ = env
+    _install(monkeypatch, tools)
+    tools.generate_video.invoke({"prompt": "一只猫", "path": "clips/"})
+    names = [p.name for p in (assets / "clips").iterdir()]
+    assert names and names[0].endswith(".mp4") and names[0].startswith("视频-")
+
+
+def test_specs_degrade_and_tell_user(env, monkeypatch):
+    """AC-30：20 秒 → 15 秒，并在结果中明确告知已降级。"""
+    tools, ctx, _, _ = env
+    calls = _install(monkeypatch, tools)
+    out = tools.generate_video.invoke({"prompt": "一只猫", "duration": 20,
+                                       "resolution": "4K"})
+    assert calls[0]["duration"] == 15 and calls[0]["resolution"] == "1080P"
+    assert "已降级" in out and "15 秒" in out
+
+
+def test_first_frame_mode_ignores_ratio(env, monkeypatch):
+    tools, ctx, assets, _ = env
+    frame = assets / "frame.png"
+    frame.write_bytes(build_png_bytes(64, 64))
+    ctx._set_reference_images({"assets": {"frame.png": str(frame)}})
+    calls = _install(monkeypatch, tools)
+    out = tools.generate_video.invoke({"prompt": "让这张图动起来", "first_frame": "frame.png",
+                                       "ratio": "9:16"})
+    assert calls, out
+    assert calls[0]["first_frame"] and calls[0]["ratio"] == ""
+    assert "画幅由首帧决定" in out
+
+
+def test_generation_failure_returns_error_and_no_metadata(env, monkeypatch):
+    tools, ctx, _, _ = env
+    _install(monkeypatch, tools, gen_exc=tools.client.VideoGenError("模型繁忙"))
+    out = tools.generate_video.invoke({"prompt": "一只猫"})
+    assert out.startswith("错误") and "模型繁忙" in out
+    assert ctx._metadata_list() == []
+
+
+def test_download_failure_returns_error_and_no_metadata(env, monkeypatch):
+    tools, ctx, assets, session_files = env
+    _install(monkeypatch, tools, download_exc="错误：视频下载失败：网络异常")
+    out = tools.generate_video.invoke({"prompt": "一只猫"})
+    assert out.startswith("错误") and "下载失败" in out
+    assert ctx._metadata_list() == []
+    assert not list((session_files / "s1").rglob("*.mp4"))
+
+
+def test_guide_mentions_storage_and_audio_rules(env):
+    text = env[0].video_gen_guide.invoke({})
+    assert "videos/" in text and "临时" in text
+    assert "wav" in text and "mp3" in text
+    assert "save_video_to_assets" in text
+
+
+# ---- 事后落盘（save_video_to_assets） ----
+
+def _make_temp_video(session_files, name="视频-1.mp4"):
+    d = session_files / "s1" / "videos"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / name
+    f.write_bytes(MP4_BYTES)
+    return f
+
+
+def test_save_video_copies_temp_to_assets(env):
+    """AC-69：事后落盘只复制临时视频，不重新生成，也不删除临时文件。"""
+    tools, ctx, assets, session_files = env
+    src = _make_temp_video(session_files)
+    out = tools.save_video_to_assets.invoke({"path": "videos/视频-1.mp4"})
+    assert out.startswith("已保存到资产：")
+    assert "videos/" in out and "来源临时视频" in out
+    assert src.exists()
+    written = assets / "videos" / "视频-1.mp4"
+    assert written.exists() and written.read_bytes() == MP4_BYTES
+    ops = ctx._file_ops_list()
+    assert ops and ops[0]["path"] == "videos/视频-1.mp4"
+
+
+def test_save_video_accepts_target_path_and_avoids_overwrite(env):
+    """AC-69：可指定资产路径；同名不覆盖，自动追加 (1)。"""
+    tools, ctx, assets, session_files = env
+    _make_temp_video(session_files)
+    tools.save_video_to_assets.invoke({"path": "videos/视频-1.mp4",
+                                    "target_path": "clips/cat.mp4"})
+    tools.save_video_to_assets.invoke({"path": "videos/视频-1.mp4",
+                                    "target_path": "clips/cat.mp4"})
+    assert (assets / "clips" / "cat.mp4").exists()
+    assert (assets / "clips" / "cat (1).mp4").exists()
+
+
+def test_save_video_default_target_is_assets_videos(env):
+    tools, ctx, assets, session_files = env
+    _make_temp_video(session_files)
+    tools.save_video_to_assets.invoke({"path": "videos/视频-1.mp4"})
+    names = [p.name for p in (assets / "videos").iterdir()]
+    assert names == ["视频-1.mp4"]
+
+
+@pytest.mark.parametrize("path,needle", [
+    ("", "请提供"),
+    ("../escape.mp4", "越界"),
+    ("videos/gone.mp4", "不存在"),
+    ("videos/a.mp3", "仅支持保存 MP4"),
+])
+def test_save_video_rejects_bad_source(env, path, needle):
+    """AC-69：缺路径 / 越界 / 源不存在 / 非 MP4 都直接拒绝。"""
+    out = env[0].save_video_to_assets.invoke({"path": path})
+    assert out.startswith("错误") and needle in out

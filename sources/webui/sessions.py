@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import unquote
 
 from sources.core.paths import BASE
 from sources.core import app_core
@@ -308,6 +309,82 @@ def is_session_ext_key_referenced(sid: str, key: str) -> bool:
                     return True
         return False
     return False
+
+
+def _message_temp_media_keys(m: dict) -> set:
+    """消息事件里所有 storage=temp 的生成结果路径。"""
+    keys = set()
+    for ev in (m.get("events") or []):
+        if not isinstance(ev, dict):
+            continue
+        meta = ev.get("metadata")
+        if not isinstance(meta, dict):
+            continue
+        for field in ("images", "videos", "audios"):
+            for item in (meta.get(field) or []):
+                if (isinstance(item, dict) and item.get("path")
+                        and item.get("storage") == "temp"):
+                    keys.add(str(item["path"]))
+    return keys
+
+
+def _message_references_key(m: dict, key: str) -> bool:
+    """消息是否仍引用某个 SessionFiles key（附件 / 临时结果 / 输出 / 正文）。"""
+    for a in (m.get("attachments") or []):
+        if isinstance(a, dict) and a.get("key") == key:
+            return True
+    if key in _message_temp_media_keys(m):
+        return True
+    for ev in (m.get("events") or []):
+        if isinstance(ev, dict) and key in unquote(str(ev.get("output") or "")):
+            return True
+    return key in unquote(str(m.get("content") or ""))
+
+
+def is_temp_media_key_referenced(sid: str, key: str) -> bool:
+    """该临时媒体 key 是否仍被会话中任一持久化消息引用。"""
+    if not sid or not key:
+        return False
+    data = _load_sessions()
+    for s in data.get("sessions", []):
+        if s.get("id") != sid:
+            continue
+        for m in s.get("messages", []):
+            if _message_references_key(m, key):
+                return True
+        return False
+    return False
+
+
+def remove_messages_referencing_temp_keys(sid: str, keys) -> int:
+    """删除引用指定临时媒体 key 的 assistant 消息，返回移除条数。
+
+    只处理 role=assistant 且事件里存在 storage=temp 的命中结果；
+    用户消息与资产结果（storage=asset）一律保留。用于删除聊天气泡后，
+    避免重开会话时仍渲染指向已删文件的失效卡片。
+    """
+    key_set = {str(k).strip() for k in (keys or []) if str(k).strip()}
+    if not sid or not key_set:
+        return 0
+    with _sessions_lock:
+        data = _load_sessions()
+        removed = 0
+        for s in data.get("sessions", []):
+            if s.get("id") != sid:
+                continue
+            kept = []
+            for m in s.get("messages", []):
+                if (m.get("role") == "assistant"
+                        and (_message_temp_media_keys(m) & key_set)):
+                    removed += 1
+                    continue
+                kept.append(m)
+            if removed:
+                s["messages"] = kept
+                s["updated_at"] = _now_iso()
+                _save_sessions(data)
+            break
+        return removed
 
 
 def generate_session_name(user_text: str, ai_text: str) -> str:

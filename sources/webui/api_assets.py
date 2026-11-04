@@ -19,6 +19,7 @@ from sources.docproc import pdf_to_md
 from sources.core import editor_state
 from sources.docproc import md_to_word
 from sources.imggen import image_io
+from sources.media import media_io
 
 from .api_ask import _PARSE_TASKS, _TASK_ID_RE, _parse_tasks_lock
 from .assets import (
@@ -138,7 +139,19 @@ class AssetsApiMixin:
                     self._send_json({"ok": False, "error": "路径不存在或越界"}, 400)
                 elif target.is_file():
                     suffix = target.suffix.lower()
-                    if suffix in image_io.IMAGE_INPUT_SUFFIXES:
+                    if suffix in media_io.MEDIA_SUFFIXES:
+                        # 音频/视频资产：只回元信息（类型/大小），播放走
+                        # /assets/<sid>/<rel> 的 Range 直出，绝不按文本读取
+                        try:
+                            size = target.stat().st_size
+                        except OSError:
+                            size = 0
+                        self._send_json({"ok": True, "name": target.name,
+                                         "type": "media",
+                                         "media": media_io.media_kind(target.name),
+                                         "path": target.relative_to(root).as_posix(),
+                                         "size": size})
+                    elif suffix in image_io.IMAGE_INPUT_SUFFIXES:
                         # 图片资产：只回元信息，绝不 read_text / 绝不返回 md 字段
                         try:
                             size = target.stat().st_size
@@ -161,7 +174,12 @@ class AssetsApiMixin:
                     for p in sorted(target.rglob("*")):
                         if p.is_file():
                             try:
-                                if p.suffix.lower() in image_io.IMAGE_INPUT_SUFFIXES:
+                                if p.suffix.lower() in media_io.MEDIA_SUFFIXES:
+                                    rel = p.relative_to(root).as_posix()
+                                    files.append({"name": rel, "type": "media",
+                                                  "media": media_io.media_kind(p.name),
+                                                  "path": rel})
+                                elif p.suffix.lower() in image_io.IMAGE_INPUT_SUFFIXES:
                                     rel = p.relative_to(root).as_posix()
                                     files.append({"name": rel, "type": "image",
                                                   "path": rel})
@@ -654,6 +672,28 @@ class AssetsApiMixin:
                         elif suffix in image_io.IMAGE_INPUT_SUFFIXES:
                             # 图片资产：校验魔数/大小/扩展名一致性后原样写入，不做转码
                             kind, reason = image_io.validate_image(data, target.name)
+                            if reason:
+                                skipped.append({"name": fname, "reason": reason})
+                                _emit({"type": "progress", "task_id": task_id,
+                                       "pct": round(base + share)})
+                                _emit({"type": "file_result", "task_id": task_id,
+                                       "name": fname, "ok": False,
+                                       "skipped": {"name": fname, "reason": reason}})
+                                continue
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            out = _unique_path(target.parent, target.name)
+                            atomic_write_bytes(out, data)
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + 90 * share / 100)})
+                            rel_out = out.relative_to(root).as_posix()
+                            uploaded.append(rel_out)
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + share)})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": fname, "ok": True, "path": rel_out})
+                        elif suffix in media_io.MEDIA_SUFFIXES:
+                            # 音频/视频资产：校验后缀与魔数后原样写入，不做转码
+                            reason = media_io.validate_media(target.name, data[:64])
                             if reason:
                                 skipped.append({"name": fname, "reason": reason})
                                 _emit({"type": "progress", "task_id": task_id,

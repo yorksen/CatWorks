@@ -12,7 +12,7 @@ from io import BytesIO
 from pathlib import Path
 from urllib.parse import unquote
 
-from sources.core.paths import BASE
+from sources.core.paths import BASE, SESSION_FILES_DIR
 
 from sources.docproc import doc_rebuilder
 from sources.docproc import doc_to_md
@@ -20,6 +20,7 @@ from sources.docproc import md_parser
 from sources.docproc import pdf_to_md
 from sources.docproc import word_to_md
 from sources.imggen import image_io
+from sources.media import media_io
 
 from .sessions import ASSETS_DIR
 
@@ -253,7 +254,7 @@ def drop_session_docs(sid):
 # - 文件名 = 原名去扩展名 + 内容 md5 前 8 位 + ".md"，同名同内容自动去重复用，
 #   同名不同内容因哈希不同而共存（芯片显示原名，内部按 key 定位）；
 # - 会话删除时整目录清除；应用重启后仍可按 key 回读（双击预览/引用解析）。
-SESSION_FILES_DIR = BASE / "Workspace" / "SessionFiles"
+# 目录常量统一由 sources.core.paths 提供。
 
 # key 合法字符：须与 _BAD_STEM_CHARS 保持同一字符集——即「文件名净化后可能保留的
 # 任何字符」（中文、字母数字、点、连字符，以及全角括号等标点）都应接受，仅禁止
@@ -399,8 +400,8 @@ def is_image_ext_key(key):
     return isinstance(key, str) and Path(key).suffix.lower() in image_io.IMAGE_INPUT_SUFFIXES
 
 
-def save_session_ext_image(sid, name, data):
-    """把外部图片原样落盘到会话临时目录，返回定位 key（文件名）。
+def _save_session_ext_binary(sid, name, data):
+    """把外部二进制文件原样落盘到会话临时目录，返回定位 key（文件名）。
 
     key = <清洗 stem>.<内容 md5 前 8 位><原扩展名>：同内容复用、同名不同内容共存。
     失败返回 None（落盘属增强能力，不阻塞解析主流程）。
@@ -417,6 +418,16 @@ def save_session_ext_image(sid, name, data):
         return key
     except Exception:
         return None
+
+
+def save_session_ext_image(sid, name, data):
+    """把外部图片原样落盘到会话临时目录，返回定位 key（文件名）。"""
+    return _save_session_ext_binary(sid, name, data)
+
+
+def save_session_ext_media(sid, name, data):
+    """把外部音频/视频原样落盘到会话临时目录，返回定位 key（文件名）。"""
+    return _save_session_ext_binary(sid, name, data)
 
 
 def load_session_ext_image(sid, key):
@@ -462,6 +473,41 @@ def load_session_ext_rel_image(sid, rel):
         p = (images_root / "/".join(segs[1:])).resolve()
         p.relative_to(images_root.resolve())   # 防路径穿越
     except (ValueError, OSError):
+        return None
+    try:
+        return p if p.is_file() else None
+    except OSError:
+        return None
+
+
+def _session_rel_path(sid, key):
+    """把会话目录下的相对 key 解析为绝对路径（支持平铺与 videos/ 嵌套），失败返回 None。"""
+    if not isinstance(sid, str) or not isinstance(key, str):
+        return None
+    if not _SID_RE.match(sid) or ".." in sid or not key.strip():
+        return None
+    rel = key.replace("\\", "/").strip("/")
+    segs = rel.split("/")
+    if any(s in ("", ".", "..") for s in segs):
+        return None
+    base = SESSION_FILES_DIR / sid
+    try:
+        p = (base / "/".join(segs)).resolve()
+        p.relative_to(base.resolve())   # 防路径穿越
+    except (ValueError, OSError):
+        return None
+    return p
+
+
+def load_session_ext_media(sid, key):
+    """按 key 定位会话外部音频/视频路径；支持平铺 key 与 "videos/视频-….mp4" 嵌套 key。
+
+    非法、不存在或非媒体后缀一律返回 None，绝不按文本读取二进制。
+    """
+    if not isinstance(key, str) or media_io.media_kind(key) is None:
+        return None
+    p = _session_rel_path(sid, key)
+    if p is None:
         return None
     try:
         return p if p.is_file() else None
@@ -538,13 +584,11 @@ def delete_session_ext_file(sid, key):
     """
     if not isinstance(sid, str) or not isinstance(key, str):
         return False
-    if (not _SID_RE.match(sid) or '..' in sid
-            or not _EXT_KEY_RE.match(key) or '..' in key):
+    if '..' in key:
         return False
-    try:
-        p = (SESSION_FILES_DIR / sid / key).resolve()
-        p.relative_to(SESSION_FILES_DIR.resolve())   # 防路径穿越
-    except (ValueError, OSError):
+    # 支持平铺附件 key 与 videos/… 这类嵌套 key（临时视频）
+    p = _session_rel_path(sid, key)
+    if p is None:
         return False
     try:
         p.unlink()
@@ -663,6 +707,35 @@ def resolve_ref_docs(sid, docs, assets_root=None):
         suffix = Path(name).suffix.lower()
         # 图片条目必须先于文本缓存/落盘回读判定：图片没有文本内容，
         # 只产出 image_path（绝对路径）与一句说明，供 edit_image 解析参考图
+        if kind == "ext" and media_io.media_kind(key or name):
+            media = media_io.media_kind(key or name)
+            path = load_session_ext_media(sid, key) if (sid and key) else None
+            entry = {"name": name, "ref": True, "kind": f"media-{kind}",
+                     "media": media,
+                     "text": f"（附件《{name}》为{'音频' if media == 'audio' else '视频'}文件，"
+                             "无法解析其内容）"}
+            if isinstance(key, str) and key:
+                entry["key"] = key
+            if path is not None:
+                entry["media_path"] = str(path)
+            out.append(entry)
+            continue
+        if kind == "asset" and media_io.media_kind(name):
+            media = media_io.media_kind(name)
+            available = False
+            if assets_root:
+                try:
+                    target = (Path(assets_root).resolve() / name).resolve()
+                    target.relative_to(Path(assets_root).resolve())
+                    available = target.is_file()
+                except (ValueError, OSError):
+                    available = False
+            out.append({"name": name, "ref": True, "kind": "media-asset",
+                        "media": media,
+                        "text": (f"（资产{'音频' if media == 'audio' else '视频'}「{name}」，无法解析其内容）"
+                                 if available else
+                                 f"（资产文件「{name}」不存在或已删除，请提示用户重新选择）")})
+            continue
         if kind == "ext" and (is_image_ext_key(key) or suffix in image_io.IMAGE_INPUT_SUFFIXES):
             path = load_session_ext_image(sid, key) if (sid and key) else None
             if path is None and sid and suffix in image_io.IMAGE_INPUT_SUFFIXES:
@@ -1013,6 +1086,14 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False):
             suffix = target.suffix.lower()
             data = zf.read(member)
             if suffix == ".md":
+                target.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_bytes(target, data)
+            elif suffix in media_io.MEDIA_SUFFIXES:
+                # 音频/视频资产：校验后原样写入（保留子目录结构）
+                reason = media_io.validate_media(target.name, data[:64])
+                if reason:
+                    skipped.append({"name": member, "reason": reason})
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_bytes(target, data)
             elif suffix in image_io.IMAGE_INPUT_SUFFIXES:

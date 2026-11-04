@@ -400,6 +400,7 @@ function editMsg(el) {
     toRemove.push(cur);
     cur = cur.nextElementSibling;
   }
+  pruneTempMedia(toRemove);
   toRemove.forEach(n => n.remove());
   // 同步从 chatHistory 里删掉对应的 assistant 条目（用户条目不在历史里）
   const delIds = toRemove.map(n => n.dataset.msgId).filter(Boolean);
@@ -465,6 +466,31 @@ function scrollToBottom(list, force) {
   if (userAtBottom) list.scrollTop = list.scrollHeight;
 }
 
+// 收集被删气泡内生成结果的临时媒体 key（图片/视频卡片上的 data-temp-key）
+function collectTempKeys(nodes) {
+  const keys = [];
+  (nodes || []).forEach(n => {
+    if (!n || !n.querySelectorAll) return;
+    n.querySelectorAll('[data-temp-key]').forEach(el => {
+      const k = el.dataset.tempKey;
+      if (k && !keys.includes(k)) keys.push(k);
+    });
+  });
+  return keys;
+}
+
+// 删除气泡后清理对应临时文件：后端会先移除引用这些 key 的持久化消息，
+// 再删除已无引用的文件（仍被其它消息引用则保留）。失败不影响删除交互。
+function pruneTempMedia(nodes) {
+  const keys = collectTempKeys(nodes);
+  if (!keys.length || !currentSessionId || currentSessionId === '__nosession__') return;
+  fetch('/api/session_ext_files/delete', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({sid: currentSessionId, keys}),
+  }).catch(e => console.warn('清理临时媒体失败', e));
+}
+
 // 删除一条消息气泡，同时从对话历史中移除对应记录
 function delMsg(el) {
   const wrap = el.closest('.msg');
@@ -474,6 +500,7 @@ function delMsg(el) {
     // msgId 与 chatHistory 索引绑定：删除时同步移除，不再提供给大模型
     chatHistory = chatHistory.filter(h => String(h.mid) !== String(mid));
   }
+  pruneTempMedia([wrap]);
   wrap.remove();
 }
 
@@ -520,7 +547,12 @@ const TOOL_LABELS = {
   save_current_edit_file: '保存当前编辑内容',
   // 图像生成与编辑
   image_gen_guide: '图像生成指南',
-  generate_image: '文生图', edit_image: '图生图'
+  generate_image: '文生图', edit_image: '图生图',
+  save_image_to_assets: '图片落盘',
+  // 视频生成
+  video_gen_guide: '视频生成指南',
+  generate_video: '视频生成',
+  save_video_to_assets: '视频落盘'
 };
 
 // 渲染工具结果元数据（改写问题 / 实体 / 关系图 / 召回&选用文档）
@@ -714,26 +746,243 @@ function assetImageUrl(rel, sid) {
   return '/assets/' + encodeURIComponent(s) + '/' + rel.split('/').map(encodeURIComponent).join('/');
 }
 
-// 生成图片卡片：缩略图点击交给全局图片预览面板，卡片右下角提供下载
+// 图片播放地址：落盘结果走资产静态直出，临时结果走会话临时图片接口；
+// 旧消息没有 storage 字段，按资产处理（向后兼容）
+function imageUrlOf(it, sid) {
+  const s = (sid && sid !== '__nosession__') ? sid : currentSessionId;
+  const rel = (it && it.path) || '';
+  if (!s || !rel) return '';
+  if (it.storage === 'temp') {
+    return '/api/session_ext_image?sid=' + encodeURIComponent(s) +
+      '&key=' + encodeURIComponent(rel);
+  }
+  return '/assets/' + encodeURIComponent(s) + '/' + rel.split('/').map(encodeURIComponent).join('/');
+}
+
+// 生成图片卡片：缩略图点击交给全局图片预览面板，卡片右下角提供下载；
+// 临时结果附「临时」角标并携带 data-temp-key，供删除气泡时清理临时文件
 function renderImageCards(meta, sid) {
   const imgs = (meta && Array.isArray(meta.images)) ? meta.images : [];
   const wrap = document.createElement('div');
   wrap.className = 'msg-images';
   imgs.forEach(it => {
     const rel = (it && it.path) || '';
-    const src = assetImageUrl(rel, sid);
+    const src = imageUrlOf(it, sid);
     if (!src) return;
+    const isTemp = it.storage === 'temp';
     const name = rel.split('/').pop() || 'image';
     const card = document.createElement('div');
     card.className = 'msg-image-card';
     card.title = [it.prompt, it.size].filter(Boolean).join(' · ');
+    if (isTemp) card.dataset.tempKey = rel;
     card.innerHTML = '<img class="msg-image-thumb" loading="lazy" src="' + escapeHtml(src) +
       '" alt="' + escapeHtml(name) + '">' +
-      '<a class="msg-image-dl" href="' + escapeHtml(src) + '" download="' + escapeHtml(name) +
-      '" title="下载图片">下载</a>';
+      (isTemp ? '<span class="media-temp-badge" title="临时结果，随会话清理；需要长期保存请要求保存到资产">临时</span>' : '') +
+      '<span class="msg-image-dl" role="button" tabindex="0" title="下载图片">下载</span>';
+    const dlBtn = card.querySelector('.msg-image-dl');
+    if (dlBtn) {
+      dlBtn.addEventListener('click', () => window.downloadMediaUrl(src, name));
+      dlBtn.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          window.downloadMediaUrl(src, name);
+        }
+      });
+    }
     wrap.appendChild(card);
   });
   return wrap.childElementCount ? wrap : null;
+}
+
+// ===== 视频生成：进度行、耗时行与视频卡片 =====
+// 视频任务执行时间常达数分钟到数十分钟，进度由后端进程内注册表提供，
+// 前端每 500ms 轮询 /api/video/progress；tool_result 的 metadata.videos 用于渲染播放卡片。
+const VIDEO_TOOL_NAMES = new Set(['generate_video']);
+const VIDEO_PROGRESS_MS = 500;
+
+// 视频播放地址：落盘结果走资产静态直出，临时结果走会话临时媒体接口（均支持 Range）
+function videoUrlOf(it, sid) {
+  const s = (sid && sid !== '__nosession__') ? sid : currentSessionId;
+  const rel = (it && it.path) || '';
+  if (!s || !rel) return '';
+  if (it.storage === 'temp') {
+    return '/api/session_ext_media?sid=' + encodeURIComponent(s) +
+      '&key=' + encodeURIComponent(rel);
+  }
+  return '/assets/' + encodeURIComponent(s) + '/' + rel.split('/').map(encodeURIComponent).join('/');
+}
+
+// 媒体下载：优先调用原生保存对话框（WebView2/WKWebView 不支持 <a download>）；
+// 浏览器模式下退回 fetch → Blob → 临时链接触发下载。
+window.downloadMediaUrl = async function (url, name) {
+  if (!url) return;
+  const api = (window.pywebview && window.pywebview.api) || null;
+  if (api && typeof api.save_file_url === 'function') {
+    try {
+      const r = await api.save_file_url(url, name || '');
+      if (r && r.ok) return;
+      if (r && r.error) alert('保存失败：' + r.error);
+      return;  // 用户取消时静默返回
+    } catch (e) {
+      // 桥接异常时继续走浏览器下载兜底
+    }
+  }
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const blob = await resp.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (name || '').split('/').pop() || 'media';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  } catch (e) {
+    alert('下载失败：' + (e && e.message ? e.message : e));
+  }
+};
+
+// 生成视频卡片：原生播放器 + 下载入口 + 规格摘要；临时结果附「临时」角标
+function renderVideoCards(meta, sid) {
+  const vids = (meta && Array.isArray(meta.videos)) ? meta.videos : [];
+  const wrap = document.createElement('div');
+    wrap.className = 'msg-videos';
+    vids.forEach(it => {
+      const rel = (it && it.path) || '';
+      const src = videoUrlOf(it, sid);
+      if (!src) return;
+      const isTemp = it.storage === 'temp';
+      const name = rel.split('/').pop() || 'video.mp4';
+      const specs = [];
+      if (it.duration) specs.push('时长 ' + it.duration + ' 秒');
+      if (it.resolution) specs.push(it.resolution);
+      if (it.ratio) specs.push('画幅 ' + it.ratio);
+      if (typeof it.size_bytes === 'number' && it.size_bytes > 0 && typeof fmtSize === 'function') {
+        specs.push(fmtSize(it.size_bytes));
+      }
+      const card = document.createElement('div');
+      card.className = 'msg-video-card';
+      card.title = it.prompt ? String(it.prompt) : name;
+      if (isTemp) card.dataset.tempKey = rel;
+      card.innerHTML = '<div class="mvc-head">' +
+          '<span class="mvc-name">' + escapeHtml(name) + '</span>' +
+          (isTemp ? '<span class="media-temp-badge" title="临时结果，随会话清理；需要长期保存请要求保存到资产">临时</span>' : '') +
+          '<span class="mvc-dl" role="button" tabindex="0" title="下载视频">下载</span>' +
+        '</div>' +
+        '<video controls preload="metadata" playsinline src="' + escapeHtml(src) + '"></video>' +
+        (specs.length ? '<div class="mvc-specs">' + escapeHtml(specs.join(' · ')) + '</div>' : '');
+      const dlBtn = card.querySelector('.mvc-dl');
+      if (dlBtn) {
+        dlBtn.addEventListener('click', () => window.downloadMediaUrl(src, name));
+        dlBtn.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); window.downloadMediaUrl(src, name); }
+        });
+      }
+      wrap.appendChild(card);
+    });
+  return wrap.childElementCount ? wrap : null;
+}
+
+// 进度行正文：优先使用服务端快照（阶段 / 任务状态 / 已用时 / 下载进度），
+// 注册表不可用时退回本地计时，保证始终有可见反馈
+function _videoProgressText(p, localSec) {
+  const stage = (p && p.stage) || '';
+  const sec = (p && typeof p.elapsed === 'number' && p.elapsed > 0) ? p.elapsed : localSec;
+  if (stage === 'downloading') {
+    const total = Number(p.download_total || 0);
+    const received = Number(p.download_received || 0);
+    const pct = total > 0 ? Math.min(100, Math.round(received * 100 / total)) : 0;
+    return '正在下载视频… ' + pct + '%';
+  }
+  if (stage === 'polling') {
+    return (p.task_status === 'PENDING' ? '视频任务排队中' : '正在生成视频')
+      + '… 已用时 ' + sec + ' 秒';
+  }
+  return '正在提交视频生成任务… 已用时 ' + sec + ' 秒';
+}
+function _videoProgressDetail(p) {
+  if (!p || p.stage !== 'downloading') return '';
+  const total = Number(p.download_total || 0);
+  const received = Number(p.download_received || 0);
+  const pct = total > 0 ? Math.min(100, Math.round(received * 100 / total)) : 0;
+  const sizes = total > 0 && typeof fmtSize === 'function'
+    ? '（' + fmtSize(received) + ' / ' + fmtSize(total) + '）' : '';
+  return pct + '%' + sizes;
+}
+// 轮询服务端进度：失败或 active:false 时保留本地计时文案，不中断展示
+function _pollVideoProgress(entry) {
+  if (!entry || !entry.sid) return;
+  fetch('/api/video/progress?sid=' + encodeURIComponent(entry.sid))
+    .then(r => r.json())
+    .then(j => {
+      if (!entry.alive) return;
+      entry.last = (j && j.active) ? j : null;
+      entry.render();
+    })
+    .catch(() => {});
+}
+function _startVideoProgress(rec, tool, startAt) {
+  const el = document.createElement('div');
+  el.className = 'msg-image-progress';
+  el.innerHTML = '<span class="mip-spinner" aria-hidden="true"></span>' +
+    '<span class="mip-body"><span class="mip-text"></span>' +
+    '<span class="mip-detail"></span><span class="mip-bar"><i></i></span></span>';
+  const textEl = el.querySelector('.mip-text');
+  const detailEl = el.querySelector('.mip-detail');
+  const barEl = el.querySelector('.mip-bar');
+  const fillEl = barEl.querySelector('i');
+  const t0 = startAt || Date.now();
+  // 计时基于工具调用开始时间戳（随事件缓冲持久化），切回会话时按真实起始继续
+  const entry = { el, tool, t0, sid: rec.sid, alive: true, last: null, timer: null, poll: null };
+  entry.render = () => {
+    if (!entry.alive) return;
+    const sec = Math.max(0, Math.round((Date.now() - t0) / 1000));
+    textEl.textContent = _videoProgressText(entry.last, sec);
+    const downloading = !!entry.last && entry.last.stage === 'downloading';
+    barEl.classList.toggle('show', downloading);
+    const total = downloading ? Number(entry.last.download_total || 0) : 0;
+    const received = downloading ? Number(entry.last.download_received || 0) : 0;
+    fillEl.style.width = (total > 0 ? Math.min(100, received * 100 / total) : 0) + '%';
+    detailEl.textContent = _videoProgressDetail(entry.last);
+  };
+  entry.render();
+  entry.timer = setInterval(entry.render, 1000);
+  // 重放已完成的历史轮次时轮询无意义：调用方会在重放后清理进度行；
+  // 切回「进行中」会话的重放需恢复轮询（resumeLive），服务端 elapsed 与下载进度继续刷新
+  if (!rec.replaying || rec.resumeLive) {
+    entry.poll = setInterval(() => _pollVideoProgress(entry), VIDEO_PROGRESS_MS);
+    _pollVideoProgress(entry);
+  }
+  rec.bubble.appendChild(el);
+  (rec.videoProg = rec.videoProg || []).push(entry);
+  return entry;
+}
+// 停止某条进度行上的计时与轮询并移除元素
+function _stopVideoEntry(entry) {
+  if (!entry) return;
+  entry.alive = false;
+  if (entry.timer) { clearInterval(entry.timer); entry.timer = null; }
+  if (entry.poll) { clearInterval(entry.poll); entry.poll = null; }
+  if (entry.el) entry.el.remove();
+}
+// 视频工具返回：停止轮询，进度行原地替换为静态耗时行（耗时取服务端 video_elapsed）
+function _finishVideoProgress(rec, ev) {
+  const entry = (rec.videoProg || []).shift();
+  if (!entry) return;
+  entry.alive = false;
+  if (entry.timer) { clearInterval(entry.timer); entry.timer = null; }
+  if (entry.poll) { clearInterval(entry.poll); entry.poll = null; }
+  let elapsed = (typeof ev.video_elapsed === 'number') ? ev.video_elapsed
+              : ((typeof ev.videoElapsed === 'number') ? ev.videoElapsed : null);
+  if (elapsed == null && !rec.replaying) {
+    elapsed = Math.max(0, Math.round((Date.now() - entry.t0) / 1000));
+    ev.video_elapsed = elapsed;
+  }
+  if (elapsed == null) { entry.el.remove(); return; }
+  const ok = !!(ev.metadata && Array.isArray(ev.metadata.videos) && ev.metadata.videos.length);
+  entry.el.className = 'msg-image-elapsed' + (ok ? '' : ' failed');
+  entry.el.textContent = '视频生成' + (ok ? '完成' : '失败') + '（耗时 ' + elapsed + ' 秒）';
 }
 
 // 进度圈：图像工具调用期间在气泡内展示，按秒计时，回答结束后统一清理
@@ -787,6 +1036,9 @@ function _stopImageProgress(rec) {
     el.remove();
   });
   rec.imgProg = [];
+  // 视频进度行走同一条清理路径：停计时与轮询后再移除（已完成的耗时行不在列表中，保留显示）
+  (rec.videoProg || []).forEach(entry => _stopVideoEntry(entry));
+  rec.videoProg = [];
 }
 
 
@@ -826,6 +1078,10 @@ function applyStreamEvent(rec, ev) {
         // 切回会话重放/恢复后按真实起始时间继续计时
         if (ev.imgStartAt == null) ev.imgStartAt = Date.now();
         _startImageProgress(rec, ev.tool, ev.imgStartAt);
+      } else if (VIDEO_TOOL_NAMES.has(ev.tool)) {
+        // 视频进度除本地计时外还轮询服务端注册表（阶段 / 下载进度）
+        if (ev.videoStartAt == null) ev.videoStartAt = Date.now();
+        _startVideoProgress(rec, ev.tool, ev.videoStartAt);
       }
       scroll();
       break;
@@ -833,8 +1089,10 @@ function applyStreamEvent(rec, ev) {
     case 'tool_result': {
       rec.curBlock.classList.remove('cursor');
       const isImageTool = IMAGE_TOOL_NAMES.has(ev.tool);
-      // 图像工具无论成功还是失败都以 tool_result 结束：撤掉进度圈并留下耗时行
+      const isVideoTool = VIDEO_TOOL_NAMES.has(ev.tool);
+      // 图像/视频工具无论成功还是失败都以 tool_result 结束：撤掉进度圈并留下耗时行
       if (isImageTool) _finishImageProgress(rec, ev);
+      if (isVideoTool) _finishVideoProgress(rec, ev);
       const imgs = renderImageCards(ev.metadata, rec.sid);
       if (imgs) {
         // 图像工具 metadata 只有生成结果，没有检索信息，直接渲染图片卡片
@@ -845,9 +1103,19 @@ function applyStreamEvent(rec, ev) {
         scroll();
         break;
       }
-      // 失败时工具只返回「错误：…」文本，没有图片也没有检索元数据：
-      // 用红色错误行如实展示，避免用户以为图片正在生成却没出现
-      if (isImageTool && ev.output) {
+      const vids = renderVideoCards(ev.metadata, rec.sid);
+      if (vids) {
+        // 视频工具 metadata 同样只有生成结果：原生播放器卡片 + 下载 + 规格摘要
+        rec.bubble.appendChild(vids);
+        rec.curBlock = document.createElement('div');
+        rec.curBlock.className = 'msg-reasoning cursor';
+        rec.bubble.appendChild(rec.curBlock);
+        scroll();
+        break;
+      }
+      // 失败时工具只返回「错误：…」文本，没有图片/视频也没有检索元数据：
+      // 用红色错误行如实展示，避免用户以为内容正在生成却没出现
+      if ((isImageTool || isVideoTool) && ev.output) {
         const err = document.createElement('div');
         err.className = 'tool-error';
         err.textContent = ev.output;
@@ -953,6 +1221,7 @@ async function ask() {
     ansRaw: '', finalAnswer: false,
     bubble: null, curBlock: null,
     imgProg: [],                   // 图像工具进度圈元素，结束/出错/中断时统一清理
+    videoProg: [],                 // 视频工具进度行（含轮询定时器），清理规则同图像
   };
   rec.bubble = appendAiBubble(thisMid);
   // 当前接收 token 的文本块（灰色推理，收到 finalize_answer 后转为黑色回答）
@@ -985,9 +1254,17 @@ async function ask() {
               const rel = f.path || f.name;
               const isImg = f.type === 'image'
                 || (typeof isImageName === 'function' && isImageName(rel));
+              const isMedia = f.type === 'media'
+                || (typeof isMediaName === 'function' && isMediaName(rel));
+              if (isMedia) return {name: rel, ref: true, kind: 'asset'};
               return isImg ? {name: rel, ref: true, kind: 'asset'}
                            : {name: f.name, text: f.md, kind: 'asset'};
             });
+          }
+          // 音频/视频附件同样只按引用传递路径/key，不发送正文
+          if (d.media) {
+            return [{name: d.name, ref: true, key: d.key,
+              kind: d.kind === 'asset' ? 'asset' : 'ext'}];
           }
           // 图片附件只按引用传递路径/key，不发送正文：后端解析为图像参考条目，
           // 工具调用时再从落盘副本读取，避免把二进制转文本污染上下文
