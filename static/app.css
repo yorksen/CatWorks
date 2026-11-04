@@ -269,7 +269,9 @@
      （min-width:0 + flex:1）否则 margin-right 会被挤出可视区导致滚动条仍被盖住。 */
   html.is-mac .doc-header { margin-right: 8px; }
   html.is-mac .doc-title { min-width: 0; flex: 1; }
-  .btn-back { flex: none; padding: 6px 14px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; color: #374151; font-size: 13px; cursor: pointer; transition: background .15s; }
+  /* 顶栏按钮统一 flex 居中：返回箭头为 SVG，避免字符箭头在 Windows 字体里基线偏低 */
+  .btn-back { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px; line-height: 1; padding: 6px 14px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; color: #374151; font-size: 13px; cursor: pointer; transition: background .15s; }
+  .btn-back svg { flex: none; width: 14px; height: 14px; display: block; }
   .btn-back:hover { background: #f3f4f6; }
   /* 文档浏览缩放按钮：等宽紧凑；到达上下限或已在 100% 时禁用 */
   .btn-zoom { min-width: 52px; padding: 6px 10px; }
