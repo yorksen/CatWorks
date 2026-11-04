@@ -448,7 +448,7 @@
   @keyframes model-refresh-spin { to { transform: rotate(360deg); } }
   .emb-change-hint { color: #b45309; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; padding: 8px 10px; }
   .settings-note { background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 12px 14px; font-size: 12.5px; color: #92400e; line-height: 1.7; margin-bottom: 20px; }
-  .settings-actions { display: flex; justify-content: flex-end; gap: 12px; position: sticky; bottom: 0; background: #f6f7fb; padding: 12px 24px 20px; border-top: 1px solid #e8eaf0; z-index: 10; }
+  .settings-actions { display: flex; justify-content: flex-end; gap: 12px; position: sticky; bottom: 0; background: #f6f7fb; padding: 12px 0 20px; border-top: 1px solid #e8eaf0; z-index: 10; }
   .settings-actions button { padding: 9px 26px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
   .btn-settings-cancel { background: #fff; color: #4b5563; border-color: #d1d5db !important; }
   .btn-settings-cancel:hover { background: #f3f4f6; }
@@ -578,7 +578,7 @@
   /* ===== 右侧文件资产边栏 ===== */
   .assets-panel { position: fixed; top: 0; right: 0; width: var(--assets-width); height: calc(100vh / var(--zoom)); background: #fff; border-left: 1px solid #e5e7eb; display: flex; flex-direction: column; z-index: 40; min-width: 0; overflow: hidden; transition: width .05s; }
   .assets-header { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #f8fafc; }
-  .assets-title { font-size: 13px; font-weight: 600; color: #374151; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .assets-title { font-size: 11.5px; font-weight: 700; color: #1f2937; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .assets-title-hint { font-size: 11px; font-weight: 400; color: #9ca3af; }
   .assets-refresh { display: none; }
   .assets-tree { flex: 1; overflow-y: auto; padding: 4px 0; font-size: 13px; }
