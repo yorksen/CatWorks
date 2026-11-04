@@ -69,10 +69,12 @@ def test_blank_custom_prompt_ignored():
 
 
 def test_video_prompt_always_appended():
-    """AC-1：视频能力说明无条件追加，包含默认临时与按需落盘规则。"""
+    """AC-1：视频能力说明无条件追加，包含默认临时、按需落盘与首帧/参考图互斥规则。"""
     p = prompts.SYSTEM_PROMPT_VIDEO
     assert "generate_video" in p and "video_gen_guide" in p
     assert "默认临时、按需落盘" in p and "公网" in p
+    assert "首帧与参考图二选一" in p and "互斥" in p
+    assert "references" in p and "edit_image" in p
 
 
 # ---- build_none_system_prompt 兜底 ----

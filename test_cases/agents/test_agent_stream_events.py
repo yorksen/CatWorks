@@ -308,6 +308,10 @@ def test_stream_tool_call_input_summary(monkeypatch):
                "data": {"input": {"name": "标准.pdf", "offset": 8000}}}
         yield {"event": "on_tool_start", "name": "odd_tool",
                "data": {"input": "x" * 150}}
+        yield {"event": "on_tool_start", "name": "generate_video",
+               "data": {"input": {"prompt": "一只橘猫走过绿荫街道", "path": ""}}}
+        yield {"event": "on_tool_start", "name": "generate_video",
+               "data": {"input": {"prompt": "长" * 100}}}
 
     agent = _FakeStreamAgent(_events)
     monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
@@ -318,6 +322,8 @@ def test_stream_tool_call_input_summary(monkeypatch):
     assert inputs[3] == "报告（终稿）.docx"          # 文件读取工具取 name（不再显示空串）
     assert inputs[4] == "标准.pdf offset=8000"        # 分页读取附起始偏移
     assert inputs[5] == "x" * 100  # 非 dict 输入截断至 100 字符
+    assert inputs[6] == "一只橘猫走过绿荫街道"          # 生成类工具回退取 prompt
+    assert inputs[7] == "长" * 60                    # prompt 摘要截断至 60 字符
 
 
 def test_stream_tool_result_output_truncated_and_blocks_joined(monkeypatch):

@@ -22,7 +22,7 @@ from sources.video import capabilities, progress, video_io
 def test_profile_wan30_supports_frames_and_audio():
     p = capabilities.profile_for("wan3.0-video")
     assert {"t2v", "first_frame", "last_frame", "reference", "audio"} <= p.tasks
-    assert p.ref_images_max == 1 and p.audio_input is True
+    assert p.ref_images_max == 10 and p.audio_input is True
     assert (p.duration_min, p.duration_max) == (2, 15)
     assert p.resolutions == ("720P", "1080P")
 

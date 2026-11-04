@@ -30,7 +30,7 @@ _PROFILES = (
     # 模型名前缀 → 画像（首版内置，数值待实测校准）
     ("wan3.0-video", VideoProfile(
         tasks=frozenset({"t2v", "first_frame", "last_frame", "reference", "audio"}),
-        ref_images_max=1, audio_input=True,
+        ref_images_max=10, audio_input=True,
         duration_min=2, duration_max=15, duration_step=1,
         resolutions=("720P", "1080P"),
         ratios=("16:9", "9:16", "1:1"),

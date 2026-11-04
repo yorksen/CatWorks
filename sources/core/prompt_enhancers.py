@@ -386,9 +386,22 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 3. resolution：480P / 720P / 1080P；ratio：16:9 / 9:16 / 1:1。
 4. first_frame / last_frame：图片的资产相对路径、外部拖入原名或落盘 key；
    尾帧必须与首帧同时提供，且只有支持首尾帧的模型（名称含 kf2v 或 wan3.0-video）可用。
-5. references：参考图列表，与 first_frame 互斥；数量受当前模型上限约束。
+5. references：参考图列表，与 first_frame 互斥；数量与单张上限以当前模型画像为准
+   （wan3.0-video 最多 10 张、单张 ≤20MB）。
 6. audio_url：参考音频，仅支持公网 https:// 或 oss:// 的 wav / mp3，
    时长 1~15 秒、单文件 ≤15MB；本地音频不能直接使用（DashScope 不支持本地或 Base64 上传）。
+
+- 生成方式选择（先定模式，再填参数）
+1. 首尾帧模式与参考图模式互斥，绝不能同时传 first_frame 和 references；
+   同时传会直接返回「错误：首帧与参考图是两种不同的生成方式，不能同时提供。」，不会生成视频。
+2. 用户明确「以这张图为首帧 / 从这张图开始 / 作为开场画面」→ 首尾帧模式：
+   只传 first_frame（需要时加 last_frame），其余素材只写进 prompt。
+3. 用户要求按剧本、场景设定、角色设定生成，但没有指定首帧画面 → 参考图模式：
+   把角色/场景设定图放进 references，不要传 first_frame。
+4. 既想固定首帧又想用多张角色参考 → 先用 edit_image 以参考图合成首帧，
+   再把合成图作为 first_frame 生成视频；不要在一次 generate_video 里混用两种方式。
+5. 只要一张图作为画面主体参考、且没有首帧要求 → 可只传 references=[该图]，
+   不要再额外传 first_frame。
 
 - 存储规则（重点）
 1. 默认 path 留空：视频只写入本次会话的临时目录，随会话清理，不进入资产面板。

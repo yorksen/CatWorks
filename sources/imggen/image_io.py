@@ -94,19 +94,26 @@ def validate_image(data, filename):
     return kind, None
 
 
-def validate_reference(path):
-    """参考图专用校验：在 validate_image 基础上追加 10MB 上限。"""
+def validate_reference(path, max_bytes=None):
+    """参考图专用校验：在 validate_image 基础上追加上限（默认 10MB）。
+
+    max_bytes 供视频等单张上限不同的入口传入（如 wan3.0-video 官方 20MB）。
+    """
+    limit = MAX_REFERENCE_IMAGE_BYTES if max_bytes is None else int(max_bytes)
+    limit_text = (f"{limit // (1024 * 1024)}MB"
+                  if limit >= 1024 * 1024 and limit % (1024 * 1024) == 0
+                  else f"{limit} 字节")
     try:
         p = Path(path)
         if not p.is_file():
             return None, "参考图片不存在"
-        if p.stat().st_size > MAX_REFERENCE_IMAGE_BYTES:
-            return None, "参考图片超过 10MB"
+        if p.stat().st_size > limit:
+            return None, f"参考图片超过 {limit_text}"
         data = p.read_bytes()
     except OSError:
         return None, "参考图片读取失败"
-    if len(data) > MAX_REFERENCE_IMAGE_BYTES:
-        return None, "参考图片超过 10MB"
+    if len(data) > limit:
+        return None, f"参考图片超过 {limit_text}"
     return validate_image(data, p.name)
 
 

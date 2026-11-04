@@ -30,6 +30,8 @@ from sources.media import media_io
 from sources.video import capabilities, client, progress, video_io
 
 MAX_PROMPT_CHARS = 5000
+# 视频参考图/首尾帧单张上限（wan3.0-video 官方 20MB，与图像编辑的 10MB 不同）
+VIDEO_IMAGE_MAX_BYTES = 20 * 1024 * 1024
 _MP4_SUFFIXES = (".mp4",)
 _AUDIO_SCHEMES = ("https", "oss")
 
@@ -121,7 +123,7 @@ def _resolve_images(refs, root, registry):
             return None, (f"错误：{why}。\n"
                           + asset_paths.available_refs(root, registry,
                                                        image_io.IMAGE_INPUT_SUFFIXES, label="参考图"))
-        kind, reason = image_io.validate_reference(p)
+        kind, reason = image_io.validate_reference(p, max_bytes=VIDEO_IMAGE_MAX_BYTES)
         if reason:
             return None, f"错误：{reason}（{ref}）"
         try:
