@@ -28,6 +28,21 @@ from sources.imggen import client, image_io
 MAX_PROMPT_CHARS = 5000
 _EDIT_UNSUPPORTED_MODELS = {"z-image-turbo"}
 
+# 图生图参考图数量上限：按模型能力收紧（官方文档 2026-10）
+EDIT_REF_LIMIT_DEFAULT = 3          # qwen-image 系列及其它模型：1~3 张
+_EDIT_REF_LIMITS = (
+    ("wan2.7-image-pro", 9),        # 万相 2.7 旗舰：多图参考最多 9 张
+)
+
+
+def _max_edit_refs(model):
+    """返回该图生图模型单次可接受的参考图数量上限。"""
+    low = (model or "").lower()
+    for prefix, limit in _EDIT_REF_LIMITS:
+        if low.startswith(prefix):
+            return limit
+    return EDIT_REF_LIMIT_DEFAULT
+
 
 def _config_or_error(need_edit_model=False):
     """读取当前图像配置；未配置时返回 (None, 错误文案)。
@@ -253,11 +268,12 @@ def generate_image(prompt: str, path: str = "", size: str = "") -> str:
 
 @tool
 def edit_image(prompt: str, references: list[str], path: str = "", size: str = "") -> str:
-    """图生图：以 1~3 张已有图片为参考，按提示生成一张新图片并保存。
+    """图生图：以 1~9 张已有图片为参考（上限随模型：qwen-image 系列 3 张，
+    wan2.7-image-pro 9 张），按提示生成一张新图片并保存。
 
     参数：
       prompt      希望如何修改/生成图片的描述
-      references  参考图列表（1~3 项）。每项可以是：
+      references  参考图列表（至少 1 项，上限见上）。每项可以是：
                     - 资产目录中的图片相对路径（如 "images/cat.png"）
                     - 用户本条消息拖入的外部图片原名（如 "cat.png"）
                     - 外部图片的落盘 key（如 "cat.1a2b3c4d.png"）
@@ -281,8 +297,9 @@ def edit_image(prompt: str, references: list[str], path: str = "", size: str = "
     refs = [str(r).strip() for r in (references or []) if str(r).strip()]
     if not refs:
         return "错误：图生图至少需要 1 张参考图。"
-    if len(refs) > 3:
-        return "错误：图生图最多支持 3 张参考图。"
+    limit = _max_edit_refs(edit_model)
+    if len(refs) > limit:
+        return f"错误：模型 {edit_model} 最多支持 {limit} 张参考图（当前 {len(refs)} 张）。"
     try:
         image_io.normalize_size(size)
     except ValueError as e:

@@ -306,14 +306,14 @@ _IMAGE_OPS_GUIDE = """【图像生成工具指南】
 
 - 工具一览
 1) generate_image(prompt, path="", size="") —— 文生图：根据文字描述生成一张新图片。
-2) edit_image(prompt, references=[...], path="", size="") —— 图生图：以 1~3 张已有图片为参考，
-   按描述修改或生成新图片。
+2) edit_image(prompt, references=[...], path="", size="") —— 图生图：以多张已有图片为参考，
+   按描述修改或生成新图片（参考图上限随模型：qwen-image 系列 3 张，wan2.7-image-pro 9 张）。
 3) image_gen_guide() —— 本指南。
 
 - 选择规则
 1. 用户只说「画一张 / 生成一张图」→ generate_image。
 2. 用户要「基于这张图改 / 换风格 / 把这张图变成…」→ edit_image，并把参考图放进 references。
-3. 需要参考 2~3 张图时，按重要性顺序传入 references（最多 3 张）。
+3. 需要参考多张图时，按重要性顺序传入 references（数量不得超过当前图生图模型的上限）。
 
 - 参数格式
 1. prompt：直接写画面内容与风格要求，避免空泛；超过 5000 字符会被拒绝。
