@@ -199,8 +199,8 @@ const _MD_TOOLBAR_HTML =
   _mdTbSep() +
   _mdTbBtn('table', '表格 (⌘T)', _MD_SVG.table) +
   _mdTbSep() +
-  _mdTbBtn('ul', '无序列表 (Ctrl+U)', _MD_SVG.ul) +
-  _mdTbBtn('ol', '有序列表 (Ctrl+Shift+U)', _MD_SVG.ol) +
+  _mdTbBtn('ul', '无序列表 (Ctrl+Shift+L)', _MD_SVG.ul) +
+  _mdTbBtn('ol', '有序列表 (Ctrl+Shift+O)', _MD_SVG.ol) +
   _mdTbBtn('task', '任务列表 (⇧⌘T)', _MD_SVG.task) +
   _mdTbSep() +
   _mdTbText('h1', '标题 1 (Ctrl+1)', 'H1') +
@@ -798,38 +798,48 @@ function _bindDocImageDragDrop() {
 
 
 // 编辑区快捷键：撤销/重做 + 与工具条一致的格式化快捷键
+// 修饰键判定：
+//   Mac 平台（html.is-mac）：metaKey 即 Cmd，cmd 为主修饰键；Ctrl 键也作为兼容别名接受
+//   Windows 平台（html.is-win）：metaKey 是 WinKey（Windows 键），**严禁**作为应用内
+//     快捷键触发源——只有 ctrlKey 才是主修饰键。之前的 `mac = e.metaKey` 在 Win 上
+//     会把 WinKey+B 也当成加粗快捷键，是严重 bug。
+const _IS_MAC = document.documentElement.classList.contains('is-mac');
+function _modKey(e) {
+  if (_IS_MAC) return e.metaKey || e.ctrlKey;
+  return e.ctrlKey;
+}
 function _docEditorKeydown(e) {
   const ta = e.currentTarget;
   const k = (e.key || '').toLowerCase();
-  const mac = e.metaKey && !e.ctrlKey;
-  const ctrl = e.ctrlKey && !e.metaKey;
-  if ((mac || ctrl) && k === 'z' && !e.altKey) {
+  const mod = _modKey(e);
+  if (mod && k === 'z' && !e.altKey) {
     e.preventDefault();
     if (e.shiftKey) _docRedo(); else _docUndo();
     return;
   }
-  if ((mac || ctrl) && k === 'y' && !e.shiftKey && !e.altKey) { e.preventDefault(); _docRedo(); return; }
-  // 存盘快捷键：macOS ⌘S / Windows·Linux Ctrl+S，触发工具条「保存」（不退出编辑态）
-  // 浏览器默认会弹"另存网页"，pywebview 未绑定该菜单项（WebView2 亦始终关闭 Save Page），
-  // 统一在编辑框内拦截即可（spec §1.5）
-  if ((mac || ctrl) && k === 's' && !e.shiftKey && !e.altKey) {
+  if (mod && k === 'y' && !e.shiftKey && !e.altKey) { e.preventDefault(); _docRedo(); return; }
+  // 存盘快捷键：Mac ⌘S / Win Ctrl+S
+  if (mod && k === 's' && !e.shiftKey && !e.altKey) {
     e.preventDefault();
     _mdApplyCmd('save');
     return;
   }
-  // 预览快捷键：macOS ⌘P / Windows·Linux Ctrl+P，切换源码 ↔ 渲染预览（spec §1.5）。
-  // 挂在外层文档容器上（见 _docPreviewKeydown）：预览态编辑框被隐藏、焦点丢失后仍可切回。
-  if (mac && !e.altKey && !e.shiftKey && k === 'b') { e.preventDefault(); _mdApplyCmd('bold'); return; }
-  if (mac && !e.altKey && !e.shiftKey && k === 'i') { e.preventDefault(); _mdApplyCmd('italic'); return; }
-  if (mac && !e.altKey && !e.shiftKey && k === 'u') { e.preventDefault(); _mdApplyCmd('underline'); return; }
-  if (mac && e.shiftKey && !e.altKey && k === 'e') { e.preventDefault(); _mdApplyCmd('strike'); return; }
-  if (mac && !e.altKey && !e.shiftKey && k === 't') { e.preventDefault(); _mdApplyCmd('table'); return; }
-  if (mac && e.shiftKey && !e.altKey && k === 't') { e.preventDefault(); _mdApplyCmd('task'); return; }
-  if (ctrl && !e.altKey && !e.shiftKey && k === 'u') { e.preventDefault(); _mdApplyCmd('ul'); return; }
-  if (ctrl && !e.altKey && e.shiftKey && k === 'u') { e.preventDefault(); _mdApplyCmd('ol'); return; }
-  if (ctrl && !e.altKey && k >= '1' && k <= '6') { e.preventDefault(); _mdApplyCmd('h' + k); return; }
-  if (ctrl && !e.altKey && !e.shiftKey && k === '0') { e.preventDefault(); _mdApplyCmd('para'); return; }
-  if (mac && e.altKey && !e.shiftKey && k === 's') { e.preventDefault(); _mdApplyCmd('hr'); return; }
+  // 格式化快捷键：Ctrl/⌘ + B/I/U/E/T 统一双端兼容
+  if (mod && !e.altKey && !e.shiftKey && k === 'b') { e.preventDefault(); _mdApplyCmd('bold'); return; }
+  if (mod && !e.altKey && !e.shiftKey && k === 'i') { e.preventDefault(); _mdApplyCmd('italic'); return; }
+  if (mod && !e.altKey && !e.shiftKey && k === 'u') { e.preventDefault(); _mdApplyCmd('underline'); return; }
+  if (mod && e.shiftKey && !e.altKey && k === 'e') { e.preventDefault(); _mdApplyCmd('strike'); return; }
+  if (mod && !e.altKey && !e.shiftKey && k === 't') { e.preventDefault(); _mdApplyCmd('table'); return; }
+  if (mod && e.shiftKey && !e.altKey && k === 't') { e.preventDefault(); _mdApplyCmd('task'); return; }
+  // 列表快捷键：Ctrl/⌘+Shift+L（无序）/ Ctrl/⌘+Shift+O（有序）
+  // 刻意避开 U（已被 underline 占用），L=List、O=Ordered 语义清晰，
+  // Mac 上 Cmd+Shift+L/O 均不触发 Safari 系统快捷键
+  if (mod && e.shiftKey && !e.altKey && k === 'l') { e.preventDefault(); _mdApplyCmd('ul'); return; }
+  if (mod && e.shiftKey && !e.altKey && k === 'o') { e.preventDefault(); _mdApplyCmd('ol'); return; }
+  // 标题快捷键：Ctrl/⌘ + 1~6；Mac 下 Cmd+1 是 Safari 切换标签页，但 textarea 内不会触发
+  if (mod && !e.altKey && k >= '1' && k <= '6') { e.preventDefault(); _mdApplyCmd('h' + k); return; }
+  if (mod && !e.altKey && !e.shiftKey && k === '0') { e.preventDefault(); _mdApplyCmd('para'); return; }
+  if (mod && e.altKey && !e.shiftKey && k === 's') { e.preventDefault(); _mdApplyCmd('hr'); return; }
   // Tab 键插入 4 空格而非移焦
   if (e.key === 'Tab') {
     e.preventDefault();
@@ -857,6 +867,9 @@ function _enterDocEdit(preserveHist) {
     _MD_TOOLBAR_HTML +
     '<div class="hl-box"><pre class="hl-backdrop" aria-hidden="true"><code id="docEditorHl"></code></pre>' +
     '<textarea id="docEditor" class="doc-editor hl-input" spellcheck="false"></textarea></div>';
+  // 工具条按钮 title 是硬写的 ⌘X 格式，刚注入 DOM 时还没被 fixShortcutHints 扫描过——
+  // 立刻对新注入的子树执行一次替换，保证用户在编辑态看到的是当前平台符号
+  if (typeof window.fixShortcutHints === 'function') window.fixShortcutHints(content);
   const ta = document.getElementById('docEditor');
   const hl = document.getElementById('docEditorHl');
   const histKey = _docEdit.sid + '::' + _docEdit.relPath;
@@ -1146,9 +1159,7 @@ _bindDocPreviewBtn('editor');
 function _docPreviewKeydown(e, ctx) {
   if (!_docEdit || !_docEdit.editing || _docEdit.ctx !== ctx) return;
   const k = (e.key || '').toLowerCase();
-  const mac = e.metaKey && !e.ctrlKey;
-  const ctrl = e.ctrlKey && !e.metaKey;
-  if (!(mac || ctrl) || e.shiftKey || e.altKey || k !== 'p') return;
+  if (!_modKey(e) || e.shiftKey || e.altKey || k !== 'p') return;
   e.preventDefault();
   _toggleDocPreview(ctx);
 }

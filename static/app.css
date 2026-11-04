@@ -106,9 +106,8 @@
   .sb-vtab { width: 36px; height: 36px; padding: 0; border: none; border-radius: 8px; background: transparent; color: #9aa3b2; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all .15s; }
   .sb-vtab:hover { color: #374151; background: rgba(102,126,234,.07); }
   .sb-vtab.active { color: #667eea; background: #fff; box-shadow: 0 1px 3px rgba(102,126,234,.12); }
-  .sb-vtab-icon { font-size: 18px; line-height: 1; }
   .sb-vtabs-spacer { flex: 1; }
-  .sb-vtab-gear svg, .sb-vtab-about svg { width: 18px; height: 18px; display: block; stroke: currentColor; transform-origin: 50% 50%; transition: color .15s, transform .3s; }
+  .sb-vtab svg { width: 18px; height: 18px; display: block; stroke: currentColor; transform-origin: 50% 50%; transition: color .15s, transform .3s; }
   .sb-vtab-about:hover { color: #667eea; }
   .sb-vtab-gear:hover { color: #667eea; }
   .sb-vtab-gear:hover svg { transform: rotate(45deg); }
@@ -765,7 +764,6 @@
     .sidebar { position: static; width: 100% !important; height: auto; max-height: calc(45vh / var(--zoom)); flex-direction: column; }
     .sb-vtabs { width: 100%; flex-direction: row; justify-content: flex-start; gap: 6px; padding: 6px 10px; }
     .sb-vtab { width: auto; min-width: 56px; min-height: 36px; padding: 4px 10px; flex-direction: row; gap: 6px; font-size: 12px; }
-    .sb-vtab-icon { font-size: 15px; }
     .sb-vtab-label { display: inline; }
     .sb-vtabs-spacer { flex: 1; }
     .sb-vtab-gear { min-width: 36px; min-height: 36px; margin-left: auto; }
