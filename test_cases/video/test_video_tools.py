@@ -137,9 +137,10 @@ def test_first_frame_and_references_are_exclusive(env):
 
 
 def test_reference_image_limit(env):
-    """AC-21：wan3.0 只允许 1 张参考图。"""
-    out = env[0].generate_video.invoke({"prompt": "一只猫", "references": ["a.png", "b.png"]})
-    assert out.startswith("错误") and "1 张参考图" in out
+    """AC-28：wan3.0 最多 10 张参考图（官方 API 上限）。"""
+    out = env[0].generate_video.invoke(
+        {"prompt": "一只猫", "references": [f"{i}.png" for i in range(11)]})
+    assert out.startswith("错误") and "10 张参考图" in out
 
 
 def test_references_unsupported_model(env, monkeypatch):
@@ -262,6 +263,7 @@ def test_guide_mentions_storage_and_audio_rules(env):
     assert "videos/" in text and "临时" in text
     assert "wav" in text and "mp3" in text
     assert "save_video_to_assets" in text
+    assert "生成方式选择" in text and "首帧" in text and "互斥" in text
 
 
 # ---- 事后落盘（save_video_to_assets） ----

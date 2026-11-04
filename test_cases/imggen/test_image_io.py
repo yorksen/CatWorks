@@ -99,6 +99,15 @@ def test_validate_reference_oversized(tmp_path, png_bytes):
     assert kind is None and reason == "参考图片超过 10MB"
 
 
+def test_validate_reference_custom_max_bytes(tmp_path, png_bytes):
+    """视频等入口可传入更大的单张上限（wan3.0-video 为 20MB）。"""
+    p = tmp_path / "a.png"
+    p.write_bytes(png_bytes + b"\x00" * 32)
+    kind, reason = image_io.validate_reference(p, max_bytes=16)
+    assert kind is None and reason == "参考图片超过 16 字节"
+    assert image_io.validate_reference(p, max_bytes=image_io.MAX_IMAGE_BYTES) == ("png", None)
+
+
 # ---- to_data_uri ----
 
 def test_to_data_uri_prefix_and_payload(tmp_path, png_bytes):

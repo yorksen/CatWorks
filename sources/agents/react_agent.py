@@ -1285,6 +1285,9 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                 # 提取工具输入摘要：检索工具用 query，文件工具用 path/name/content
                 if isinstance(inp, dict):
                     q = inp.get("query") or inp.get("path") or inp.get("name") or ""
+                    # 生成类工具没有 query/path/name，用 prompt 摘要（截断，避免过长）
+                    if not q:
+                        q = str(inp.get("prompt") or "")[:60]
                     # 分页读取类工具（read_file/read_ext_file/read_kb_file）附带起始偏移
                     if inp.get("offset"):
                         q = f"{q} offset={inp['offset']}"
