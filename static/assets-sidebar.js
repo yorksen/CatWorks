@@ -85,8 +85,9 @@ function dirtyDirsOfSession(sid) {
 }
 
 /* 资产树图标：内联 SVG，保证 macOS / Windows 渲染完全一致（不依赖 emoji 字体）。
-   简化线条风格、按类型着色；文件夹区分展开 / 折叠两种形态。 */
-function treeIconSvg(kind) {
+   简化线条风格、按类型着色；文件夹区分展开 / 折叠两种形态。
+   支持可选 secondColor 参数覆盖默认配色，供附件 chip 等复用（统一灰色）。 */
+function treeIconSvg(kind, secondColor) {
   const FOLDER =
     '<path d="M3.5 18.5V7.5a2 2 0 0 1 2-2h3.6l1.8 2.6h7.2a2 2 0 0 1 2 2v7.9a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2z"/>';
   const FOLDER_OPEN =
@@ -96,28 +97,28 @@ function treeIconSvg(kind) {
     '<rect x="3" y="4.5" width="18" height="15" rx="2"/>' +
     '<circle cx="8.6" cy="10" r="1.5"/>' +
     '<path d="M3.6 17.2l5.1-4 3.7 2.8 3-2.7 5 3.9"/>';
-  const MD =
-    '<rect x="3" y="2.5" width="18" height="19" rx="2"/>' +
-    '<text x="12" y="14.8" text-anchor="middle" font-size="7.2" font-weight="700" ' +
-    'font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" stroke="none">MD</text>';
   const FILE =
     '<path d="M14 2.5H6.5a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/>' +
     '<path d="M14 2.5V8h5.5"/>';
+  const LINK =
+    '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>' +
+    '<path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>';
   const body = {
-    folder: FOLDER, 'folder-open': FOLDER_OPEN, image: IMAGE, md: MD, file: FILE,
+    folder: FOLDER, 'folder-open': FOLDER_OPEN, image: IMAGE,
+    file: FILE, link: LINK,
   }[kind] || FILE;
-  const color = kind === 'folder' || kind === 'folder-open' ? '#d9a33a'
-    : kind === 'image' ? '#22c55e'
-    : kind === 'md' ? '#3b82f6' : '#94a3b8';
+  const color = secondColor || ({
+    folder: '#d9a33a', 'folder-open': '#d9a33a', image: '#22c55e',
+    file: '#94a3b8', link: '#94a3b8',
+  }[kind] || '#94a3b8');
   return '<svg class="tree-icon-svg" viewBox="0 0 24 24" fill="none" stroke="' + color +
     '" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>';
 }
 
-// 资产树节点图标类型：目录按展开态区分；文件按扩展名区分 md / 图片 / 通用
+// 资产树节点图标类型：目录按展开态区分；文件按扩展名区分图片 / 通用
 function treeIconKind(name, isDir, expanded) {
   if (isDir) return expanded ? 'folder-open' : 'folder';
   if (typeof isImageName === 'function' && isImageName(name)) return 'image';
-  if (/\.(md|markdown)$/i.test(name || '')) return 'md';
   return 'file';
 }
 

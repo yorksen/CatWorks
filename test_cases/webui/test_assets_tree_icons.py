@@ -2,7 +2,7 @@
 
 目标：资产树图标全部为内联 SVG 线条图标（可彩色），不依赖 emoji 字体，
 保证 macOS / Windows 封装下渲染完全一致；文件夹区分展开/折叠两态；
-图片文件与 md 文件有专属图标。
+图片文件有专属图标，其他文件（含 .md）统一使用通用文件图标。
 """
 
 import re
@@ -21,7 +21,7 @@ def _css() -> str:
 def test_tree_icons_no_emoji():
     """资产树不再使用 emoji 图标（emoji 在两端的字形与配色不一致）。"""
     js = _js()
-    for emo in ("📂", "📁", "🖼️", "🖼", "📄"):
+    for emo in ("📂", "📁", "🖼️", "🖼", "📄", "📕", "📘"):
         assert emo not in js, f"assets-sidebar.js 仍残留 emoji {emo}"
 
 
@@ -48,21 +48,25 @@ def test_folder_has_open_and_closed_variants():
     assert "expanded ? 'folder-open' : 'folder'" in js
 
 
-def test_md_and_image_have_dedicated_icons():
-    """md 文件为方框内 MD 字样；图片为方框+山峰图案。"""
+def test_image_has_dedicated_icon_and_file_covers_md():
+    """图片有专属图标；md 与其他文档统一使用通用文件图标。"""
     js = _js()
-    assert ">MD</text>" in js, "md 图标应为方框内 MD 字样"
     assert 'cy="10" r="1.5"' in js, "图片图标应含太阳圆点"
-    # 扩展名分派：图片优先，其次 md，其余通用文件
+    # md 文件不再有专属 MD 字样图标，treeIconKind 直接返回 file
+    assert ">MD</text>" not in js, "md 图标应已移除，不再有 MD 字样"
+    # 扩展名分派：图片优先，其余（含 md）统一 file
     assert "isImageName(name)" in js
-    assert re.search(r"/\\\.\(md\|markdown\)\$", js) or ".md|markdown" in js
+    # treeIconKind 不再对 md 单独分派
+    assert ".md|markdown" not in js and "md" not in js.split("function treeIconKind")[1].split("function")[0]
 
 
 def test_icon_colors_are_distinct():
-    """线条图标按类型着色：文件夹琥珀、图片绿、md 蓝、通用灰。"""
+    """线条图标按类型着色：文件夹琥珀、图片绿、通用灰。"""
     js = _js()
-    for color in ("#d9a33a", "#22c55e", "#3b82f6", "#94a3b8"):
+    for color in ("#d9a33a", "#22c55e", "#94a3b8"):
         assert color in js, f"缺少图标配色 {color}"
+    # 不再有 md 专属蓝色
+    assert "#3b82f6" not in js, "md 不再有专属蓝色图标"
 
 
 def test_isimgfile_declared_when_used():
