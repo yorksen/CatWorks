@@ -289,9 +289,7 @@ const sessCtxMenu = document.getElementById('sessCtxMenu');
 function showSessionMenu(sid, x, y) {
   _menuSid = sid;
   const mp = window.menuPosFromRect ? window.menuPosFromRect(x, y) : { x: x, y: y };
-  sessCtxMenu.style.left = mp.x + 'px';
-  sessCtxMenu.style.top = mp.y + 'px';
-  sessCtxMenu.classList.add('show');
+  window.showMenuAt(sessCtxMenu, mp.x, mp.y);
 }
 function hideSessionMenu() { sessCtxMenu.classList.remove('show'); _menuSid = null; }
 document.addEventListener('click', e => {

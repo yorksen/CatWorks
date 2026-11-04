@@ -101,3 +101,39 @@ def test_fixShortcutHints_includes_ctx_mi_accel():
     """boot.js 的 fixShortcutHints 覆盖 .ctx-mi-accel 文本节点。"""
     js = (STATIC_DIR / "boot.js").read_text(encoding="utf-8")
     assert ".ctx-mi-accel" in js
+
+
+def test_menu_label_must_grow_so_text_stays_left():
+    """菜名必须 flex-grow:1，否则 space-between 会把文字推到中间（对齐回归防护）。"""
+    css = _css()
+    m = re.search(r'\.ctx-mi-label \{([^}]*)\}', css, re.DOTALL)
+    assert m, "未找到 .ctx-mi-label 规则"
+    body = m.group(1)
+    assert re.search(r'flex:\s*1\s', body), "ctx-mi-label 必须 flex-grow:1，否则菜名会被居中"
+    assert 'white-space: nowrap' in body, "ctx-mi-label 必须禁止换行"
+
+
+def test_menu_text_never_wraps():
+    """菜单按钮一律 nowrap，长文字不折行。"""
+    css = _css()
+    for sel in ('.ctx-menu button', '.assets-ctx-menu button'):
+        m = re.search(re.escape(sel) + r' \{([^}]*)\}', css, re.DOTALL)
+        assert m, f"未找到 {sel} 规则"
+        assert 'white-space: nowrap' in m.group(1), f"{sel} 必须 white-space: nowrap"
+
+
+def test_menu_width_is_max_content():
+    """菜单容器宽度按内容自适应，避免挤压长菜单项。"""
+    css = _css()
+    assert re.search(r'\.ctx-menu \{[^}]*width:\s*max-content', css, re.DOTALL)
+    assert re.search(r'\.assets-ctx-menu \{[^}]*width:\s*max-content', css, re.DOTALL)
+
+
+def test_show_menu_at_shared_and_used_everywhere():
+    """四个菜单模块共用 window.showMenuAt 做视口钳制，不各自重复实现。"""
+    boot = (STATIC_DIR / "boot.js").read_text(encoding="utf-8")
+    assert "window.showMenuAt = function" in boot
+    assert "window.showMenuAt(textMenu" in boot
+    for name in ("sessions.js", "app-history.js", "assets-sidebar.js"):
+        js = (STATIC_DIR / name).read_text(encoding="utf-8")
+        assert "window.showMenuAt(" in js, f"{name} 未使用共享的 showMenuAt"

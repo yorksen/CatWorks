@@ -45,6 +45,20 @@ window.menuPosFromRect = function (x, y) {
   return { x: x / k, y: y / k };
 };
 
+// 统一弹出菜单：显示后按实际尺寸钳制到视口内，避免 nowrap 长菜单被右侧/底部截断。
+// x/y 为已换算过的菜单定位坐标（mp.x / mp.y）；各菜单模块共用此函数，避免重复实现。
+window.showMenuAt = function (menuEl, x, y) {
+  if (!menuEl) return;
+  const z = parseFloat(document.body.style.zoom) || 1;
+  menuEl.classList.add('show');
+  const mw = menuEl.offsetWidth;
+  const mh = menuEl.offsetHeight;
+  const maxLeft = Math.max(0, (window.innerWidth - mw) / z);
+  const maxTop = Math.max(0, (window.innerHeight - mh) / z);
+  menuEl.style.left = Math.min(x, maxLeft) + 'px';
+  menuEl.style.top = Math.min(y, maxTop) + 'px';
+};
+
 // ===== 快捷键显示统一：Mac 上 Ctrl → ⌘，Windows 上 ⌘ → Ctrl =====
 // 扫描所有 title/aria-label 属性以及文本节点，把混用的快捷键显示统一为当前平台符号。
 // 双端事件响应已在各模块 keydown 里按平台打标分别判定，这里只管显示层。
@@ -135,9 +149,8 @@ window.addEventListener('DOMContentLoaded', function () {
     // 分割线：不可编辑时（仅拷贝+全选）隐藏，否则显示
     textMenu.querySelector('.ctx-sep').style.display = (editable) ? '' : 'none';
     const mp = window.menuPosFromMouse(e.clientX, e.clientY);
-    textMenu.style.left = mp.x + 'px';
-    textMenu.style.top = mp.y + 'px';
-    textMenu.classList.add('show');
+    // 先算好锚点坐标再交给统一函数：它会在显示后按实际尺寸把菜单钳制进视口
+    window.showMenuAt(textMenu, mp.x, mp.y);
   });
 
   document.addEventListener('click', e => {
