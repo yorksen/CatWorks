@@ -396,6 +396,7 @@ function _syncDownloadMenuVisibility() {
   const showNew = !isMulti || sameParent;
   const isCtxRoot = _assetsCtxPath === '';
   const showRename = !isMulti && !isCtxRoot;
+  const showReveal = !!window.pywebview && targets.some(p => p);
   const isCtxDir = isCtxRoot || _isDirPath(_assetsCtxPath);
   const showUpload = isCtxDir && (!isMulti || sameParent);
   // 图片文件：下载项文案改为「下载图片」（后端按原文件直出或打 ZIP），
@@ -413,13 +414,11 @@ function _syncDownloadMenuVisibility() {
   const items = {
     ctxNewFile: showNew,
     ctxNewDir: showNew,
-    ctxSepRename: showRename,
+    ctxSepRename: showRename || showReveal,
+    ctxRevealInFinder: showReveal,
     ctxRename: showRename,
     ctxCopyName: showRename,
     ctxCopyPath: showRename,
-    // reveal-in-finder：仅 pywebview 封装环境 + 有非空路径目标才显示
-    // （空白右键 / 根目录右键时 targets 含空字符串 ""，不应显示）
-    ctxRevealInFinder: !!window.pywebview && targets.some(p => p),
     ctxSepDownload: canDownload,
     ctxDownloadMd: canDownload,
     ctxDownloadDocx: canDownload && !imgOnly,
