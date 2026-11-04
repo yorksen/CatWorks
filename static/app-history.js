@@ -340,9 +340,7 @@ function showSbMenu(name, x, y) {
   const delBtn = sbCtxMenu.querySelector('[data-action="delete"]');
   delBtn.disabled = false;
   const mp = window.menuPosFromRect ? window.menuPosFromRect(x, y) : { x: x, y: y };
-  sbCtxMenu.style.left = mp.x + 'px';
-  sbCtxMenu.style.top = mp.y + 'px';
-  sbCtxMenu.classList.add('show');
+  window.showMenuAt(sbCtxMenu, mp.x, mp.y);
 }
 function hideSbMenu() { sbCtxMenu.classList.remove('show'); _sbMenuName = null; }
 document.addEventListener('click', e => {

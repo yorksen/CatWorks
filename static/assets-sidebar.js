@@ -454,15 +454,7 @@ function _syncDownloadMenuVisibility() {
 function showAssetsCtxMenu(x, y) {
   _syncDownloadMenuVisibility();
   const mp = window.menuPosFromMouse ? window.menuPosFromMouse(x, y) : { x: x, y: y };
-  const z = parseFloat(document.body.style.zoom) || 1;
-  assetsCtxMenu.classList.add('show');
-  // 先显示再测量实际展开宽度（nowrap 后菜单项会撑开），再钳制 left/top
-  const mw = assetsCtxMenu.offsetWidth;
-  const mh = assetsCtxMenu.offsetHeight;
-  const maxLeft = Math.max(0, (window.innerWidth - mw) / z);
-  const maxTop = Math.max(0, (window.innerHeight - mh) / z);
-  assetsCtxMenu.style.left = Math.min(mp.x, maxLeft) + 'px';
-  assetsCtxMenu.style.top = Math.min(mp.y, maxTop) + 'px';
+  window.showMenuAt(assetsCtxMenu, mp.x, mp.y);
 }
 function hideAssetsCtxMenu() {
   assetsCtxMenu.classList.remove('show');
