@@ -128,7 +128,8 @@
   .sess-item:hover { background: #f3f4f6; }
   .sess-item.active { background: #eef1ff; }
   .sess-item.active .sess-name { color: #4f46e5; font-weight: 600; }
-  .sess-icon { flex: none; font-size: 15px; opacity: .7; }
+  .sess-icon { flex: none; width: 15px; height: 15px; opacity: .7; display: flex; align-items: center; justify-content: center; }
+  .sess-icon svg { width: 15px; height: 15px; stroke: currentColor; }
   .sess-name { flex: 1; min-width: 0; font-size: 13px; color: #374151; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sess-menu-btn { flex: none; width: 22px; height: 22px; border: none; background: transparent; border-radius: 5px; color: #9ca3af; font-size: 16px; line-height: 1; cursor: pointer; display: flex; visibility: hidden; align-items: center; justify-content: center; }
   .sess-item:hover .sess-menu-btn, .sess-item.active .sess-menu-btn { visibility: visible; }
