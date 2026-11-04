@@ -383,3 +383,26 @@ def test_reveal_target_is_directory(monkeypatch, tmp_path):
     # 分组 key 是 root（docs 的 parent）
     assert len(calls) == 1
     assert str(sub.resolve()) in calls[0]
+
+
+def test_reveal_root_directory(monkeypatch, tmp_path):
+    """reveal 根目录（rel=""）：open -R 传入根目录绝对路径。"""
+    root = tmp_path / "assets"; root.mkdir()
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: root)
+    monkeypatch.setattr(_sys_mod, "platform", "darwin")
+    calls = []
+    monkeypatch.setattr(mod.subprocess, "run",
+                        lambda args, **kw: calls.append(args))
+
+    h = Handler()
+    # 空字符串 = 根目录
+    body = json.dumps({"sid": "s1", "paths": [""]}).encode("utf-8")
+    h._route_post_misc("/api/system/reveal", body)
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert obj["ok"] is True
+    assert obj["groups"] == 1
+
+    assert len(calls) == 1
+    assert calls[0][:2] == ["open", "-R"]
+    assert str(root.resolve()) in calls[0]
