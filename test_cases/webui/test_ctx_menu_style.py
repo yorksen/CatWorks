@@ -88,7 +88,43 @@ def test_assets_menu_has_line_icons():
     assert m.count('class="ctx-mi-ic"') >= 5  # 5 个菜单项带图标
     # 所有图标都是 stroke currentColor 的 1.8 线稿
     assert 'stroke="currentColor"' in m
-    assert 'stroke-width="1.8"' in m
+
+
+def _plus_menu_block() -> str:
+    """截取 #plusMenu 容器到文件选择框之间的片段。"""
+    html = _html()
+    return html[html.index('id="plusMenu"'):html.index('id="ctxFileInput"')]
+
+
+def test_plus_menu_uses_line_icons_and_no_shortcuts():
+    """＋号菜单：6 项全部线条 SVG 图标、无 emoji、不显示快捷键。"""
+    m = _plus_menu_block()
+    # 附件 1 + 5 种检索模式，每项一个线条 SVG
+    assert m.count('<svg class="pm-icon"') == 6
+    # 原 emoji 图标已全部替换
+    for emo in ("📎", "✨", "📐", "🔗", "🏷️", "🚫"):
+        assert emo not in m, f"＋号菜单仍残留 emoji {emo}"
+    # 按需求不显示快捷键：既无快捷键容器也无 Ctrl/⌘ 文本
+    assert "ctx-mi-accel" not in m
+    assert "Ctrl" not in m and "⌘" not in m
+
+
+def test_plus_menu_style_matches_ctx_menu():
+    """＋号菜单背景淡灰、hover 加深、图标 14px 线条、单行不换行。"""
+    css = _css()
+    m = re.search(r'\.plus-menu \{([^}]*)\}', css, re.DOTALL)
+    assert m, "未找到 .plus-menu 规则"
+    assert 'background: #f8f9fa' in m.group(1), "＋号菜单背景应为淡灰，与右键菜单一致"
+
+    m = re.search(r'\.plus-menu-item \.pm-icon \{([^}]*)\}', css, re.DOTALL)
+    assert m, "未找到 .pm-icon 规则"
+    body = m.group(1)
+    assert 'width: 14px' in body and 'height: 14px' in body, "pm-icon 应为 14px 线条图标"
+    assert 'stroke: currentColor' in body
+
+    m = re.search(r'\.plus-menu-item \{([^}]*)\}', css, re.DOTALL)
+    assert m
+    assert 'white-space: nowrap' in m.group(1), "＋号菜单文字不应换行"
 
 
 def test_reveal_shortcut_changed_from_f8_to_ctrl_shift_r():

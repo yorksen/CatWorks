@@ -44,7 +44,7 @@
   /* WebKit 对 button/input/select/textarea 使用 UA 表单字体（-webkit-small-control，
      等价 system-ui），不继承 body 栈，导致 <button> 里的 emoji（知识库 Tab、
      右键菜单的 📁📂📄 等）命中不了 EmojiTw。令其继承 body 栈；code/pre 等宽
-     元素不受影响。按钮内的 <span>（如 .pm-icon）随之级联生效。 */
+     元素不受影响。按钮内的 <span> 文本随之级联生效。 */
   html.is-mac button,
   html.is-mac input,
   html.is-mac select,
@@ -680,17 +680,18 @@
                                    color: #99a0b3; white-space: pre-wrap; word-break: break-word;
                                    border-top: 1px solid #eceef5; }
 
-  /* ＋ 弹出菜单：向上展开的浮层卡片（附件 + 检索模式互斥勾选项） */
-  .plus-menu { position: absolute; left: 10px; bottom: 50px; z-index: 6; width: 200px; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; box-shadow: 0 8px 28px rgba(30,36,66,.16); padding: 6px; }
+  /* ＋ 弹出菜单：向上展开的浮层卡片（附件 + 检索模式互斥勾选项）
+     与右键菜单统一：淡灰背景、线条图标、无快捷键列 */
+  .plus-menu { position: absolute; left: 10px; bottom: 50px; z-index: 6; width: 200px; background: #f8f9fa; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 8px 28px rgba(30,36,66,.16); padding: 4px; }
   .plus-menu[hidden] { display: none; }
-  .plus-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; border: none; background: transparent; border-radius: 8px; padding: 8px 10px; font-size: 13px; color: #3b4674; cursor: pointer; text-align: left; transition: background .12s; }
-  .plus-menu-item:hover { background: #f0f3ff; }
+  .plus-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; border: none; background: transparent; border-radius: 5px; padding: 6px 10px; font-size: 13px; color: #374151; cursor: pointer; text-align: left; white-space: nowrap; transition: background .12s; }
+  .plus-menu-item:hover { background: #e9ecef; }
   .plus-menu-item:disabled { opacity: .5; cursor: wait; }
-  .plus-menu-item .pm-icon { flex: none; font-size: 14px; width: 18px; text-align: center; }
+  .plus-menu-item .pm-icon { flex: none; width: 14px; height: 14px; opacity: .65; stroke: currentColor; }
   .plus-menu-item .pm-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .plus-menu-item .pm-check { flex: none; width: 16px; color: #667eea; font-weight: 700; visibility: hidden; }
   .plus-menu-item.checked .pm-check { visibility: visible; }
-  .plus-menu-sep { height: 1px; background: #eceef5; margin: 5px 6px; }
+  .plus-menu-sep { height: 1px; background: #e5e7eb; margin: 4px 6px; }
   .tool-icon { font-size: 14px; display: inline-flex; align-items: center; }
   .tool-icon svg { width: 14px; height: 14px; display: block; }
 
