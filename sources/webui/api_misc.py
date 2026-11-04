@@ -1,13 +1,19 @@
-"""webui.api_misc — 索引重建 / 清空知识库等管理路由。"""
+"""webui.api_misc — 索引重建 / 清空知识库 / 系统 reveal 等管理路由。"""
 
 import contextlib
 import json
+import os
 import re
+import subprocess
+import sys
+from collections import defaultdict
 from io import StringIO
 
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
 from sources.kb import pipeline
+
+from .assets import _assets_root, _safe_assets_path
 
 
 class MiscApiMixin:
@@ -56,6 +62,8 @@ class MiscApiMixin:
                 print(f"[重建] 收到停止请求，目标: {stopped}")
             self._send_json({"ok": True, "stopped": stopped,
                              "not_found": resp.get("not_found", [])})
+        elif path == "/api/system/reveal":
+            self._handle_system_reveal(body)
         elif path == "/api/knowledge_base/clean":
             # 清空知识库：进程内调用 pipeline.clean_wiki，删除 Raw 之外的全部派生产物
             # （source/entity/concept md、index.md、SQLite 索引、FAISS 向量库、
@@ -95,3 +103,89 @@ class MiscApiMixin:
         else:
             self.send_response(404)
             self.end_headers()
+
+    def _handle_system_reveal(self, body):
+        """POST /api/system/reveal — 在系统文件管理器中 reveal 选中的资产路径。
+
+        解析会话 ID + 相对路径列表 → 路径安全校验 → 按父目录分组去重 →
+        按平台调用系统 reveal 命令（macOS open -R / Windows explorer /select,）。
+        前端仅在 pywebview 封装环境下展示此入口；后端不做环境检测，路径安全
+        已由 _safe_assets_path 严格兜住。
+        """
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except Exception:
+            self._send_json({"ok": False, "error": "请求体格式错误"}, 400)
+            return
+
+        sid = data.get("sid", "")
+        paths = data.get("paths", [])
+
+        if not sid or not isinstance(paths, list) or not paths:
+            self._send_json({"ok": False, "error": "参数不完整"}, 400)
+            return
+
+        root = _assets_root(sid)
+        if root is None:
+            self._send_json({"ok": False, "error": "会话不存在"}, 404)
+            return
+
+        # 1. 路径安全校验 + 存在性校验 + 去重
+        valid = set()
+        for rel in paths:
+            if not isinstance(rel, str) or not rel.strip():
+                continue
+            resolved = _safe_assets_path(root, rel)
+            if resolved is None:
+                continue  # 越界或非法路径，静默跳过
+            if not resolved.exists():
+                continue  # 不存在，静默跳过
+            valid.add(resolved.resolve())
+
+        if not valid:
+            self._send_json({"ok": False, "error": "无有效路径"}, 400)
+            return
+
+        # 2. 按父目录分组（Path.parent，root 下的项目录即 root 本身）
+        grouped: dict[str, list] = defaultdict(list)
+        for abs_path in valid:
+            parent_key = str(abs_path.parent)
+            grouped[parent_key].append(abs_path)
+
+        # 每组内排序，保证 Windows 下 /select, 选中的是组内首个（文件名序）
+        for parent_key in grouped:
+            grouped[parent_key].sort(key=lambda p: str(p))
+
+        # 3. 按平台调用系统命令
+        try:
+            if sys.platform == "darwin":
+                self._reveal_macos(grouped)
+            elif sys.platform.startswith("win"):
+                self._reveal_windows(grouped)
+            else:
+                self._send_json({"ok": False, "error": "当前平台不支持"}, 400)
+                return
+        except Exception as e:
+            self._send_json({"ok": False, "error": f"reveal 命令执行失败：{type(e).__name__}: {e}"}, 500)
+            return
+
+        self._send_json({"ok": True, "groups": len(grouped)})
+
+    @staticmethod
+    def _reveal_macos(grouped: dict[str, list]) -> None:
+        """macOS：open -R，同一父目录内多目标 Finder 同时高亮选中。"""
+        for _parent_str, children in grouped.items():
+            subprocess.run(
+                ["open", "-R"] + [str(c) for c in children],
+                check=False,
+            )
+
+    @staticmethod
+    def _reveal_windows(grouped: dict[str, list]) -> None:
+        """Windows：explorer /select,<path>，同一父目录只开一次窗口，组内仅首个高亮。"""
+        for _parent_str, children in grouped.items():
+            subprocess.run(
+                ["explorer", "/select," + str(children[0])],
+                check=False,
+                shell=True,  # Windows 下 explorer 需 shell=True 或 win32api
+            )

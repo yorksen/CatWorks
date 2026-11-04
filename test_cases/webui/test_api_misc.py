@@ -195,3 +195,191 @@ def test_post_unknown_returns_404(misc_mocks):
     h = Handler()
     h._route_post_misc("/api/other", b"{}")
     assert h.status == 404
+
+
+# ---- POST /api/system/reveal ----
+
+import sys as _sys_mod
+
+from pathlib import Path
+
+
+def test_reveal_macos_single_dir_success(monkeypatch, tmp_path):
+    """macOS：同一父目录下多个文件 → 一次 open -R 全部传入。"""
+    root = tmp_path / "assets"; root.mkdir()
+    sub = root / "docs"
+    sub.mkdir(parents=True)
+    f1 = sub / "a.md"; f1.write_text("x")
+    f2 = sub / "b.md"; f2.write_text("y")
+
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: root)
+    monkeypatch.setattr(_sys_mod, "platform", "darwin")
+    calls = []
+    monkeypatch.setattr(mod.subprocess, "run",
+                        lambda args, **kw: calls.append(args))
+
+    h = Handler()
+    body = json.dumps({
+        "sid": "s1",
+        "paths": ["docs/a.md", "docs/b.md"],
+    }).encode("utf-8")
+    h._route_post_misc("/api/system/reveal", body)
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert obj["ok"] is True
+    assert obj["groups"] == 1
+
+    assert len(calls) == 1
+    assert calls[0][:2] == ["open", "-R"]
+    assert str(f1.resolve()) in calls[0]
+    assert str(f2.resolve()) in calls[0]
+
+
+def test_reveal_macos_cross_dirs_grouped(monkeypatch, tmp_path):
+    """macOS：跨父目录 → 按父目录分组，每组一次 open -R。"""
+    root = tmp_path / "assets"; root.mkdir()
+    d1 = root / "docs"; d1.mkdir()
+    d2 = root / "images"; d2.mkdir()
+    f1 = d1 / "a.md"; f1.write_text("x")
+    f2 = d2 / "img.png"; f2.write_text("y")
+
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: root)
+    monkeypatch.setattr(_sys_mod, "platform", "darwin")
+    calls = []
+    monkeypatch.setattr(mod.subprocess, "run",
+                        lambda args, **kw: calls.append(args))
+
+    h = Handler()
+    body = json.dumps({
+        "sid": "s1",
+        "paths": ["docs/a.md", "images/img.png"],
+    }).encode("utf-8")
+    h._route_post_misc("/api/system/reveal", body)
+    obj = h.responses[-1][0]
+    assert obj["ok"] is True
+    assert obj["groups"] == 2
+
+    assert len(calls) == 2
+    for args in calls:
+        assert args[:2] == ["open", "-R"]
+
+
+def test_reveal_windows_grouped_once_per_parent(monkeypatch, tmp_path):
+    """Windows：同一父目录多个文件 → 只开一次 explorer /select,（组内首个高亮）。"""
+    root = tmp_path / "assets"; root.mkdir()
+    sub = root / "docs"; sub.mkdir()
+    f1 = sub / "a.md"; f1.write_text("x")
+    f2 = sub / "b.md"; f2.write_text("y")
+
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: root)
+    monkeypatch.setattr(_sys_mod, "platform", "win32")
+    calls = []
+    monkeypatch.setattr(mod.subprocess, "run",
+                        lambda args, **kw: calls.append(args))
+
+    h = Handler()
+    body = json.dumps({
+        "sid": "s1",
+        "paths": ["docs/a.md", "docs/b.md"],
+    }).encode("utf-8")
+    h._route_post_misc("/api/system/reveal", body)
+    obj = h.responses[-1][0]
+    assert obj["ok"] is True
+    assert obj["groups"] == 1
+
+    assert len(calls) == 1
+    assert calls[0][0] == "explorer"
+    assert calls[0][1].startswith("/select,")
+    # 组内仅首个（a.md）被 /select, 高亮
+    assert "/select," + str(f1.resolve()) == calls[0][1]
+
+
+def test_reveal_session_not_found(monkeypatch):
+    """会话不存在 → 404。"""
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: None)
+
+    h = Handler()
+    body = json.dumps({"sid": "no-such", "paths": ["a.md"]}).encode("utf-8")
+    h._route_post_misc("/api/system/reveal", body)
+    obj, status = h.responses[-1]
+    assert status == 404
+    assert obj["ok"] is False
+
+
+def test_reveal_missing_params():
+    """参数不完整 → 400。"""
+    h = Handler()
+    # 无 sid
+    h._route_post_misc("/api/system/reveal",
+                       json.dumps({"paths": ["a.md"]}).encode("utf-8"))
+    assert h.responses[-1][1] == 400
+
+    h = Handler()
+    # 无 paths
+    h._route_post_misc("/api/system/reveal",
+                       json.dumps({"sid": "s1", "paths": []}).encode("utf-8"))
+    assert h.responses[-1][1] == 400
+
+
+def test_reveal_no_valid_paths(monkeypatch, tmp_path):
+    """全部路径越界或不存在 → 400。"""
+    root = tmp_path / "assets"; root.mkdir()
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: root)
+
+    h = Handler()
+    body = json.dumps({
+        "sid": "s1",
+        "paths": ["../etc/passwd", "nonexistent.md"],
+    }).encode("utf-8")
+    h._route_post_misc("/api/system/reveal", body)
+    obj, status = h.responses[-1]
+    assert status == 400
+    assert obj["ok"] is False
+    assert "无有效路径" in obj["error"]
+
+
+def test_reveal_invalid_body():
+    """请求体非 JSON → 400。"""
+    h = Handler()
+    h._route_post_misc("/api/system/reveal", b"not-json")
+    obj, status = h.responses[-1]
+    assert status == 400
+    assert "格式错误" in obj["error"]
+
+
+def test_reveal_unsupported_platform(monkeypatch, tmp_path):
+    """非 macOS/Windows 平台 → 400。"""
+    root = tmp_path / "assets"; root.mkdir()
+    f = root / "a.md"; f.write_text("x")
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: root)
+    monkeypatch.setattr(_sys_mod, "platform", "linux")
+
+    h = Handler()
+    body = json.dumps({"sid": "s1", "paths": ["a.md"]}).encode("utf-8")
+    h._route_post_misc("/api/system/reveal", body)
+    obj, status = h.responses[-1]
+    assert status == 400
+    assert "不支持" in obj["error"]
+
+
+def test_reveal_target_is_directory(monkeypatch, tmp_path):
+    """reveal 目标本身就是目录：Path.parent 正确参与分组 key，且目录本身参与 reveal。"""
+    root = tmp_path / "assets"; root.mkdir()
+    sub = root / "docs"; sub.mkdir()
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: root)
+    monkeypatch.setattr(_sys_mod, "platform", "darwin")
+    calls = []
+    monkeypatch.setattr(mod.subprocess, "run",
+                        lambda args, **kw: calls.append(args))
+
+    h = Handler()
+    # 直接 reveal 子目录 docs/ —— 其 parent 是 root
+    body = json.dumps({"sid": "s1", "paths": ["docs"]}).encode("utf-8")
+    h._route_post_misc("/api/system/reveal", body)
+    obj = h.responses[-1][0]
+    assert obj["ok"] is True
+    assert obj["groups"] == 1
+
+    # 分组 key 是 root（docs 的 parent）
+    assert len(calls) == 1
+    assert str(sub.resolve()) in calls[0]
