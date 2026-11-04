@@ -2,17 +2,62 @@
 
 import mimetypes
 import os
+import re
 
 from urllib.parse import unquote
 
 from sources.docproc import doc_rebuilder
 from sources.core.paths import STATIC_DIR
+from sources.media import media_io
 
 from .assets import _assets_root, _safe_assets_path
 from .page import _render_index_html
 
 
 class PageApiMixin:
+    def _serve_asset_media(self, target):
+        """资产内音频/视频直出：支持单段 Range，播放器可拖动与按需加载。"""
+        try:
+            size = target.stat().st_size
+            fh = open(target, "rb")
+        except OSError:
+            self.send_response(404)
+            self.end_headers()
+            return
+        try:
+            start, end, partial = 0, size - 1, False
+            rng = self.headers.get("Range", "")
+            if rng.startswith("bytes=") and "," not in rng:
+                m = re.match(r"bytes=(\d*)-(\d*)", rng)
+                if m:
+                    a, b = m.group(1), m.group(2)
+                    if a:
+                        start = int(a)
+                        end = min(int(b), size - 1) if b else size - 1
+                    elif b:
+                        start = max(0, size - int(b))
+                    if 0 <= start <= end < size:
+                        partial = True
+            length = end - start + 1
+            self.send_response(206 if partial else 200)
+            self.send_header("Content-Type", media_io.media_mime(target.name))
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "public, max-age=3600")
+            if partial:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            fh.seek(start)
+            remain = length
+            while remain > 0:
+                chunk = fh.read(min(1024 * 1024, remain))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remain -= len(chunk)
+        finally:
+            fh.close()
+
     def _route_get_pages(self, path):
         """根页面 / 静态资源 / 会话资产文件直出（原 do_GET 前 3 段）"""
         if path in ("/", "/index.html"):
@@ -56,6 +101,9 @@ class PageApiMixin:
                     if target is None or not target.is_file():
                         self.send_response(404); self.end_headers()
                     else:
+                        if target.suffix.lower() in media_io.MEDIA_SUFFIXES:
+                            self._serve_asset_media(target)
+                            return True
                         # mimetypes 在 macOS 上不认识 .md 等常见后缀，补一个小映射表
                         _EXTRA_CT = {
                             ".md": "text/markdown; charset=utf-8",

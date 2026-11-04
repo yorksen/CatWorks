@@ -16,17 +16,18 @@ from sources.core import prompts
 # ---- build_system_prompt 组合分支 ----
 
 def test_default_returns_base_prompt():
-    """默认（无联网、知识库启用、无自定义）返回 BASE 原文。"""
-    assert prompts.build_system_prompt() == prompts.SYSTEM_PROMPT_BASE
+    """默认（无联网、知识库启用、无自定义）返回 BASE + 视频能力说明。"""
+    assert prompts.build_system_prompt() == prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_VIDEO
 
 
 def test_web_search_appended_only_when_available():
     """联网提示词仅在 开关开启 且 Tavily 可用 时追加。"""
     with_web = prompts.build_system_prompt(web_search=True, web_search_available=True)
-    assert with_web == prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_WEB
+    assert with_web == (prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_WEB
+                        + prompts.SYSTEM_PROMPT_VIDEO)
 
     unavailable = prompts.build_system_prompt(web_search=True, web_search_available=False)
-    assert unavailable == prompts.SYSTEM_PROMPT_BASE
+    assert unavailable == prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_VIDEO
 
 
 def test_kb_disabled_uses_none_prompt():
@@ -55,14 +56,23 @@ def test_kb_disabled_with_web_appends_web_none():
 
 
 def test_custom_prompt_appended_after_builtin():
-    """用户自定义提示词始终追加到内置提示词之后。"""
+    """用户自定义提示词始终追加到内置提示词（含视频能力说明）之后。"""
     text = prompts.build_system_prompt(custom="  始终用表格回答。  ")
-    assert text == prompts.SYSTEM_PROMPT_BASE + "\n\n## 用户自定义系统提示词\n始终用表格回答。"
+    assert text == (prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_VIDEO
+                    + "\n\n## 用户自定义系统提示词\n始终用表格回答。")
 
 
 def test_blank_custom_prompt_ignored():
     """空白自定义提示词不追加。"""
-    assert prompts.build_system_prompt(custom="   ") == prompts.SYSTEM_PROMPT_BASE
+    assert prompts.build_system_prompt(custom="   ") == (
+        prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_VIDEO)
+
+
+def test_video_prompt_always_appended():
+    """AC-1：视频能力说明无条件追加，包含默认临时与按需落盘规则。"""
+    p = prompts.SYSTEM_PROMPT_VIDEO
+    assert "generate_video" in p and "video_gen_guide" in p
+    assert "默认临时、按需落盘" in p and "公网" in p
 
 
 # ---- build_none_system_prompt 兜底 ----

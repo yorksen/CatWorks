@@ -8,7 +8,7 @@
 和内置默认值播种一份配置文件，保证从旧版本平滑迁移。
 
 当前管理的配置项：
-  - llm/embedding/vision/image_dashscope_api_key  DashScope（灵积）API Key，四类分开存储，允许不同值
+  - llm/embedding/vision/image/video_dashscope_api_key  DashScope（灵积）API Key，五类分开存储，允许不同值
   - tavily_api_key       Tavily 联网搜索 API Key
   - chunk_size           向量化切片大小（字符数）
   - chunk_overlap_ratio  切片 overlap 占切片大小的比例（0.1 / 0.2 / 0.3）
@@ -18,6 +18,7 @@
   - agent_max_rounds     单次问答允许的最大 Agent 轮数（25~100 步进 5，默认 30）
   - llm_provider / embedding_provider  提供方：dashscope | local（各自独立）
   - image_provider / image_model / image_edit_model  图像生成（文生图/图生图）模型，仅 dashscope
+  - video_provider / video_model / video_gen_timeout  视频生成模型与最大等待时间，仅 dashscope
   - *_local_base_url / *_local_api_key 本地部署模型的 OpenAI 兼容接口地址与密钥
   - expose_network      是否暴露到局域网（true 监听 0.0.0.0，false 仅监听 127.0.0.1）
 """
@@ -33,11 +34,12 @@ CONFIG_FILE = BASE / "Workspace" / "config.json"
 
 # 内置默认值
 DEFAULTS = {
-    # DashScope API Key：LLM / Embedding / Vision / Image 四类分开存储，允许设置不同值
+    # DashScope API Key：LLM / Embedding / Vision / Image / Video 五类分开存储，允许设置不同值
     "llm_dashscope_api_key": "",
     "embedding_dashscope_api_key": "",
     "vision_dashscope_api_key": "",
     "image_dashscope_api_key": "",
+    "video_dashscope_api_key": "",
     "tavily_api_key": "",
     "chunk_size": 500,
     "chunk_overlap_ratio": 0.1,
@@ -72,6 +74,11 @@ DEFAULTS = {
     # 文生图 / 图生图单次最大等待时间（秒），默认 300 秒（5 分钟）
     "image_gen_timeout": 300,
     "image_edit_timeout": 300,
+    # 视频生成：仅支持 DashScope 云端；单个模型即可，无需图生视频/编辑模型
+    # video_model 为空表示未启用；video_gen_timeout 只约束「提交 → 任务成功」的轮询
+    "video_provider": "dashscope",
+    "video_model": "wan3.0-video",
+    "video_gen_timeout": 1800,
     # 自定义系统提示词：空字符串表示使用内置默认提示词
     "system_prompt": "",
     # 是否暴露到网络：false=仅监听 127.0.0.1（本机访问）；true=监听 0.0.0.0（局域网可访问）
@@ -104,6 +111,9 @@ REBUILD_WORKERS_MIN, REBUILD_WORKERS_MAX = 1, 100
 
 # 文生图 / 图生图最大等待时间（秒）：固定档位 5/10/15/20/25/30 分钟，与设置页下拉一致
 IMAGE_TIMEOUT_CHOICES = (300, 600, 900, 1200, 1500, 1800)
+
+# 视频生成最大等待时间（秒）：固定档位 5/10/15/20/30/45/60 分钟，与设置页下拉一致
+VIDEO_TIMEOUT_CHOICES = (300, 600, 900, 1200, 1800, 2700, 3600)
 
 # 问答最大轮数：固定档位 25、30、…、100（步进 5），与设置页下拉一致
 AGENT_MAX_ROUNDS_CHOICES = tuple(range(25, 101, 5))
@@ -144,6 +154,24 @@ IMAGE_MODEL_CHOICES = (
     "z-image-turbo",
 )
 
+# 设置页下拉推荐的视频生成模型（仅作候选提示，允许自定义模型名）
+# DashScope 兼容接口通常不返回视频类模型，因此无 key 或拉取结果为空时以此列表兜底。
+VIDEO_MODEL_CHOICES = (
+    "wan3.0-video",
+    "wan2.7-t2v",
+    "wan2.7-i2v",
+    "wan2.6-t2v",
+    "wan2.6-i2v",
+    "wan2.5-t2v",
+    "wan2.5-i2v",
+    "wan2.2-t2v",
+    "wan2.2-i2v",
+    "wan2.2-kf2v-flash",
+    "wan2.1-t2v",
+    "wan2.1-i2v",
+    "happyhorse-1.0-t2v",
+)
+
 # 使用可重入锁：save_config 持锁后会调用 load_config（同样请求该锁）
 _lock = threading.RLock()
 _config = None
@@ -153,11 +181,12 @@ def _seed_values() -> dict:
     """配置文件不存在时的初始值：默认值 + 环境变量回填。"""
     return {
         **DEFAULTS,
-        # 环境变量回填：单一 DASHSCOPE_API_KEY 同时初始化四类密钥
+        # 环境变量回填：单一 DASHSCOPE_API_KEY 同时初始化五类密钥
         "llm_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
         "embedding_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
         "vision_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
         "image_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
+        "video_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
         "tavily_api_key": os.getenv("TAVILY_API_KEY", "").strip(),
     }
 
@@ -165,10 +194,11 @@ def _seed_values() -> dict:
 def _coerce(values: dict) -> dict:
     """类型校正与白名单约束，保证写入/读取的配置合法。"""
     out = dict(DEFAULTS)
-    # DashScope API Key：四类分开存储；旧版单一 dashscope_api_key 作为未设置项的一次性迁移回填
+    # DashScope API Key：五类分开存储；旧版单一 dashscope_api_key 作为未设置项的一次性迁移回填
     old_key = str(values.get("dashscope_api_key", "") or "").strip()
     for k in ("llm_dashscope_api_key", "embedding_dashscope_api_key",
-              "vision_dashscope_api_key", "image_dashscope_api_key"):
+              "vision_dashscope_api_key", "image_dashscope_api_key",
+              "video_dashscope_api_key"):
         out[k] = str(values.get(k, "") or "").strip() or old_key
     out["tavily_api_key"] = str(values.get("tavily_api_key", "") or "").strip()
     try:
@@ -220,6 +250,16 @@ def _coerce(values: dict) -> dict:
             out[key] = t if t in IMAGE_TIMEOUT_CHOICES else DEFAULTS[key]
         except (TypeError, ValueError):
             out[key] = DEFAULTS[key]
+    # 视频生成：提供方固定 dashscope；模型名允许自定义（去空白、超 100 字符截断）；
+    # 最大等待时间只接受下拉固定档位（5~60 分钟），非法值回退默认 30 分钟
+    out["video_provider"] = "dashscope"
+    vmodel = str(values.get("video_model", DEFAULTS["video_model"]) or "").strip()[:100]
+    out["video_model"] = vmodel
+    try:
+        vt = int(float(values.get("video_gen_timeout", DEFAULTS["video_gen_timeout"])))
+        out["video_gen_timeout"] = vt if vt in VIDEO_TIMEOUT_CHOICES else DEFAULTS["video_gen_timeout"]
+    except (TypeError, ValueError):
+        out["video_gen_timeout"] = DEFAULTS["video_gen_timeout"]
     # 自定义系统提示词：原样保存（允许空字符串表示使用默认）
     out["system_prompt"] = str(values.get("system_prompt", "") or "")
     # 是否暴露到网络：仅接受布尔真值

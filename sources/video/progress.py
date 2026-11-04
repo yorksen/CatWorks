@@ -1,0 +1,75 @@
+#!/usr/bin/env python
+"""progress.py — 视频生成进度注册表（进程内、按会话隔离）
+
+LangGraph 工具执行期间事件流被阻塞，无法向 SSE 插入中间事件，因此采用
+「工具写注册表 + 前端 500ms 轮询」的方案：注册表只存进度数字，不存文件字节，
+不参与持久化；同一会话同时只保留最新一个任务。
+"""
+
+import threading
+import time
+import uuid
+
+_LOCK = threading.Lock()
+_JOBS = {}
+# 残留任务的最长保留时间（秒）：超过后读取时顺带清理
+_MAX_AGE = 3600
+
+
+def begin(session_id, tool, model):
+    """登记一次新任务并覆盖该会话旧任务，返回 job_id。"""
+    sid = str(session_id or "")
+    job_id = uuid.uuid4().hex
+    now = int(time.time())
+    with _LOCK:
+        _JOBS[sid] = {
+            "job_id": job_id,
+            "tool": tool,
+            "model": model,
+            "stage": "submitting",
+            "task_status": "",
+            "elapsed": 0,
+            "download_received": 0,
+            "download_total": 0,
+            "updated_at": now,
+        }
+    return job_id
+
+
+def update(job_id, **fields):
+    """更新任务字段；job_id 已不存在（被新任务覆盖或已结束时）静默忽略。"""
+    with _LOCK:
+        for job in _JOBS.values():
+            if job.get("job_id") != job_id:
+                continue
+            for k, v in fields.items():
+                if v is not None:
+                    job[k] = v
+            job["updated_at"] = int(time.time())
+            return
+
+
+def finish(job_id):
+    """结束任务并移除；不存在时静默忽略。"""
+    with _LOCK:
+        for sid, job in list(_JOBS.items()):
+            if job.get("job_id") == job_id:
+                _JOBS.pop(sid, None)
+                return
+
+
+def snapshot(session_id):
+    """读取会话当前任务快照；无任务或已过期返回 {"active": False}。"""
+    sid = str(session_id or "")
+    now = int(time.time())
+    with _LOCK:
+        job = _JOBS.get(sid)
+        ts = job.get("updated_at") if job else None
+        if job and now - int(now if ts is None else ts) > _MAX_AGE:
+            _JOBS.pop(sid, None)
+            job = None
+        if not job:
+            return {"active": False}
+        out = {k: v for k, v in job.items() if k != "job_id"}
+        out["active"] = True
+        return out

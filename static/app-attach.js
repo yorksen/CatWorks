@@ -12,10 +12,24 @@ window.hasParsingAttach = function () { return parsingDocs.length > 0; };
 const extTextCache = {};   // name -> {text, size}：外部文件文本的页面级缓存（发送/移除后仍可双击查看）
 // 图片资产/参考图扩展名（与后端 imggen.image_io.IMAGE_INPUT_SUFFIXES 保持一致）
 const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif|bmp)$/i;
+// 音频/视频扩展名（与后端 sources/media/media_io.py 保持一致）
+const AUDIO_EXT_RE = /\.(mp3|wav|m4a|aac)$/i;
+const VIDEO_EXT_RE = /\.(mp4|m4v|webm)$/i;
+const MEDIA_EXT_RE = /\.(mp3|wav|m4a|aac|mp4|m4v|webm)$/i;
 function isImageName(name) { return IMAGE_EXT_RE.test(name || ''); }
+function isAudioName(name) { return AUDIO_EXT_RE.test(name || ''); }
+function isVideoName(name) { return VIDEO_EXT_RE.test(name || ''); }
+function isMediaName(name) { return MEDIA_EXT_RE.test(name || ''); }
+function mediaKindOf(name) {
+  if (isAudioName(name)) return 'audio';
+  if (isVideoName(name)) return 'video';
+  return '';
+}
 function fileTypeIcon(name) {
   if (typeof treeIconSvg !== 'function') return '📄';
   if (IMAGE_EXT_RE.test(name || '')) return treeIconSvg('image', '#94a3b8');
+  if (isVideoName(name)) return treeIconSvg('video', '#94a3b8');
+  if (isAudioName(name)) return treeIconSvg('audio', '#94a3b8');
   return treeIconSvg('file', '#94a3b8');
 }
 function fmtSize(b) {
@@ -63,13 +77,17 @@ function chipHtml(name, removable, kind, size, orig, key) {
   const parent = (slash > 0 && kind !== 'in') ? name.slice(0, slash) : '';
   // 元信息行统一以「来源」开头（知识库文件/临时附件/资产文件/资产文件夹），
   // 不再只显示扩展名——否则用户与模型都难以判断该附件来自哪里
-  const typeLabel = attSourceLabel(kind, orig);
+  const typeLabel = isMediaName(name) && (kind === 'ext' || kind === 'asset')
+    ? (kind === 'ext' ? '临时' : '资产') + (mediaKindOf(name) === 'audio' ? '音频' : '视频')
+    : attSourceLabel(kind, orig);
   const sizeStr = kind === 'ref' ? '' : fmtSize(size);
   const meta = (parent ? parent + ' · ' : '') + typeLabel + (sizeStr ? ' · ' + sizeStr : '');
-  const tips = kind === 'ref' ? '（引用此前发送的文件，不重复传入内容；双击查看）'
+  const tips = kind === 'ref' ? '（引用此前发送的文件，不重复传入内容；双击查看/播放）'
     : kind === 'in' ? '（知识库文件，随本条消息注入正文）'
-    : kind === 'ext' ? '（临时附件，不会入库）'
-    : kind === 'asset' ? '（资产文件，作为上下文）'
+    : kind === 'ext' ? (isMediaName(name)
+        ? '（临时媒体，不会入库；双击播放）' : '（临时附件，不会入库）')
+    : kind === 'asset' ? (isMediaName(name)
+        ? '（资产媒体，作为上下文；双击播放）' : '（资产文件，作为上下文）')
     : kind === 'asset-folder' ? '（资产文件夹，内含所有文件作为上下文）' : '';
   return '<span class="attach-chip' + extCls + '" draggable="true" data-name="' + escapeHtml(name) + '"' +
     (kind === 'ref' ? ' data-orig="' + escapeHtml(orig || 'ext') + '"' : '') +
@@ -192,9 +210,10 @@ function removeExternal(btn) {
 // 每个文件先渲染占位 chip（灰字+进度条），再各自独立上传解析，逐文件推进进度：
 // 上传占总进度 30%（XHR upload.onprogress），解析占 70%（后端 A~F 检查点上报）。
 async function parseContextFiles(fileList) {
-  const files = [...fileList].filter(f => /\.(md|doc|docx|pdf)$/i.test(f.name) || isImageName(f.name));
+  const files = [...fileList].filter(f => /\.(md|doc|docx|pdf)$/i.test(f.name)
+    || isImageName(f.name) || isMediaName(f.name));
   if (!files.length) {
-    showToast('没有可用的文件（仅支持 .md/.doc/.docx/.pdf 与 .png/.jpg/.jpeg/.webp/.gif/.bmp）', true);
+    showToast('没有可用的文件（仅支持 .md/.doc/.docx/.pdf、图片与音频/视频）', true);
     return;
   }
   let started = 0;
@@ -301,8 +320,8 @@ function _finishContextParse(doc, ev) {
     return;
   }
   // 文本入页面级缓存（key 优先）：发送/移除后仍可双击查看与重新引用
-  // 图片没有文本内容（d.image），不写文本缓存，双击走图片预览
-  if (!d.image) extTextCache[d.key || d.name] = { text: d.text, size: doc.size };
+  // 图片/音频/视频没有文本内容，不写文本缓存，双击走预览/播放
+  if (!d.image && !d.media) extTextCache[d.key || d.name] = { text: d.text, size: doc.size };
   const ident = d.key || d.name;
   // 仅与已存在的外部临时附件去重（同 ext 来源）；资产附件按相对路径识别，互不影响
   if (externalDocs.some(x => x.kind !== 'asset' && x.kind !== 'asset-folder' && (x.key || x.name) === ident)) {
@@ -320,9 +339,10 @@ function _finishContextParse(doc, ev) {
   // 仅升级同身份的外部引用（orig='ext'）；知识库引用（in）与资产引用（asset*）不触碰
   refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'ext' && (r.key || r.name) === ident));
   externalDocs.push({ name: d.name, text: d.text || '', kind: 'ext',
-    size: doc.size, key: d.key, image: d.image === true });
+    size: doc.size, key: d.key, image: d.image === true, media: d.media || '' });
   _removeParsingDoc(doc);
   showToast(d.image ? `已添加参考图片「${d.name}」（可用于图生图）`
+    : d.media ? `已添加${d.media === 'audio' ? '音频' : '视频'}「${d.name}」（可双击播放）`
     : `已添加临时附件「${d.name}」（仅作上下文，不会入库）`);
 }
 
@@ -512,8 +532,16 @@ async function dropAssetToChat(paths) {
         // 仅升级同路径的资产文件夹引用（orig='asset-folder'），不触碰同名其他来源引用
         refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'asset-folder' && r.name === p));
         // 图片条目（type='image'）不参与文本大小统计，仅作为图生图参考图一并带入
-        const totalSize = files.reduce((s, f) => s + (f.type === 'image' ? 0 : new Blob([f.md || '']).size), 0);
+        const totalSize = files.reduce((s, f) => s + ((f.type === 'image' || f.type === 'media') ? 0 : new Blob([f.md || '']).size), 0);
         externalDocs.push({ name: p, text: '', kind: 'asset-folder', files: files, size: totalSize });
+        added++;
+      } else if (j.type === 'media') {
+        // 资产音频/视频：只登记路径供播放与引用，不发正文
+        const name = p;
+        if (externalDocs.some(x => x.kind === 'asset' && x.name === name)) continue;
+        if (_attTotal() >= 10) { showToast('上下文附件已达上限（10个）', true); break; }
+        refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'asset' && r.name === name));
+        externalDocs.push({ name: name, text: '', kind: 'asset', size: j.size, media: j.media });
         added++;
       } else if (j.type === 'image') {
         // 资产图片：只登记路径作为参考图（不发正文），由 edit_image 在工具调用时读取
@@ -625,12 +653,26 @@ async function openAttachChipContent(chip) {
   }
   if (kind === 'asset' || kind === 'asset-folder') {
     if (!currentSessionId) { showToast('会话不存在，无法打开资产文件', true); return; }
+    if (isMediaName(name)) {
+      const src = '/assets/' + encodeURIComponent(currentSessionId) + '/' +
+        name.split('/').map(encodeURIComponent).join('/');
+      window.openMediaViewer(src, name, src);
+      return;
+    }
     openAssetDocView(name);
     return;
   }
   if (kind === 'ext') {
     const key = chip.getAttribute('data-key') || '';
     const ident = key || name;
+    if (isMediaName(name)) {
+      if (!currentSessionId) { showToast('会话不存在，无法播放临时媒体', true); return; }
+      if (!key) { showToast('该临时媒体没有可回读的文件标识，请重新添加', true); return; }
+      const src = '/api/session_ext_media?sid=' + encodeURIComponent(currentSessionId) +
+        '&key=' + encodeURIComponent(key);
+      window.openMediaViewer(src, name, src + '&download=1');
+      return;
+    }
     // 优先回读会话目录里的完整落盘副本：内存 doc.text 是发给大模型的上下文副本
     // （按 CONTEXT_MAX_TEXT_CHARS 截断），直接拿来浏览只能看到前半段。
     // 回读失败（无落盘副本/会话已删）再退回内存，保证老数据仍可查看。

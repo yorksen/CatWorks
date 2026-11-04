@@ -25,6 +25,7 @@ class ConfigApiMixin:
                     "embedding_dashscope_api_key": cfg.get("embedding_dashscope_api_key", ""),
                     "vision_dashscope_api_key": cfg.get("vision_dashscope_api_key", ""),
                     "image_dashscope_api_key": cfg.get("image_dashscope_api_key", ""),
+                    "video_dashscope_api_key": cfg.get("video_dashscope_api_key", ""),
                     "tavily_api_key": cfg.get("tavily_api_key", ""),
                     "chunk_size": cfg.get("chunk_size", 500),
                     "chunk_overlap_ratio": cfg.get("chunk_overlap_ratio", 0.1),
@@ -48,6 +49,9 @@ class ConfigApiMixin:
                     "image_edit_model": cfg.get("image_edit_model", ""),
                     "image_gen_timeout": cfg.get("image_gen_timeout", 300),
                     "image_edit_timeout": cfg.get("image_edit_timeout", 300),
+                    "video_provider": "dashscope",
+                    "video_model": cfg.get("video_model", ""),
+                    "video_gen_timeout": cfg.get("video_gen_timeout", 1800),
                     "system_prompt": cfg.get("system_prompt", ""),
                     "expose_network": bool(cfg.get("expose_network", False)),
                     "retrieval_threshold": cfg.get("retrieval_threshold", 0.3),
@@ -63,7 +67,9 @@ class ConfigApiMixin:
                 "embedding_model_choices": ml.get("embedding") or list(app_config.EMBEDDING_MODEL_CHOICES),
                 "vision_model_choices": ml.get("vision") or list(app_config.VISION_MODEL_CHOICES),
                 "image_model_choices": ml.get("image") or list(app_config.IMAGE_MODEL_CHOICES),
+                "video_model_choices": ml.get("video") or list(app_config.VIDEO_MODEL_CHOICES),
                 "image_timeout_choices": list(app_config.IMAGE_TIMEOUT_CHOICES),
+                "video_timeout_choices": list(app_config.VIDEO_TIMEOUT_CHOICES),
                 "rebuild_worker_choices": list(app_config.REBUILD_WORKER_CHOICES),
                 "agent_max_rounds_choices": list(app_config.AGENT_MAX_ROUNDS_CHOICES),
                 "llm_max_tokens_choices": list(app_config.LLM_MAX_TOKENS_CHOICES),
@@ -74,8 +80,8 @@ class ConfigApiMixin:
     def _route_post_config(self, path, body):
         """POST /api/config：保存设置并立即生效（必要时热切换监听地址）"""
         if path == "/api/config/apply_api_key":
-            # DashScope Key 失焦即生效：把 key 保存到四个 DashScope key 字段、
-            # 重建运行时客户端，并自动从 DashScope 刷新全部四类模型列表，
+            # DashScope Key 失焦即生效：把 key 保存到五个 DashScope key 字段、
+            # 重建运行时客户端，并自动从 DashScope 刷新全部五类模型列表，
             # 解决「不点应用无法刷新模型列表、不刷新又选不了模型」的死锁。
             try:
                 payload = json.loads(body.decode("utf-8")) if body else {}
@@ -90,6 +96,7 @@ class ConfigApiMixin:
                 "embedding_dashscope_api_key": key,
                 "vision_dashscope_api_key": key,
                 "image_dashscope_api_key": key,
+                "video_dashscope_api_key": key,
             })
             try:
                 react_agent.refresh_clients()
@@ -106,11 +113,13 @@ class ConfigApiMixin:
                 "embedding_model_choices": lists.get("embedding", []),
                 "vision_model_choices": lists.get("vision", []),
                 "image_model_choices": lists.get("image", []),
+                "video_model_choices": lists.get("video", []),
             })
             return True
         if path == "/api/models/refresh":
             # 从 DashScope 拉取最新可用模型列表并保存（无 Key 时清空对应范围）
-            # body 可选 {"category": "llm"|"embedding"|"vision"}，缺省三类一起刷新
+            # body 可选 {"category": "llm"|"embedding"|"vision"|"image"|"video"}，
+            # 缺省五类一起刷新
             try:
                 payload = json.loads(body.decode("utf-8")) if body else {}
             except Exception:
@@ -127,6 +136,7 @@ class ConfigApiMixin:
                 "embedding_model_choices": lists.get("embedding", []),
                 "vision_model_choices": lists.get("vision", []),
                 "image_model_choices": lists.get("image", []),
+                "video_model_choices": lists.get("video", []),
             })
             return True
         if path == "/api/config":
@@ -148,6 +158,7 @@ class ConfigApiMixin:
                 "embedding_dashscope_api_key": payload.get("embedding_dashscope_api_key", ""),
                 "vision_dashscope_api_key": payload.get("vision_dashscope_api_key", ""),
                 "image_dashscope_api_key": payload.get("image_dashscope_api_key", ""),
+                "video_dashscope_api_key": payload.get("video_dashscope_api_key", ""),
                 "tavily_api_key": payload.get("tavily_api_key", ""),
                 "chunk_size": payload.get("chunk_size", 500),
                 "chunk_overlap_ratio": payload.get("chunk_overlap_ratio", 0.1),
@@ -171,6 +182,10 @@ class ConfigApiMixin:
                 "image_edit_model": payload.get("image_edit_model", ""),
                 "image_gen_timeout": payload.get("image_gen_timeout", 300),
                 "image_edit_timeout": payload.get("image_edit_timeout", 300),
+                "video_provider": "dashscope",
+                "video_model": payload.get("video_model", app_config.DEFAULTS["video_model"]),
+                "video_gen_timeout": payload.get("video_gen_timeout",
+                                                  app_config.DEFAULTS["video_gen_timeout"]),
                 "system_prompt": payload.get("system_prompt", ""),
                 "expose_network": bool(expose_network),
                 "retrieval_threshold": payload.get("retrieval_threshold", 0.3),
@@ -201,6 +216,7 @@ class ConfigApiMixin:
                 "embedding_dashscope_api_key": saved["embedding_dashscope_api_key"],
                 "vision_dashscope_api_key": saved["vision_dashscope_api_key"],
                 "image_dashscope_api_key": saved["image_dashscope_api_key"],
+                "video_dashscope_api_key": saved["video_dashscope_api_key"],
                 "tavily_api_key": saved["tavily_api_key"],
                 "chunk_size": saved["chunk_size"],
                 "chunk_overlap_ratio": saved["chunk_overlap_ratio"],
@@ -224,6 +240,9 @@ class ConfigApiMixin:
                 "image_edit_model": saved["image_edit_model"],
                 "image_gen_timeout": saved["image_gen_timeout"],
                 "image_edit_timeout": saved["image_edit_timeout"],
+                "video_provider": saved["video_provider"],
+                "video_model": saved["video_model"],
+                "video_gen_timeout": saved["video_gen_timeout"],
                 "expose_network": bool(saved["expose_network"]),
                 "retrieval_threshold": saved["retrieval_threshold"],
                 "hybrid_bm25_weight": saved["hybrid_bm25_weight"],

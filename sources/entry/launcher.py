@@ -54,6 +54,42 @@ class JsApi:
     """暴露给前端 JS 的原生能力：文件保存对话框（替代 WKWebView 不支持的 showSaveFilePicker）
     与退出确认（存在未保存资产文件时拦截关闭，由前端确认后再真正退出）。"""
 
+    def save_file_url(self, url, suggested_name):
+        """弹出系统保存对话框，将本地服务上的媒体文件另存到用户选择的位置。
+
+        仅允许本地服务路径（/api/ 与 /assets/），避免前端把任意远程地址写盘。
+        用于聊天窗口与播放遮罩中的音频/视频下载：WebView2 不支持 <a download>，
+        必须由原生侧弹窗并流式写入。
+        """
+        import webview
+        win = webview.windows[0] if webview.windows else None
+        if not win:
+            return {"ok": False, "error": "无可用窗口"}
+        target_url = (url or "").strip()
+        if not target_url.startswith(("/api/", "/assets/")):
+            return {"ok": False, "error": "不支持的下载地址"}
+
+        result = win.create_file_dialog(
+            webview.SAVE_DIALOG,
+            save_filename=(suggested_name or "media").split("/")[-1],
+        )
+        if not result:
+            return {"ok": False, "cancelled": True}
+        save_path = result if isinstance(result, str) else result[0]
+
+        try:
+            resp = urllib.request.urlopen(
+                f"http://127.0.0.1:{_port}{target_url}", timeout=1800)
+            with open(save_path, "wb") as f:
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            return {"ok": True, "path": save_path}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     def save_download(self, sid, paths_json, fmt, output_dir, suggested_name, md_texts_json=""):
         """弹出系统保存对话框，将资产下载到用户选择的路径。"""
         import webview

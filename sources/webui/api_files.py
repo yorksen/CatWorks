@@ -5,26 +5,82 @@ import mimetypes
 import re
 
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
 from sources.imggen import image_io
+from sources.media import media_io
 
 from .assets import _assets_root, _index_status_map, _safe_assets_path
-from .sessions import is_session_ext_key_referenced
+from .sessions import (is_session_ext_key_referenced,
+                       is_temp_media_key_referenced,
+                       remove_messages_referencing_temp_keys)
 from .multipart import parse_multipart_files
 from .uploads import (UPLOAD_EXTENSIONS,
                       delete_session_ext_file,
                       encode_md_image_url,
                       load_session_ext_by_name, load_session_ext_file,
-                      load_session_ext_image, load_session_ext_rel_image,
+                      load_session_ext_image, load_session_ext_media,
+                      load_session_ext_rel_image,
                       raw_images_dir, rewrite_md_image_refs,
                       safe_print, sanitize_upload_name_for_os,
                       scan_md_local_image_refs)
 
 
 class FilesApiMixin:
+    def _serve_media_file(self, p, name, download=False):
+        """输出媒体文件：支持单段 Range（播放器拖动/断点续传），可选附件下载。
+
+        非法/越界 Range 回退整文件 200；文件读取异常不抛栈，直接 404。
+        """
+        try:
+            size = p.stat().st_size
+            fh = open(p, "rb")
+        except OSError:
+            self._send_json({"error": "媒体读取失败"}, 404)
+            return
+        mime = media_io.media_mime(name)
+        try:
+            rng = self.headers.get("Range", "")
+            start, end, partial = 0, size - 1, False
+            if rng.startswith("bytes=") and "," not in rng:
+                m = re.match(r"bytes=(\d*)-(\d*)", rng)
+                if m:
+                    a, b = m.group(1), m.group(2)
+                    if a:
+                        start = int(a)
+                        end = min(int(b), size - 1) if b else size - 1
+                    elif b:
+                        # bytes=-N：末尾 N 字节
+                        start = max(0, size - int(b))
+                    if 0 <= start <= end < size:
+                        partial = True
+            length = end - start + 1
+            self.send_response(206 if partial else 200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "private, max-age=3600")
+            if partial:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            if download:
+                fname = Path(name).name
+                self.send_header(
+                    "Content-Disposition",
+                    "attachment; filename*=UTF-8''" + quote(fname, safe=""))
+            self.end_headers()
+            fh.seek(start)
+            remain = length
+            while remain > 0:
+                chunk = fh.read(min(1024 * 1024, remain))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remain -= len(chunk)
+        finally:
+            fh.close()
+
     def _route_get_files(self, path):
         """GET /api/raw_files | /api/raw_file/content（文档查看）"""
         if path == "/api/raw_files":
@@ -96,6 +152,18 @@ class FilesApiMixin:
             self.send_header("Cache-Control", "private, max-age=3600")
             self.end_headers()
             self.wfile.write(data)
+        elif path == "/api/session_ext_media":
+            # 会话临时音频/视频回读：支持 Range（播放器拖动/断点续传）与下载。
+            # key 两种形态：平铺附件 key，或 videos/视频-….mp4 这样的嵌套 key。
+            qs = parse_qs(urlparse(self.path).query)
+            sid = unquote(qs.get("sid", [""])[0])
+            key = unquote(qs.get("key", [""])[0])
+            download = qs.get("download", [""])[0] == "1"
+            p = load_session_ext_media(sid, key)
+            if p is None:
+                self._send_json({"error": "音频/视频不存在或已过期"}, 404)
+                return True
+            self._serve_media_file(p, key, download)
         elif path == "/api/raw_file/content":
             # 文档查看。两种来源：
             #  - src=1（召回文档双击）：文件名是 .doc/.docx/.pdf 转换分页后入向量库的
@@ -193,6 +261,38 @@ class FilesApiMixin:
                 return True
             deleted = delete_session_ext_file(sid, key)
             self._send_json({"ok": deleted, "deleted": deleted})
+            return True
+        if path == "/api/session_ext_files/delete":
+            # 删除聊天气泡时清理其生成结果的临时文件（图片/视频）：
+            # 先移除引用这些 key 的 assistant 持久化消息，避免重开会话出现失效卡片；
+            # 再删除已无任何消息引用的文件（仍被引用的保留，返回 kept）。
+            try:
+                data = json.loads(body.decode("utf-8"))
+                sid = str(data.get("sid", "")).strip()
+                raw_keys = data.get("keys") or []
+            except Exception:
+                sid, raw_keys = "", []
+            if not sid or not isinstance(raw_keys, list):
+                self._send_json({"ok": False, "error": "缺少 sid 或 keys"}, 400)
+                return True
+            allowed = set(image_io.IMAGE_OUTPUT_SUFFIXES) | {".mp4", ".m4v"}
+            keys = []
+            for k in raw_keys[:50]:
+                k = str(k or "").strip()
+                if k and Path(k).suffix.lower() in allowed and k not in keys:
+                    keys.append(k)
+            removed = remove_messages_referencing_temp_keys(sid, keys)
+            deleted, kept = [], []
+            for k in keys:
+                if is_temp_media_key_referenced(sid, k):
+                    kept.append(k)
+                    continue
+                if delete_session_ext_file(sid, k):
+                    deleted.append(k)
+                else:
+                    kept.append(k)
+            self._send_json({"ok": True, "deleted": deleted,
+                             "kept": kept, "removed_messages": removed})
             return True
         if path == "/api/raw_files/upload":
             # 浏览器真实上传（multipart/form-data），保存到 Raw 目录；

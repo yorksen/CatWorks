@@ -816,10 +816,37 @@
   .msg-images { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 10px; max-width: 100%; }
   .msg-image-card { position: relative; display: inline-block; border-radius: 10px; overflow: hidden; border: 1px solid #e5e7eb; background: #f9fafb; line-height: 0; max-width: 100%; }
   .msg-image-thumb { display: block; max-width: min(260px, 100%); max-height: 260px; width: auto; height: auto; object-fit: contain; cursor: zoom-in; }
-  .msg-image-dl { position: absolute; right: 6px; bottom: 6px; padding: 2px 8px; border-radius: 6px; background: rgba(17,24,39,.72); color: #fff; font-size: 11px; line-height: 1.6; text-decoration: none; opacity: 0; transition: opacity .15s; }
+  .msg-image-dl { position: absolute; right: 6px; bottom: 6px; padding: 2px 8px; border-radius: 6px; background: rgba(17,24,39,.72); color: #fff; font-size: 11px; line-height: 1.6; text-decoration: none; cursor: pointer; opacity: 0; transition: opacity .15s; }
   .msg-image-card:hover .msg-image-dl { opacity: 1; }
   /* 图像工具失败：以红色错误行如实展示工具返回的中文错误 */
   .tool-error { margin: 6px 0 8px; padding: 6px 10px; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+
+  /* ===== 视频生成：进度行（阶段/下载详情/细进度条）与结果卡片 ===== */
+  .msg-image-progress .mip-body { display: inline-flex; flex-direction: column; gap: 3px; min-width: 170px; }
+  .msg-image-progress .mip-detail { color: #6b7280; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .msg-image-progress .mip-bar { display: none; height: 4px; border-radius: 2px; background: #e5e7eb; overflow: hidden; }
+  .msg-image-progress .mip-bar.show { display: block; }
+  .msg-image-progress .mip-bar > i { display: block; height: 100%; width: 0; background: #667eea; transition: width .3s linear; }
+  .msg-videos { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 10px; max-width: 100%; }
+  .msg-video-card { border: 1px solid #e5e7eb; border-radius: 10px; background: #f9fafb; overflow: hidden; max-width: min(520px, 100%); }
+  .msg-video-card video { display: block; width: 100%; max-height: 360px; background: #000; }
+  .mvc-head { display: flex; align-items: center; gap: 8px; padding: 5px 8px; font-size: 12px; color: #374151; }
+  .mvc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .media-temp-badge { flex: none; padding: 1px 6px; border-radius: 6px; background: #fff7ed; border: 1px solid #fed7aa; color: #b45309; font-size: 11px; }
+  .msg-image-card .media-temp-badge { position: absolute; left: 6px; top: 6px; line-height: 1.6; }
+  .mvc-dl { flex: none; color: #2563eb; font-size: 11.5px; text-decoration: none; cursor: pointer; }
+  .mvc-dl:hover { text-decoration: underline; }
+  .mvc-specs { padding: 4px 8px 6px; color: #6b7280; font-size: 11.5px; }
+
+  /* ===== 音频/视频播放遮罩（聊天附件与资产列表双击共用） ===== */
+  .media-viewer { position: fixed; inset: 0; z-index: 2100; background: rgba(17,24,39,.88); display: none; align-items: center; justify-content: center; }
+  .media-viewer.open { display: flex; }
+  .mv-toolbar { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 2; display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 12px; background: rgba(255,255,255,.92); border: 1px solid #e5e7eb; box-shadow: 0 4px 18px rgba(0,0,0,.25); max-width: calc(100vw - 32px); }
+  .mv-title { max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; color: #374151; font-size: 13px; }
+  .mv-download { text-decoration: none; }
+  .mv-stage { width: min(960px, 92vw); max-height: 86vh; display: flex; align-items: center; justify-content: center; }
+  .mv-video { width: 100%; max-height: 86vh; background: #000; border-radius: 10px; }
+  .mv-audio { width: min(560px, 90vw); }
 
   .img-viewer { position: fixed; inset: 0; z-index: 2000; background: rgba(255,255,255,.9); display: none; }
   .img-viewer.open { display: block; }

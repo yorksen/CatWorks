@@ -47,10 +47,12 @@ def _files(root):
 
 
 @pytest.fixture()
-def clean_ctx():
-    """每个用例前后复位请求级上下文。"""
+def clean_ctx(tmp_path, monkeypatch):
+    """每个用例隔离会话临时根并复位请求级上下文。"""
     from sources.agents import agent_context as ctx
+    from sources.core import asset_paths
 
+    monkeypatch.setattr(asset_paths, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
     ctx._set_assets_root(None)
     ctx._set_session_id(None)
     ctx._reset_file_ops_ctx()
@@ -103,7 +105,7 @@ def test_two_sessions_concurrent_isolation(tmp_path, monkeypatch, clean_ctx):
         clean_ctx._reset_metadata_ctx()
         clean_ctx._set_reference_images({"names": {"参考.png": str(ref)}})
         barrier.wait()
-        out = tools.edit_image.func(f"{name} 的图", ["参考.png"])
+        out = tools.edit_image.func(f"{name} 的图", ["参考.png"], path="images/out.png")
         results[name] = {"out": out, "meta": clean_ctx._metadata_list(),
                          "ops": clean_ctx._file_ops_list()}
 
@@ -138,7 +140,8 @@ def test_same_second_conflict_gets_suffix(tmp_path, monkeypatch, clean_ctx):
         def now(cls, tz=None):
             return datetime(2026, 10, 30, 12, 0, 0)
 
-    monkeypatch.setattr(tools, "datetime", _FixedDatetime)
+    # 时间戳生成已迁移到 sources.core.asset_paths，固定时间为同一秒以触发撞名
+    monkeypatch.setattr(tools.asset_paths, "datetime", _FixedDatetime)
     clean_ctx._set_assets_root(tmp_path)
     clean_ctx._set_session_id("s1")
 
@@ -156,8 +159,9 @@ def test_same_second_conflict_gets_suffix(tmp_path, monkeypatch, clean_ctx):
     t2.join(5)
     assert not errors
     assert len(outs) == 2
-    assert _files(tmp_path) == ["images/图片-20261030-120000 (1).png",
-                                "images/图片-20261030-120000.png"]
+    assert _files(tmp_path / "SessionFiles" / "s1") == [
+        "images/图片-20261030-120000 (1).png",
+        "images/图片-20261030-120000.png"]
     assert len(set(outs)) == 2
 
 

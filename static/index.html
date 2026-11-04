@@ -162,7 +162,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       </div>
     </div>
   </div>
-  <input type="file" id="ctxFileInput" hidden multiple accept=".md,.doc,.docx,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp">
+  <input type="file" id="ctxFileInput" hidden multiple accept=".md,.doc,.docx,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.mp3,.wav,.m4a,.aac,.mp4,.m4v,.webm">
 </div>
 </div><!-- /#qaView -->
 <div id="docView" class="doc-view" hidden>
@@ -330,6 +330,34 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       <div class="form-row">
         <label for="cfgImgEditTimeout">图生图最大等待时间</label>
         <select id="cfgImgEditTimeout"></select>
+      </div>
+      <div class="form-subgroup-title">视频生成模型</div>
+      <div class="form-row">
+        <label for="cfgVideoProvider">提供方</label>
+        <select id="cfgVideoProvider">
+          <option value="dashscope">DashScope 云端</option>
+        </select>
+        <div class="form-hint">视频生成只需一个模型（无需图生视频/编辑模型）；暂不支持本地部署。</div>
+      </div>
+      <div class="form-row" id="videoModelRow">
+        <div class="label-row">
+          <label for="cfgVideoModel">模型名称</label>
+          <button type="button" class="model-refresh-btn" id="btnRefreshVideo"
+                  title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
+        </div>
+        <select id="cfgVideoModel"></select>
+        <input type="text" id="cfgVideoModelCustom" class="model-custom-input" autocomplete="off"
+               placeholder="自定义模型名称，例如 wan3.0-video" style="display:none;">
+      </div>
+      <div class="form-row" id="videoDashKeyRow">
+        <label for="cfgVideoDashKey" class="key-label">DashScope API Key</label>
+        <input type="password" id="cfgVideoDashKey" autocomplete="off" placeholder="sk-...">
+        <div class="form-hint">视频分组独立密钥，留空表示未启用视频生成；不与其他分组共用。</div>
+      </div>
+      <div class="form-row">
+        <label for="cfgVideoTimeout">视频生成最大等待时间</label>
+        <select id="cfgVideoTimeout"></select>
+        <div class="form-hint">只限制「提交 → 生成成功」的等待，不含视频下载耗时。</div>
       </div>
       <div class="form-subgroup-title">视觉模型</div>
       <div class="form-row">
@@ -609,7 +637,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   <button data-action="delete" id="ctxDelete" class="danger"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg><span class="ctx-mi-label">删除</span><span class="ctx-mi-accel">Delete</span></button>
 </div>
 <!-- 资产上传文件选择器 -->
-<input type="file" id="assetsUploadInput" accept=".md,.doc,.docx,.pdf,.zip,.png,.jpg,.jpeg,.webp,.gif,.bmp" multiple hidden>
+<input type="file" id="assetsUploadInput" accept=".md,.doc,.docx,.pdf,.zip,.png,.jpg,.jpeg,.webp,.gif,.bmp,.mp3,.wav,.m4a,.aac,.mp4,.m4v,.webm" multiple hidden>
 <!-- md 编辑态「添加图片」选择器：仅图片，选中后上传到 md 同目录 images/ 并插入引用 -->
 <input type="file" id="docImageInput" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp" multiple hidden>
 <div id="toast" class="toast"></div>
@@ -633,6 +661,16 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
     <button type="button" class="iv-btn iv-close" id="ivClose" title="关闭（Esc）">✕</button>
   </div>
   <div class="iv-stage" id="ivStage"></div>
+</div>
+
+<!-- 音频/视频播放遮罩：双击聊天附件或资产媒体时打开 -->
+<div id="mediaViewer" class="media-viewer" role="dialog" aria-modal="true" aria-label="音频/视频播放">
+  <div class="mv-toolbar">
+    <span class="mv-title" id="mvTitle"></span>
+    <a class="iv-btn wide mv-download" id="mvDownload" download>下载</a>
+    <button type="button" class="iv-btn iv-close" id="mvClose" title="关闭（Esc）">✕</button>
+  </div>
+  <div class="mv-stage" id="mvStage"></div>
 </div>
 
 <!-- 页内确认弹窗（pywebview 原生 confirm 在 macOS 恒返回 true，故用页内实现） -->

@@ -46,7 +46,7 @@ function replayMsg(msgId, events) {
   const rec = {
     sid: currentSessionId, mid: msgId, bubble,
     curBlock: document.createElement('div'),
-    ansRaw: '', finalAnswer: false, imgProg: [],
+    ansRaw: '', finalAnswer: false, imgProg: [], videoProg: [],
   };
   rec.curBlock.className = 'msg-reasoning';
   bubble.appendChild(rec.curBlock);
@@ -256,12 +256,15 @@ async function openSession(sid) {
       rec.curBlock = document.createElement('div');
       rec.curBlock.className = 'msg-reasoning cursor';
       rec.bubble.appendChild(rec.curBlock);
-      // 重放已缓冲事件：图像计时按事件中持久化的 imgStartAt 继续，不归零
+      // 重放已缓冲事件：图像计时按事件中持久化的 imgStartAt 继续，不归零；
+      // resumeLive 让进行中的视频恢复服务端进度轮询（历史重放阶段仍不轮询）
       rec.replaying = true;
+      rec.resumeLive = true;
       try {
         for (const ev of rec.events.slice()) applyStreamEvent(rec, ev);
       } finally {
         rec.replaying = false;
+        rec.resumeLive = false;
       }
     }
     renderSessions();
@@ -274,6 +277,11 @@ async function openSession(sid) {
 // 注意：_msgSeq 全局单调递增、不随切换清零——进行中的问答已占用了较大的 mid
 function clearChat() {
   document.getElementById('chatList').innerHTML = '';
+  // 切走会话时停止所有进行中记录上的工具进度计时与轮询：
+  // 切回时 openSession 会重放已缓冲事件，按服务端 elapsed / 事件时间戳继续展示
+  if (typeof _stopImageProgress === 'function') {
+    inflight.forEach(r => _stopImageProgress(r));
+  }
   chatHistory = [];
   attachedFiles = [];
   externalDocs = [];

@@ -67,6 +67,7 @@ from sources.agents.agent_context import (
 )
 from sources.agents.tools_fileops import FILEOPS_TOOLS
 from sources.imggen.tools import IMAGE_TOOLS
+from sources.video.tools import VIDEO_TOOLS
 
 MODEL = app_core.MODEL  # 单一来源：app_core 从配置读取，refresh_clients 时同步刷新
 dashscope.timeout = 120
@@ -315,7 +316,8 @@ def mermaid_syntax(diagram_type: str) -> str:
 
 
 TOOLS = ([entity_retrieve, vector_retrieve, hybrid_retrieve,
-          get_current_datetime, mermaid_syntax] + FILEOPS_TOOLS + IMAGE_TOOLS)
+          get_current_datetime, mermaid_syntax] + FILEOPS_TOOLS + IMAGE_TOOLS
+         + VIDEO_TOOLS)
 
 
 # 3 个知识库检索 @tool 的工具名；mode='none'（禁用知识库）时不注册给大模型
@@ -325,8 +327,12 @@ _RETRIEVAL_TOOL_NAMES = {
 
 # 图像生成工具：on_tool_end 时把本次调用新增的 metadata 作为图片卡片数据下发给前端
 _IMAGE_TOOL_NAMES = {"generate_image", "edit_image"}
+# 视频生成工具：同样按新增 metadata 下发视频卡片，并单独计时
+_VIDEO_TOOL_NAMES = {"generate_video"}
 # 图像工具连续失败熔断上限：达到后本轮问答直接收尾，防止无限重试
 IMAGE_FAIL_LIMIT = 2
+# 视频工具单次耗时很长且非幂等：失败 1 次即终止本轮，绝不自动重试
+VIDEO_FAIL_LIMIT = 1
 
 # 联网搜索工具（Tavily）。API KEY 从配置文件（设置页）读取，环境变量 TAVILY_API_KEY
 # 作为回退；未配置时工具为 None，仅在用户主动开启联网搜索时才暴露给 LLM。
@@ -737,8 +743,15 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
     for name in names:
         seen.add(("kb", name))
     kb_names = {it[1] for it in items}
+    media_lines = []
     for d in external_docs or []:
         if not isinstance(d, dict):
+            continue
+        # 媒体条目只给一行说明；不能当作文档正文注入
+        if d.get("media"):
+            text = d.get("text") if isinstance(d.get("text"), str) else ""
+            if text:
+                media_lines.append(text)
             continue
         # 图片条目只有路径/名称（正文为占位说明），其清单由下方图片区块统一给出，
         # 不能进入「文档：」正文，否则会给模型一段并非图片内容的伪正文
@@ -769,7 +782,7 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
     # 在执行时按 references 从磁盘读取（见 imggen.tools）
     img_asset_rels, img_ext_items = _pinned_image_sections(external_docs)
 
-    if not items and not img_asset_rels and not img_ext_items:
+    if not items and not img_asset_rels and not img_ext_items and not media_lines:
         return ""
 
     # 同名文档（不同 key / 不同来源）展示消歧：
@@ -874,6 +887,18 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
             f"{lines}\n"
             "  规则：调用 edit_image 时 references 可直接传引用名或落盘 key；\n"
             "  严禁用 read_file 查找这些图片；图片内容已由系统在调用工具时读取。\n】\n"
+        )
+        parts.append(header)
+        total += len(header)
+
+    if media_lines and total < MAX_TOTAL_CONTEXT:
+        lines = "\n".join(f"  - {t}" for t in dict.fromkeys(media_lines))
+        header = (
+            "【用户本条消息还附带了以下音频/视频文件（系统无法解析其内容）：\n"
+            f"{lines}\n"
+            "  规则：这些文件仅用于让用户播放/下载/引用，不要声称已理解其画面或声音；\n"
+            "  作为视频生成的参考音频时，只有公网 https:// 或 oss:// 的 wav/mp3 可直接使用，"
+            "本地附件不能直接作为参考。\n】\n"
         )
         parts.append(header)
         total += len(header)
@@ -1178,9 +1203,12 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
     # 图像工具失败熔断：连续失败（返回「错误：…」）达到上限后提前收尾，
     # 避免模型反复重试同一耗时的生成调用导致一轮问答长时间不结束
     image_fail_count = 0
+    video_fail_count = 0
     # 图像工具调用起止计时：tool_result 事件携带 img_elapsed（秒），
     # 随 turn_events 持久化，前端恢复会话后仍能展示每张图的生成耗时
     img_run_start = {}
+    # 视频工具起止计时：tool_result 携带 video_elapsed，前端展示生成耗时
+    video_run_start = {}
 
     # 流式分类状态机：
     #   - 每个 LLM 消息的 token 先暂存到 cur_buf，实时以 thinking_token 流出
@@ -1270,10 +1298,13 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                 else:
                     q = str(inp)[:100]
                 _safe_print(f"[工具调用] {name}: {q}")
-                if name in _IMAGE_TOOL_NAMES:
+                if name in _IMAGE_TOOL_NAMES or name in _VIDEO_TOOL_NAMES:
                     run_id = event.get("run_id") or ""
                     tool_meta_baseline[run_id] = len(_metadata_list())
-                    img_run_start[run_id] = time.monotonic()
+                    if name in _IMAGE_TOOL_NAMES:
+                        img_run_start[run_id] = time.monotonic()
+                    else:
+                        video_run_start[run_id] = time.monotonic()
                 yield {"type": "tool_call", "tool": name, "input": q}
 
             elif etype == "on_tool_end":
@@ -1298,9 +1329,9 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                 _metas = _metadata_list()
                 if name in _RETRIEVAL_TOOL_NAMES and _metas:
                     meta = _metas[-1]
-                elif name in _IMAGE_TOOL_NAMES:
-                    # 图像工具只在成功时 _append_metadata；仅当本次调用确实新增了条目
-                    # 才透传，失败调用（返回「错误：…」）不下发图片卡片
+                elif name in _IMAGE_TOOL_NAMES or name in _VIDEO_TOOL_NAMES:
+                    # 图像/视频工具只在成功时 _append_metadata；仅当本次调用确实新增了条目
+                    # 才透传，失败调用（返回「错误：…」）不下发对应卡片
                     base = tool_meta_baseline.pop(event.get("run_id") or "", len(_metas))
                     meta = _metas[base] if len(_metas) > base else None
                 else:
@@ -1311,6 +1342,10 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                     start = img_run_start.pop(event.get("run_id") or "", None)
                     if start is not None:
                         result_ev["img_elapsed"] = max(0, round(time.monotonic() - start))
+                if name in _VIDEO_TOOL_NAMES:
+                    start = video_run_start.pop(event.get("run_id") or "", None)
+                    if start is not None:
+                        result_ev["video_elapsed"] = max(0, round(time.monotonic() - start))
                 yield result_ev
                 if name in _IMAGE_TOOL_NAMES and out_str.startswith("错误"):
                     image_fail_count += 1
@@ -1325,6 +1360,18 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                         _safe_print(f"[react_agent] 图像工具连续失败 {image_fail_count} 次，提前收尾")
                         yield {"type": "finalize_answer", "text": text}
                         break
+                if name in _VIDEO_TOOL_NAMES and out_str.startswith("错误"):
+                    # 视频生成单次耗时很长且非幂等：失败达到上限即终止本轮，绝不自动重试
+                    video_fail_count += 1
+                    if video_fail_count < VIDEO_FAIL_LIMIT:
+                        continue
+                    text = ("视频生成失败，本轮问答已终止。\n\n"
+                            f"错误详情：{out_str}\n\n"
+                            "请先修正上述问题（模型配置、参数或参考素材）后再试；"
+                            "视频生成不会自动重试，避免重复耗时与重复计费。")
+                    _safe_print("[react_agent] 视频工具失败，提前收尾")
+                    yield {"type": "finalize_answer", "text": text}
+                    break
     except GraphRecursionError:
         # 达到最大执行轮次：把已流出内容作为最终回答下发，末尾追加提示（spec §5）
         hint = _recursion_limit_hint()

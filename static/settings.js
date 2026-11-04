@@ -80,8 +80,9 @@ function fmtTokenChoice(v) {
   const n = Number(v);
   return n >= 1024 ? (n / 1024) + 'k' : String(v);
 }
-// 图像生成超时档位（秒）：300 -> "5 分钟"
+// 图像/视频生成超时档位（秒）：300 -> "5 分钟"
 const IMAGE_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1500, 1800];
+const VIDEO_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1800, 2700, 3600];
 function fmtImageTimeoutChoice(v) {
   return (Number(v) / 60) + ' 分钟';
 }
@@ -103,6 +104,7 @@ bindModelSelectToggle(document.getElementById('cfgEmbModel'), document.getElemen
 bindModelSelectToggle(document.getElementById('cfgVisionModel'), document.getElementById('cfgVisionModelCustom'));
 bindModelSelectToggle(document.getElementById('cfgImgModel'), document.getElementById('cfgImgModelCustom'));
 bindModelSelectToggle(document.getElementById('cfgImgEditModel'), document.getElementById('cfgImgEditModelCustom'));
+bindModelSelectToggle(document.getElementById('cfgVideoModel'), document.getElementById('cfgVideoModelCustom'));
 bindModelSelectToggle(document.getElementById('cfgWorkers'), document.getElementById('cfgWorkersCustom'));
 
 // 提供方切换/初始化：DashScope 显示云端模型下拉 + DashScope API Key；本地显示模型名输入框 + OpenAI URL + API Key
@@ -169,6 +171,7 @@ const _DASH_KEY_FIELDS = [
   { provider: 'cfgEmbProvider', key: 'cfgEmbDashKey', config: 'embedding_dashscope_api_key' },
   { provider: 'cfgVisionProvider', key: 'cfgVisionDashKey', config: 'vision_dashscope_api_key' },
   { provider: 'cfgImgProvider', key: 'cfgImgDashKey', config: 'image_dashscope_api_key', optional: true },
+  { provider: 'cfgVideoProvider', key: 'cfgVideoDashKey', config: 'video_dashscope_api_key', optional: true },
 ];
 function syncDashscopeRequired() {
   _DASH_KEY_FIELDS.forEach(f => {
@@ -183,7 +186,7 @@ function syncDashscopeRequired() {
 // 密钥联动：输入框失去焦点时，把非空值同步填入同组其他为空的密钥框（DashScope 四处 / 本地三处）
 // 不用 input 事件：边输入边同步会把打字中间态（前几个字符）固化进其他空框
 const _KEY_SYNC_GROUPS = [
-  ['cfgLlmDashKey', 'cfgEmbDashKey', 'cfgVisionDashKey', 'cfgImgDashKey'],
+  ['cfgLlmDashKey', 'cfgEmbDashKey', 'cfgVisionDashKey', 'cfgImgDashKey', 'cfgVideoDashKey'],
   ['cfgLlmLocalKey', 'cfgEmbLocalKey', 'cfgVisionLocalKey'],
 ];
 // DashScope Key 失焦即生效：同步空框后自动保存到后端并刷新四类模型列表。
@@ -202,7 +205,7 @@ async function applyDashscopeKey(v) {
     const j = await r.json().catch(() => ({}));
     if (!j.ok) { showToast(j.message || 'API Key 生效失败', true); return; }
     _lastAppliedDashKey = v;
-    // 四类模型下拉统一按新列表重填（保留当前选择；列表为空时回退自定义输入框）
+    // 五类模型下拉统一按新列表重填（保留当前选择；列表为空时回退自定义输入框）
     Object.keys(_MODEL_REFRESH_MAP).forEach(cat => {
       const m = _MODEL_REFRESH_MAP[cat];
       const sel = document.getElementById(m.sel);
@@ -277,6 +280,8 @@ async function openSettings() {
   const vmc = document.getElementById('cfgVisionModelCustom');
   const im = document.getElementById('cfgImgModel');
   const imc = document.getElementById('cfgImgModelCustom');
+  const vdm = document.getElementById('cfgVideoModel');
+  const vdmc = document.getElementById('cfgVideoModelCustom');
   const wk = document.getElementById('cfgWorkers');
   const wkc = document.getElementById('cfgWorkersCustom');
   document.getElementById('embChangedHint').style.display = 'none';
@@ -285,10 +290,12 @@ async function openSettings() {
   document.getElementById('cfgVersion').textContent = 'v1.0.0';
   fillModelSelect(lm, lmc, [], ''); fillModelSelect(em, emc, [], ''); fillModelSelect(vm, vmc, [], ''); fillModelSelect(wk, wkc, [], '');
   fillModelSelect(im, imc, [], '', true);
+  fillModelSelect(vdm, vdmc, [], '', true);
   fillModelSelect(document.getElementById('cfgImgEditModel'),
                   document.getElementById('cfgImgEditModelCustom'), [], '', true, '（未设置）');
   fillChoiceSelect(document.getElementById('cfgImgGenTimeout'), IMAGE_TIMEOUT_CHOICES, 300, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgImgEditTimeout'), IMAGE_TIMEOUT_CHOICES, 300, fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgVideoTimeout'), VIDEO_TIMEOUT_CHOICES, 1800, fmtImageTimeoutChoice);
   document.getElementById('cfgMaxRounds').innerHTML = '';
   document.getElementById('cfgMaxTokens').innerHTML = '';
   try {
@@ -307,6 +314,7 @@ async function openSettings() {
     fillModelSelect(em, emc, j.embedding_model_choices || [], c.embedding_model || '');
     fillModelSelect(vm, vmc, j.vision_model_choices || [], c.vision_model || '');
     fillModelSelect(im, imc, j.image_model_choices || [], c.image_model || '', true);
+    fillModelSelect(vdm, vdmc, j.video_model_choices || [], c.video_model || '', true);
     fillModelSelect(document.getElementById('cfgImgEditModel'),
                     document.getElementById('cfgImgEditModelCustom'),
                     j.image_model_choices || [], c.image_edit_model || '',
@@ -320,6 +328,9 @@ async function openSettings() {
     fillChoiceSelect(document.getElementById('cfgImgEditTimeout'),
                      j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
                      c.image_edit_timeout || 300, fmtImageTimeoutChoice);
+    fillChoiceSelect(document.getElementById('cfgVideoTimeout'),
+                     j.video_timeout_choices || VIDEO_TIMEOUT_CHOICES,
+                     c.video_gen_timeout || 1800, fmtImageTimeoutChoice);
     // 提供方与本地连接信息
     document.getElementById('cfgLlmProvider').value = c.llm_provider || 'dashscope';
     document.getElementById('cfgEmbProvider').value = c.embedding_provider || 'dashscope';
@@ -334,6 +345,7 @@ async function openSettings() {
     document.getElementById('cfgVisionBaseUrl').value = c.vision_local_base_url || '';
     document.getElementById('cfgVisionLocalKey').value = c.vision_local_api_key || '';
     document.getElementById('cfgImgProvider').value = 'dashscope';
+    document.getElementById('cfgVideoProvider').value = 'dashscope';
     document.getElementById('cfgSystemPrompt').value = c.system_prompt || '';
     // 采样温度：LLM（主+辅助共用）、Vision（仅 local 端点）
     fillChoiceSelect(document.getElementById('cfgLlmTemperature'),
@@ -388,6 +400,10 @@ async function openSettings() {
       image_dashscope_api_key: '',
       image_gen_timeout: 300,
       image_edit_timeout: 300,
+      video_provider: 'dashscope',
+      video_model: 'wan3.0-video',
+      video_dashscope_api_key: '',
+      video_gen_timeout: 1800,
       rebuild_max_workers: c.rebuild_max_workers || 8,
       agent_max_rounds: c.agent_max_rounds || 30,
       llm_max_tokens: c.llm_max_tokens || 8192,
@@ -401,7 +417,9 @@ async function openSettings() {
       embedding_model_choices: j.embedding_model_choices || [],
       vision_model_choices: j.vision_model_choices || [],
       image_model_choices: j.image_model_choices || [],
+      video_model_choices: j.video_model_choices || [],
       image_timeout_choices: j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
+      video_timeout_choices: j.video_timeout_choices || VIDEO_TIMEOUT_CHOICES,
       rebuild_worker_choices: j.rebuild_worker_choices || [],
       agent_max_rounds_choices: j.agent_max_rounds_choices || [],
       llm_max_tokens_choices: j.llm_max_tokens_choices || [],
@@ -423,6 +441,8 @@ function resetToDefaultConfig() {
   const vmc = document.getElementById('cfgVisionModelCustom');
   const im = document.getElementById('cfgImgModel');
   const imc = document.getElementById('cfgImgModelCustom');
+  const vdm = document.getElementById('cfgVideoModel');
+  const vdmc = document.getElementById('cfgVideoModelCustom');
   const wk = document.getElementById('cfgWorkers');
   const wkc = document.getElementById('cfgWorkersCustom');
   _DASH_KEY_FIELDS.forEach(f => { document.getElementById(f.key).value = d[f.config]; });
@@ -433,6 +453,7 @@ function resetToDefaultConfig() {
   fillModelSelect(em, emc, d.embedding_model_choices, d.embedding_model);
   fillModelSelect(vm, vmc, d.vision_model_choices, d.vision_model);
   fillModelSelect(im, imc, d.image_model_choices, d.image_model, true);
+  fillModelSelect(vdm, vdmc, d.video_model_choices, d.video_model, true);
   fillModelSelect(document.getElementById('cfgImgEditModel'),
                   document.getElementById('cfgImgEditModelCustom'),
                   d.image_model_choices, d.image_edit_model, true, '（未设置）');
@@ -443,6 +464,8 @@ function resetToDefaultConfig() {
                    d.image_timeout_choices, d.image_gen_timeout, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgImgEditTimeout'),
                    d.image_timeout_choices, d.image_edit_timeout, fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgVideoTimeout'),
+                   d.video_timeout_choices, d.video_gen_timeout, fmtImageTimeoutChoice);
   document.getElementById('cfgLlmProvider').value = d.llm_provider;
   document.getElementById('cfgEmbProvider').value = d.embedding_provider;
   document.getElementById('cfgLlmLocalModel').value = d.llm_local_model;
@@ -456,6 +479,7 @@ function resetToDefaultConfig() {
   document.getElementById('cfgVisionBaseUrl').value = d.vision_local_base_url;
   document.getElementById('cfgVisionLocalKey').value = d.vision_local_api_key;
   document.getElementById('cfgImgProvider').value = 'dashscope';
+  document.getElementById('cfgVideoProvider').value = 'dashscope';
   document.getElementById('cfgSystemPrompt').value = d.system_prompt;
   document.getElementById('cfgExposeNetwork').checked = !!d.expose_network;
   document.getElementById('cfgThreshold').value = String(d.retrieval_threshold != null ? d.retrieval_threshold : 0.3);
@@ -487,13 +511,14 @@ const _MODEL_REFRESH_MAP = {
   embedding: { sel: 'cfgEmbModel',    custom: 'cfgEmbModelCustom',    choices: 'embedding_model_choices' },
   vision:    { sel: 'cfgVisionModel', custom: 'cfgVisionModelCustom', choices: 'vision_model_choices' },
   image:     { sel: 'cfgImgModel',    custom: 'cfgImgModelCustom',    choices: 'image_model_choices' },
+  video:     { sel: 'cfgVideoModel',  custom: 'cfgVideoModelCustom',  choices: 'video_model_choices' },
 };
 
 function _refillModelSelectAfterRefresh(sel, custom, newList) {
   const current = getModelValue(sel, custom);
   const choices = newList || [];
-  const isOptional = sel && sel.id === 'cfgImgModel';
-  // 图像生成模型非必选：原本留空则继续保持留空，不自动选中第一个模型
+  const isOptional = sel && (sel.id === 'cfgImgModel' || sel.id === 'cfgVideoModel');
+  // 图像/视频生成模型非必选：原本留空则继续保持留空，不自动选中第一个模型
   const effective = (current && choices.includes(current)) ? current
     : (isOptional && !current) ? '' : (choices[0] || '');
   fillModelSelect(sel, custom, choices, effective, isOptional);
@@ -510,7 +535,7 @@ function _refillEditModelSelect(newList) {
 
 async function refreshModelLists(category) {
   const m = _MODEL_REFRESH_MAP[category] || _MODEL_REFRESH_MAP.llm;
-  const btns = ['btnRefreshLlm', 'btnRefreshEmb', 'btnRefreshVision', 'btnRefreshImg']
+  const btns = ['btnRefreshLlm', 'btnRefreshEmb', 'btnRefreshVision', 'btnRefreshImg', 'btnRefreshVideo']
     .map(id => document.getElementById(id)).filter(Boolean);
   btns.forEach(b => { b.disabled = true; b.classList.add('spinning'); });
   try {
@@ -538,6 +563,7 @@ document.getElementById('btnRefreshLlm').addEventListener('click', () => refresh
 document.getElementById('btnRefreshEmb').addEventListener('click', () => refreshModelLists('embedding'));
 document.getElementById('btnRefreshVision').addEventListener('click', () => refreshModelLists('vision'));
 document.getElementById('btnRefreshImg').addEventListener('click', () => refreshModelLists('image'));
+document.getElementById('btnRefreshVideo').addEventListener('click', () => refreshModelLists('video'));
 
 document.getElementById('settingsGear').addEventListener('click', openSettings);
 document.getElementById('aboutBtn').addEventListener('click', showAboutView);
@@ -572,6 +598,8 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
   // 图像生成模型：允许留空（表示未启用），不做必填校验
   const imgModel = getModelValue(document.getElementById('cfgImgModel'), document.getElementById('cfgImgModelCustom'));
   const imgEditModel = getModelValue(document.getElementById('cfgImgEditModel'), document.getElementById('cfgImgEditModelCustom'));
+  // 视频生成模型：同样允许留空（表示未启用），无需图生视频/编辑模型
+  const videoModel = getModelValue(document.getElementById('cfgVideoModel'), document.getElementById('cfgVideoModelCustom'));
   // 必填校验：DashScope API Key（对应提供方为 DashScope 云端时必填）
   const dashKeyChecks = [
     [llmProvider, 'cfgLlmDashKey'],
@@ -639,8 +667,8 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     showToast('模型名称不能为空', true);
     return;
   }
-  // 图像生成分组非必选：模型与图像 Key 均可留空并正常保存；
-  // Key 为空时仅图像生成/编辑功能不可用（工具侧返回未配置错误），不阻断「应用」
+  // 图像/视频生成分组非必选：模型与对应 Key 均可留空并正常保存；
+  // Key 为空时仅对应生成功能不可用（工具侧返回未配置错误），不阻断「应用」
   // 数值范围校验
   const chunkSize = Number(document.getElementById('cfgChunkSize').value);
   if (!chunkSize || chunkSize <= 0) {
@@ -682,6 +710,10 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     image_dashscope_api_key: document.getElementById('cfgImgDashKey').value.trim(),
     image_gen_timeout: parseInt(document.getElementById('cfgImgGenTimeout').value, 10) || 300,
     image_edit_timeout: parseInt(document.getElementById('cfgImgEditTimeout').value, 10) || 300,
+    video_provider: 'dashscope',
+    video_model: videoModel,
+    video_dashscope_api_key: document.getElementById('cfgVideoDashKey').value.trim(),
+    video_gen_timeout: parseInt(document.getElementById('cfgVideoTimeout').value, 10) || 1800,
     system_prompt: document.getElementById('cfgSystemPrompt').value,
     expose_network: document.getElementById('cfgExposeNetwork').checked,
     retrieval_threshold: Number(document.getElementById('cfgThreshold').value),

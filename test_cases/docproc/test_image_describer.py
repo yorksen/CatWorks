@@ -187,8 +187,9 @@ class TestDescribe:
             class chat:
                 class completions:
                     @staticmethod
-                    def create(model, messages, max_tokens):
+                    def create(model, messages, max_tokens, temperature=None):
                         captured["model"] = model
+                        captured["temperature"] = temperature
                         captured["content"] = messages[0]["content"]
                         return SimpleNamespace(choices=[
                             SimpleNamespace(message=SimpleNamespace(content=" 本地描述 "))])

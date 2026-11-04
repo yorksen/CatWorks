@@ -343,10 +343,21 @@ def test_delete_session_ext_file_removes_and_idempotent(sess_files):
 def test_delete_session_ext_file_rejects_illegal(sess_files):
     key = uploads.save_session_ext_file("sid1", "a.md", "正文")
     p = uploads.SESSION_FILES_DIR / "sid1" / key
+    # 临时视频落在 videos/ 子目录，需要支持嵌套 key；其余穿越/空值仍应拒绝
     for bad_sid, bad_key in (("../evil", key), ("sid1", "../evil.md"),
-                             ("sid1", "a/b.md"), ("", key), ("sid1", "")):
+                             ("sid1", ""), ("", key)):
         assert uploads.delete_session_ext_file(bad_sid, bad_key) is False
     assert p.is_file()                              # 非法请求一律未动盘
+
+
+def test_delete_session_ext_media_nested_key(sess_files):
+    """AC-45：videos/ 下的临时视频可按嵌套 key 删除。"""
+    d = uploads.session_ext_dir("sid1") / "videos"
+    d.mkdir(parents=True)
+    target = d / "视频-1.mp4"
+    target.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    assert uploads.delete_session_ext_file("sid1", "videos/视频-1.mp4") is True
+    assert not target.exists()
 
 
 @pytest.fixture()

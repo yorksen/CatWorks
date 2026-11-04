@@ -78,13 +78,17 @@ def _migrate_session_images_in_md(content, assets_root, sid, md_rel=""):
             return m.group(0)
         src = uploads.load_session_ext_image(img_sid, key)
         if src is None:
+            # 嵌套 key（如生成图片的 images/xxx.png）走 rel 读取
+            src = uploads.load_session_ext_rel_image(img_sid, key)
+        if src is None:
             return m.group(0)
         try:
+            name = Path(key).name
             dest_dir.mkdir(parents=True, exist_ok=True)
-            dest = dest_dir / key
+            dest = dest_dir / name
             if not dest.exists():
                 shutil.copy2(src, dest)
-            rel = f"images/{key}"
+            rel = f"images/{name}"
             if rel not in migrated:
                 migrated.append(rel)
             return f"![{alt}]({rel})"

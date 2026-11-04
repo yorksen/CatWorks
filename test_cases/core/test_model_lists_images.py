@@ -58,9 +58,18 @@ def test_categorize_model(model, expected):
 
 
 def test_non_chat_model_returns_none():
-    """语音/视频等排除项归为 None（不进入任何下拉）。"""
+    """语音等排除项归为 None（不进入任何下拉）；视频模型单独归 video。"""
     assert app_core._categorize_model("qwen-tts") is None
-    assert app_core._categorize_model("qwen-video") is None
+    assert app_core._categorize_model("qwen-video") == "video"
+
+
+@pytest.mark.parametrize("model", [
+    "wan3.0-video", "wan2.7-i2v", "wan2.7-t2v", "wan2.6-kf2v",
+    "wan2.5-s2v", "happyhorse-1.0-t2v",
+])
+def test_categorize_video_models(model):
+    """AC-2：视频模型名称归 video，不被图像关键词或 LLM 兜底误判。"""
+    assert app_core._categorize_model(model) == "video"
 
 
 def test_categorize_image_before_vision():
@@ -80,9 +89,9 @@ def test_load_legacy_three_categories(lists_env):
 
 
 def test_load_missing_file_returns_all_categories(lists_env):
-    """文件缺失时四类都返回空列表。"""
+    """文件缺失时五类（含视频）都返回空列表。"""
     lists = app_core.load_model_lists()
-    assert set(lists) == {"llm", "embedding", "vision", "image"}
+    assert set(lists) == {"llm", "embedding", "vision", "image", "video"}
     assert all(v == [] for v in lists.values())
 
 

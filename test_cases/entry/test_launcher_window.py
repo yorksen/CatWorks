@@ -135,6 +135,51 @@ class TestSaveDownload:
         assert "连接被拒" in out["error"]
 
 
+# ---- 媒体下载（save_file_url） ----
+
+class TestSaveFileUrl:
+    """WebView2 不支持 <a download>，媒体下载改走原生保存对话框。"""
+
+    def test_rejects_non_local_url(self, webview_fake):
+        out = launcher.JsApi().save_file_url("https://example.com/a.mp4", "a.mp4")
+        assert out["ok"] is False and "不支持的下载地址" in out["error"]
+
+    def test_cancelled_dialog_writes_nothing(self, webview_fake, monkeypatch, tmp_path):
+        webview_fake["dialog_result"] = None
+        monkeypatch.setattr(launcher.urllib.request, "urlopen",
+                            lambda *a, **k: pytest.fail("取消对话框不应发起下载"))
+        out = launcher.JsApi().save_file_url("/api/session_ext_media?sid=s1&key=a.mp4", "a.mp4")
+        assert out == {"ok": False, "cancelled": True}
+
+    def test_success_streams_chunks(self, webview_fake, monkeypatch, tmp_path):
+        save_path = tmp_path / "视频.mp4"
+        webview_fake["dialog_result"] = str(save_path)
+        monkeypatch.setattr(launcher, "_port", 18765)
+        chunks = [b"ftyp", b"-payload", b""]
+        captured = {}
+
+        def fake_urlopen(url, timeout=None):
+            captured["url"] = url
+            return SimpleNamespace(read=lambda size=-1: chunks.pop(0))
+
+        monkeypatch.setattr(launcher.urllib.request, "urlopen", fake_urlopen)
+        out = launcher.JsApi().save_file_url(
+            "/api/session_ext_media?sid=s1&key=videos%2Fa.mp4", "videos/a.mp4")
+        assert out == {"ok": True, "path": str(save_path)}
+        assert captured["url"].startswith("http://127.0.0.1:18765/api/")
+        assert save_path.read_bytes() == b"ftyp-payload"
+
+    def test_download_failure_returns_error(self, webview_fake, monkeypatch, tmp_path):
+        webview_fake["dialog_result"] = str(tmp_path / "x.mp4")
+
+        def boom(*a, **k):
+            raise OSError("连接被拒")
+
+        monkeypatch.setattr(launcher.urllib.request, "urlopen", boom)
+        out = launcher.JsApi().save_file_url("/assets/s1/a.mp4", "a.mp4")
+        assert out["ok"] is False and "连接被拒" in out["error"]
+
+
 # ---- 本地化 ----
 
 class TestLocalization:

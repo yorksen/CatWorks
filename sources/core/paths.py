@@ -79,6 +79,9 @@ def _resolve_base() -> Path:
 
 BASE = _resolve_base()
 
+# 会话临时文件根目录：聊天拖入附件、粘贴图片、生成视频等随会话清理的临时产物
+SESSION_FILES_DIR = BASE / "Workspace" / "SessionFiles"
+
 
 def _resolve_resource_dir() -> Path:
     """只读资源根（static 等随包分发、不被用户修改的数据文件）。

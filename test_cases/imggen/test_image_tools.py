@@ -1,11 +1,13 @@
 """图像生成 / 编辑 @tool 测试（tools.py）。
 
-覆盖《图像生成与编辑工具》AC-1~AC-6、AC-12、AC-16~AC-22、AC-24、AC-27~AC-29：
-- 配置 / 会话资产根 / 提示词的前置校验，失败不落盘、不产生 metadata；
-- 默认命名、目录参数、无后缀补全、越界拒绝、同名不覆盖（独占创建）；
-- 落盘后缀与实际图片内容一致；
-- 图生图参考图解析（资产路径 / 外部落盘 key / 原名）、数量与大小限制、
-  不支持图生图的模型守卫、可用参考图清单；
+覆盖《图像生成与编辑工具》AC-1~AC-6、AC-11、AC-12、AC-16~AC-22、AC-24、
+AC-27~AC-29、AC-41、AC-44、AC-45：
+- 配置 / 会话 / 提示词的前置校验，失败不落盘、不产生 metadata；
+- 默认写会话临时目录、path 才落资产；默认命名、目录参数、无后缀补全、越界拒绝、
+  同名不覆盖（独占创建）；落盘后缀与实际图片内容一致；
+- 图生图参考图解析（资产路径 / 临时路径与完整 URL / 外部落盘 key / 原名）、
+  数量与大小限制、不支持图生图的模型守卫、可用参考图清单；
+- `save_image_to_assets` 事后复制临时图片到资产；
 - 限流错误透出、指南工具内容。
 
 client.generate_images 一律用替身，不发生真实网络访问。
@@ -25,11 +27,12 @@ CONFIG = {
 
 @pytest.fixture()
 def tool_env(tmp_path, monkeypatch):
-    """注入资产根与图像配置，复位请求级上下文。"""
+    """注入资产根、会话临时根与图像配置，复位请求级上下文。"""
     from sources.agents import agent_context as ctx
-    from sources.core import app_core
+    from sources.core import app_core, asset_paths
     from sources.imggen import tools
 
+    monkeypatch.setattr(asset_paths, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
     ctx._set_assets_root(tmp_path)
     ctx._set_session_id("s1")
     ctx._reset_file_ops_ctx()
@@ -42,6 +45,11 @@ def tool_env(tmp_path, monkeypatch):
     ctx._reset_file_ops_ctx()
     ctx._reset_metadata_ctx()
     ctx._set_reference_images(None)
+
+
+def _temp_files(tmp_path):
+    """当前用例会话临时根下（sid=s1）的全部文件。"""
+    return _files(tmp_path / "SessionFiles" / "s1")
 
 
 def _install_client(monkeypatch, tools, *, kind="png", exc=None):
@@ -70,8 +78,16 @@ def _patch_config(monkeypatch, **overrides):
 
 
 def _files(root):
-    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
-                  if p.is_file())
+    """资产根下的文件清单（排除放在同级 SessionFiles 的临时产物）。"""
+    out = []
+    for p in root.rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root)
+        if rel.parts and rel.parts[0] == "SessionFiles":
+            continue
+        out.append(rel.as_posix())
+    return sorted(out)
 
 
 # ---- 前置校验 ----
@@ -96,13 +112,14 @@ def test_unconfigured_api_key_returns_error(tool_env, monkeypatch):
 
 
 def test_no_assets_root_returns_error(tool_env, monkeypatch):
-    """AC-2：无当前会话资产根 → 错误，不落盘。"""
+    """AC-2：落盘模式无资产根 → 错误；默认临时模式不受影响。"""
     tools, ctx, root = tool_env
     calls = _install_client(monkeypatch, tools)
     ctx._set_assets_root(None)
-    out = tools.generate_image.func("一只猫")
+    out = tools.generate_image.func("一只猫", path="images/a.png")
     assert out.startswith("错误：") and "资产目录" in out
     assert calls == []
+    assert tools.generate_image.func("一只猫").startswith("已生成图片：images/")
 
 
 @pytest.mark.parametrize("prompt,expect", [
@@ -130,20 +147,35 @@ def test_invalid_size_returns_error(tool_env, monkeypatch):
 # ---- 落盘规则 ----
 
 def test_default_path_and_metadata(tool_env, monkeypatch):
-    """AC-3 / AC-12：默认写入 images/图片-<时间戳>.png，正文与 metadata 路径一致。"""
+    """AC-3 / AC-11 / AC-12：默认写会话临时目录，临时引用用完整 URL。"""
     tools, ctx, root = tool_env
     _install_client(monkeypatch, tools)
     out = tools.generate_image.func("一只猫")
     assert out.startswith("已生成图片：images/图片-")
-    assert "尺寸 64x64" in out and "qwen-image-3.0-pro" in out
-    created = _files(root)
+    assert "临时结果" in out and "尺寸 64x64" in out
+    assert "/api/session_ext_image?sid=s1&key=images/" in out
+    created = _temp_files(root)
     assert len(created) == 1 and created[0].startswith("images/图片-")
     assert created[0].endswith(".png")
-    assert (root / created[0]).read_bytes() == build_png_bytes(64, 64)
+    assert (root / "SessionFiles" / "s1" / created[0]).read_bytes() == build_png_bytes(64, 64)
+    assert _files(root) == []
     metas = ctx._metadata_list()
     assert metas[-1]["tool"] == "generate_image"
     assert metas[-1]["images"][0]["path"] == created[0]
-    assert ctx._file_ops_list()[-1] == {"tool": "generate_image", "path": created[0]}
+    assert metas[-1]["images"][0]["storage"] == "temp"
+    assert ctx._file_ops_list() == []
+
+
+def test_path_mode_writes_asset_and_flags_file_ops(tool_env, monkeypatch):
+    """AC-11 / AC-12：path 非空时写资产目录、标记 storage=asset 并刷新资产树。"""
+    tools, ctx, root = tool_env
+    _install_client(monkeypatch, tools)
+    out = tools.generate_image.func("一只猫", path="images/a.png")
+    assert out.startswith("已生成图片：images/a.png")
+    assert _files(root) == ["images/a.png"]
+    assert _temp_files(root) == []
+    assert ctx._metadata_list()[-1]["images"][0]["storage"] == "asset"
+    assert ctx._file_ops_list()[-1] == {"tool": "generate_image", "path": "images/a.png"}
 
 
 def test_same_target_not_overwritten(tool_env, monkeypatch):
@@ -275,14 +307,37 @@ def test_edit_image_resolves_external_name_and_key(tool_env, monkeypatch):
     assert len(calls) == 2
 
 
+def test_edit_image_resolves_temp_path_and_full_url(tool_env, monkeypatch):
+    """AC-16 / AC-18：上一轮临时图片的相对路径与完整 URL 均可作参考图。"""
+    tools, ctx, root = tool_env
+    temp_img = root / "SessionFiles" / "s1" / "images" / "gen.png"
+    temp_img.parent.mkdir(parents=True, exist_ok=True)
+    temp_img.write_bytes(build_png_bytes(64, 64))
+    calls = _install_client(monkeypatch, tools)
+    for ref in ("images/gen.png",
+                "/api/session_ext_image?sid=s1&key=images/gen.png"):
+        out = tools.edit_image.func("改成蓝色", [ref])
+        assert out.startswith("已生成编辑后的图片")
+    assert len(calls) == 2
+    # 其它会话的临时 URL 不可用
+    out = tools.edit_image.func(
+        "改一下", ["/api/session_ext_image?sid=s2&key=images/gen.png"])
+    assert out.startswith("错误：") and "当前可用参考图" in out
+    assert len(calls) == 2
+
+
 def test_edit_image_lists_available_references(tool_env, monkeypatch):
-    """AC-19：参考图不存在时错误信息列出可用资产图片与外部图片名称。"""
+    """AC-19：参考图不存在时错误信息列出资产图片、临时图片与外部图片名称。"""
     tools, ctx, root = tool_env
     _asset_image(root, "images/cat.png")
+    temp_img = root / "SessionFiles" / "s1" / "images" / "gen.png"
+    temp_img.parent.mkdir(parents=True, exist_ok=True)
+    temp_img.write_bytes(build_png_bytes(64, 64))
     calls = _install_client(monkeypatch, tools)
     out = tools.edit_image.func("改一下", ["images/missing.png"])
     assert out.startswith("错误：") and "当前可用参考图" in out
     assert "images/cat.png" in out
+    assert "images/gen.png" in out
     assert calls == []
 
 
@@ -348,12 +403,62 @@ def test_empty_results_reports_error(tool_env, monkeypatch):
     assert _files(root) == []
 
 
+# ---- 事后落盘 ----
+
+def test_save_image_to_assets_copies_temp(tool_env, monkeypatch):
+    """AC-44：把默认生成的临时图片复制到资产同名路径，临时文件保留。"""
+    tools, ctx, root = tool_env
+    _install_client(monkeypatch, tools)
+    tools.generate_image.func("一只猫")
+    rel = ctx._metadata_list()[-1]["images"][0]["path"]
+    assert rel.startswith("images/")
+    out = tools.save_image_to_assets.func(rel)
+    assert out.startswith(f"已保存到资产：{rel}")
+    assert "来源临时图片" in out and "字节" in out
+    assert _files(root) == [rel]
+    assert (root / rel).read_bytes() == build_png_bytes(64, 64)
+    assert _temp_files(root) == [rel]
+    assert ctx._file_ops_list()[-1] == {"tool": "save_image_to_assets", "path": rel}
+    # 再次保存同名不覆盖，追加 (1)
+    again = tools.save_image_to_assets.func(rel)
+    assert " (1).png" in again
+    assert len(_files(root)) == 2
+
+
+def test_save_image_to_assets_target_and_errors(tool_env, monkeypatch):
+    """AC-44 / AC-45：目标目录参数与各类错误语义。"""
+    tools, ctx, root = tool_env
+    temp_img = root / "SessionFiles" / "s1" / "images" / "gen.png"
+    temp_img.parent.mkdir(parents=True, exist_ok=True)
+    temp_img.write_bytes(build_png_bytes(64, 64))
+    out = tools.save_image_to_assets.func("images/gen.png", "saved/")
+    assert out.startswith("已保存到资产：saved/")
+    rel = out.split("（")[0].replace("已保存到资产：", "").strip()
+    assert rel.endswith(".png") and (root / rel).is_file()
+    # 临时 .jpg 保存时沿用 .jpg，不会被改写为 .png
+    jpg = root / "SessionFiles" / "s1" / "images" / "gen.jpg"
+    jpg.parent.mkdir(parents=True, exist_ok=True)
+    jpg.write_bytes(build_jpeg_bytes(64, 64))
+    jout = tools.save_image_to_assets.func("images/gen.jpg")
+    assert jout.startswith("已保存到资产：images/gen.jpg")
+    for path, expect in [
+        ("", "请提供"),
+        ("../escape.png", "错误："),
+        ("images/gen.txt", "仅支持保存图片"),
+        ("images/missing.png", "临时图片不存在"),
+    ]:
+        err = tools.save_image_to_assets.func(path)
+        assert err.startswith("错误：") and expect in err
+
+
 # ---- 指南 ----
 
 def test_image_gen_guide_content():
-    """AC-21：指南含两类工具名与路径规则。"""
+    """AC-21：指南含三个工具名、临时/资产规则与路径规则。"""
     from sources.imggen import tools
 
     guide = tools.image_gen_guide.func()
     assert "generate_image" in guide and "edit_image" in guide
+    assert "save_image_to_assets" in guide
     assert "images/" in guide and "10MB" in guide
+    assert "临时" in guide and "session_ext_image" in guide

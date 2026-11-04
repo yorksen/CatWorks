@@ -105,7 +105,10 @@ def test_image_timeout_dropdowns_exist_and_wired():
 
 
 def test_other_model_selects_stay_required():
-    """其余模型下拉（大模型/向量化/视觉/并发数）不追加空选项。"""
+    """其余模型下拉（大模型/向量化/视觉/并发数）不追加空选项；图像与视频分组除外。"""
     for line in SETTINGS_JS.splitlines():
-        if "fillModelSelect(" in line and "function" not in line and "im, imc" not in line:
-            assert ", true)" not in line, f"非图像分组不应允许留空: {line.strip()}"
+        if "fillModelSelect(" not in line or "function" in line:
+            continue
+        if "im, imc" in line or "vdm, vdmc" in line:
+            continue
+        assert ", true)" not in line, f"非图像/视频分组不应允许留空: {line.strip()}"

@@ -33,14 +33,14 @@ VECTOR_DB_DIR = WIKI_DIR / "vector_db"
 
 
 def get_dashscope_key(category=None):
-    """按类别取 DashScope API Key（llm/embedding/vision/image 四类分开存储，允许不同值）。
+    """按类别取 DashScope API Key（llm/embedding/vision/image/video 五类分开存储）。
 
     category 为 None 时返回任一非空密钥（用于模型列表刷新等与单一类别无关的场景）。
     """
-    if category in ("llm", "embedding", "vision", "image"):
-        # 四类密钥各自独立：留空即未设置，不做跨类别回退
+    if category in ("llm", "embedding", "vision", "image", "video"):
+        # 各类密钥各自独立：留空即未设置，不做跨类别回退
         return app_config.get(category + "_dashscope_api_key")
-    for cat in ("llm", "embedding", "vision", "image"):
+    for cat in ("llm", "embedding", "vision", "image", "video"):
         key = app_config.get(cat + "_dashscope_api_key")
         if key:
             return key
@@ -136,6 +136,23 @@ def get_image_config() -> dict:
     }
 
 
+def get_video_config() -> dict:
+    """当前生效的视频生成连接配置：provider / model / api_key / timeout。
+
+    视频生成仅支持 DashScope 云端；model 为空表示未启用；api_key 只取视频分组
+    自己的 Key，为空即未设置（不复用大模型或图像 Key）。timeout 为「视频生成最大
+    等待时间」（秒），只约束提交到任务成功，不含下载耗时。
+    每次调用直接读取最新配置快照，不做进程级缓存，便于配置热生效。
+    """
+    cfg = app_config.load_config()
+    return {
+        "provider": "dashscope",
+        "model": cfg.get("video_model", ""),
+        "api_key": cfg.get("video_dashscope_api_key", ""),
+        "timeout": cfg.get("video_gen_timeout", 1800),
+    }
+
+
 # ===== DashScope 可用模型列表（设置页下拉候选：实时拉取 + 本地缓存）=====
 
 MODEL_LISTS_FILE = BASE / "Workspace" / "model_lists.json"
@@ -149,6 +166,10 @@ _LLM_EXCLUDE_SUBSTR = (
     "deep-research", "deep-search", "rerank",
 )
 
+# 判定为视频生成模型的关键字（文生视频 / 图生视频 / 首尾帧）
+# 必须在图像分类之前判定：wan2.7-i2v 等名称同时含 "wan2" 与 "video"/"i2v"
+_VIDEO_MODEL_SUBSTR = ("video", "t2v", "i2v", "kf2v", "s2v")
+
 # 判定为图像生成模型的关键字（文生图 / 图生图 / 图像编辑）
 _IMAGE_MODEL_SUBSTR = (
     "image", "wanx", "wan2", "wan-", "t2i", "i2i", "text2image",
@@ -157,15 +178,17 @@ _IMAGE_MODEL_SUBSTR = (
 
 
 def _categorize_model(mid):
-    """按名称把单个模型归类为 'llm' / 'embedding' / 'vision' / 'image'，非对话类返回 None。
+    """按名称把单个模型归类为 'llm'/'embedding'/'video'/'vision'/'image'，非对话类返回 None。
 
-    判定顺序：embedding → image → vision → 排除项（None）→ llm。
-    image 必须在 vision 之前，避免 `qwen-image` 因含 `image` 被排除项吞掉；
-    同时 `qwen-image` 不含 `vl`，不会被误判为 vision。
+    判定顺序：embedding → video → image → vision → 排除项（None）→ llm。
+    video 必须在 image 之前，避免 `wan2.7-i2v`/`wan2.6-t2v` 因含 `wan2` 被误归图像；
+    image 在 vision 之前，避免 `qwen-image` 因含 `image` 被排除项吞掉。
     """
     low = (mid or "").lower()
     if "embedding" in low:
         return "embedding"
+    if any(s in low for s in _VIDEO_MODEL_SUBSTR):
+        return "video"
     if any(s in low for s in _IMAGE_MODEL_SUBSTR):
         return "image"
     if "vl" in low or "vision" in low or "ocr" in low:
@@ -176,7 +199,7 @@ def _categorize_model(mid):
 
 
 def load_model_lists():
-    """读取已缓存的模型列表（四类），缺失/旧格式时按空列表补齐，不报错。
+    """读取已缓存的模型列表（五类），缺失/旧格式时按空列表补齐，不报错。
 
     旧版 model_lists.json 只有 llm/embedding/vision 三类，image 缺失时补空列表；
     调用方（设置页接口）会再以内置候选兜底，保证下拉非空。
@@ -208,7 +231,7 @@ def save_model_lists(lists):
 def fetch_dashscope_models(api_key):
     """拉取 DashScope 兼容模式的模型列表并按用途分类。
 
-    返回 {"llm": [...], "embedding": [...], "vision": [...], "image": [...]}；
+    返回 {"llm": [...], "embedding": [...], "video": [...], "vision": [...], "image": [...]}；
     请求失败返回 None。
     """
     try:
@@ -233,9 +256,10 @@ def fetch_dashscope_models(api_key):
     return lists
 
 
-_MODEL_CATEGORIES = ("llm", "embedding", "vision", "image")
+_MODEL_CATEGORIES = ("llm", "embedding", "video", "vision", "image")
 _MODEL_CAT_LABELS = {
-    "llm": "LLM", "embedding": "Embedding", "vision": "视觉", "image": "图像生成",
+    "llm": "LLM", "embedding": "Embedding", "video": "视频生成",
+    "vision": "视觉", "image": "图像生成",
 }
 
 
@@ -243,6 +267,12 @@ def _image_choices_or_builtin():
     """图像生成模型候选：优先取缓存，为空时回退内置候选（保证设置页下拉非空）。"""
     cached = load_model_lists().get("image") or []
     return list(cached) if cached else list(app_config.IMAGE_MODEL_CHOICES)
+
+
+def _video_choices_or_builtin():
+    """视频生成模型候选：优先取缓存，为空时回退内置候选（保证设置页下拉非空）。"""
+    cached = load_model_lists().get("video") or []
+    return list(cached) if cached else list(app_config.VIDEO_MODEL_CHOICES)
 
 
 # 模型列表读取-合并-写盘的并发保护：两会话同时刷新时避免后写覆盖先写
@@ -268,15 +298,20 @@ def refresh_model_lists(category=None):
             saved = load_model_lists()
             if category == "image":
                 saved["image"] = list(app_config.IMAGE_MODEL_CHOICES)
+            elif category == "video":
+                saved["video"] = list(app_config.VIDEO_MODEL_CHOICES)
             elif category:
                 saved[category] = []
             else:
                 saved = {c: [] for c in _MODEL_CATEGORIES}
-                # 四类一起刷新时图像分类同样回退内置候选
+                # 四类一起刷新时图像/视频分类同样回退内置候选
                 saved["image"] = list(app_config.IMAGE_MODEL_CHOICES)
+                saved["video"] = list(app_config.VIDEO_MODEL_CHOICES)
             save_model_lists(saved)
         if category == "image":
             return False, "未设置 DashScope API Key，图像生成模型列表已恢复内置候选", saved, True
+        if category == "video":
+            return False, "未设置 DashScope API Key，视频生成模型列表已恢复内置候选", saved, True
         scope = _MODEL_CAT_LABELS.get(category)
         msg = (f"未设置 DashScope API Key，已清空{scope}模型列表"
                if scope else "未设置 DashScope API Key，已清空模型列表")
@@ -290,12 +325,17 @@ def refresh_model_lists(category=None):
             if category == "image":
                 # DashScope 兼容接口通常不返回绘图模型，拉取结果为空时用内置候选
                 saved["image"] = lists["image"] or list(app_config.IMAGE_MODEL_CHOICES)
+            elif category == "video":
+                # 视频类同理：接口不返回时用内置候选
+                saved["video"] = lists["video"] or list(app_config.VIDEO_MODEL_CHOICES)
             else:
                 saved[category] = lists[category]
             save_model_lists(saved)
         else:
             if not lists["image"]:
                 lists["image"] = list(app_config.IMAGE_MODEL_CHOICES)
+            if not lists["video"]:
+                lists["video"] = list(app_config.VIDEO_MODEL_CHOICES)
             save_model_lists(lists)
             saved = lists
     if category:
