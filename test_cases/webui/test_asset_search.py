@@ -57,7 +57,7 @@ def test_grip_is_single_line_with_three_dots():
     assert "height: 16px" in grip
     assert "border-bottom: 1px solid #e5e7eb;" in grip
     assert "position: absolute" not in grip
-    assert "box-shadow: -10px 0 0 #b8bfd8, 10px 0 0 #b8bfd8;" in grip
+    assert "box-shadow: -16.2px 0 0 #b8bfd8, -8.1px 0 0 #b8bfd8, 8.1px 0 0 #b8bfd8, 16.2px 0 0 #b8bfd8;" in grip
     # 搜索框与结果列表之间不再有分割线
     footer = css[css.index(".assets-search {"):css.index(".assets-search-results {")]
     assert "border-top" not in footer

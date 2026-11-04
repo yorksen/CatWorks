@@ -45,7 +45,58 @@ window.menuPosFromRect = function (x, y) {
   return { x: x / k, y: y / k };
 };
 
+// ===== 快捷键显示统一：Mac 上 Ctrl → ⌘，Windows 上 ⌘ → Ctrl =====
+// 扫描所有 title/aria-label 属性以及文本节点，把混用的快捷键显示统一为当前平台符号。
+// 双端事件响应已在各模块 keydown 里按平台打标分别判定，这里只管显示层。
+// 注意：函数挂载到 window 上，供动态注入的 UI 模块（如 doc-editor 工具条）在 appendChild 后调用。
+window.fixShortcutHints = function (root) {
+  const isMac = document.documentElement.classList.contains('is-mac');
+  if (root === undefined) root = document;
+  // 替换顺序：先处理最长的双写格式（含斜杠），再处理单修饰符长串，最后单修饰符，
+  // 避免 ⌘P / Ctrl+P 先被 ⌘X→Ctrl+X 变成 Ctrl+P / Ctrl+P 后无法再压缩
+  const REPLACEMENTS = isMac ? [
+    // 双写格式 → 压缩为 Mac 版本（优先，避免后续单修饰符替换破坏格式）
+    [/Ctrl\+([A-Za-z])\s*\/\s*⌘[A-Za-z]/g, '⌘$1'],
+    // 长串修饰符（先处理 Shift+Alt 组合）
+    [/\bCtrl\s*\+\s*Shift\s*\+\s*([A-Za-z0-9])/g, '⇧⌘$1'],
+    [/\bShift\s*\+\s*Ctrl\s*\+\s*([A-Za-z0-9])/g, '⇧⌘$1'],
+    [/\bAlt\s*\+\s*Ctrl\s*\+\s*([A-Za-z0-9])/g, '⌥⌘$1'],
+    [/\bCtrl\s*\+\s*Alt\s*\+\s*([A-Za-z0-9])/g, '⌥⌘$1'],
+    [/\bCtrl\s*\+\s*([A-Za-z0-9])/g, '⌘$1'],
+    [/Option\s*\/\s*Ctrl/g, '⌥'],
+  ] : [
+    // 双写格式 → 压缩为 Windows 版本（必须在 ⌘X → Ctrl+X 之前处理！）
+    [/⌘([A-Za-z])\s*\/\s*Ctrl\+[A-Za-z]/g, 'Ctrl+$1'],
+    // 长串修饰符
+    [/⇧⌘([A-Za-z0-9])/g, 'Ctrl+Shift+$1'],
+    [/⌥⌘([A-Za-z0-9])/g, 'Alt+Ctrl+$1'],
+    // 单修饰符
+    [/⌘([A-Za-z0-9])/g, 'Ctrl+$1'],
+    [/Option\s*\/\s*Ctrl/g, 'Alt'],
+  ];
+  function _apply(str) {
+    if (!str) return str;
+    for (const [re, rep] of REPLACEMENTS) str = str.replace(re, rep);
+    return str;
+  }
+  // 1. title / aria-label 属性
+  const allEls = root.querySelectorAll ? root.querySelectorAll('[title]') : [];
+  allEls.forEach(el => { el.title = _apply(el.title); });
+  const ariaEls = root.querySelectorAll ? root.querySelectorAll('[aria-label]') : [];
+  ariaEls.forEach(el => { el.setAttribute('aria-label', _apply(el.getAttribute('aria-label') || '')); });
+  // 2. 文本节点（hint 区域、按钮文字等显示快捷键文案的容器）
+  const hintEls = root.querySelectorAll ? root.querySelectorAll('.assets-title-hint, .assets-title') : [];
+  hintEls.forEach(el => {
+    el.childNodes.forEach(cn => {
+      if (cn.nodeType === 3) cn.nodeValue = _apply(cn.nodeValue || '');
+    });
+  });
+};
+
 window.addEventListener('DOMContentLoaded', function () {
+  // 启动时对初始 DOM（静态 HTML 里写死的按钮）执行一次
+  window.fixShortcutHints();
+
   // ===== 资产右键菜单：按平台切换 reveal 菜单项文案 =====
   if (document.documentElement.classList.contains('is-win')) {
     const revealBtn = document.getElementById('ctxRevealInFinder');

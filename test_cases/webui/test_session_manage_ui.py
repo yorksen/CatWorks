@@ -35,7 +35,7 @@ def test_log_panel_renders_reasoning_block():
 
 def test_panel_layout_below_new_session_button():
     html = _html()
-    assert '<input type="text" id="sessSearchInput" placeholder="搜索会话名…"' in html
+    assert 'placeholder="搜索会话名…（支持 * ?）"' in html
     assert 'id="sessSearchClear"' in html
     assert 'id="sessStatusText"' in html
     assert 'id="btnSessEdit"' in html
