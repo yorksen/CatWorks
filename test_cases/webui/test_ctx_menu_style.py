@@ -61,17 +61,40 @@ def test_text_menu_shortcut_labels():
 
 
 def test_menu_css_flex_layout_and_accel_style():
-    """ctx-menu button 改为 flex 布局 + .ctx-mi-accel 有独立样式。"""
+    """ctx-menu button flex + .ctx-mi-accel 有边框 + .ctx-mi-ic 存在 + 背景浅灰。"""
     css = _css()
-    # button 是 flex + space-between + gap（两个类都要）
+    # button flex + space-between
     assert re.search(r'\.ctx-menu button \{[^}]*display:\s*flex', css, re.DOTALL)
     assert re.search(r'\.ctx-menu button \{[^}]*justify-content:\s*space-between', css, re.DOTALL)
-    # .ctx-mi-accel 样式存在
+    # .ctx-mi-accel 有边框、等宽字体、浅灰背景
     assert '.ctx-mi-accel {' in css
-    assert 'font-family: ui-monospace' in css or 'monospace' in css
-    # .ctx-mi-shrink 这类 emoji 专用缩小类已全部移除（注释可能提到但不会再声明为 CSS 类）
-    # → 只断言没有 `ctx-mi-shrink {` 这种带左花括号的类声明
+    assert 'border: 1px solid #e5e7eb' in css
+    assert 'background: #fff' in css  # 按键标签白底
+    # 新增 .ctx-mi-ic 图标类
+    assert '.ctx-mi-ic {' in css
+    assert 'width: 14px' in css
+    # 菜单容器背景改为淡灰（不是纯白）
+    assert 'background: #f8f9fa' in css  # 容器
+    assert 'background: #e9ecef' in css  # 悬停态
+    # .ctx-mi-shrink emoji 专用类已彻底移除
     assert "ctx-mi-shrink {" not in css
+
+
+def test_assets_menu_has_line_icons():
+    """资产菜单常用项配 .ctx-mi-ic 线条 SVG 图标。"""
+    html = _html()
+    m = html[html.index('id="assetsCtxMenu"'):html.index('ctxSepDelete')]
+    # 新建文件、新建目录、在 Finder 中显示、下载 Markdown、下载为 Word 都有图标
+    assert m.count('class="ctx-mi-ic"') >= 5  # 5 个菜单项带图标
+    # 所有图标都是 stroke currentColor 的 1.8 线稿
+    assert 'stroke="currentColor"' in m
+    assert 'stroke-width="1.8"' in m
+
+
+def test_reveal_shortcut_changed_from_f8_to_ctrl_shift_r():
+    """在 Finder/资源管理器中显示的快捷键改为 Ctrl+Shift+R（VSCode 惯例）。"""
+    html = _html()
+    assert '在 Finder 中显示<span class="ctx-mi-accel">Ctrl+Shift+R</span>' in html
 
 
 def test_fixShortcutHints_includes_ctx_mi_accel():

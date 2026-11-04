@@ -147,15 +147,16 @@
   .sess-item.selectable .sess-menu-btn { visibility: visible; }
   .sess-menu-btn:hover { background: #e5e7eb; color: #374151; }
   /* 弹出菜单 */
-  .ctx-menu { position: fixed; z-index: 200; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); min-width: 130px; padding: 4px; display: none; }
+  .ctx-menu { position: fixed; z-index: 200; background: #f8f9fa; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); min-width: 130px; padding: 4px; display: none; }
   .ctx-menu.show { display: block; }
-  .ctx-menu button { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; padding: 7px 12px; border: none; background: transparent; font-size: 13px; color: #374151; border-radius: 5px; cursor: pointer; gap: 18px; }
-  .ctx-menu button:hover { background: #f3f4f6; }
+  .ctx-menu button { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; padding: 6px 10px; border: none; background: transparent; font-size: 13px; color: #374151; border-radius: 5px; cursor: pointer; column-gap: 8px; }
+  .ctx-menu button:hover { background: #e9ecef; }
   .ctx-menu button.danger { color: #dc2626; }
   .ctx-menu button.danger:hover { background: #fef2f2; }
   .ctx-menu button:disabled { color: #cbd5e1; cursor: not-allowed; }
   .ctx-menu button:disabled:hover { background: transparent; }
-  .ctx-mi-accel { font-size: 11px; color: #9ca3af; flex: none; letter-spacing: 0.5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .ctx-mi-accel { font-size: 11px; color: #6b7280; flex: none; letter-spacing: 0.5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; border: 1px solid #e5e7eb; border-radius: 3px; padding: 1px 5px 0; background: #fff; line-height: 16px; }
+  .ctx-mi-ic { width: 14px; height: 14px; flex: none; opacity: .65; stroke: currentColor; }
   .ctx-sep { height: 1px; margin: 2px 4px; background: #e5e7eb; }
   /* 字体大小选择按钮 */
   .font-size-options { display: flex; gap: 10px; }
@@ -628,10 +629,10 @@
   /* 未保存文件的祖先目录标红（不加 *，便于折叠态下快速定位，spec §3.11） */
   .tree-label.dirty-dir { color: #dc2626; }
   /* 资产右键菜单 */
-  .assets-ctx-menu { position: fixed; z-index: 200; min-width: 150px; background: #fff; border: 1px solid #e5e7eb; border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,0.15); padding: 4px 0; display: none; }
+  .assets-ctx-menu { position: fixed; z-index: 200; min-width: 160px; background: #f8f9fa; border: 1px solid #e5e7eb; border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,0.15); padding: 4px 0; display: none; }
   .assets-ctx-menu.show { display: block; }
-  .assets-ctx-menu button { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; padding: 7px 14px; border: none; background: transparent; font-size: 13px; color: #374151; cursor: pointer; gap: 18px; }
-  .assets-ctx-menu button:hover { background: #f3f4f6; }
+  .assets-ctx-menu button { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; padding: 6px 10px; border: none; background: transparent; font-size: 13px; color: #374151; cursor: pointer; column-gap: 8px; }
+  .assets-ctx-menu button:hover { background: #e9ecef; }
   .assets-ctx-menu button.danger { color: #e74c3c; }
   .assets-ctx-menu button.danger:hover { background: #fef2f2; }
   .assets-ctx-menu .ctx-sep { height: 1px; background: #e5e7eb; margin: 4px 8px; }
