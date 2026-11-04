@@ -45,19 +45,19 @@ def test_session_menu_shortcut_labels():
     """会话菜单具体快捷键标签。"""
     html = _html()
     m = html[html.index('id="sessCtxMenu"'):html.index('id="sbCtxMenu"')]
-    assert '重命名<span class="ctx-mi-accel">F2</span>' in m
-    assert '复制名称<span class="ctx-mi-accel">Ctrl+Shift+C</span>' in m
-    assert '删除<span class="ctx-mi-accel">Delete</span>' in m
+    assert '<span class="ctx-mi-label">重命名</span><span class="ctx-mi-accel">F2</span>' in m
+    assert '<span class="ctx-mi-label">复制名称</span><span class="ctx-mi-accel">Ctrl+Shift+C</span>' in m
+    assert '<span class="ctx-mi-label">删除</span><span class="ctx-mi-accel">Delete</span>' in m
 
 
 def test_text_menu_shortcut_labels():
     """文字编辑菜单快捷键（Ctrl+X/C/V/C/A）。"""
     html = _html()
     m = html[html.index('id="textCtxMenu"'):html.index('class="main"')]
-    assert '剪切<span class="ctx-mi-accel">Ctrl+X</span>' in m
-    assert '拷贝<span class="ctx-mi-accel">Ctrl+C</span>' in m
-    assert '粘贴<span class="ctx-mi-accel">Ctrl+V</span>' in m
-    assert '全选<span class="ctx-mi-accel">Ctrl+A</span>' in m
+    assert '<span class="ctx-mi-label">剪切</span><span class="ctx-mi-accel">Ctrl+X</span>' in m
+    assert '<span class="ctx-mi-label">拷贝</span><span class="ctx-mi-accel">Ctrl+C</span>' in m
+    assert '<span class="ctx-mi-label">粘贴</span><span class="ctx-mi-accel">Ctrl+V</span>' in m
+    assert '<span class="ctx-mi-label">全选</span><span class="ctx-mi-accel">Ctrl+A</span>' in m
 
 
 def test_menu_css_flex_layout_and_accel_style():
@@ -94,7 +94,7 @@ def test_assets_menu_has_line_icons():
 def test_reveal_shortcut_changed_from_f8_to_ctrl_shift_r():
     """在 Finder/资源管理器中显示的快捷键改为 Ctrl+Shift+R（VSCode 惯例）。"""
     html = _html()
-    assert '在 Finder 中显示<span class="ctx-mi-accel">Ctrl+Shift+R</span>' in html
+    assert '<span class="ctx-mi-label">在 Finder 中显示</span><span class="ctx-mi-accel">Ctrl+Shift+R</span>' in html
 
 
 def test_fixShortcutHints_includes_ctx_mi_accel():
