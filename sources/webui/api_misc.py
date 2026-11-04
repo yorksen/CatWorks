@@ -133,7 +133,10 @@ class MiscApiMixin:
         # 1. 路径安全校验 + 存在性校验 + 去重
         valid = set()
         for rel in paths:
-            if not isinstance(rel, str) or not rel.strip():
+            if not isinstance(rel, str):
+                continue
+            # 空字符串 "" 代表根目录，允许 reveal；非空但纯空白则跳过
+            if rel != "" and not rel.strip():
                 continue
             resolved = _safe_assets_path(root, rel)
             if resolved is None:

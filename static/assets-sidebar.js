@@ -417,8 +417,9 @@ function _syncDownloadMenuVisibility() {
     ctxRename: showRename,
     ctxCopyName: showRename,
     ctxCopyPath: showRename,
-    // reveal-in-finder：仅 pywebview 封装环境下显示；有可操作目标即可（不限文件/目录/多选/跨目录）
-    ctxRevealInFinder: !!window.pywebview && targets.length > 0,
+    // reveal-in-finder：仅 pywebview 封装环境 + 有非空路径目标才显示
+    // （空白右键 / 根目录右键时 targets 含空字符串 ""，不应显示）
+    ctxRevealInFinder: !!window.pywebview && targets.some(p => p),
     ctxSepDownload: canDownload,
     ctxDownloadMd: canDownload,
     ctxDownloadDocx: canDownload && !imgOnly,
