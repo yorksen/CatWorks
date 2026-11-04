@@ -14,9 +14,9 @@ const extTextCache = {};   // name -> {text, size}：外部文件文本的页面
 const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif|bmp)$/i;
 function isImageName(name) { return IMAGE_EXT_RE.test(name || ''); }
 function fileTypeIcon(name) {
-  const ext = (name.split('.').pop() || '').toLowerCase();
-  if (IMAGE_EXT_RE.test(name || '')) return '🖼️';
-  return ext === 'md' ? '📄' : (ext === 'pdf' ? '📕' : '📘');  // .md 文本；.pdf 文档；.doc/.docx Word
+  if (typeof treeIconSvg !== 'function') return '📄';
+  if (IMAGE_EXT_RE.test(name || '')) return treeIconSvg('image', '#94a3b8');
+  return treeIconSvg('file', '#94a3b8');
 }
 function fmtSize(b) {
   if (typeof b !== 'number' || !isFinite(b) || b < 0) return '';
@@ -54,7 +54,8 @@ function chipHtml(name, removable, kind, size, orig, key) {
     : (kind === 'asset' || kind === 'asset-folder' ? ' attach-chip asset' : '');
   const xFn = kind === 'ref' ? 'removeRef(this)'
     : (kind === 'ext' || kind === 'asset' || kind === 'asset-folder' ? 'removeExternal(this)' : 'removeAttached(this)');
-  const icon = kind === 'ref' ? '🔗' : (kind === 'asset-folder' ? '📁' : fileTypeIcon(name));
+  const icon = kind === 'ref' ? treeIconSvg('link', '#94a3b8')
+    : (kind === 'asset-folder' ? treeIconSvg('folder', '#94a3b8') : fileTypeIcon(name));
   // 显示时只取基名（路径放入 data-name，供删除/匹配使用）
   const display = name.split('/').pop() || name;
   // 同名不同父目录的资产（如 A/report.md 与 B/report.md）：元信息行补显所属目录以便区分

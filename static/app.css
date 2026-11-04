@@ -541,7 +541,8 @@
   /* 资产文件/文件夹卡片：橙色系 */
   .attach-chip.asset { background: #fff4e6; border-color: #ffd9a8; color: #92400e; }
   .attach-chip.asset .aic-x { background: #f5b067; }
-  .attach-chip .aic-icon { flex: none; font-size: 18px; }
+  .attach-chip .aic-icon { flex: none; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; }
+  .attach-chip .aic-icon svg { width: 18px; height: 18px; }
   .attach-chip .aic-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
   .attach-chip .aic-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
   .attach-chip .aic-meta { font-size: 11px; color: #8a93ad; white-space: nowrap; }
