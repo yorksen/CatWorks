@@ -99,8 +99,8 @@ window.addEventListener('DOMContentLoaded', function () {
 
   // ===== 资产右键菜单：按平台切换 reveal 菜单项文案 =====
   if (document.documentElement.classList.contains('is-win')) {
-    const revealBtn = document.getElementById('ctxRevealInFinder');
-    if (revealBtn) revealBtn.textContent = '📁 在资源管理器中显示';
+    const label = document.querySelector('#ctxRevealInFinder .ctx-mi-label');
+    if (label) label.textContent = '在资源管理器中显示';
   }
 
   // ===== 文字右键菜单：替换 macOS WKWebView 原生"服务"菜单 =====
