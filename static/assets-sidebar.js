@@ -407,8 +407,8 @@ function _syncDownloadMenuVisibility() {
   const mdBtn = document.getElementById('ctxDownloadMd');
   if (mdBtn) {
     mdBtn.innerHTML = imgOnly
-      ? '<span class="ctx-mi-shrink">⬇️</span> 下载图片'
-      : '<span class="ctx-mi-shrink">⬇️</span> 下载 Markdown';
+      ? '<svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="ctx-mi-label">下载图片</span>'
+      : '<svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="ctx-mi-label">下载 Markdown</span>';
   }
 
   const items = {
@@ -455,10 +455,14 @@ function showAssetsCtxMenu(x, y) {
   _syncDownloadMenuVisibility();
   const mp = window.menuPosFromMouse ? window.menuPosFromMouse(x, y) : { x: x, y: y };
   const z = parseFloat(document.body.style.zoom) || 1;
-  // 视口边界钳制值（视觉坐标）同步除以 zoom，换算到菜单的定位坐标系
-  assetsCtxMenu.style.left = Math.min(mp.x, (window.innerWidth - 160) / z) + 'px';
-  assetsCtxMenu.style.top = Math.min(mp.y, (window.innerHeight - 280) / z) + 'px';
   assetsCtxMenu.classList.add('show');
+  // 先显示再测量实际展开宽度（nowrap 后菜单项会撑开），再钳制 left/top
+  const mw = assetsCtxMenu.offsetWidth;
+  const mh = assetsCtxMenu.offsetHeight;
+  const maxLeft = Math.max(0, (window.innerWidth - mw) / z);
+  const maxTop = Math.max(0, (window.innerHeight - mh) / z);
+  assetsCtxMenu.style.left = Math.min(mp.x, maxLeft) + 'px';
+  assetsCtxMenu.style.top = Math.min(mp.y, maxTop) + 'px';
 }
 function hideAssetsCtxMenu() {
   assetsCtxMenu.classList.remove('show');
