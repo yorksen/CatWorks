@@ -65,6 +65,19 @@ def test_icon_colors_are_distinct():
         assert color in js, f"缺少图标配色 {color}"
 
 
+def test_isimgfile_declared_when_used():
+    """双击处理器依赖 isImgFile，声明必须保留。
+
+    回归点：改图标时曾误删 `const isImgFile = ...`，双击时抛 ReferenceError，
+    导致资产树无法双击打开文件或浏览图片。
+    """
+    js = _js()
+    assert "if (isImgFile" in js, "双击处理器应仍按图片/文档分流"
+    decl = js.find("const isImgFile =")
+    assert decl != -1, "isImgFile 声明缺失，双击会抛 ReferenceError"
+    assert decl < js.index("if (isImgFile"), "isImgFile 必须先声明后使用"
+
+
 def test_tree_icon_is_svg_shape_not_font():
     """三处渲染点都改用 SVG；CSS 容器由字号改为定宽 flex。"""
     js = _js()
