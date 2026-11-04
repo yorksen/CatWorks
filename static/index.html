@@ -138,26 +138,26 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
           <svg class="ic-stop" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.8"/></svg>
         </button>
       </div>
-      <!-- ＋ 弹出菜单：附件 + 检索模式（互斥勾选） -->
+      <!-- ＋ 弹出菜单：附件 + 检索模式（互斥勾选）；图标与右键菜单统一为线条风格，不显示快捷键 -->
       <div class="plus-menu" id="plusMenu" hidden>
         <button type="button" class="plus-menu-item" id="attachUploadBtn" title="选择本地 .md/.doc/.docx/.pdf 作为临时上下文（不入库、不建索引）">
-          <span class="pm-icon">📎</span><span class="pm-label">附件</span>
+          <svg class="pm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><span class="pm-label">附件</span>
         </button>
         <div class="plus-menu-sep"></div>
         <button type="button" class="plus-menu-item pm-mode" data-mode="auto" title="由 LLM 自动选择检索方式">
-          <span class="pm-icon">✨</span><span class="pm-label">自动检索</span><span class="pm-check">✓</span>
+          <svg class="pm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1 5.1 1.9-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.75 2.25L22 18l-2.25.75L19 21l-.75-2.25L16 18l2.25-.75z"/></svg><span class="pm-label">自动检索</span><span class="pm-check">✓</span>
         </button>
         <button type="button" class="plus-menu-item pm-mode" data-mode="vector" title="基于语义相似度检索">
-          <span class="pm-icon">📐</span><span class="pm-label">向量检索</span><span class="pm-check">✓</span>
+          <svg class="pm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg><span class="pm-label">向量检索</span><span class="pm-check">✓</span>
         </button>
         <button type="button" class="plus-menu-item pm-mode" data-mode="hybrid" title="BM25词面 + 向量语义加权融合">
-          <span class="pm-icon">🔗</span><span class="pm-label">BM25向量检索</span><span class="pm-check">✓</span>
+          <svg class="pm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="pm-label">BM25向量检索</span><span class="pm-check">✓</span>
         </button>
         <button type="button" class="plus-menu-item pm-mode" data-mode="entity" title="基于实体/概念精确索引检索">
-          <span class="pm-icon">🏷️</span><span class="pm-label">实体检索</span><span class="pm-check">✓</span>
+          <svg class="pm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg><span class="pm-label">实体检索</span><span class="pm-check">✓</span>
         </button>
         <button type="button" class="plus-menu-item pm-mode checked" data-mode="none" title="不使用知识库：不向大模型提供任何知识库检索工具">
-          <span class="pm-icon">🚫</span><span class="pm-label">无知识库</span><span class="pm-check">✓</span>
+          <svg class="pm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg><span class="pm-label">无知识库</span><span class="pm-check">✓</span>
         </button>
       </div>
     </div>
