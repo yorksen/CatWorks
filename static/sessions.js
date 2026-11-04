@@ -151,7 +151,7 @@ function renderSessions() {
     const name = escapeHtml(s.name || '新会话') + (dirty ? ' *' : '');
     return `<div class="${cls.join(' ')}" data-sid="${s.id}">
       <span class="sb-check">${_sessSelected.has(s.id) ? '✓' : ''}</span>
-      <span class="sess-icon">💬</span>
+      <span class="sess-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
       <span class="sess-name${dirty ? ' unsaved' : ''}" title="${escapeHtml(s.name || '新会话')}">${name}</span>
       <button class="sess-menu-btn" data-sid="${s.id}" title="更多操作">⋯</button>
     </div>`;
