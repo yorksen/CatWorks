@@ -75,6 +75,7 @@ def test_video_prompt_always_appended():
     assert "默认临时、按需落盘" in p and "公网" in p
     assert "首帧与参考图二选一" in p and "互斥" in p
     assert "references" in p and "edit_image" in p
+    assert "已有材料必须优先复用" in p and "read_file" in p
 
 
 # ---- build_none_system_prompt 兜底 ----

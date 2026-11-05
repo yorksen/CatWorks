@@ -50,7 +50,7 @@ def download_to_target(url, root, target, on_chunk=None):
     ok = False
     started = time.time()
     try:
-        resp = requests.get(url, stream=True, timeout=(10, 60))
+        resp = requests.get(url, stream=True, timeout=(60, 60))
         resp.raise_for_status()
         total = int(resp.headers.get("Content-Length") or 0)
         if total > MAX_VIDEO_BYTES:
