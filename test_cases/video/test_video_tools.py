@@ -264,6 +264,7 @@ def test_guide_mentions_storage_and_audio_rules(env):
     assert "wav" in text and "mp3" in text
     assert "save_video_to_assets" in text
     assert "生成方式选择" in text and "首帧" in text and "互斥" in text
+    assert "已有材料优先" in text and "read_file" in text and "剧本" in text
 
 
 # ---- 事后落盘（save_video_to_assets） ----

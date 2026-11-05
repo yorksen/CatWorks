@@ -5,6 +5,7 @@
 封装成 generate_video()，供 video/tools.py 调用；不负责本地参数校验与落盘。
 
 约定：
+  - 连接超时统一 60 秒；提交响应等待 60 秒、轮询响应等待 30 秒；
   - 提交非幂等：网络异常不重试，避免重复任务与重复扣费；
   - 轮询幂等：网络异常重试 1 次（间隔 2 秒）；
   - 不共享模块级 requests.Session，跨线程安全。
@@ -122,7 +123,7 @@ def generate_video(prompt, *, model, profile, api_key, duration=0, resolution=""
         on_progress(stage="submitting", elapsed=0)
     try:
         resp = requests.post(_SUBMIT_URL, json=payload,
-                             headers=_headers(api_key, async_submit=True), timeout=(10, 60))
+                             headers=_headers(api_key, async_submit=True), timeout=(60, 60))
     except Exception as e:
         raise VideoGenError(f"提交视频生成任务时网络异常：{type(e).__name__}: {e}")
     if resp.status_code >= 400:
@@ -145,7 +146,7 @@ def generate_video(prompt, *, model, profile, api_key, duration=0, resolution=""
                 "可在「设置 → 视频生成模型」调大等待时间后重试。")
         try:
             poll = requests.get(_TASK_URL.format(task_id=task_id),
-                                headers=_headers(api_key), timeout=(10, 30))
+                                headers=_headers(api_key), timeout=(60, 30))
             poll.raise_for_status()
             body = poll.json()
         except Exception as e:

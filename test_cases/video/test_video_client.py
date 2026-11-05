@@ -38,11 +38,11 @@ def _install(monkeypatch, submit=None, polls=None):
                                                    "video_url": "https://example.com/a.mp4"}})])
 
     def fake_post(url, json=None, headers=None, timeout=None):
-        calls["post"].append({"url": url, "json": json, "headers": headers})
+        calls["post"].append({"url": url, "json": json, "headers": headers, "timeout": timeout})
         return submit
 
     def fake_get(url, headers=None, timeout=None):
-        calls["get"].append({"url": url, "headers": headers})
+        calls["get"].append({"url": url, "headers": headers, "timeout": timeout})
         return polls.pop(0) if polls else _Resp(200, {"output": {"task_status": "RUNNING"}})
 
     fake = types.SimpleNamespace(post=fake_post, get=fake_get)
@@ -101,7 +101,9 @@ def test_submit_headers_and_success(monkeypatch):
     assert out["video_url"] == "https://example.com/a.mp4"
     assert calls["post"][0]["headers"]["X-DashScope-Async"] == "enable"
     assert calls["post"][0]["headers"]["Authorization"] == "Bearer sk-test"
+    assert calls["post"][0]["timeout"] == (60, 60)
     assert calls["get"][0]["url"].endswith("/tasks/task-1")
+    assert calls["get"][0]["timeout"] == (60, 30)
 
 
 def test_poll_pending_then_succeeded(monkeypatch):
