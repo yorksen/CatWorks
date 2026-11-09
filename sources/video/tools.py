@@ -27,6 +27,9 @@ from sources.agents.agent_context import (
 from sources.core import asset_paths, app_core, prompt_enhancers
 from sources.imggen import image_io
 from sources.media import media_io
+from sources.mediaops import ffmpeg as media_ffmpeg
+from sources.mediaops.resolve import resolve_media_source
+from sources.osshost import client as oss_client
 from sources.video import capabilities, client, progress, video_io
 
 MAX_PROMPT_CHARS = 5000
@@ -34,6 +37,9 @@ MAX_PROMPT_CHARS = 5000
 VIDEO_IMAGE_MAX_BYTES = 20 * 1024 * 1024
 _MP4_SUFFIXES = (".mp4",)
 _AUDIO_SCHEMES = ("https", "oss")
+# 参考音频单段上限（wan3.0-video 官方：1~15 秒、≤15MB）
+AUDIO_REF_MAX_BYTES = 15 * 1024 * 1024
+_BAD_NAME_CHARS = str.maketrans({c: "_" for c in '\\/:*?"<>|'})
 
 
 def _config_or_error():
@@ -114,6 +120,78 @@ def _check_audio(url):
     return None
 
 
+def _clean_output_name(name):
+    """清洗产物主名：非法字符替换为 _，去空白，最长 60 字符。"""
+    text = str(name or "").strip().translate(_BAD_NAME_CHARS).strip("._ ")
+    return text[:60]
+
+
+def _apply_output_name(target, name):
+    """把用户指定的 name 应用到已解析的目标路径（保留目录与后缀）。"""
+    clean = _clean_output_name(name)
+    if not clean:
+        return target
+    return Path(target).parent / f"{clean}{Path(target).suffix or '.mp4'}"
+
+
+def _is_public_audio(text):
+    try:
+        return (urlsplit(text).scheme or "").lower() in _AUDIO_SCHEMES
+    except Exception:
+        return False
+
+
+def _prepare_audio_ref(audio_ref, profile):
+    """解析参考音频，返回 (最终音频地址, OSS 对象键或 None, 错误文案)。
+
+    - 公网 https/oss URL：原样返回（行为不变）；
+    - 本地音频（会话临时 key 或资产相对路径）：校验时长/大小后上传 OSS，
+      返回 2 小时签名 URL 与对象键（调用方在 finally 中删除）。
+    """
+    text = (audio_ref or "").strip()
+    if not text:
+        return "", None, None
+    if not profile.audio_input:
+        return "", None, None
+    if _is_public_audio(text):
+        return text, None, _check_audio(text)
+    try:
+        scheme = (urlsplit(text).scheme or "").lower()
+    except Exception:
+        scheme = ""
+    if scheme:
+        # 非 https/oss 的其他协议（file://、data: 等）保持原有拒绝提示
+        return "", None, _check_audio(text)
+    media, err = resolve_media_source(text, media_io.REF_AUDIO_SUFFIXES, "参考音频")
+    if err:
+        return "", None, err
+    src = media["path"]
+    try:
+        size_bytes = src.stat().st_size
+    except OSError:
+        return "", None, "错误：无法读取参考音频文件。"
+    if size_bytes > AUDIO_REF_MAX_BYTES:
+        return "", None, "错误：参考音频文件超过 15MB，请改用更短的片段。"
+    try:
+        duration = media_ffmpeg.probe_duration(src)
+    except media_ffmpeg.FFmpegError as e:
+        return "", None, f"错误：无法读取参考音频时长：{e}"
+    limit = int(profile.audio_max_seconds or 0)
+    if limit and duration > limit + 0.05:
+        return "", None, (f"错误：参考音频时长 {round(duration, 2)} 秒超过当前模型上限 "
+                          f"{limit} 秒；请先调用 split_audio 切分，再逐段生成。")
+    cfg = oss_client.load_oss_config()
+    missing = oss_client.missing_fields(cfg)
+    if missing:
+        return "", None, (f"错误：参考本地音频需先配置 OSS 媒体托管"
+                          f"（设置页 → 外部服务，缺少：{'、'.join(missing)}），"
+                          "或改传公网音频 URL。")
+    url, key, err = oss_client.upload_local(src, sid=_get_session_id())
+    if err:
+        return "", None, f"错误：参考音频上传 OSS 失败：{err}"
+    return url, key, None
+
+
 def _resolve_images(refs, root, registry):
     """把首帧/尾帧/参考图逐个解析为 data URI，返回 (列表, 错误文案)。"""
     uris = []
@@ -136,7 +214,8 @@ def _resolve_images(refs, root, registry):
 @tool
 def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: str = "",
                    ratio: str = "", first_frame: str = "", last_frame: str = "",
-                   references: list[str] = None, audio_url: str = "") -> str:
+                   references: list[str] = None, audio_url: str = "",
+                   name: str = "") -> str:
     """视频生成：调用 DashScope 云端视频模型生成 MP4 视频。
 
     参数：
@@ -150,7 +229,10 @@ def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: s
       first_frame  首帧图片：资产相对路径、外部拖入图片原名或落盘 key
       last_frame   尾帧图片，规则同 first_frame；必须与 first_frame 同时提供
       references   参考图列表（主体/风格参考）；与 first_frame 互斥
-      audio_url    参考音频，仅支持公网 https:// 或 oss:// 的 wav / mp3（1~15 秒、≤15MB）
+      audio_url    参考音频：公网 https:// 或 oss:// 的 wav / mp3（1~15 秒、≤15MB），
+                   也接受会话临时音频 key 或资产相对路径（需先配置 OSS 媒体托管）
+      name         可选。产物文件主名（不含目录与后缀）；分段成片时传
+                   "<主题>_seg_NNN" 且编号与所参考的子音频完全同号
 
     视频生成通常需要数分钟到数十分钟，请勿重复调用。成功后返回存储位置与规格；
     失败返回以「错误：」开头的中文说明（失败不产生文件）。"""
@@ -174,6 +256,7 @@ def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: s
         target, err = _resolve_temp_target(temp_root)
         if err:
             return err
+    target = _apply_output_name(target, name)
     text, err = _check_prompt(prompt)
     if err:
         return err
@@ -221,17 +304,18 @@ def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: s
         last_uri = uris[idx]
         idx += 1
     ref_uris = uris[idx:]
-    # 参考音频校验
-    err = _check_audio(audio)
-    if err:
-        return err
 
     job = progress.begin(_get_session_id(), "generate_video", model)
 
     def on_progress(stage=None, task_status=None, elapsed=None):
         progress.update(job, stage=stage, task_status=task_status, elapsed=elapsed)
 
+    # 本地音频：仅在提交生成前上传 OSS，任务结束（成功/失败）立即删除对象
+    oss_key = None
     try:
+        audio, oss_key, err = _prepare_audio_ref(audio, profile)
+        if err:
+            return err
         try:
             result = client.generate_video(
                 text, model=model, profile=profile, api_key=cfg["api_key"],
@@ -279,6 +363,11 @@ def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: s
             head += "\n提示：这是本次会话的临时结果，随会话清理；如需长期保存，请要求保存到资产目录。"
         return head
     finally:
+        if oss_key:
+            # 删除失败只记日志，不影响本次生成结果返回
+            ok, why = oss_client.delete_object(oss_key)
+            if not ok:
+                print(f"[oss] 临时音频删除失败（{oss_key}）：{why}")
         progress.finish(job)
 
 

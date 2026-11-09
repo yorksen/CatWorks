@@ -1,0 +1,316 @@
+"""媒体操作工具测试：编号规则、切分长度解析、切分/提帧/排序/合并。
+
+覆盖《参考音频分段成片与 OSS 媒体托管》AC-3、AC-3b、AC-3c、AC-5~AC-9、
+AC-11、AC-12、AC-15~AC-19：
+- 自然排序与 seg_NNN 编号；
+- 切分长度「显式 > 设置页 > 跟随模型」优先级与超限报错；
+- 临时/资产两种来源的切片目录与 file_ops；
+- 排序工具返回可照抄清单、失败项不返回顺序；
+- 合并工具不信任传入顺序、默认临时、按需资产、metadata.storage；
+- 首尾帧提取默认临时、落盘资产。
+
+ffmpeg 一律用替身，测试不依赖本机真实音视频文件。
+"""
+
+import pytest
+
+from test_cases.conftest import build_png_bytes
+
+CONFIG = {"provider": "dashscope", "model": "wan3.0-video",
+          "api_key": "sk-test", "timeout": 1800, "audio_split_seconds": 0}
+MP4_BYTES = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    from sources.agents import agent_context as ctx
+    from sources.core import app_core, asset_paths
+    from sources.mediaops import tools
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    session_files = tmp_path / "SessionFiles"
+    session_files.mkdir()
+    ctx._set_assets_root(assets)
+    ctx._set_session_id("s1")
+    ctx._reset_file_ops_ctx()
+    ctx._reset_metadata_ctx()
+    ctx._set_reference_images(None)
+    monkeypatch.setattr(asset_paths, "SESSION_FILES_DIR", session_files)
+    monkeypatch.setattr(app_core, "get_video_config", lambda: dict(CONFIG))
+    yield tools, ctx, assets, session_files
+    ctx._set_assets_root(None)
+    ctx._set_session_id(None)
+    ctx._reset_file_ops_ctx()
+    ctx._reset_metadata_ctx()
+    ctx._set_reference_images(None)
+
+
+def _fake_split(monkeypatch, tools, count=3):
+    """替身：在目标目录写入 count 个 wav，并让时长探测返回 3 秒。"""
+    def fake_split(src, out_dir, seconds):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for i in range(1, count + 1):
+            p = out_dir / f"seg_{i:03d}.wav"
+            p.write_bytes(b"RIFF" + b"\x00" * 20)
+            paths.append(p)
+        return paths
+
+    def fake_probe(path):
+        if path.suffix.lower() == ".wav" and "seg_" in path.name:
+            return 3.0
+        return 3.0 * count
+
+    monkeypatch.setattr(tools.ffmpeg, "split_audio", fake_split)
+    monkeypatch.setattr(tools.ffmpeg, "probe_duration", fake_probe)
+
+
+# ---- 编号与自然排序 ----
+
+def test_natural_sort_and_seg_naming():
+    from sources.mediaops import naming
+
+    assert naming.natural_sort(["seg_10.wav", "seg_2.wav", "seg_001.wav"]) == \
+        ["seg_001.wav", "seg_2.wav", "seg_10.wav"]
+    assert naming.seg_filename(1) == "seg_001.wav"
+    assert naming.seg_filename(1000) == "seg_1000.wav"
+    assert naming.merged_name("舞剑_seg_001.mp4") == "舞剑_合并.mp4"
+    assert naming.merged_name("主题-3.mp4") == "主题_合并.mp4"
+
+
+# ---- 切分长度解析 ----
+
+def test_split_seconds_follow_model(env):
+    tools, _, _, _ = env
+    assert tools.resolve_split_seconds(0) == (15, None)
+
+
+def test_split_seconds_manual_and_limit(env, monkeypatch):
+    tools, _, _, _ = env
+    from sources.core import app_core
+    monkeypatch.setattr(app_core, "get_video_config",
+                        lambda: dict(CONFIG, audio_split_seconds=10))
+    assert tools.resolve_split_seconds(0) == (10, None)
+    assert tools.resolve_split_seconds(5) == (5, None)
+    seconds, err = tools.resolve_split_seconds(20)
+    assert seconds == 0 and "上限 15 秒" in err
+
+
+def test_split_seconds_unsupported_model(env, monkeypatch):
+    tools, _, _, _ = env
+    from sources.core import app_core
+    monkeypatch.setattr(app_core, "get_video_config",
+                        lambda: dict(CONFIG, model="wan2.7-video"))
+    seconds, err = tools.resolve_split_seconds(0)
+    assert seconds == 0 and "不支持参考音频" in err
+
+
+def test_split_seconds_config_over_limit(env, monkeypatch):
+    tools, _, _, _ = env
+    from sources.core import app_core
+    monkeypatch.setattr(app_core, "get_video_config",
+                        lambda: dict(CONFIG, model="wan2.7-video",
+                                     audio_split_seconds=15))
+    seconds, err = tools.resolve_split_seconds(0)
+    assert seconds == 0 and "不支持参考音频" in err
+
+
+# ---- 切分工具 ----
+
+def test_split_temp_audio_outputs_numbered_segments(env, monkeypatch):
+    tools, ctx, assets, session_files = env
+    audio = session_files / "s1" / "music.mp3"
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"ID3")
+    _fake_split(monkeypatch, tools, 3)
+    out = tools.split_audio.invoke({"source": "music.mp3"})
+    assert out.startswith("已切分音频")
+    assert "seg_001.wav" in out and "seg_003.wav" in out
+    assert "1. " in out and "3. " in out
+    d = session_files / "s1" / "audio_split" / "music"
+    assert [p.name for p in sorted(d.glob("seg_*.wav"))] == \
+        ["seg_001.wav", "seg_002.wav", "seg_003.wav"]
+    assert ctx._file_ops_list() == []
+
+
+def test_split_asset_audio_writes_splits_dir_and_flags(env, monkeypatch):
+    tools, ctx, assets, _ = env
+    src = assets / "music" / "theme.mp3"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"ID3")
+    _fake_split(monkeypatch, tools, 2)
+    out = tools.split_audio.invoke({"source": "music/theme.mp3"})
+    assert "music/theme_splits/seg_001.wav" in out
+    assert (assets / "music" / "theme_splits" / "seg_002.wav").is_file()
+    ops = ctx._file_ops_list()
+    assert ops and ops[0]["path"].startswith("music/theme_splits")
+
+
+def test_split_rejects_non_audio(env):
+    tools, _, assets, _ = env
+    f = assets / "a.md"
+    f.write_text("x", encoding="utf-8")
+    out = tools.split_audio.invoke({"source": "a.md"})
+    assert out.startswith("错误") and "wav" in out
+
+
+# ---- 排序工具 ----
+
+def test_sort_media_reorders_mixed(env):
+    tools, _, assets, _ = env
+    for rel in ("v/主题_seg_010.mp4", "v/主题_seg_002.mp4", "a/seg_001.wav"):
+        p = assets / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+    out = tools.sort_media.invoke({"sources": [
+        "v/主题_seg_010.mp4", "a/seg_001.wav", "v/主题_seg_002.mp4"]})
+    assert "已重排" in out
+    assert out.index("a/seg_001.wav") < out.index("v/主题_seg_002.mp4")
+    assert out.index("v/主题_seg_002.mp4") < out.index("v/主题_seg_010.mp4")
+
+
+def test_sort_media_failure_stops_order(env):
+    tools, _, assets, _ = env
+    p = assets / "v" / "seg_001.mp4"
+    p.parent.mkdir(parents=True)
+    p.write_bytes(b"x")
+    out = tools.sort_media.invoke({"sources": ["v/seg_001.mp4", "v/missing.mp4"]})
+    assert out.startswith("错误") and "missing.mp4" in out
+    assert "排序结果" not in out
+
+
+# ---- 合并工具 ----
+
+def _fake_merge(monkeypatch):
+    calls = []
+
+    def fake_merge(paths, out_path):
+        calls.append([p.name for p in paths])
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(MP4_BYTES)
+        return False, None
+
+    return fake_merge, calls
+
+
+def test_merge_defaults_temp_and_sorts(env, monkeypatch):
+    tools, ctx, assets, session_files = env
+    for name in ("主题_seg_002.mp4", "主题_seg_001.mp4"):
+        p = session_files / "s1" / "videos" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(MP4_BYTES)
+    fake, calls = _fake_merge(monkeypatch)
+    monkeypatch.setattr(tools, "merge_local_videos", fake)
+    monkeypatch.setattr(tools.ffmpeg, "probe_duration", lambda p: 6.0)
+    out = tools.merge_videos.invoke({"sources": [
+        "videos/主题_seg_002.mp4", "videos/主题_seg_001.mp4"]})
+    assert "已合并视频（临时）" in out
+    assert calls and calls[0] == ["主题_seg_001.mp4", "主题_seg_002.mp4"]
+    assert "已按编号重排" in out
+    meta = ctx._metadata_list()[0]
+    assert meta["videos"][0]["storage"] == "temp"
+    assert meta["videos"][0]["path"].startswith("videos/合并-")
+    assert ctx._file_ops_list() == []
+
+
+def test_merge_asset_path_flags_file_ops(env, monkeypatch):
+    tools, ctx, assets, _ = env
+    for name in ("舞剑_seg_001.mp4", "舞剑_seg_002.mp4"):
+        p = assets / "videos" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(MP4_BYTES)
+    fake, calls = _fake_merge(monkeypatch)
+    monkeypatch.setattr(tools, "merge_local_videos", fake)
+    monkeypatch.setattr(tools.ffmpeg, "probe_duration", lambda p: 6.0)
+    out = tools.merge_videos.invoke({
+        "sources": ["videos/舞剑_seg_002.mp4", "videos/舞剑_seg_001.mp4"],
+        "path": "videos/合并结果/"})
+    assert "已保存到资产" in out
+    meta = ctx._metadata_list()[0]
+    assert meta["videos"][0]["storage"] == "asset"
+    ops = ctx._file_ops_list()
+    assert ops and ops[0]["tool"] == "merge_videos"
+
+
+def test_merge_rejects_single_or_non_video(env):
+    tools, _, assets, _ = env
+    p = assets / "a.wav"
+    p.write_bytes(b"x")
+    out = tools.merge_videos.invoke({"sources": ["a.wav"]})
+    assert out.startswith("错误") and "至少提供 2 个" in out
+
+
+# ---- 首尾帧提取 ----
+
+def test_extract_frames_temp_metadata(env, monkeypatch):
+    tools, ctx, assets, session_files = env
+    video = assets / "videos" / "主题_seg_001.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+
+    def fake_frame(src, out_png, which="first"):
+        out_png.parent.mkdir(parents=True, exist_ok=True)
+        out_png.write_bytes(build_png_bytes(8, 8))
+        return out_png
+
+    monkeypatch.setattr(tools.ffmpeg, "extract_frame", fake_frame)
+    out = tools.extract_video_frames.invoke({"source": "videos/主题_seg_001.mp4"})
+    assert out.startswith("已提取视频帧")
+    frames = session_files / "s1" / "images" / "frames"
+    assert (frames / "主题_seg_001_first.png").is_file()
+    assert (frames / "主题_seg_001_last.png").is_file()
+    meta = ctx._metadata_list()[0]
+    assert {i["storage"] for i in meta["images"]} == {"temp"}
+
+
+def test_extract_frames_asset_flags(env, monkeypatch):
+    tools, ctx, assets, _ = env
+    video = assets / "videos" / "主题_seg_001.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+
+    def fake_frame(src, out_png, which="first"):
+        out_png.parent.mkdir(parents=True, exist_ok=True)
+        out_png.write_bytes(build_png_bytes(8, 8))
+        return out_png
+
+    monkeypatch.setattr(tools.ffmpeg, "extract_frame", fake_frame)
+    out = tools.extract_video_frames.invoke({
+        "source": "videos/主题_seg_001.mp4", "which": "first", "path": "frames/"})
+    assert "已保存" not in out  # 落盘提示不出现，但输出在资产
+    meta = ctx._metadata_list()[0]
+    assert meta["images"][0]["storage"] == "asset"
+    # 传目录时按规则自动命名（含时间戳），以工具返回的相对路径为准
+    assert (assets / meta["images"][0]["path"]).is_file()
+
+
+# ---- 配置归一 ----
+
+def test_config_coerce_audio_split_and_oss():
+    from sources.core import app_config
+
+    out = app_config._coerce(dict(app_config.DEFAULTS,
+                                  audio_split_seconds=7,
+                                  oss_endpoint="https://oss-cn-beijing.aliyuncs.com/"))
+    assert out["audio_split_seconds"] == 0        # 非法档位归一为跟随模型
+    assert out["oss_endpoint"] == "oss-cn-beijing.aliyuncs.com"
+    out = app_config._coerce(dict(app_config.DEFAULTS, audio_split_seconds=10))
+    assert out["audio_split_seconds"] == 10
+    # Bucket/Endpoint 留空回退默认值（北京节点 + cat-workshop-media），
+    # 是否启用 OSS 由 AK/SK 是否配置决定
+    out = app_config._coerce(dict(app_config.DEFAULTS,
+                                  oss_bucket="", oss_endpoint="",
+                                  oss_access_key_id="", oss_access_key_secret=""))
+    assert out["oss_bucket"] == "cat-workshop-media"
+    assert out["oss_endpoint"] == "oss-cn-beijing.aliyuncs.com"
+    assert app_config.DEFAULTS["oss_bucket"] == "cat-workshop-media"
+    assert app_config.DEFAULTS["oss_endpoint"] == "oss-cn-beijing.aliyuncs.com"
+
+
+def test_profile_audio_max_seconds():
+    from sources.video import capabilities
+
+    assert capabilities.profile_for("wan3.0-video").audio_max_seconds == 15
+    assert capabilities.profile_for("wan2.7-video").audio_max_seconds == 0
+    assert capabilities.profile_for("brand-new-model").audio_max_seconds == 0

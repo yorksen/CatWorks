@@ -597,7 +597,39 @@ def delete_session_ext_file(sid, key):
     except OSError:
         return False
     _cleanup_session_ext_images(sid, key)
+    _cleanup_session_audio_splits(sid, key)
     return True
+
+
+_AUDIO_SPLIT_SUFFIXES = (".wav", ".mp3", ".m4a", ".aac")
+
+
+def _cleanup_session_audio_splits(sid, key):
+    """删除临时音频时联动清理其切分子目录 audio_split/<源key无后缀>/（幂等）。
+
+    仅对音频后缀生效；资产音频删除不走本函数，因此不会联动删除切片。
+    """
+    if Path(str(key or "")).suffix.lower() not in _AUDIO_SPLIT_SUFFIXES:
+        return
+    if not isinstance(sid, str) or not isinstance(key, str) or ".." in key:
+        return
+    rel = key.replace("\\", "/").strip("/")
+    segs = [s for s in rel.split("/") if s and s != "."]
+    if not segs:
+        return
+    parts = segs[:-1] + [Path(segs[-1]).stem]
+    base = SESSION_FILES_DIR / sid / "audio_split"
+    try:
+        d = base.joinpath(*parts).resolve()
+        d.relative_to((SESSION_FILES_DIR / sid).resolve())   # 防路径穿越
+    except (ValueError, OSError):
+        return
+    shutil.rmtree(d, ignore_errors=True)
+    # 顺手收掉空的 audio_split/ 父目录，避免留下空壳
+    try:
+        base.rmdir()
+    except OSError:
+        pass
 
 
 # 富解析 .md key 的内嵌图片目录名模式：<stem>.<hash8>.md → images/<stem>.<hash8>/

@@ -19,6 +19,8 @@
   - llm_provider / embedding_provider  提供方：dashscope | local（各自独立）
   - image_provider / image_model / image_edit_model  图像生成（文生图/图生图）模型，仅 dashscope
   - video_provider / video_model / video_gen_timeout  视频生成模型与最大等待时间，仅 dashscope
+  - audio_split_seconds  参考音频切分长度：0=跟随模型画像，5/10/15=手动指定
+  - oss_*                阿里云 OSS 媒体托管四项配置（可选，本地媒体转公网 URL 用）
   - *_local_base_url / *_local_api_key 本地部署模型的 OpenAI 兼容接口地址与密钥
   - expose_network      是否暴露到局域网（true 监听 0.0.0.0，false 仅监听 127.0.0.1）
 """
@@ -79,6 +81,15 @@ DEFAULTS = {
     "video_provider": "dashscope",
     "video_model": "wan3.0-video",
     "video_gen_timeout": 1800,
+    # 参考音频切分长度（秒）：0 = 跟随当前视频模型画像的音频上限；
+    # 5/10/15 = 用户手动指定（超过画像上限时工具直接报错，不静默提交）
+    "audio_split_seconds": 0,
+    # 阿里云 OSS 媒体托管（可选）：本地音频切片转公网 URL 用；
+    # 是否启用只看 AK/SK 是否配置，Bucket/Endpoint 有默认值兜底，未配置不影响其他功能
+    "oss_access_key_id": "",
+    "oss_access_key_secret": "",
+    "oss_bucket": "cat-workshop-media",
+    "oss_endpoint": "oss-cn-beijing.aliyuncs.com",
     # 自定义系统提示词：空字符串表示使用内置默认提示词
     "system_prompt": "",
     # 是否暴露到网络：false=仅监听 127.0.0.1（本机访问）；true=监听 0.0.0.0（局域网可访问）
@@ -114,6 +125,9 @@ IMAGE_TIMEOUT_CHOICES = (300, 600, 900, 1200, 1500, 1800)
 
 # 视频生成最大等待时间（秒）：固定档位 5/10/15/20/30/45/60 分钟，与设置页下拉一致
 VIDEO_TIMEOUT_CHOICES = (300, 600, 900, 1200, 1800, 2700, 3600)
+
+# 参考音频切分长度（秒）：0 表示跟随当前视频模型画像的音频上限，其余为手动档位
+AUDIO_SPLIT_SECONDS_CHOICES = (0, 5, 10, 15)
 
 # 问答最大轮数：固定档位 25、30、…、100（步进 5），与设置页下拉一致
 AGENT_MAX_ROUNDS_CHOICES = tuple(range(25, 101, 5))
@@ -260,6 +274,26 @@ def _coerce(values: dict) -> dict:
         out["video_gen_timeout"] = vt if vt in VIDEO_TIMEOUT_CHOICES else DEFAULTS["video_gen_timeout"]
     except (TypeError, ValueError):
         out["video_gen_timeout"] = DEFAULTS["video_gen_timeout"]
+    # 参考音频切分长度：只接受「跟随模型(0) / 5 / 10 / 15」，非法值归一为跟随模型
+    try:
+        a = int(float(values.get("audio_split_seconds", DEFAULTS["audio_split_seconds"])))
+        out["audio_split_seconds"] = (
+            a if a in AUDIO_SPLIT_SECONDS_CHOICES else DEFAULTS["audio_split_seconds"]
+        )
+    except (TypeError, ValueError):
+        out["audio_split_seconds"] = DEFAULTS["audio_split_seconds"]
+    # 阿里云 OSS 媒体托管：Bucket/Endpoint 允许留空，留空回退默认值（北京节点 +
+    # cat-workshop-media）；是否启用由 AK/SK 是否配置决定，不靠这两个字段判断
+    out["oss_access_key_id"] = str(values.get("oss_access_key_id", "") or "").strip()[:200]
+    out["oss_access_key_secret"] = str(values.get("oss_access_key_secret", "") or "").strip()[:200]
+    out["oss_bucket"] = (str(values.get("oss_bucket", "") or "").strip()[:100]
+                         or DEFAULTS["oss_bucket"])
+    endpoint = str(values.get("oss_endpoint", "") or "").strip().rstrip("/")[:200]
+    for prefix in ("https://", "http://"):
+        if endpoint.lower().startswith(prefix):
+            endpoint = endpoint[len(prefix):]
+            break
+    out["oss_endpoint"] = endpoint or DEFAULTS["oss_endpoint"]
     # 自定义系统提示词：原样保存（允许空字符串表示使用默认）
     out["system_prompt"] = str(values.get("system_prompt", "") or "")
     # 是否暴露到网络：仅接受布尔真值

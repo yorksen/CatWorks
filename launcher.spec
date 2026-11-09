@@ -27,6 +27,10 @@ COLLECT_PACKAGES = [
     # pdfminer.six：纯 Python PDF 解析，其 cmap 数据（CJK 编码映射表）必须一并收集，
     # 否则打包后解析含中日韩文字的 PDF 会失败。
     "pdfminer",
+    # 媒体操作：自带静态 ffmpeg 二进制，切分/提帧/合并必需
+    "imageio_ffmpeg",
+    # 阿里云 OSS SDK（可选媒体托管）
+    "oss2",
     # pypdfium2：PDF 版面栅格化（矢量图形 / 扫描页渲染为图片），必须收集其
     # pypdfium2_raw 内的 pdfium 动态库，否则打包后图形与扫描页无法渲染。
     "pypdfium2",
@@ -86,6 +90,9 @@ project_modules = [
     "sources.webui.api_config",
     "sources.webui.api_assets", "sources.webui.api_ask", "sources.webui.api_files",
     "sources.webui.api_misc",
+    "sources.mediaops.ffmpeg", "sources.mediaops.naming",
+    "sources.mediaops.resolve", "sources.mediaops.tools",
+    "sources.osshost.client",
     "sources.webui.handler", "sources.webui.app",
 ]
 hiddenimports += project_modules

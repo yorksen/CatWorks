@@ -31,9 +31,9 @@ def cfg_mocks(monkeypatch, tmp_path):
     """mock app_config / app_core / react_agent / network 的依赖。"""
     saved_configs = []
     fake_config = {
-        "llm_dashscope_api_key": "",
-        "embedding_dashscope_api_key": "",
-        "vision_dashscope_api_key": "",
+        "llm_dashscope_api_key": "sk-old",
+        "embedding_dashscope_api_key": "sk-old",
+        "vision_dashscope_api_key": "sk-old",
         "tavily_api_key": "",
         "chunk_size": 500,
         "chunk_overlap_ratio": 0.1,
@@ -53,6 +53,10 @@ def cfg_mocks(monkeypatch, tmp_path):
         "vision_local_base_url": "",
         "vision_local_api_key": "",
         "system_prompt": "",
+        "oss_access_key_id": "ak-old",
+        "oss_access_key_secret": "sk-secret-old",
+        "oss_bucket": "bucket-old",
+        "oss_endpoint": "oss-cn-hangzhou.aliyuncs.com",
         "expose_network": False,
         "retrieval_threshold": 0.3,
         "hybrid_bm25_weight": 0.5,
@@ -68,6 +72,11 @@ def cfg_mocks(monkeypatch, tmp_path):
             merged["chunk_size"] = 500
         if merged["chunk_overlap_ratio"] not in (0.1, 0.2, 0.3):
             merged["chunk_overlap_ratio"] = 0.1
+        # OSS Bucket/Endpoint 留空回退默认（与 app_config._coerce 一致）
+        if not merged.get("oss_bucket"):
+            merged["oss_bucket"] = "cat-workshop-media"
+        if not merged.get("oss_endpoint"):
+            merged["oss_endpoint"] = "oss-cn-beijing.aliyuncs.com"
         if merged["agent_max_rounds"] not in tuple(range(25, 101, 5)):
             merged["agent_max_rounds"] = 30
         if merged["llm_max_tokens"] not in (4096, 8192, 16384, 32768, 65536, 131072):
@@ -172,8 +181,33 @@ def test_post_config_normalizes_invalid_llm_max_tokens(cfg_mocks):
     assert h.responses[-1][0]["config"]["llm_max_tokens"] == 8192
 
 
+def test_post_config_partial_update_keeps_other_fields(cfg_mocks):
+    """只提交部分字段时不误清其他配置：未提交的 Key / 模型沿用旧值。"""
+    h = Handler()
+    body = json.dumps({"oss_access_key_id": "", "oss_access_key_secret": "",
+                       "oss_bucket": "", "oss_endpoint": ""}).encode("utf-8")
+    h._route_post_config("/api/config", body)
+    saved = cfg_mocks["saved"][-1]
+    assert saved["llm_dashscope_api_key"] == "sk-old"
+    assert saved["embedding_model"] == "text-embedding-v1"
+    # 显式传空串：AK/SK 清空即停用；Bucket/Endpoint 留空回退默认值
+    assert saved["oss_access_key_id"] == ""
+    assert saved["oss_bucket"] == "cat-workshop-media"
+    assert saved["oss_endpoint"] == "oss-cn-beijing.aliyuncs.com"
+
+
+def test_post_config_empty_body_keeps_all_values(cfg_mocks):
+    """请求体为空对象时不修改任何已有配置。"""
+    h = Handler()
+    h._route_post_config("/api/config", b"{}")
+    saved = cfg_mocks["saved"][-1]
+    assert saved["llm_dashscope_api_key"] == "sk-old"
+    assert saved["oss_bucket"] == "bucket-old"
+    assert saved["oss_endpoint"] == "oss-cn-hangzhou.aliyuncs.com"
+
+
 def test_post_config_normalizes_missing_llm_max_tokens(cfg_mocks):
-    """未携带 llm_max_tokens 时回退默认档位（8192），不报错。"""
+    """未携带 llm_max_tokens 时沿用当前配置值，不报错。"""
     h = Handler()
     body = json.dumps({"chunk_size": 1000}).encode("utf-8")
     h._route_post_config("/api/config", body)
@@ -191,6 +225,54 @@ def test_post_config_clips_retrieval_threshold(cfg_mocks):
     assert h2.responses[-1][0]["config"]["retrieval_threshold"] == 0.0
 
 
+def test_post_config_auto_creates_oss_bucket_when_oss_changed(cfg_mocks, monkeypatch):
+    """OSS 配置变化且 AK/SK 齐全时，保存过程自动建桶并回传结果。"""
+    from sources.osshost import client as oss_client
+    called = {}
+
+    def fake_create(cfg):
+        called["bucket"] = cfg.get("bucket")
+        return True, "已创建 Bucket「new-bucket」（私有 ACL + 7 天自动清理临时媒体）"
+
+    monkeypatch.setattr(oss_client, "create_bucket", fake_create)
+    h = Handler("/api/config")
+    h._route_post_config("/api/config",
+                         json.dumps({"oss_bucket": "new-bucket"}).encode("utf-8"))
+    obj, _ = h.responses[-1]
+    assert obj["ok"] is True
+    assert obj["oss"]["ok"] is True
+    assert "已创建" in obj["oss"]["message"]
+    assert called["bucket"] == "new-bucket"
+
+
+def test_post_config_skips_oss_create_when_unchanged(cfg_mocks, monkeypatch):
+    """OSS 配置未变化时不触发建桶（日常保存其他设置不发网络请求）。"""
+    from sources.osshost import client as oss_client
+
+    def boom(cfg):
+        raise AssertionError("OSS 配置未变化时不应创建 Bucket")
+
+    monkeypatch.setattr(oss_client, "create_bucket", boom)
+    h = Handler("/api/config")
+    h._route_post_config("/api/config", json.dumps({"chunk_size": 1000}).encode("utf-8"))
+    assert h.responses[-1][0]["oss"] is None
+
+
+def test_post_config_skips_oss_create_without_ak_sk(cfg_mocks, monkeypatch):
+    """AK/SK 不全时即使 Bucket 变化也不建桶（未启用 OSS）。"""
+    from sources.osshost import client as oss_client
+
+    def boom(cfg):
+        raise AssertionError("AK/SK 不全时不应创建 Bucket")
+
+    monkeypatch.setattr(oss_client, "create_bucket", boom)
+    h = Handler("/api/config")
+    h._route_post_config("/api/config",
+                         json.dumps({"oss_access_key_id": "",
+                                     "oss_access_key_secret": ""}).encode("utf-8"))
+    assert h.responses[-1][0]["oss"] is None
+
+
 def test_post_config_embedding_changed_flag(cfg_mocks):
     """embedding 配置变化时 embedding_changed 为 True。"""
     h = Handler()
@@ -201,8 +283,7 @@ def test_post_config_embedding_changed_flag(cfg_mocks):
 
 def test_post_config_embedding_unchanged_flag(cfg_mocks):
     """embedding 配置未变化时 embedding_changed 为 False。"""
-    # POST /api/config 是全量保存：不传 embedding_model 会覆盖为空字符串，导致 embedding_changed=True
-    # 因此需传入与当前配置一致的 embedding_model
+    # 部分更新语义：未提交的字段沿用旧值，因此无需把全部字段重复提交一遍
     h = Handler()
     body = json.dumps({"embedding_model": "text-embedding-v1"}).encode("utf-8")
     h._route_post_config("/api/config", body)

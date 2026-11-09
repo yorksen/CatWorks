@@ -1,0 +1,169 @@
+"""generate_video 本地音频参考测试。
+
+覆盖《参考音频分段成片与 OSS 媒体托管》AC-3c、AC-20~AC-24：
+- 本地音频时长/大小校验，超限提示先 split_audio；
+- 未配置 OSS 时明确报错；
+- 提交前上传、任务成功/失败后立即删除 OSS 对象；
+- 公网 URL 行为不变（不触发上传/删除）；
+- name 参数覆盖产物主名（临时与资产模式均生效）。
+"""
+
+import pytest
+
+CONFIG = {"provider": "dashscope", "model": "wan3.0-video",
+          "api_key": "sk-test", "timeout": 1800, "audio_split_seconds": 0}
+MP4_BYTES = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    from sources.agents import agent_context as ctx
+    from sources.core import app_core, asset_paths
+    from sources.video import tools
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    session_files = tmp_path / "SessionFiles"
+    session_files.mkdir()
+    ctx._set_assets_root(assets)
+    ctx._set_session_id("s1")
+    ctx._reset_file_ops_ctx()
+    ctx._reset_metadata_ctx()
+    ctx._set_reference_images(None)
+    monkeypatch.setattr(asset_paths, "SESSION_FILES_DIR", session_files)
+    monkeypatch.setattr(app_core, "get_video_config", lambda: dict(CONFIG))
+    yield tools, ctx, assets, session_files
+    ctx._set_assets_root(None)
+    ctx._set_session_id(None)
+    ctx._reset_file_ops_ctx()
+    ctx._reset_metadata_ctx()
+    ctx._set_reference_images(None)
+
+
+def _install_gen(monkeypatch, tools, gen_exc=None):
+    calls = []
+
+    def fake_gen(prompt, *, model, profile, api_key, duration, resolution, ratio,
+                 first_frame=None, last_frame=None, references=None,
+                 audio_url="", timeout=1800, on_progress=None):
+        calls.append(audio_url)
+        if gen_exc is not None:
+            raise gen_exc
+        return {"task_id": "t1", "video_url": "https://example.com/a.mp4", "elapsed": 5}
+
+    def fake_download(url, root, target, on_chunk=None):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(MP4_BYTES)
+        return target, len(MP4_BYTES), None
+
+    monkeypatch.setattr(tools.client, "generate_video", fake_gen)
+    monkeypatch.setattr(tools.video_io, "download_to_target", fake_download)
+    return calls
+
+
+def _seed_audio(session_files, name="slice.wav", seconds=15):
+    p = session_files / "s1" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"RIFF" + b"\x00" * 32)
+    return p
+
+
+def _install_probe(monkeypatch, tools, seconds):
+    monkeypatch.setattr(tools.media_ffmpeg, "probe_duration", lambda p: seconds)
+
+
+def test_local_audio_requires_oss(env, monkeypatch):
+    tools, _, _, session_files = env
+    _seed_audio(session_files)
+    _install_probe(monkeypatch, tools, 10)
+    # 显式模拟「未配置 OSS」，避免依赖本机真实配置（否则会真的走上传）
+    monkeypatch.setattr(tools.oss_client, "load_oss_config",
+                        lambda: {"access_key_id": "", "access_key_secret": "",
+                                 "bucket": "", "endpoint": ""})
+    out = tools.generate_video.invoke({"prompt": "猫", "audio_url": "slice.wav"})
+    assert out.startswith("错误") and "OSS 媒体托管" in out
+
+
+def test_local_audio_over_limit_asks_split(env, monkeypatch):
+    tools, _, _, session_files = env
+    _seed_audio(session_files)
+    _install_probe(monkeypatch, tools, 16)
+    out = tools.generate_video.invoke({"prompt": "猫", "audio_url": "slice.wav"})
+    assert out.startswith("错误") and "split_audio" in out
+
+
+def test_local_audio_upload_and_delete_on_success(env, monkeypatch):
+    tools, ctx, _, session_files = env
+    _seed_audio(session_files)
+    _install_probe(monkeypatch, tools, 10)
+    deleted = []
+    uploaded = []
+
+    def fake_upload(path, sid="", key_prefix=""):
+        uploaded.append(str(path))
+        return "https://oss.example.com/audio/a.wav", "audio/a.wav", None
+
+    monkeypatch.setattr(tools.oss_client, "load_oss_config",
+                        lambda: {"access_key_id": "ak", "access_key_secret": "sk",
+                                 "bucket": "b", "endpoint": "e"})
+    monkeypatch.setattr(tools.oss_client, "missing_fields", lambda cfg: [])
+    monkeypatch.setattr(tools.oss_client, "upload_local", fake_upload)
+    monkeypatch.setattr(tools.oss_client, "delete_object",
+                        lambda key: (deleted.append(key) or (True, None)))
+    calls = _install_gen(monkeypatch, tools)
+    out = tools.generate_video.invoke({"prompt": "猫", "audio_url": "slice.wav"})
+    assert not out.startswith("错误")
+    assert uploaded and calls == ["https://oss.example.com/audio/a.wav"]
+    assert deleted == ["audio/a.wav"]
+
+
+def test_local_audio_delete_even_if_generation_fails(env, monkeypatch):
+    tools, _, _, session_files = env
+    _seed_audio(session_files)
+    _install_probe(monkeypatch, tools, 10)
+    deleted = []
+    monkeypatch.setattr(tools.oss_client, "load_oss_config",
+                        lambda: {"access_key_id": "ak", "access_key_secret": "sk",
+                                 "bucket": "b", "endpoint": "e"})
+    monkeypatch.setattr(tools.oss_client, "missing_fields", lambda cfg: [])
+    monkeypatch.setattr(tools.oss_client, "upload_local",
+                        lambda *a, **k: ("https://oss.example.com/a.wav", "audio/a.wav", None))
+    monkeypatch.setattr(tools.oss_client, "delete_object",
+                        lambda key: (deleted.append(key) or (True, None)))
+
+    _install_gen(monkeypatch, tools, gen_exc=tools.client.VideoGenError("失败"))
+    out = tools.generate_video.invoke({"prompt": "猫", "audio_url": "slice.wav"})
+    assert out.startswith("错误")
+    assert deleted == ["audio/a.wav"]
+
+
+def test_public_audio_url_no_upload(env, monkeypatch):
+    tools, _, _, _ = env
+    upload_calls = []
+    monkeypatch.setattr(tools.oss_client, "upload_local",
+                        lambda *a, **k: (upload_calls.append(1) or ("", "", "x")))
+    calls = _install_gen(monkeypatch, tools)
+    out = tools.generate_video.invoke({
+        "prompt": "猫", "audio_url": "https://example.com/a.mp3"})
+    assert not out.startswith("错误")
+    assert calls == ["https://example.com/a.mp3"]
+    assert upload_calls == []
+
+
+def test_name_overrides_temp_filename(env, monkeypatch):
+    tools, ctx, _, session_files = env
+    _install_gen(monkeypatch, tools)
+    out = tools.generate_video.invoke({"prompt": "猫", "name": "主题_seg_001"})
+    assert not out.startswith("错误")
+    assert (session_files / "s1" / "videos" / "主题_seg_001.mp4").is_file()
+    meta = ctx._metadata_list()[0]
+    assert meta["videos"][0]["path"] == "videos/主题_seg_001.mp4"
+
+
+def test_name_sanitizes_illegal_chars(env, monkeypatch):
+    tools, _, _, session_files = env
+    _install_gen(monkeypatch, tools)
+    out = tools.generate_video.invoke({"prompt": "猫", "name": 'a/b:c*?"<>|d'})
+    assert not out.startswith("错误")
+    files = list((session_files / "s1" / "videos").glob("*.mp4"))
+    assert files and all(x.name.startswith("a_b_c") for x in files)

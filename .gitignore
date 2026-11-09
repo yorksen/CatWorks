@@ -27,6 +27,7 @@ Workspace/
 .DS_Store
 Thumbs.db
 .gui_main.pid
+.trae-html-share-packages/
 
 # === 编辑器 ===
 .vscode/

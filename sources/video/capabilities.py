@@ -22,6 +22,7 @@ class VideoProfile:
     resolutions: tuple        # 按能力由低到高
     ratios: tuple             # 首帧/首尾帧模式不使用该值
     image_input: str          # "url_data" | "url"
+    audio_max_seconds: int = 0  # 参考音频单段时长上限（秒）；0 表示不支持音频输入
 
 
 _BASE_TASKS = frozenset({"t2v", "first_frame"})
@@ -35,6 +36,7 @@ _PROFILES = (
         resolutions=("720P", "1080P"),
         ratios=("16:9", "9:16", "1:1"),
         image_input="url_data",
+        audio_max_seconds=15,
     )),
     ("wan2.7-", VideoProfile(
         tasks=_BASE_TASKS, ref_images_max=0, audio_input=False,

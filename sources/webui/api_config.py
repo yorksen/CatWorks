@@ -52,6 +52,11 @@ class ConfigApiMixin:
                     "video_provider": "dashscope",
                     "video_model": cfg.get("video_model", ""),
                     "video_gen_timeout": cfg.get("video_gen_timeout", 1800),
+                    "audio_split_seconds": cfg.get("audio_split_seconds", 0),
+                    "oss_access_key_id": cfg.get("oss_access_key_id", ""),
+                    "oss_access_key_secret": cfg.get("oss_access_key_secret", ""),
+                    "oss_bucket": cfg.get("oss_bucket", ""),
+                    "oss_endpoint": cfg.get("oss_endpoint", ""),
                     "system_prompt": cfg.get("system_prompt", ""),
                     "expose_network": bool(cfg.get("expose_network", False)),
                     "retrieval_threshold": cfg.get("retrieval_threshold", 0.3),
@@ -70,6 +75,7 @@ class ConfigApiMixin:
                 "video_model_choices": ml.get("video") or list(app_config.VIDEO_MODEL_CHOICES),
                 "image_timeout_choices": list(app_config.IMAGE_TIMEOUT_CHOICES),
                 "video_timeout_choices": list(app_config.VIDEO_TIMEOUT_CHOICES),
+                "audio_split_seconds_choices": list(app_config.AUDIO_SPLIT_SECONDS_CHOICES),
                 "rebuild_worker_choices": list(app_config.REBUILD_WORKER_CHOICES),
                 "agent_max_rounds_choices": list(app_config.AGENT_MAX_ROUNDS_CHOICES),
                 "llm_max_tokens_choices": list(app_config.LLM_MAX_TOKENS_CHOICES),
@@ -139,6 +145,29 @@ class ConfigApiMixin:
                 "video_model_choices": lists.get("video", []),
             })
             return True
+        if path in ("/api/oss/test", "/api/oss/create"):
+            # test：仅验证 Endpoint 是否可达；create：仅创建 Bucket（已存在则提示）
+            from sources.osshost import client as oss_client
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            cfg = oss_client.load_oss_config()
+            # 允许用界面当前值直接验证（未保存也能立即生效）
+            for key, src in (("access_key_id", "oss_access_key_id"),
+                             ("access_key_secret", "oss_access_key_secret"),
+                             ("bucket", "oss_bucket"),
+                             ("endpoint", "oss_endpoint")):
+                if payload.get(src):
+                    cfg[key] = oss_client.normalize_endpoint(payload[src]) \
+                        if key == "endpoint" else str(payload[src]).strip()
+            action = (oss_client.test_connection if path == "/api/oss/test"
+                      else oss_client.create_bucket)
+            ok, msg = action(cfg)
+            self._send_json({"ok": ok, "message": msg})
+            return True
         if path == "/api/config":
             # 保存设置并立即生效（重建 LLM/Tavily 客户端、清向量库缓存）
             try:
@@ -148,50 +177,64 @@ class ConfigApiMixin:
             if not isinstance(payload, dict):
                 payload = {}
             old_cfg = app_config.load_config()
+
+            def _pick(key, fallback):
+                """部分更新语义：请求未包含该键时沿用旧配置，避免误清空其他字段。
+
+                想清空某个字段时显式传空串即可（键存在即覆盖）。
+                """
+                return payload[key] if key in payload else old_cfg.get(key, fallback)
+
             # expose_network 缺省时沿用当前值（兼容旧前端）
             expose_network = (
-                payload.get("expose_network", old_cfg.get("expose_network", False))
+                _pick("expose_network", old_cfg.get("expose_network", False))
                 if isinstance(payload, dict) else False
             )
             saved = app_config.save_config({
-                "llm_dashscope_api_key": payload.get("llm_dashscope_api_key", ""),
-                "embedding_dashscope_api_key": payload.get("embedding_dashscope_api_key", ""),
-                "vision_dashscope_api_key": payload.get("vision_dashscope_api_key", ""),
-                "image_dashscope_api_key": payload.get("image_dashscope_api_key", ""),
-                "video_dashscope_api_key": payload.get("video_dashscope_api_key", ""),
-                "tavily_api_key": payload.get("tavily_api_key", ""),
-                "chunk_size": payload.get("chunk_size", 500),
-                "chunk_overlap_ratio": payload.get("chunk_overlap_ratio", 0.1),
-                "llm_model": payload.get("llm_model", ""),
-                "embedding_model": payload.get("embedding_model", ""),
-                "rebuild_max_workers": payload.get("rebuild_max_workers", 8),
-                "agent_max_rounds": payload.get("agent_max_rounds", 30),
-                "llm_max_tokens": payload.get("llm_max_tokens", 8192),
-                "llm_provider": payload.get("llm_provider", "dashscope"),
-                "llm_local_base_url": payload.get("llm_local_base_url", ""),
-                "llm_local_api_key": payload.get("llm_local_api_key", ""),
-                "embedding_provider": payload.get("embedding_provider", "dashscope"),
-                "embedding_local_base_url": payload.get("embedding_local_base_url", ""),
-                "embedding_local_api_key": payload.get("embedding_local_api_key", ""),
-                "vision_provider": payload.get("vision_provider", "dashscope"),
-                "vision_model": payload.get("vision_model", ""),
-                "vision_local_base_url": payload.get("vision_local_base_url", ""),
-                "vision_local_api_key": payload.get("vision_local_api_key", ""),
-                "image_provider": payload.get("image_provider", "dashscope"),
-                "image_model": payload.get("image_model", ""),
-                "image_edit_model": payload.get("image_edit_model", ""),
-                "image_gen_timeout": payload.get("image_gen_timeout", 300),
-                "image_edit_timeout": payload.get("image_edit_timeout", 300),
+                "llm_dashscope_api_key": _pick("llm_dashscope_api_key", ""),
+                "embedding_dashscope_api_key": _pick("embedding_dashscope_api_key", ""),
+                "vision_dashscope_api_key": _pick("vision_dashscope_api_key", ""),
+                "image_dashscope_api_key": _pick("image_dashscope_api_key", ""),
+                "video_dashscope_api_key": _pick("video_dashscope_api_key", ""),
+                "tavily_api_key": _pick("tavily_api_key", ""),
+                "chunk_size": _pick("chunk_size", 500),
+                "chunk_overlap_ratio": _pick("chunk_overlap_ratio", 0.1),
+                "llm_model": _pick("llm_model", ""),
+                "embedding_model": _pick("embedding_model", ""),
+                "rebuild_max_workers": _pick("rebuild_max_workers", 8),
+                "agent_max_rounds": _pick("agent_max_rounds", 30),
+                "llm_max_tokens": _pick("llm_max_tokens", 8192),
+                "llm_provider": _pick("llm_provider", "dashscope"),
+                "llm_local_base_url": _pick("llm_local_base_url", ""),
+                "llm_local_api_key": _pick("llm_local_api_key", ""),
+                "embedding_provider": _pick("embedding_provider", "dashscope"),
+                "embedding_local_base_url": _pick("embedding_local_base_url", ""),
+                "embedding_local_api_key": _pick("embedding_local_api_key", ""),
+                "vision_provider": _pick("vision_provider", "dashscope"),
+                "vision_model": _pick("vision_model", ""),
+                "vision_local_base_url": _pick("vision_local_base_url", ""),
+                "vision_local_api_key": _pick("vision_local_api_key", ""),
+                "image_provider": _pick("image_provider", "dashscope"),
+                "image_model": _pick("image_model", ""),
+                "image_edit_model": _pick("image_edit_model", ""),
+                "image_gen_timeout": _pick("image_gen_timeout", 300),
+                "image_edit_timeout": _pick("image_edit_timeout", 300),
                 "video_provider": "dashscope",
-                "video_model": payload.get("video_model", app_config.DEFAULTS["video_model"]),
-                "video_gen_timeout": payload.get("video_gen_timeout",
-                                                  app_config.DEFAULTS["video_gen_timeout"]),
-                "system_prompt": payload.get("system_prompt", ""),
+                "video_model": _pick("video_model", app_config.DEFAULTS["video_model"]),
+                "video_gen_timeout": _pick("video_gen_timeout",
+                                           app_config.DEFAULTS["video_gen_timeout"]),
+                "audio_split_seconds": _pick("audio_split_seconds",
+                                             app_config.DEFAULTS["audio_split_seconds"]),
+                "oss_access_key_id": _pick("oss_access_key_id", ""),
+                "oss_access_key_secret": _pick("oss_access_key_secret", ""),
+                "oss_bucket": _pick("oss_bucket", ""),
+                "oss_endpoint": _pick("oss_endpoint", ""),
+                "system_prompt": _pick("system_prompt", ""),
                 "expose_network": bool(expose_network),
-                "retrieval_threshold": payload.get("retrieval_threshold", 0.3),
-                "hybrid_bm25_weight": payload.get("hybrid_bm25_weight", 0.5),
-                "llm_temperature": payload.get("llm_temperature", 0.1),
-                "vision_temperature": payload.get("vision_temperature", 0.2),
+                "retrieval_threshold": _pick("retrieval_threshold", 0.3),
+                "hybrid_bm25_weight": _pick("hybrid_bm25_weight", 0.5),
+                "llm_temperature": _pick("llm_temperature", 0.1),
+                "vision_temperature": _pick("vision_temperature", 0.2),
             })
             # 监听地址是否需要热切换（延迟到响应送达后执行）
             rebind_needed = bool(saved["expose_network"]) != bool(old_cfg.get("expose_network", False))
@@ -208,9 +251,30 @@ class ConfigApiMixin:
             except Exception as e:
                 applied = False
                 print(f"[配置] 应用到运行时失败：{type(e).__name__}: {e}")
+            # OSS：四项配置本次有变化且 AK/SK 齐全时自动创建 Bucket，
+            # 避免用户填了 Bucket 名称却忘记点「创建」导致首次上传才报错；
+            # 已存在时 create_bucket 返回「已存在」，建桶失败也不影响配置保存
+            oss_result = None
+            _oss_fields = ("oss_access_key_id", "oss_access_key_secret",
+                           "oss_bucket", "oss_endpoint")
+            if any(saved[k] != old_cfg.get(k, "") for k in _oss_fields):
+                if saved["oss_access_key_id"] and saved["oss_access_key_secret"]:
+                    from sources.osshost import client as oss_client
+                    try:
+                        oss_ok, oss_msg = oss_client.create_bucket({
+                            "access_key_id": saved["oss_access_key_id"],
+                            "access_key_secret": saved["oss_access_key_secret"],
+                            "bucket": saved["oss_bucket"],
+                            "endpoint": oss_client.normalize_endpoint(saved["oss_endpoint"]),
+                        })
+                        oss_result = {"ok": oss_ok, "message": oss_msg}
+                    except Exception as e:
+                        oss_result = {"ok": False,
+                                      "message": f"自动创建 Bucket 失败：{type(e).__name__}: {e}"}
             self._send_json({"ok": True, "applied": applied, "embedding_changed": embedding_changed,
                 "rebind": rebind_needed, "rebind_host": rebind_host,
                 "expose_network": bool(saved["expose_network"]),
+                "oss": oss_result,
                 "config": {
                 "llm_dashscope_api_key": saved["llm_dashscope_api_key"],
                 "embedding_dashscope_api_key": saved["embedding_dashscope_api_key"],

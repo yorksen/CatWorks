@@ -457,6 +457,11 @@ function _syncDownloadMenuVisibility() {
   const fileTargets = targets.filter(p => p && !_isDirPath(p));
   const imgOnly = fileTargets.length > 0 && fileTargets.every(
     p => typeof isImageName === 'function' && isImageName(p));
+  // 音频/视频批量操作：全部选中项必须是同一媒体类型
+  const _isAudio = p => /\.(wav|mp3|m4a|aac)$/i.test(p || '');
+  const _isVideo = p => /\.(mp4|m4v)$/i.test(p || '');
+  const audioOnly = fileTargets.length > 0 && fileTargets.every(_isAudio);
+  const videoOnly = fileTargets.length >= 2 && fileTargets.every(_isVideo);
   const mdBtn = document.getElementById('ctxDownloadMd');
   if (mdBtn) {
     mdBtn.innerHTML = imgOnly
@@ -472,6 +477,9 @@ function _syncDownloadMenuVisibility() {
     ctxRename: showRename,
     ctxCopyName: showRename,
     ctxCopyPath: showRename,
+    ctxSepMedia: audioOnly || videoOnly,
+    ctxSplitAudio: audioOnly,
+    ctxMergeVideos: videoOnly,
     ctxSepDownload: canDownload,
     ctxDownloadMd: canDownload,
     ctxDownloadDocx: canDownload && !imgOnly,
@@ -597,6 +605,33 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
     } else if (action === 'copy-path') {
       if (!_assetsCtxPath) return;
       await _copyText(_assetsCtxPath, '已复制路径');
+    } else if (action === 'split-audio') {
+      const targets = _downloadTargetPaths();
+      if (!targets.length) return;
+      showToast('正在切分音频…');
+      const r = await fetch('/api/assets/split_audio', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({sid: currentSessionId, paths: targets, segment_seconds: 0})
+      });
+      const j = await r.json().catch(() => ({}));
+      if (j.tree) { _assetsTree = j.tree; renderAssetsTree(); }
+      if (!j.ok) { showToast(j.error || '切分失败', true); return; }
+      const failed = (j.results || []).filter(x => !x.ok);
+      const done = (j.results || []).filter(x => x.ok).length;
+      if (failed.length) showToast(`${done} 个完成，${failed.length} 个失败：${failed[0].error}`, true);
+      else showToast(`已切分 ${done} 个音频（每段 ${j.seconds} 秒）`);
+    } else if (action === 'merge-videos') {
+      const targets = _downloadTargetPaths();
+      if (!targets.length) return;
+      showToast('正在合并视频…');
+      const r = await fetch('/api/assets/merge_videos', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({sid: currentSessionId, paths: targets})
+      });
+      const j = await r.json().catch(() => ({}));
+      if (j.tree) { _assetsTree = j.tree; renderAssetsTree(); }
+      if (!j.ok) { showToast(j.error || '合并失败', true); return; }
+      showToast(j.reencoded ? `已合并并按编号重编码：${j.path}` : `已合并：${j.path}`);
     } else if (action === 'reveal-in-finder') {
       // 后端按父目录分组去重 + 跨平台 reveal；不阻止继续操作
       const targets = _downloadTargetPaths();  // 与下载/删除共用的目标集合逻辑
