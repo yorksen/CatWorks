@@ -265,6 +265,11 @@ def test_guide_mentions_storage_and_audio_rules(env):
     assert "save_video_to_assets" in text
     assert "生成方式选择" in text and "首帧" in text and "互斥" in text
     assert "已有材料优先" in text and "read_file" in text and "剧本" in text
+    # ST-15：降级必须如实转述，不得按用户请求值描述结果
+    assert "降级与如实汇报" in text and "已降级" in text and "不得" in text
+    # ST-17/19/22：未提首帧时一律走参考图，多图不得拆成首帧+尾帧
+    assert "判定口诀" in text and "references" in text
+    assert "不要拆成「第一张当首帧、第二张当尾帧」" in text
 
 
 # ---- 事后落盘（save_video_to_assets） ----

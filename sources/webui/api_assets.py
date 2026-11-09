@@ -20,6 +20,12 @@ from sources.core import editor_state
 from sources.docproc import md_to_word
 from sources.imggen import image_io
 from sources.media import media_io
+from sources.mediaops import naming
+from sources.mediaops.tools import (
+    merge_local_videos,
+    resolve_split_seconds,
+    split_local_audio,
+)
 
 from .api_ask import _PARSE_TASKS, _TASK_ID_RE, _parse_tasks_lock
 from .assets import (
@@ -192,8 +198,87 @@ class AssetsApiMixin:
         else:
             return False
         return True
+    def _route_media_batch(self, path, body):
+        """资产面板批量切分音频 / 合并视频（与 LLM 工具共用同一套实现）。"""
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except Exception:
+            data = {}
+        sid = str(data.get("sid", "")).strip()
+        root = _assets_root(sid)
+        if root is None:
+            self._send_json({"ok": False, "error": "会话不存在"}, 404)
+            return True
+        raw_paths = data.get("paths") or []
+        if not isinstance(raw_paths, list) or not raw_paths:
+            self._send_json({"ok": False, "error": "请先选择文件"}, 400)
+            return True
+        rels = []
+        for item in raw_paths[:50]:
+            rel = str(item or "").strip().strip("/")
+            if rel and rel not in rels:
+                rels.append(rel)
+        if path == "/api/assets/split_audio":
+            seconds, why = resolve_split_seconds(data.get("segment_seconds", 0))
+            if why:
+                self._send_json({"ok": False, "error": why}, 400)
+                return True
+            results, ok_count = [], 0
+            for rel in rels:
+                src = _safe_assets_path(root, rel)
+                if (src is None or not src.is_file()
+                        or src.suffix.lower() not in (".wav", ".mp3", ".m4a", ".aac")):
+                    results.append({"path": rel, "ok": False,
+                                    "error": "不是可切分的音频文件"})
+                    continue
+                out_dir = src.parent / f"{src.stem}_splits"
+                segments, err = split_local_audio(src, out_dir, seconds)
+                if err:
+                    results.append({"path": rel, "ok": False, "error": err})
+                    continue
+                ok_count += 1
+                results.append({
+                    "path": rel, "ok": True,
+                    "segments": [p.relative_to(root).as_posix() for p in segments],
+                })
+            self._send_json({"ok": ok_count > 0, "seconds": seconds,
+                             "results": results, "tree": _build_tree(root)})
+            return True
+        # merge_videos
+        resolved, failed = [], []
+        for rel in rels:
+            src = _safe_assets_path(root, rel)
+            if (src is None or not src.is_file()
+                    or src.suffix.lower() not in (".mp4", ".m4v")):
+                failed.append(rel)
+            else:
+                resolved.append((rel, src))
+        if failed or len(resolved) < 2:
+            detail = ("以下文件不是可合并的视频：" + "、".join(failed)) if failed \
+                else "至少需要选择 2 个视频文件"
+            self._send_json({"ok": False, "error": detail}, 400)
+            return True
+        order = sorted(resolved, key=lambda x: naming.natural_key(x[1].name))
+        first = order[0][1]
+        target = _unique_path(first.parent, naming.merged_name(first))
+        reencoded, err = merge_local_videos([p for _, p in order], target)
+        if err:
+            self._send_json({"ok": False, "error": err}, 500)
+            return True
+        self._send_json({
+            "ok": True,
+            "path": target.relative_to(root).as_posix(),
+            "reencoded": reencoded,
+            "order": [rel for rel, _ in order],
+            "tree": _build_tree(root),
+        })
+        return True
+
     def _route_post_assets(self, path, body):
-        """POST /api/assets/<sid>/{create,rename,delete,save,move,download,upload}"""
+        """POST /api/assets/<sid>/{create,rename,delete,save,move,download,upload}
+        | /api/assets/split_audio | /api/assets/merge_videos"""
+        if path in ("/api/assets/split_audio", "/api/assets/merge_videos"):
+            return self._route_media_batch(path, body)
         if path.startswith("/api/assets/"):
             # ===== 文件资产 CRUD =====
             rest = path[len("/api/assets/"):]

@@ -28,6 +28,14 @@ python-docx==1.2.0
 # （纯 Python、跨平台；macOS 仍优先走 textutil，不改变其行为）
 olefile==0.47
 
+# --- 媒体操作（参考音频切分、视频提帧与合并） ---
+# 自带静态 ffmpeg/ffprobe 二进制，用户无需安装；Windows 与 macOS（含 ARM64）
+# 均有官方 wheel，打包时需用 collect_dynamic_libs / collect_data_files 收集
+imageio-ffmpeg==0.6.0
+
+# --- 阿里云 OSS 媒体托管（可选功能：本地媒体临时转公网 URL） ---
+oss2==2.19.1
+
 # --- 文档解析（.pdf 转分页 Markdown） ---
 # 纯 Python 实现，含版面分析（文本块/线条/图片）、CJK CMap 与加密文档检测；
 # Windows 与 macOS 行为一致，打包时需一并收集其 CMap 数据（见 launcher*.spec）。

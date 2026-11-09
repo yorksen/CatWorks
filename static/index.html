@@ -337,7 +337,6 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         <select id="cfgVideoProvider">
           <option value="dashscope">DashScope 云端</option>
         </select>
-        <div class="form-hint">视频生成只需一个模型（无需图生视频/编辑模型）；暂不支持本地部署。</div>
       </div>
       <div class="form-row" id="videoModelRow">
         <div class="label-row">
@@ -352,12 +351,17 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       <div class="form-row" id="videoDashKeyRow">
         <label for="cfgVideoDashKey" class="key-label">DashScope API Key</label>
         <input type="password" id="cfgVideoDashKey" autocomplete="off" placeholder="sk-...">
-        <div class="form-hint">视频分组独立密钥，留空表示未启用视频生成；不与其他分组共用。</div>
+        <div class="form-hint">没有密钥？
+          <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+        </div>
       </div>
       <div class="form-row">
         <label for="cfgVideoTimeout">视频生成最大等待时间</label>
         <select id="cfgVideoTimeout"></select>
-        <div class="form-hint">只限制「提交 → 生成成功」的等待，不含视频下载耗时。</div>
+      </div>
+      <div class="form-row">
+        <label for="cfgAudioSplitSeconds">音频切分长度</label>
+        <select id="cfgAudioSplitSeconds"></select>
       </div>
       <div class="form-subgroup-title">视觉模型</div>
       <div class="form-row">
@@ -549,6 +553,44 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
           <a href="https://app.tavily.com/" target="_blank" rel="noopener noreferrer">前往 Tavily 官网申请 API Key ↗</a>
         </div>
       </div>
+      <div class="form-subgroup-title">阿里云 OSS 媒体托管（可选）</div>
+      <div class="form-row">
+        <label for="cfgOssAccessKeyId">RAM AccessKey ID</label>
+        <input type="text" id="cfgOssAccessKeyId" autocomplete="off" placeholder="LTAI...">
+      </div>
+      <div class="form-row">
+        <label for="cfgOssAccessKeySecret">AccessKey Secret</label>
+        <input type="password" id="cfgOssAccessKeySecret" autocomplete="off" placeholder="AccessKey Secret">
+        <div class="form-hint">没有 AccessKey？
+          <a href="https://ram.console.aliyun.com/manage/ak" target="_blank" rel="noopener noreferrer">前往阿里云 RAM 控制台申请 AccessKey ↗</a>
+        </div>
+      </div>
+      <div class="form-row">
+        <label for="cfgOssEndpoint">Endpoint</label>
+        <div class="field-with-action">
+          <input type="text" id="cfgOssEndpoint" list="ossEndpointList" autocomplete="off"
+                 placeholder="oss-cn-beijing.aliyuncs.com">
+          <button type="button" class="btn-field-action" id="btnOssTest">测试连接</button>
+        </div>
+        <datalist id="ossEndpointList">
+          <option value="oss-cn-beijing.aliyuncs.com">华北2（北京）</option>
+          <option value="oss-cn-shanghai.aliyuncs.com">华东1（上海）</option>
+          <option value="oss-cn-hangzhou.aliyuncs.com">华东2（杭州）</option>
+          <option value="oss-cn-shenzhen.aliyuncs.com">华南1（深圳）</option>
+          <option value="oss-cn-guangzhou.aliyuncs.com">华南2（广州）</option>
+          <option value="oss-cn-chengdu.aliyuncs.com">西南1（成都）</option>
+          <option value="oss-cn-hongkong.aliyuncs.com">中国香港</option>
+          <option value="oss-ap-southeast-1.aliyuncs.com">新加坡</option>
+        </datalist>
+      </div>
+      <div class="form-row">
+        <label for="cfgOssBucket">Bucket</label>
+        <div class="field-with-action">
+          <input type="text" id="cfgOssBucket" autocomplete="off" placeholder="例如 cat-workshop-media">
+          <button type="button" class="btn-field-action" id="btnOssCreate">创建</button>
+        </div>
+        <div class="form-hint" id="ossStatus"></div>
+      </div>
     </div>
     <div class="settings-actions">
       <button type="button" class="btn-settings-reset" id="btnSettingsReset" title="将所有配置恢复为默认值（API Key 置空，不清空知识库）">恢复默认配置</button>
@@ -629,6 +671,9 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   <button data-action="rename" id="ctxRename"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg><span class="ctx-mi-label">重命名</span><span class="ctx-mi-accel">F2</span></button>
   <button data-action="copy-name" id="ctxCopyName"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="ctx-mi-label">复制名称</span><span class="ctx-mi-accel">Ctrl+Shift+C</span></button>
   <button data-action="copy-path" id="ctxCopyPath"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span class="ctx-mi-label">复制路径</span><span class="ctx-mi-accel">Ctrl+Shift+P</span></button>
+  <div class="ctx-sep" id="ctxSepMedia"></div>
+  <button data-action="split-audio" id="ctxSplitAudio"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="8.1" y1="8.1" x2="20" y2="20"/><line x1="8.1" y1="15.9" x2="20" y2="4"/></svg><span class="ctx-mi-label">切分音频</span><span class="ctx-mi-accel">Ctrl+Shift+A</span></button>
+  <button data-action="merge-videos" id="ctxMergeVideos"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l16 16"/><path d="M20 4L4 20"/><path d="M3 12h18"/></svg><span class="ctx-mi-label">合并视频</span><span class="ctx-mi-accel">Ctrl+Shift+M</span></button>
   <div class="ctx-sep" id="ctxSepDownload"></div>
   <button data-action="download-md" id="ctxDownloadMd"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="ctx-mi-label">下载 Markdown</span></button>
   <button data-action="download-docx" id="ctxDownloadDocx"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h3a1.5 1.5 0 0 1 0 3H8m0 0v4"/><path d="M15 13h3m-3 2h3"/></svg><span class="ctx-mi-label">下载为 Word</span></button>

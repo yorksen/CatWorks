@@ -57,6 +57,46 @@ def test_session_ext_dir_rejects_bad_sid(sess_files):
             uploads.session_ext_dir(bad)
 
 
+# ---------------------------------------------------------------- 音频切片联动删除
+
+def test_delete_temp_audio_cascades_splits(sess_files):
+    """删除会话临时音频时，联动删除 audio_split/<源key无后缀>/ 整个目录。"""
+    session_dir = sess_files.SESSION_FILES_DIR / "sid1"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    audio = session_dir / "music.mp3"
+    audio.write_bytes(b"ID3")
+    split_dir = session_dir / "audio_split" / "music"
+    split_dir.mkdir(parents=True)
+    (split_dir / "seg_001.wav").write_bytes(b"RIFF")
+    assert sess_files.delete_session_ext_file("sid1", "music.mp3") is True
+    assert not audio.exists()
+    assert not split_dir.exists()
+
+
+def test_delete_temp_audio_keeps_other_splits(sess_files):
+    """只清理被删音频自己的切片目录，其他音频的切片不受影响。"""
+    session_dir = sess_files.SESSION_FILES_DIR / "sid1"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / "a.mp3").write_bytes(b"ID3")
+    (session_dir / "b.mp3").write_bytes(b"ID3")
+    keep = session_dir / "audio_split" / "b"
+    keep.mkdir(parents=True)
+    (keep / "seg_001.wav").write_bytes(b"RIFF")
+    assert sess_files.delete_session_ext_file("sid1", "a.mp3") is True
+    assert keep.exists() and (keep / "seg_001.wav").is_file()
+
+
+def test_delete_non_audio_does_not_touch_splits(sess_files):
+    session_dir = sess_files.SESSION_FILES_DIR / "sid1"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / "notes.md").write_text("x", encoding="utf-8")
+    split_dir = session_dir / "audio_split"
+    split_dir.mkdir(parents=True, exist_ok=True)
+    (split_dir / "keep.wav").write_bytes(b"RIFF")
+    assert sess_files.delete_session_ext_file("sid1", "notes.md") is True
+    assert (split_dir / "keep.wav").is_file()
+
+
 # ---------------------------------------------------------------- 回读与安全
 
 def test_load_rejects_traversal_and_missing(sess_files):

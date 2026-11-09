@@ -67,6 +67,7 @@ from sources.agents.agent_context import (
 )
 from sources.agents.tools_fileops import FILEOPS_TOOLS
 from sources.imggen.tools import IMAGE_TOOLS
+from sources.mediaops.tools import MEDIA_TOOLS
 from sources.video.tools import VIDEO_TOOLS
 
 MODEL = app_core.MODEL  # 单一来源：app_core 从配置读取，refresh_clients 时同步刷新
@@ -317,7 +318,7 @@ def mermaid_syntax(diagram_type: str) -> str:
 
 TOOLS = ([entity_retrieve, vector_retrieve, hybrid_retrieve,
           get_current_datetime, mermaid_syntax] + FILEOPS_TOOLS + IMAGE_TOOLS
-         + VIDEO_TOOLS)
+         + VIDEO_TOOLS + MEDIA_TOOLS)
 
 
 # 3 个知识库检索 @tool 的工具名；mode='none'（禁用知识库）时不注册给大模型
@@ -329,6 +330,46 @@ _RETRIEVAL_TOOL_NAMES = {
 _IMAGE_TOOL_NAMES = {"generate_image", "edit_image"}
 # 视频生成工具：同样按新增 metadata 下发视频卡片，并单独计时
 _VIDEO_TOOL_NAMES = {"generate_video"}
+# 媒体操作工具：提帧返回图片卡片、合并返回视频卡片，均按新增 metadata 下发
+_MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos"}
+
+# 媒体类工具的关键入参：工具气泡只显示提示词摘要，会话日志另存这些字段，
+# 便于事后核对本次到底走了首帧模式还是参考图模式、引用了哪些素材、产物如何命名。
+_MEDIA_LOG_FIELDS = (
+    "source", "sources", "duration", "resolution", "ratio",
+    "first_frame", "last_frame", "references", "audio_url", "name",
+    "segment_seconds", "which", "target_path", "path",
+)
+
+
+def _media_log_detail(name, inp, summary):
+    """返回视频/媒体工具的日志输入明细；非媒体工具或无可记录字段时返回空串。"""
+    if name not in _VIDEO_TOOL_NAMES and name not in _MEDIA_TOOL_NAMES:
+        return ""
+    if not isinstance(inp, dict):
+        return ""
+    parts = []
+    for key in _MEDIA_LOG_FIELDS:
+        value = inp.get(key)
+        if value in (None, "", [], 0):
+            continue
+        if key == "path" and summary.startswith(str(value)):
+            continue  # 摘要已包含该路径，避免重复
+        if isinstance(value, (list, tuple)):
+            text = "[" + ", ".join(str(v) for v in value) + "]"
+            if len(value) > 1:
+                text += f"（共 {len(value)} 项）"
+        else:
+            text = str(value)
+            if key == "audio_url" and len(text) > 80:
+                text = text[:80] + "…"
+        parts.append(f"{key}={text}")
+    if not parts:
+        return ""
+    joined = "; ".join(parts)
+    return f"{summary} | {joined}" if summary else joined
+
+
 # 图像工具连续失败熔断上限：达到后本轮问答直接收尾，防止无限重试
 IMAGE_FAIL_LIMIT = 2
 # 视频工具单次耗时很长且非幂等：失败 1 次即终止本轮，绝不自动重试
@@ -1301,14 +1342,20 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                 else:
                     q = str(inp)[:100]
                 _safe_print(f"[工具调用] {name}: {q}")
-                if name in _IMAGE_TOOL_NAMES or name in _VIDEO_TOOL_NAMES:
+                if (name in _IMAGE_TOOL_NAMES or name in _VIDEO_TOOL_NAMES
+                        or name in _MEDIA_TOOL_NAMES):
                     run_id = event.get("run_id") or ""
                     tool_meta_baseline[run_id] = len(_metadata_list())
                     if name in _IMAGE_TOOL_NAMES:
                         img_run_start[run_id] = time.monotonic()
-                    else:
+                    elif name in _VIDEO_TOOL_NAMES:
                         video_run_start[run_id] = time.monotonic()
-                yield {"type": "tool_call", "tool": name, "input": q}
+                # 媒体工具额外携带日志明细（前端气泡仍用简短摘要 input）
+                ev = {"type": "tool_call", "tool": name, "input": q}
+                detail = _media_log_detail(name, inp, q)
+                if detail:
+                    ev["log_input"] = detail
+                yield ev
 
             elif etype == "on_tool_end":
                 name = event.get("name") or ""
@@ -1332,7 +1379,8 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                 _metas = _metadata_list()
                 if name in _RETRIEVAL_TOOL_NAMES and _metas:
                     meta = _metas[-1]
-                elif name in _IMAGE_TOOL_NAMES or name in _VIDEO_TOOL_NAMES:
+                elif (name in _IMAGE_TOOL_NAMES or name in _VIDEO_TOOL_NAMES
+                      or name in _MEDIA_TOOL_NAMES):
                     # 图像/视频工具只在成功时 _append_metadata；仅当本次调用确实新增了条目
                     # 才透传，失败调用（返回「错误：…」）不下发对应卡片
                     base = tool_meta_baseline.pop(event.get("run_id") or "", len(_metas))

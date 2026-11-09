@@ -312,16 +312,34 @@ def test_stream_tool_call_input_summary(monkeypatch):
                "data": {"input": {"prompt": "一只橘猫走过绿荫街道", "path": ""}}}
         yield {"event": "on_tool_start", "name": "generate_video",
                "data": {"input": {"prompt": "长" * 100}}}
+        # 媒体工具：气泡仍用简短摘要，log_input 另存素材参数便于事后审计
+        yield {"event": "on_tool_start", "name": "generate_video",
+               "data": {"input": {"prompt": "首帧开场", "duration": 5,
+                                  "ratio": "16:9", "first_frame": "img_red.png"}}}
+        yield {"event": "on_tool_start", "name": "merge_videos",
+               "data": {"input": {"sources": ["seg_002.mp4", "seg_001.mp4"]}}}
 
     agent = _FakeStreamAgent(_events)
     monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
-    inputs = [e["input"] for e in _run_stream(agent) if e["type"] == "tool_call"]
+    events = [e for e in _run_stream(agent) if e["type"] == "tool_call"]
+    inputs = [e["input"] for e in events]
     assert inputs[0] == "查一下"
     assert inputs[1] == "a.md（3 字符）"
     assert inputs[2] == "a.md → b.md"
     assert inputs[3] == "报告（终稿）.docx"          # 文件读取工具取 name（不再显示空串）
     assert inputs[4] == "标准.pdf offset=8000"        # 分页读取附起始偏移
     assert inputs[5] == "x" * 100  # 非 dict 输入截断至 100 字符
+    assert "log_input" not in events[0]              # 非媒体工具不带明细字段
+
+    # generate_video：无媒体参数时不带明细；有参数时明细含全部关键入参
+    assert "log_input" not in events[6]
+    assert "log_input" not in events[7]
+    detail = events[8]["log_input"]
+    assert inputs[8] == "首帧开场"                    # 前端气泡保持简短
+    assert "duration=5" in detail and "ratio=16:9" in detail
+    assert "first_frame=img_red.png" in detail
+    # merge_videos：摘要为空时明细直接列出素材清单（含自然顺序）
+    assert events[9]["log_input"] == "sources=[seg_002.mp4, seg_001.mp4]（共 2 项）"
     assert inputs[6] == "一只橘猫走过绿荫街道"          # 生成类工具回退取 prompt
     assert inputs[7] == "长" * 60                    # prompt 摘要截断至 60 字符
 

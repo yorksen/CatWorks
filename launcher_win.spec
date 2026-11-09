@@ -47,6 +47,11 @@ COLLECT_PACKAGES = [
     # pypdfium2_raw 内的 pdfium.dll，否则打包后图形与扫描页无法渲染。
     "pypdfium2",
     "pypdfium2_raw",
+    # imageio-ffmpeg：自带静态 ffmpeg 二进制（binaries 子目录），
+    # 音频切分 / 视频提帧 / 合并依赖它，必须随包收集否则运行时报缺失。
+    "imageio_ffmpeg",
+    # oss2：纯 Python OSS SDK（含 crcmod 扩展），媒体托管上传/删除用。
+    "oss2",
     # ── Windows 原生 WebView 后端 ─────────────────────────────────────
     # webview：含 webview/lib 下的 WebView2 交互 DLL 与 js 资源
     "webview",
@@ -121,6 +126,10 @@ project_modules = [
     "sources.webui.api_config",
     "sources.webui.api_assets", "sources.webui.api_ask", "sources.webui.api_files",
     "sources.webui.api_misc",
+    # 媒体操作与 OSS 托管（新增模块）
+    "sources.mediaops.ffmpeg", "sources.mediaops.naming",
+    "sources.mediaops.resolve", "sources.mediaops.tools",
+    "sources.osshost.client",
     "sources.webui.handler", "sources.webui.app",
 ]
 hiddenimports += project_modules

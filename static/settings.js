@@ -86,6 +86,11 @@ const VIDEO_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1800, 2700, 3600];
 function fmtImageTimeoutChoice(v) {
   return (Number(v) / 60) + ' 分钟';
 }
+// 参考音频切分长度档位（秒）：0 = 跟随当前视频模型画像
+const AUDIO_SPLIT_CHOICES = [0, 5, 10, 15];
+function fmtAudioSplitChoice(v) {
+  return Number(v) === 0 ? '跟随模型' : (Number(v) + ' 秒');
+}
 // 并发数取值 + 校验：必须是 1~100 的整数，非法返回 null
 function getWorkerValue() {
   const raw = getModelValue(document.getElementById('cfgWorkers'), document.getElementById('cfgWorkersCustom'));
@@ -296,6 +301,7 @@ async function openSettings() {
   fillChoiceSelect(document.getElementById('cfgImgGenTimeout'), IMAGE_TIMEOUT_CHOICES, 300, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgImgEditTimeout'), IMAGE_TIMEOUT_CHOICES, 300, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgVideoTimeout'), VIDEO_TIMEOUT_CHOICES, 1800, fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'), AUDIO_SPLIT_CHOICES, 0, fmtAudioSplitChoice);
   document.getElementById('cfgMaxRounds').innerHTML = '';
   document.getElementById('cfgMaxTokens').innerHTML = '';
   try {
@@ -331,6 +337,15 @@ async function openSettings() {
     fillChoiceSelect(document.getElementById('cfgVideoTimeout'),
                      j.video_timeout_choices || VIDEO_TIMEOUT_CHOICES,
                      c.video_gen_timeout || 1800, fmtImageTimeoutChoice);
+    fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'),
+                     j.audio_split_seconds_choices || AUDIO_SPLIT_CHOICES,
+                     c.audio_split_seconds || 0, fmtAudioSplitChoice);
+    // 阿里云 OSS 媒体托管（可选）
+    document.getElementById('cfgOssAccessKeyId').value = c.oss_access_key_id || '';
+    document.getElementById('cfgOssAccessKeySecret').value = c.oss_access_key_secret || '';
+    document.getElementById('cfgOssBucket').value = c.oss_bucket || '';
+    document.getElementById('cfgOssEndpoint').value = c.oss_endpoint || '';
+    document.getElementById('ossStatus').textContent = '';
     // 提供方与本地连接信息
     document.getElementById('cfgLlmProvider').value = c.llm_provider || 'dashscope';
     document.getElementById('cfgEmbProvider').value = c.embedding_provider || 'dashscope';
@@ -404,6 +419,11 @@ async function openSettings() {
       video_model: 'wan3.0-video',
       video_dashscope_api_key: '',
       video_gen_timeout: 1800,
+      audio_split_seconds: 0,
+      oss_access_key_id: '',
+      oss_access_key_secret: '',
+      oss_bucket: 'cat-workshop-media',
+      oss_endpoint: 'oss-cn-beijing.aliyuncs.com',
       rebuild_max_workers: c.rebuild_max_workers || 8,
       agent_max_rounds: c.agent_max_rounds || 30,
       llm_max_tokens: c.llm_max_tokens || 8192,
@@ -420,11 +440,13 @@ async function openSettings() {
       video_model_choices: j.video_model_choices || [],
       image_timeout_choices: j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
       video_timeout_choices: j.video_timeout_choices || VIDEO_TIMEOUT_CHOICES,
+      audio_split_seconds_choices: j.audio_split_seconds_choices || AUDIO_SPLIT_CHOICES,
       rebuild_worker_choices: j.rebuild_worker_choices || [],
       agent_max_rounds_choices: j.agent_max_rounds_choices || [],
       llm_max_tokens_choices: j.llm_max_tokens_choices || [],
     };
   } catch (e) {
+    console.error('[设置] 加载配置失败', e);
     showToast('加载配置失败', 'error');
   }
 }
@@ -466,6 +488,13 @@ function resetToDefaultConfig() {
                    d.image_timeout_choices, d.image_edit_timeout, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgVideoTimeout'),
                    d.video_timeout_choices, d.video_gen_timeout, fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'),
+                   d.audio_split_seconds_choices, d.audio_split_seconds, fmtAudioSplitChoice);
+  document.getElementById('cfgOssAccessKeyId').value = d.oss_access_key_id;
+  document.getElementById('cfgOssAccessKeySecret').value = d.oss_access_key_secret;
+  document.getElementById('cfgOssBucket').value = d.oss_bucket;
+  document.getElementById('cfgOssEndpoint').value = d.oss_endpoint;
+  document.getElementById('ossStatus').textContent = '';
   document.getElementById('cfgLlmProvider').value = d.llm_provider;
   document.getElementById('cfgEmbProvider').value = d.embedding_provider;
   document.getElementById('cfgLlmLocalModel').value = d.llm_local_model;
@@ -569,6 +598,63 @@ document.getElementById('settingsGear').addEventListener('click', openSettings);
 document.getElementById('aboutBtn').addEventListener('click', showAboutView);
 document.getElementById('btnAboutBack').addEventListener('click', hideAboutView);
 
+// OSS 操作：测试连接只验证 Endpoint 是否可达，创建只创建 Bucket；
+// 两者均读取界面当前值，无需先点「应用」
+function ossPayload() {
+  return {
+    oss_access_key_id: document.getElementById('cfgOssAccessKeyId').value.trim(),
+    oss_access_key_secret: document.getElementById('cfgOssAccessKeySecret').value.trim(),
+    oss_bucket: document.getElementById('cfgOssBucket').value.trim(),
+    oss_endpoint: document.getElementById('cfgOssEndpoint').value.trim(),
+  };
+}
+
+async function runOssAction(btnId, url, required, busyText, pendingText) {
+  const btn = document.getElementById(btnId);
+  const status = document.getElementById('ossStatus');
+  const labels = {
+    oss_access_key_id: 'AccessKey ID',
+    oss_access_key_secret: 'AccessKey Secret',
+    oss_bucket: 'Bucket',
+    oss_endpoint: 'Endpoint',
+  };
+  const payload = ossPayload();
+  const missing = required.filter(k => !payload[k]);
+  if (missing.length) {
+    status.textContent = '请先填写：' + missing.map(k => labels[k]).join('、');
+    status.style.color = '#b45309';
+    return;
+  }
+  btn.disabled = true;
+  const oldText = btn.textContent;
+  btn.textContent = busyText;
+  status.textContent = pendingText;
+  status.style.color = '#6b7280';
+  try {
+    const r = await fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const j = await r.json().catch(() => ({}));
+    const ok = !!(r.ok && j.ok);
+    status.textContent = j.message || j.error || (ok ? '操作成功' : '操作失败');
+    status.style.color = ok ? '#047857' : '#b91c1c';
+  } catch (e) {
+    status.textContent = '操作失败：无法访问本地服务';
+    status.style.color = '#b91c1c';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldText;
+  }
+}
+
+document.getElementById('btnOssTest').addEventListener('click', () =>
+  runOssAction('btnOssTest', '/api/oss/test', ['oss_endpoint'],
+    '测试中…', '正在连接 Endpoint…'));
+document.getElementById('btnOssCreate').addEventListener('click', () =>
+  runOssAction('btnOssCreate', '/api/oss/create',
+    ['oss_access_key_id', 'oss_access_key_secret', 'oss_bucket', 'oss_endpoint'],
+    '创建中…', '正在创建 Bucket…'));
 // 取消：不保存，直接回到聊天页
 document.getElementById('btnSettingsCancel').addEventListener('click', hideSettingsView);
 // 恢复默认配置：将表单重置为打开设置时的快照（API Key 置空）
@@ -714,6 +800,11 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     video_model: videoModel,
     video_dashscope_api_key: document.getElementById('cfgVideoDashKey').value.trim(),
     video_gen_timeout: parseInt(document.getElementById('cfgVideoTimeout').value, 10) || 1800,
+    audio_split_seconds: parseInt(document.getElementById('cfgAudioSplitSeconds').value, 10) || 0,
+    oss_access_key_id: document.getElementById('cfgOssAccessKeyId').value.trim(),
+    oss_access_key_secret: document.getElementById('cfgOssAccessKeySecret').value.trim(),
+    oss_bucket: document.getElementById('cfgOssBucket').value.trim(),
+    oss_endpoint: document.getElementById('cfgOssEndpoint').value.trim(),
     system_prompt: document.getElementById('cfgSystemPrompt').value,
     expose_network: document.getElementById('cfgExposeNetwork').checked,
     retrieval_threshold: Number(document.getElementById('cfgThreshold').value),
@@ -730,6 +821,11 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
       body: JSON.stringify(payload),
     });
     const j = await r.json();
+    // OSS 自动建桶结果：保存时后端发现 Bucket 不存在会自动创建，这里单独提示，
+    // 建桶失败用警示样式但不影响「设置已保存」的结论
+    if (j.ok && j.oss && j.oss.message) {
+      setTimeout(() => showToast('OSS：' + j.oss.message, !j.oss.ok), 400);
+    }
     if (j.ok && j.applied) {
       if (j.embedding_changed) {
         // 向量化模型变更：旧向量库与新模型不兼容，提示重建并常驻警告

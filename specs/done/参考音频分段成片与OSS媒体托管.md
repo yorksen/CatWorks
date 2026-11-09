@@ -1,0 +1,295 @@
+# 参考音频分段成片与 OSS 媒体托管
+
+> 状态：done（已实现并验证，全量测试通过）
+> 关联：`specs/done/视频生成.md`、`specs/done/图片默认临时落盘与气泡删除清理.md`
+
+## 一、功能描述
+
+### 1. 背景与目标
+
+wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / `oss://` URL，且单段限 1~15 秒、≤15MB；模型单次生成上限 15 秒。本地音频（聊天上传或资产文件）无法直接作为参考，长音频也无法一次成片。
+
+本期目标：打通「本地音频 → 切片 → 临时上传 OSS → 逐段参考生成 → 首尾帧衔接 → OSS 即删」的完整链路：
+
+1. 设置页新增阿里云 OSS 配置（可选），作为本地媒体转公网 URL 的通用托管通道（后续参考视频、视频编辑复用同一通道）；
+2. 新增**音频切分工具**，把本地音频按生效切分长度（默认「跟随模型」，取当前模型画像的音频上限，wan3.0-video=15s）切成编号的子音频，供 LLM 依次参考生成多个编号子视频；
+3. 新增**视频首尾帧提取工具**，提取首帧/尾帧图片，用于相邻子视频的衔接（上一段尾帧 = 下一段首帧）；
+4. 新增**排序工具 `sort_media`**，把音频/视频按文件名编号升序排好并返回可照抄清单，LLM 逐段引用或合并前必须先调用，不自行推断顺序；
+5. 新增**视频合并工具**，把编号子视频按文件名编号从小到大合并为长视频（默认临时、按需落盘），资产面板右键支持多选视频直接合并（结果落资产）；
+6. OSS 对象**即传即删**：仅在提交某段生成任务前上传对应切片，该段任务结束（成功或失败）后立即删除，控制存储成本；
+7. 资产面板右键菜单新增「切分音频」「合并视频」，支持对选中的 1..N 个资产文件手动处理；
+8. 删除联动：会话临时音频被删除时其子音频一并删除；资产音频删除不联动。
+
+### 2. 设置页改动
+
+**2.1 OSS 媒体托管组（外部服务卡片）**
+
+- 位置：设置页「外部服务」卡片内，Tavily 设置项之后，以「阿里云 OSS 媒体托管（可选）」小标题
+  另起一组，不额外加分割线；除 AccessKey Secret 下方外，其余字段不显示说明文字。
+- AccessKey Secret 下方提示「没有 AccessKey？」并附 RAM 控制台申请链接
+  （`https://ram.console.aliyun.com/manage/ak`，新窗口打开），与其他 DashScope Key 的申请提示样式一致。
+- 字段顺序与布局（Bucket 在后、Endpoint 在前，按钮与输入框同行）：
+
+  | 配置键 | 界面 | 说明 |
+  | --- | --- | --- |
+  | `oss_access_key_id` | 明文输入框 | RAM 子账号 AccessKey ID |
+  | `oss_access_key_secret` | password 输入框 | AccessKey Secret |
+  | `oss_endpoint` | 下拉（常见地域）+ 可手填；行尾「测试连接」按钮 | 默认 `oss-cn-beijing.aliyuncs.com`；不允许带 `http://` 前缀 |
+  | `oss_bucket` | 明文输入框；行尾「创建」按钮 | 默认 `cat-workshop-media`（全局唯一） |
+
+  「测试连接」与「创建」两个按钮宽度、高度一致（96×38），分别与所在行输入框等高。
+- **是否启用 OSS 只看 AccessKey ID / AccessKey Secret 是否都已配置**（两者同时非空即视为启用）。
+  Bucket 与 Endpoint 具有默认值：保存为空串时归一为默认值（北京节点 + `cat-workshop-media`），
+  因此不能以这两个字段是否有值来判断启用状态；只有 AK/SK 为空时才判定为「未配置 OSS」并跳过媒体托管。
+
+- 两个按钮职责分离，状态文案共用一个提示区（Bucket 行下方）：
+  1. 「测试连接」（只要求 Endpoint）→ `POST /api/oss/test`：向 `https://<endpoint>/` 发起 HEAD 探测。任何 HTTP 状态码（含 403 匿名拒绝）都视为 Endpoint 可达，提示「连接成功（xxx 可达）」；DNS 解析失败、连接超时、TLS 错误提示「无法连接 xxx」及原因。该操作不依赖 AccessKey，也不检查 Bucket 是否存在。
+  2. 「创建」（要求 4 项齐全）→ `POST /api/oss/create`：Bucket 已存在 → 提示「Bucket 已存在，无需创建」；不存在 → 创建（私有 ACL + 生命周期规则：`audio/`、`video/` 前缀的**对象** 7 天后自动删除）后提示「已创建 Bucket」；名称被他人占用 → 提示换名；权限/网络错误 → 中文原因。
+     注意：7 天规则只清理 Bucket 内的文件，**Bucket 本身永久有效**，一次创建后无需再触发；该兜底策略是自建规则，非阿里云默认行为。
+  3. 所需项未填齐 → 前端直接提示缺哪几项，不发请求。
+- 两个按钮均使用界面当前值，无需先点「应用」；但不会自动保存配置。
+- **保存设置时自动建桶**：为避免用户填了 Bucket 名称却忘记点「创建」，点「保存设置」时若 OSS 四项本次有变化且 AK/SK 齐全，后端会自动创建该 Bucket（已存在则提示无需创建），建桶结果随保存提示；建桶失败不影响配置保存。OSS 四项未变化或 AK/SK 缺失时不发起任何 OSS 请求。
+- 未配置 OSS 不影响其他功能；仅当 LLM 需要把本地音频作为参考时才报错引导（见 §3.4）。
+
+**2.2 音频切分长度下拉（视频生成模型卡片）**
+
+- 位置：「视频生成最大等待时间」下拉正下方。
+- 配置键 `audio_split_seconds`，下拉取值 **跟随模型 / 5 / 10 / 15 秒**，默认 **跟随模型**。
+- 「跟随模型」= 读取当前所选视频模型能力画像新增字段 `audio_max_seconds`（wan3.0-video = 15s）；切换模型自动跟随，用户无需重设。
+- 画像为静态内置表，**不会随 DashScope 新模型自动更新**：未收录的新模型走保守画像（`audio_input=False`），此时「跟随模型」直接提示「当前模型不支持参考音频」，需我们在画像表中补录后才可用。
+- 手动选 5/10/15 时，若超过当前画像 `audio_max_seconds`，切分工具与 `generate_video` 均直接报错，不静默提交。
+- 非法值读取时归一为「跟随模型」。
+- 该长度是切分工具与提示词的唯一依据。
+
+### 3. 新工具（LLM @tool）
+
+新建模块 `sources/mediaops/`（ffmpeg 封装 + 切分/提帧工具）与 `sources/osshost/`（OSS 上传、删除、连接测试）。
+
+**3.1 `split_audio(source, segment_seconds=0)`**
+
+- `source` 支持两种输入（与现有视频工具参考图的解析规则一致）：
+  - 会话临时音频 key（聊天上传，`SessionFiles/<sid>/<stem>.<hash8>.<ext>`）；
+  - 资产音频相对路径（如 `music/theme.mp3`）。
+- `segment_seconds` 缺省（0/空）时解析顺序：配置为「跟随模型」→ 取当前模型画像 `audio_max_seconds`；配置为具体秒数 → 取该值；显式传参则优先于两者，限定 1~60。
+- 最终切分长度必须 ≤ 当前模型画像 `audio_max_seconds`（画像不支持音频时直接报错「当前视频模型不支持参考音频」）；超限报错并提示改用更短长度或更换模型。
+- 支持输入后缀：`.wav/.mp3/.m4a/.aac`（与聊天上传白名单一致）。
+- 输出统一转码为 **wav**（保留源声道与采样率），按 `seg_001.wav, seg_002.wav…` 编号：
+  - 源为会话临时音频 → 输出到 `SessionFiles/<sid>/audio_split/<源key去掉后缀>/seg_NNN.wav`；
+  - 源为资产音频 → 输出到资产目录源文件旁 `<源stem>_splits/seg_NNN.wav`，并触发 `file_ops` 刷新资产树。
+- 时长 ≤ 切分长度时产出 1 段（仍按 seg_001 命名，不报错）；空文件/无法解码/时长读取失败 → 「错误：」开头中文说明。
+- 已存在的同名切片会被覆盖重切（同一源重复切分先清空目标目录再写），保证编号连续无残留。
+- 返回正文列出：源、切分长度、总时长、各切片 key/相对路径与时长。
+
+**3.2 `extract_video_frames(source, which="both", path="")`**
+
+- `source` 同样支持会话临时视频 key 与资产视频相对路径；`which` ∈ `first|last|both`。
+- 输出 PNG（分辨率同视频），默认写会话临时目录 `SessionFiles/<sid>/images/frames/<视频stem>_first.png` / `_last.png`，storage=temp，聊天中以 `/api/session_ext_image` 引用。
+- `path` 非空（用户直接或间接要求落盘）时写入资产目录（规则与图片落盘一致：传目录自动命名、同名避让、触发 `file_ops`）；已提取的临时帧事后要求落盘时，LLM 复用现有 `save_image_to_assets`，不在本工具内重复实现。
+- 提取失败（非 mp4、无法解码）→ 「错误：」开头说明，不留半成品。
+
+**3.3 OSS 上传/删除（内部函数，非 @tool）**
+
+- `sources/osshost/` 暴露：`test_or_create_bucket(cfg) -> (ok, msg)`、`upload_local(path, key_prefix) -> (signed_url, object_key, err)`、`delete_object(object_key)`。
+- 依赖官方 `oss2` SDK；签名 URL 有效期 2 小时（覆盖单段最长生成等待）。
+- 对象键：`audio/<sid>/<yyyymmdd-HHMMSS>-<rand6>.wav`。
+- 读配置失败/未配置 → 返回统一错误「尚未配置 OSS 媒体托管（设置页 → 外部服务）」。
+
+**3.4 参考本地音频的生成链路（改 `generate_video`）**
+
+- `generate_video` 的 `audio_url` 扩展为「音频引用」：除原有公网 URL 外，允许传会话临时音频 key 或资产音频相对路径。
+- 判定为本地引用时的流程（全部在工具内完成，LLM 无感）：
+  1. 校验 OSS 已配置，否则返回「错误：参考本地音频需先配置 OSS 媒体托管（设置页 → 外部服务），或改传公网音频 URL」；
+  2. 校验切片时长 ≤ 当前模型画像 `audio_max_seconds`、大小 ≤15MB、后缀 wav/mp3（超长时提示先调用 `split_audio`，不自动切）；
+  3. 上传 OSS → 得签名 URL；
+  4. 按现有流程提交/轮询/下载；
+  5. `finally` 阶段删除 OSS 对象（成功、失败、超时、下载失败均删；删除失败仅记日志，不影响主流程返回）。
+- 公网 URL 输入行为完全不变。
+
+**3.5 编号与命名规则（子音频 + 子视频，重要）**
+
+整条分段链路（切分 → 逐段参考生成 → 合并）的正确性完全依赖编号，必须全链路统一：
+
+- **子音频编号**：`split_audio` 输出统一命名为 `seg_NNN.wav`：
+  - 编号**三位补零**起步（`seg_001`、`seg_002`、…）；段数超过 999 时位数自然扩展（`seg_1000`），不截断、不报错；
+  - 编号与源音频时间轴严格一一对应：`seg_001` = [0, L)、`seg_002` = [L, 2L)、…（L 为切分长度），跳段/乱序即视为 bug；
+  - 目录隔离源：临时侧 `SessionFiles/<sid>/audio_split/<源key无后缀>/seg_NNN.wav`，资产侧 `<源stem>_splits/seg_NNN.wav`——多音频并存时靠目录区分，文件名编号不会因来源不同而冲突；
+  - 重切同一源先清空目录再写，保证编号连续无残留；
+  - `split_audio` 返回正文必须按编号**升序**列出「seg_NNN → 起止时间 → key/相对路径」清单，作为 LLM 逐段引用的唯一依据。
+- **逐段引用顺序**：LLM 参考子音频生成视频时，必须按 seg 编号**从小到大依次**作为 `generate_video` 的音频引用（先 seg_001、再 seg_002、…），不得乱序、不得跳段；每段对应的提示词应与该时间段在剧本/动作设计中的分镜对应。
+- **子视频命名与 `generate_video` 的 `name` 参数**：
+  - `generate_video` 新增可选参数 `name`：仅指定产物文件主名（不含目录、不含后缀），临时与资产模式均生效；缺省保持现有 `视频-<YYYYMMDD-HHmmss>` 自动命名不变。非法字符（`\/:*?"<>|`）清洗为 `_`，最长 60 字符；同名仍按既有规则自动追加 ` (1)`；
+  - 分段成片时 LLM 必须为每段传 `name="<主题>_seg_NNN"`，**编号与其参考的子音频完全同号**（参考 `seg_002.wav` 生成的视频就叫 `<主题>_seg_002.mp4`），不得重新从 001 起；
+- **排序算法**（工具与右键菜单共用，放 `sources/mediaops/`）：**自然排序**——把文件名切成数字段与非数字段，数字按数值比较、文本按字典序（`seg_2` < `seg_010`）；无数字时退化为文件名字典序。排序只看文件名，不看目录。
+
+**3.6 `sort_media(sources)`（@tool）**
+
+- 用途：把「按编号正确定序」封装成工具，让 LLM **先排序、再依序使用或合并**，不靠模型自己判断。
+- `sources`：媒体引用列表（≥2 个），每项为会话临时 key 或资产相对路径；**允许音频、视频混合**，也允许两种来源混合。
+- 行为：逐个解析校验（存在性、后缀属于音频/视频白名单），任一不可读 → 「错误：」开头并列出失败项，不返回顺序；校验通过后按 §3.5 自然排序规则重排（与传入顺序无关）。
+- 返回正文必须是**机器可照抄的顺序清单**：`排序结果（共 N 项，按文件名编号升序）：1. <key/相对路径>｜2. …`，并附「可直接按此顺序逐段引用或传入 `merge_videos`」提示；若传入顺序与排序结果不同，额外注明「已重排」。
+- 本工具只排序与校验，不移动、不复制、不删除任何文件。
+
+**3.7 `merge_videos(sources, path="")`（@tool）**
+
+- `sources`：视频引用列表（≥2 个），每项为会话临时视频 key（`videos/…mp4`）或资产相对路径，**允许两种来源混合**；逐个按现有两级根解析，任一不可读/非 mp4 → 「错误：」开头并列出失败项，不产生输出。
+- 合并顺序：内部仍按 §3.5 自然排序重排（**不信任传入顺序**，作为兜底）；返回正文列出实际合并顺序供核对；若传入顺序与排序结果不同，注明「已按编号重排」。
+- 合并实现：ffmpeg concat demuxer，优先 `-c copy` 无损拼接；任一源流参数不一致导致 copy 失败时自动降级重编码（H.264 + AAC），返回正文注明「已重编码」。
+- 输出位置：默认写会话临时目录 `SessionFiles/<sid>/videos/合并-<YYYYMMDD-HHmmss>.mp4`，storage=temp；`path` 非空（用户直接或间接要求落盘）写资产目录，规则与 `generate_video` 落盘一致（目录自动命名、同名避让、`file_ops` 刷新）。已生成的临时合并结果事后要求落盘时复用 `save_video_to_assets`。
+- 源文件不因合并被删除；合并失败不留半成品。
+
+**3.8 提示词引导**
+
+- `_VIDEO_OPS_GUIDE` 新增「长音频分段成片流程」：
+  1. 用户要求按本地音频（聊天上传/资产文件）生成视频时，先 `split_audio` 切分（长度默认跟随当前视频模型画像的音频上限，用户在设置页选了具体秒数则按该值）；
+  2. **需要逐段引用或合并前，先调用 `sort_media` 对相关子音频/子视频排序**，以工具返回的顺序清单为准，不得自行推断顺序；
+  3. 严格按 `sort_media` 清单（即 seg 编号从小到大）依次把 `seg_001、seg_002…` 作为 `generate_video` 的音频引用逐段生成，不得乱序跳段；每段必须传 `name="<主题>_seg_NNN"`，编号与参考的子音频完全同号；
+  4. 第 2 段起，先对上一段子视频 `extract_video_frames(which="last")` 取尾帧，作为下一段的 `first_frame`，保证衔接；
+  5. 每段生成完成/失败后 OSS 切片自动删除，无需手动清理；
+  6. 未配置 OSS 时如实告知用户去设置页配置或改用公网 URL；
+  7. 各子视频一律 `path` 留空生成到会话临时目录（沿用「默认临时、按需落盘」）；仅当用户直接或间接要求保存时，才在生成时传 `path` 落盘，或对已生成的临时子视频调用 `save_video_to_assets` 拷贝到资产目录；禁止用通用文件工具搬运视频；
+  8. 用户要求合成完整长视频（或分段全部完成后用户明确表示要合并）时，**先 `sort_media` 排序，再把排序后的清单传给 `merge_videos`**；合并结果默认临时，落盘规则同上。
+- `SYSTEM_PROMPT_VIDEO` 同步补一条：本地音频参考必须先切分再逐段生成，禁止把整段长音频直接提交；逐段引用与合并前必须先调用 `sort_media` 获取编号顺序；分段产物默认临时存储，子视频命名必须带三位编号。
+- 切片/提帧结果均为临时产物，只有用户要求落盘时才写资产，禁止用通用文件工具搬运。
+
+### 4. 资产面板右键菜单「切分音频」与「合并视频」
+
+**4.1 切分音频**
+
+- 位置：资产列表右键菜单「复制路径」项之后，先加菜单分割线，再加「切分音频」项。
+- 可见性：仅当选中项**全部为音频文件**（`.wav/.mp3/.m4a/.aac`）时显示；支持多选（1..N）。
+- 行为：点击后调 `POST /api/assets/split_audio {sid, paths, segment_seconds}`（长度按生效规则：跟随模型取画像 `audio_max_seconds`，用户选了具体秒数则按该值），后端逐个切分（输出规则同 §3.1 资产分支），全部完成后统一 `file_ops` 刷新资产树；部分失败时返回每个文件的成功/失败明细。
+- 快捷键：建议 `Ctrl+Shift+A`（实现时如冲突另选并在菜单显示），菜单样式沿用无前置图标 + 尾部快捷键说明的既有规范。
+- 切分结果文件名冲突：目标 `_splits` 目录已存在时先清空重切（与工具行为一致）。
+
+**4.2 合并视频**
+
+- 位置：紧跟「切分音频」菜单项之后，**不再加分割线**。
+- 可见性：仅当选中项**全部为视频文件**（`.mp4/.m4v`）且数量 ≥2 时显示。
+- 行为：点击后调 `POST /api/assets/merge_videos {sid, paths}`，后端按 §3.5 自然排序（文件编号从小到大）合并（合并实现与 `merge_videos` 工具共用同一套 ffmpeg 逻辑，copy 优先、失败重编码）。
+- 输出位置：**资产目录**——第一个源文件所在目录，命名 `<首个源文件stem去编号>_合并.mp4`（如源为 `舞剑_seg_001.mp4…` 则输出 `舞剑_合并.mp4`），同名自动追加 ` (1)`；完成后 `file_ops` 刷新资产树，源文件保留。
+- 部分文件不可读/非 mp4 时整体中止并列出失败项，不产生输出；合并失败不留半成品。
+- 快捷键：建议 `Ctrl+Shift+M`，冲突则实现时另选。
+
+### 5. 删除联动
+
+- **会话临时音频被删除**（chip unlink、`/api/session_ext_files/delete`、会话整体删除）时：同步删除 `SessionFiles/<sid>/audio_split/<该音频key去掉后缀>/` 整个目录。实现上在 `delete_session_ext_file` 与批量删除接口内按命名约定定位切片目录并删除。
+- **资产音频删除**：不联动删除 `_splits/` 目录，由用户在资产面板自行删除（资产树中可见）。
+- 临时子视频/帧图片的清理沿用既有 `data-temp-key` 气泡删除逻辑，不新增规则。
+
+### 6. 依赖与打包
+
+- 新增 Python 依赖：`oss2`（OSS 客户端）、`imageio-ffmpeg`（自带静态 ffmpeg/ffprobe 二进制，免用户安装；切片与提帧统一调其子进程）。Windows 与 macOS（含 ARM64）均有官方 wheel，打包时随 PyInstaller 一并收集，需验证 macOS 下签名/公证不受影响。
+- 不引入 pydub 等纯封装库。
+
+### 7. 非目标
+
+- 不做 OSS 文件管理界面（Bucket 内容仅在阿里云控制台查看）；
+- 不做按 DashScope 实时模型列表自动同步画像（官方无能力元数据接口，新模型仍需人工补录画像条目）；
+- 不做参考视频（`reference_video`）与视频编辑接入（仅预留 OSS 通道复用）；
+- 不改动公网 URL 参考音频的现有行为。
+
+## 二、验收标准
+
+**设置页与配置**
+
+- [x] AC-1 「外部服务」卡片 Tavily 之后出现「阿里云 OSS 媒体托管（可选）」组（不加分割线，4 字段），字段顺序为 AccessKey ID → AccessKey Secret → Endpoint → Bucket；Endpoint 行尾「测试连接」、Bucket 行尾「创建」，两按钮等宽等高（96×38）且与所在行输入框同行等高；仅 AccessKey Secret 下方显示「没有 AccessKey？」RAM 申请链接；刷新后值持久保留，密钥字段以 password 显示。
+- [x] AC-2 「测试连接」只探测 Endpoint 是否可达（匿名被 403 拒绝也算可达），不校验 Bucket；「创建」只创建 Bucket：不存在 → 创建（私有 ACL + 7 天生命周期）并提示；已存在 → 「已存在，无需创建」；名被占用/权限不足/网络错误 → 中文原因；缺项 → 提示缺哪几项。
+- [x] AC-2b 保存设置时若 OSS 四项本次有变化且 AK/SK 齐全 → 自动创建 Bucket（已存在则提示无需创建），结果随保存响应回传并在界面提示；建桶失败不阻塞配置保存；OSS 四项未变化或 AK/SK 缺失时不发起任何 OSS 网络请求。
+- [x] AC-2c 是否启用 OSS 只看 AK/SK 是否同时非空；Bucket / Endpoint 留空保存时归一为默认 `cat-workshop-media` / `oss-cn-beijing.aliyuncs.com`，不得以这两个字段是否有值判断启用状态。
+- [x] AC-3 视频模型卡片出现「音频切分长度」下拉（跟随模型 / 5 / 10 / 15，默认跟随模型），保存生效；非法值归一为跟随模型。
+- [x] AC-3b 切换视频模型（如 wan3.0-video → 不支持音频的模型）且配置为「跟随模型」：`split_audio` 报「当前视频模型不支持参考音频」；未收录新模型同样走保守画像并报该错误。
+- [x] AC-3c 配置手动选 15s 但当前模型画像 `audio_max_seconds` 更低：`split_audio` 与 `generate_video` 均直接报错，不静默提交。
+- [x] AC-4 未配置 OSS 时其他功能（含公网 URL 参考音频）完全不受影响。
+
+**音频切分工具**
+
+- [x] AC-5 对会话临时音频切分：按生效长度（跟随模型取画像 `audio_max_seconds`，否则取配置/显式值）产出 `audio_split/<源key无后缀>/seg_001.wav…`，编号三位补零、连续、与时间轴顺序严格一致、统一 wav、时长正确；返回正文按编号升序列出「seg_NNN → 起止时间 → key」清单。
+- [x] AC-5b 段数 >999 时编号位数自然扩展（`seg_1000`），不截断不报错，自然排序仍正确（`seg_999` < `seg_1000`）。
+- [x] AC-6 对资产音频切分：产出源文件旁 `<stem>_splits/seg_NNN.wav`，资产树自动刷新。
+- [x] AC-7 时长不足一段时产出 seg_001 且不报错；显式传 `segment_seconds` 覆盖配置；越界（<1 或 >60）报参数错误。
+- [x] AC-8 重复切分同一源：先清空目标目录再写，无旧编号残留；非音频后缀/损坏文件/越界路径 → 「错误：」开头，不产生输出。
+- [x] AC-9 无会话 ID 或临时目录不可创建 → 错误，不落盘。
+
+**首尾帧提取工具**
+
+- [x] AC-10 对临时/资产视频提取 first/last/both：PNG 写入 `SessionFiles/<sid>/images/frames/`，返回正文含临时引用 URL，聊天可正常显示。
+- [x] AC-11 传 `path` 落盘：帧写入资产并刷新资产树；事后落盘可复用 `save_image_to_assets`。
+- [x] AC-12 非 mp4/损坏视频 → 「错误：」开头，无半成品。
+
+**OSS 即传即删链路**
+
+- [x] AC-13 `generate_video` 传本地音频引用（临时 key 或资产路径）：上传 OSS → 提交任务 → 结束后 OSS 对象被删除（成功、服务端失败、超时、下载失败四种结局都删，可用 mock 断言 `delete_object` 被调用且对象键匹配）。
+- [x] AC-14 未配置 OSS 传本地音频 → 明确错误引导配置或改用公网 URL，不发起上传与任务。
+- [x] AC-15 本地音频时长 > 当前模型画像 `audio_max_seconds`（或 >15MB）→ 错误提示先 `split_audio`，不自动切分、不上传。
+- [x] AC-16 OSS 删除失败仅记日志，主流程正常返回生成结果。
+- [x] AC-17 公网 URL 音频引用行为与本期前完全一致（不上传、不删除）。
+
+**右键菜单**
+
+- [x] AC-18 资产列表单选音频 → 右键菜单在「复制路径」后显示分割线 +「切分音频」；选中非音频或音视频混选 → 不显示；多选纯音频 → 显示且批量切分。
+- [x] AC-19 点击后每个文件生成 `_splits/seg_NNN.wav`，资产树刷新；部分失败时界面给出逐文件明细。
+
+**删除联动**
+
+- [x] AC-20 删除会话临时音频（chip unlink 与气泡删除两条路径）→ 对应 `audio_split/<源key无后缀>/` 目录一并删除；其他音频的切片目录不受影响。
+- [x] AC-21 删除资产音频 → `_splits/` 保留；删除会话 → `SessionFiles/<sid>/` 整体清理（含切片目录），资产目录不受影响。
+
+**命名编号与合并工具**
+
+- [x] AC-25 `generate_video` 传 `name="舞剑_seg_001"` 时产物主名即为该值（临时与资产模式均生效）；非法字符清洗、超长截断、同名避让；缺省时现有时间戳命名不变。
+- [x] AC-26 自然排序：`seg_2` 排在 `seg_010` 前；无数字文件按字典序；排序只看文件名不看目录。
+- [x] AC-27 `merge_videos` 混合来源（临时 key + 资产路径）乱序传入 ≥2 个 mp4：按自然排序合并，返回正文列出实际顺序；默认写 `SessionFiles/<sid>/videos/合并-<时间戳>.mp4`（storage=temp），资产目录无新增。
+- [x] AC-28 源参数一致时 `-c copy` 无损合并；参数不一致自动重编码并在正文注明「已重编码」；合并结果可正常播放、时长为各段之和（ffmpeg mock 验证 concat 输入顺序与输出参数）。
+- [x] AC-29 `merge_videos` 传 `path` 落盘资产并刷新资产树；少于 2 个源、任一源不可读/非 mp4 → 「错误：」开头列出失败项，不产生输出；源文件合并后保留。
+- [x] AC-30 临时合并结果事后落盘可复用 `save_video_to_assets`。
+
+**右键菜单**
+
+- [x] AC-31 资产列表选中 ≥2 个纯视频文件 → 右键菜单「切分音频」后紧跟「合并视频」（无分割线）；含非视频或仅 1 个 → 不显示。
+- [x] AC-32 「合并视频」点击后输出落在第一个源文件所在目录，命名 `<首个源文件stem去编号>_合并.mp4`（如 `舞剑_合并.mp4`），同名避让；资产树刷新，源文件保留；任一源失败整体中止并列明细。
+
+**提示词与流程**
+
+- [x] AC-33 `video_gen_guide` 含完整分段成片流程（切分→先 `sort_media` 排序→带三位编号逐段生成→尾帧衔接→OSS 即删→按需合并），`SYSTEM_PROMPT_VIDEO` 含「本地音频必须先切分」「逐段引用与合并前必须先调用 sort_media」「子视频命名必须带三位编号」规则。
+- [x] AC-34 端到端（mock 模型）：LLM 对 30s 本地音频的成片请求依次调用 `split_audio` → `sort_media` → `generate_video`(name=…_seg_001) → `extract_video_frames`(last) → `generate_video`(name=…_seg_002, first_frame=尾帧)；用户要求合并时先 `sort_media` 再调用 `merge_videos`。
+- [x] AC-35 分段成片默认临时：各子视频 `metadata.videos[].storage == "temp"`，文件落在 `SessionFiles/<sid>/videos/`，资产目录无新增；用户要求落盘后调用 `save_video_to_assets` 拷贝，资产树刷新且原临时文件保留。
+- [x] AC-36 `sort_media` 对乱序传入的音频/视频混合列表返回按编号升序的清单（`seg_2` 在 `seg_010` 前），正文可被 LLM 直接照抄；传入顺序已正确时不标注「已重排」，乱序时标注。
+- [x] AC-37 `sort_media` 任一项不可读/后缀非音频视频 → 「错误：」开头列出失败项，不返回顺序；工具不移动/复制/删除任何文件（mock 断言无写操作）。
+
+## 三、涉及文件
+
+**新增**
+
+- `sources/mediaops/__init__.py`、`sources/mediaops/ffmpeg.py`（二进制定位与子进程封装）、`sources/mediaops/naming.py`（自然排序）、`sources/mediaops/resolve.py`（媒体引用解析）、`sources/mediaops/tools.py`（`split_audio`、`extract_video_frames`、`sort_media`、`merge_videos`）
+- `sources/osshost/__init__.py`、`sources/osshost/client.py`（连接测试/创建、上传、删除）
+- `test_cases/mediaops/test_mediaops_tools.py`（编号/切分/排序/合并/提帧/配置归一）
+- `test_cases/osshost/test_oss_client.py`（配置归一、缺项、签名 URL）
+- `test_cases/video/test_video_local_audio.py`（本地音频 OSS 即传即删、name 命名）
+
+**修改**
+
+- `sources/core/app_config.py`（`oss_*` 四项 + `audio_split_seconds` 读写与归一，「跟随模型」用哨兵值如 `0`）
+- `sources/video/capabilities.py`（`VideoProfile` 新增 `audio_max_seconds` 字段；wan3.0-video=15，其余=0）
+- `sources/webui/api_config.py`（配置下发/保存、`/api/oss/test`）、`sources/webui/api_assets.py`（`/api/assets/split_audio`、`/api/assets/merge_videos`）
+- `sources/video/tools.py`（`audio_url` 本地引用分支与即传即删、`generate_video` 新增 `name` 参数）、`sources/agents/react_agent.py`（注册 `MEDIA_TOOLS`、新增 `_MEDIA_TOOL_NAMES`）
+- `sources/core/prompt_enhancers.py`、 `sources/core/prompts.py`（指南与系统提示词）
+- `sources/webui/uploads.py`（`delete_session_ext_file` 级联删切片目录；批量删除复用同一函数）
+- `static/index.html`（OSS 组 + 切分长度下拉 + 菜单项）、`static/settings.js`（读写/测试按钮）、`static/assets-sidebar.js`（切分/合并请求）、`static/app-core.js`（工具中文名）
+- `requirements.txt`（`imageio-ffmpeg`、`oss2`）、打包脚本（收集 imageio-ffmpeg 二进制）
+- `test_cases/video/test_video_local_audio.py`、`test_cases/webui/test_session_files.py`（切片联动删除）、`test_cases/agents/test_retrieval_mode_binding.py`
+- `specs/done/视频生成.md`（追加 `name` 参数与本地音频/合并入口说明）
+
+## 四、设计决策（请评审确认）
+
+1. **ffmpeg 依赖选型**：采用 `imageio-ffmpeg`（pip 自带静态二进制），用户无需安装 ffmpeg；如你有其他偏好（如要求系统 ffmpeg）请指出。
+2. **OSS SDK**：采用官方 `oss2`。
+3. **切片输出统一转码为 wav**：保证参考音频后缀恒合法、避免 mp3 `-c copy` 的帧对齐问题；代价是切片体积略大（15s 立体声约 2.5MB，远低于 15MB 上限）。
+4. **资产音频的切片落在资产目录**（源文件旁 `_splits/`）：对应你「资产源文件删除后子音频用户自己删」的要求——子音频在资产树可见才可手动删；临时音频的切片在临时目录，随源文件级联删除。
+5. **右键菜单快捷键**建议 `Ctrl+Shift+A`，冲突则实现时另选。
+6. **签名 URL 有效期 2 小时**：覆盖「视频生成最大等待时间」上限 60 分钟 + 冗余；过期自动重新签名（每次生成都新上传新签名）。
+7. **OSS 生命周期 7 天自动删除**：作为即传即删之外的兜底（防异常残留累积费用）。该规则只删除 Bucket 内的文件对象，Bucket 容器本身永久有效、无需重复创建；规则是我们自建策略，非阿里云默认行为。
+8. **编号规则**：`split_audio` 产物固定 `seg_NNN.wav`（三位补零、与时间轴一一对应、>999 自然扩展位数）；分段成片子视频强制 `name="<主题>_seg_NNN"` 且**编号与参考的子音频同号**；LLM 必须按编号从小到大依次引用子音频；合并排序采用自然排序（数字按数值），兼容用户手动命名的非补零文件。
+9. **合并编码策略**：优先 `-c copy` 无损快速；源流参数不一致时自动降级重编码（H.264+AAC）并在返回正文注明。
+10. **右键「合并视频」输出落资产**（第一个源文件所在目录），与工具默认临时不同——菜单操作对象本来就是资产文件，结果随源文件可见可管。
+11. **切分长度采用「跟随模型优先」**：能力画像新增 `audio_max_seconds`（wan3.0-video=15s、其余=0 表示不支持音频），下拉默认「跟随模型」，可选 5/10/15 覆盖；生效长度不得超过画像值。画像为静态内置表，新模型必须人工补录，不会随 DashScope 自动更新；未收录模型按保守画像（不支持音频）处理。
+12. **顺序由工具决定、模型只照抄**：新增 `sort_media` @tool，先生成机器可照抄的升序清单；提示词要求逐段引用与合并前必须先调用它。`merge_videos` 内部仍做自然排序兜底，不信任模型传入顺序。这样模型不承担任何排序判断。

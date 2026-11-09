@@ -447,6 +447,14 @@
   .model-refresh-btn.spinning { animation: model-refresh-spin 1s linear infinite; }
   @keyframes model-refresh-spin { to { transform: rotate(360deg); } }
   .emb-change-hint { color: #b45309; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 6px; padding: 8px 10px; }
+  /* 输入框尾部内联操作按钮（OSS 测试连接 / 创建 Bucket）：两个按钮统一 96×38，与输入框等高 */
+  .field-with-action { display: flex; gap: 8px; }
+  .field-with-action input[type=text] { flex: 1; width: auto; height: 38px; padding: 0 12px; min-width: 0; }
+  .btn-field-action { flex: 0 0 96px; height: 38px; box-sizing: border-box; border-radius: 8px;
+    font-size: 13px; font-weight: 600; cursor: pointer; background: #fff; color: #4f46e5;
+    border: 1px solid #c7d2fe; }
+  .btn-field-action:hover { background: #eef2ff; }
+  .btn-field-action:disabled { opacity: .6; cursor: default; }
   .settings-note { background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 12px 14px; font-size: 12.5px; color: #92400e; line-height: 1.7; margin-bottom: 20px; }
   .settings-actions { display: flex; justify-content: flex-end; gap: 12px; position: sticky; bottom: 0; background: #f6f7fb; padding: 12px 0 20px; border-top: 1px solid #e8eaf0; z-index: 10; }
   .settings-actions button { padding: 9px 26px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }

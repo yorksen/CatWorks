@@ -434,10 +434,10 @@ class AskApiMixin:
                         if etype == "finalize_answer":
                             answer_parts.append(ev.get("text", ""))
                         elif etype == "tool_call" and session_id:
-                            # 2) 记录工具的选择（名称 + 输入摘要）
+                            # 2) 记录工具的选择（名称 + 输入摘要；媒体工具取含素材参数的明细）
                             append_session_log(session_id, "tool_call",
                                                tool=ev.get("tool", ""),
-                                               input=ev.get("input", ""))
+                                               input=ev.get("log_input") or ev.get("input", ""))
                         elif etype == "tool_result" and session_id:
                             # 3) 记录工具的执行结果（真实返回文本）
                             append_session_log(session_id, "tool_result",

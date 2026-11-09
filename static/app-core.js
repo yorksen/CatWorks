@@ -18,6 +18,29 @@ function saveLayoutNow() {
   if (_layoutSaveTimer) { clearTimeout(_layoutSaveTimer); _layoutSaveTimer = null; }
   fetch('/api/layout', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(_layoutData) }).catch(()=>{});
 }
+// 聊天区最小宽度：与 layout-drag.js 的 CHAT_MIN_W、协作模式 EDITOR_MAIN_MIN 一致
+const LAYOUT_CHAT_MIN = 28;
+
+// 恢复布局或窗口缩小时收敛过宽的栏位（资产栏 → 编辑面板 → 侧栏），
+// 保证聊天区始终 ≥ 28px：既避免左右把手重合，也避免资产栏向左压住侧栏底部按钮。
+// 只调整 CSS 变量，不改写保存值——窗口放大后可回弹到用户原先的宽度。
+function clampLayoutWidths() {
+  const root = document.documentElement;
+  const read = (name) => Math.max(0, parseFloat(getComputedStyle(root).getPropertyValue(name)) || 0);
+  let sw = read('--sidebar-width');
+  let aw = read('--assets-width');
+  let ed = read('--editor-width');
+  let excess = sw + aw + ed + LAYOUT_CHAT_MIN - window.innerWidth;
+  if (excess <= 0) return false;
+  const before = [sw, aw, ed];
+  let take = Math.min(aw, excess); aw -= take; excess -= take;
+  take = Math.min(ed, excess); ed -= take; excess -= take;
+  take = Math.min(sw, excess); sw -= take;
+  root.style.setProperty('--assets-width', Math.round(aw) + 'px');
+  root.style.setProperty('--editor-width', Math.round(ed) + 'px');
+  root.style.setProperty('--sidebar-width', Math.round(sw) + 'px');
+  return [sw, aw, ed].some((v, i) => v !== before[i]);
+}
 // 应用保存的布局值（在 loadLayout 完成后调用）
 function applyLayout() {
   const root = document.documentElement;
@@ -44,6 +67,8 @@ function applyLayout() {
     }
   }
   // 资产边栏折叠打标：以实际生效宽度为准（保存值 ≤ 0 时不设置变量，走 CSS 默认宽度）
+  // 先收敛超宽栏位（窗口比保存值时更窄的情况），再按收敛后的宽度打标
+  clampLayoutWidths();
   const curAw = parseFloat(getComputedStyle(root).getPropertyValue('--assets-width')) || 0;
   onAssetsWidthChange(curAw);
   // 字体大小：小/中/大 → zoom 缩放
@@ -71,6 +96,13 @@ window.addEventListener('resize', () => {
   if (main) {
     const top = main.getBoundingClientRect().top;
     main.style.height = ((window.innerHeight / scale) - top) + 'px';
+  }
+  // 窗口变窄时先收敛左右栏，避免资产栏向左压住侧栏底部按钮、聊天区被挤到 0
+  if (clampLayoutWidths()) {
+    const aw = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--assets-width')) || 0;
+    const sw = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width')) || 0;
+    if (typeof onAssetsWidthChange === 'function') onAssetsWidthChange(aw);
+    if (typeof onSidebarWidthChange === 'function') onSidebarWidthChange(sw);
   }
 });
 // 页面加载时先获取布局数据，再应用
@@ -552,7 +584,12 @@ const TOOL_LABELS = {
   // 视频生成
   video_gen_guide: '视频生成指南',
   generate_video: '视频生成',
-  save_video_to_assets: '视频落盘'
+  save_video_to_assets: '视频落盘',
+  // 媒体操作
+  split_audio: '切分音频',
+  sort_media: '媒体排序',
+  extract_video_frames: '提取首尾帧',
+  merge_videos: '合并视频'
 };
 
 // 渲染工具结果元数据（改写问题 / 实体 / 关系图 / 召回&选用文档）
