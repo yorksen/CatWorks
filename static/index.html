@@ -185,418 +185,454 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   </div>
   <div id="logList" class="log-list"></div>
 </div>
-<div id="settingsView" class="settings-view" hidden>
+<div id="settingsView" class="settings-view settings-view-tabbed" hidden>
   <div class="settings-header">
     <button id="btnSettingsBack" class="btn-back" title="返回聊天页面"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg><span>返回</span></button>
     <h1>设置</h1>
   </div>
-  <div class="settings-body">
-    <div class="settings-card">
-      <h2>字体大小</h2>
-      <p class="card-sub">调整应用界面的整体字体大小，适合不同视力需求。选择后点击「应用」生效。</p>
-      <div class="form-row">
-        <div class="font-size-options" id="cfgFontSize">
-          <button type="button" class="font-size-btn" data-size="small">小</button>
-          <button type="button" class="font-size-btn" data-size="medium">中</button>
-          <button type="button" class="font-size-btn" data-size="large">大</button>
+  <div class="settings-layout">
+    <nav class="settings-nav" id="settingsNav" aria-label="设置分类">
+      <button type="button" class="settings-nav-item active" data-settings-tab="general">通用</button>
+      <button type="button" class="settings-nav-item" data-settings-tab="knowledge">知识库</button>
+      <button type="button" class="settings-nav-item" data-settings-tab="media">图片视频生成</button>
+      <button type="button" class="settings-nav-item" data-settings-tab="external">外部服务</button>
+      <button type="button" class="settings-nav-item" data-settings-tab="other">其他</button>
+    </nav>
+    <div class="settings-content" id="settingsContent">
+      <div class="settings-pane" data-settings-pane="general">
+        <h2 class="settings-pane-title">通用</h2>
+        <div class="settings-card">
+          <h2>字体大小</h2>
+          <p class="card-sub">调整应用界面的整体字体大小，适合不同视力需求。选择后点击「应用」生效。</p>
+          <div class="form-row">
+            <div class="font-size-options" id="cfgFontSize">
+              <button type="button" class="font-size-btn" data-size="small">小</button>
+              <button type="button" class="font-size-btn" data-size="medium">中</button>
+              <button type="button" class="font-size-btn" data-size="large">大</button>
+            </div>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>大模型</h2>
+          <p class="card-sub">对话与工具调用使用的大模型，可选择 DashScope 云端或 OpenAI 兼容（或本地部署）。</p>
+          <div class="form-row">
+            <label for="cfgLlmProvider">提供方</label>
+            <select id="cfgLlmProvider">
+              <option value="dashscope">DashScope 云端</option>
+              <option value="local">OpenAI 兼容（或本地部署）</option>
+            </select>
+          </div>
+          <div class="form-row" id="llmModelRow">
+            <div class="label-row">
+              <label for="cfgLlmModel">模型名称</label>
+              <button type="button" class="model-refresh-btn" id="btnRefreshLlm"
+                      title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
+            </div>
+            <select id="cfgLlmModel"></select>
+            <input type="text" id="cfgLlmModelCustom" class="model-custom-input" autocomplete="off"
+                   placeholder="自定义模型名称，例如 qwen3.7-plus" style="display:none;">
+          </div>
+          <div class="form-row" id="llmDashKeyRow">
+            <label for="cfgLlmDashKey" class="required key-label">DashScope API Key</label>
+            <input type="password" id="cfgLlmDashKey" autocomplete="off" placeholder="sk-...">
+            <div class="form-hint">没有密钥？
+              <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+            </div>
+          </div>
+          <div class="form-row" id="llmLocalModelRow" style="display:none;">
+            <label for="cfgLlmLocalModel" class="required">模型名称</label>
+            <input type="text" id="cfgLlmLocalModel" autocomplete="off"
+                   placeholder="本地部署的模型名称，例如 qwen2.5:7b">
+          </div>
+          <div class="form-row" id="llmLocalUrlRow" style="display:none;">
+            <label for="cfgLlmBaseUrl" class="required">接口地址（OpenAI URL）</label>
+            <input type="text" id="cfgLlmBaseUrl" autocomplete="off"
+                   placeholder="例如 http://localhost:11434/v1">
+          </div>
+          <div class="form-row" id="llmLocalKeyRow" style="display:none;">
+            <label for="cfgLlmLocalKey" class="required key-label">API Key</label>
+            <input type="text" id="cfgLlmLocalKey" autocomplete="off"
+                   placeholder="本地服务不校验时可留空">
+          </div>
+          <div class="form-row" id="llmTemperatureRow" style="display:none;">
+            <label for="cfgLlmTemperature">采样温度</label>
+            <select id="cfgLlmTemperature"></select>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>视觉模型</h2>
+          <p class="card-sub">用于导入 Word / Markdown 时识别图片（生成文字描述或转换为 Mermaid 图表），与其他模型相互独立。</p>
+          <div class="form-row">
+            <label for="cfgVisionProvider">提供方</label>
+            <select id="cfgVisionProvider">
+              <option value="dashscope">DashScope 云端</option>
+              <option value="local">OpenAI 兼容（或本地部署）</option>
+            </select>
+          </div>
+          <div class="form-row" id="visionModelRow">
+            <div class="label-row">
+              <label for="cfgVisionModel">模型名称</label>
+              <button type="button" class="model-refresh-btn" id="btnRefreshVision"
+                      title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
+            </div>
+            <select id="cfgVisionModel"></select>
+            <input type="text" id="cfgVisionModelCustom" class="model-custom-input" autocomplete="off"
+                   placeholder="自定义模型名称，例如 qwen3-vl-plus" style="display:none;">
+          </div>
+          <div class="form-row" id="visionDashKeyRow">
+            <label for="cfgVisionDashKey" class="required key-label">DashScope API Key</label>
+            <input type="password" id="cfgVisionDashKey" autocomplete="off" placeholder="sk-...">
+            <div class="form-hint">没有密钥？
+              <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+            </div>
+          </div>
+          <div class="form-row" id="visionLocalModelRow" style="display:none;">
+            <label for="cfgVisionLocalModel" class="required">模型名称</label>
+            <input type="text" id="cfgVisionLocalModel" autocomplete="off"
+                   placeholder="本地部署的视觉模型名称，例如 qwen2.5-vl:7b">
+          </div>
+          <div class="form-row" id="visionLocalUrlRow" style="display:none;">
+            <label for="cfgVisionBaseUrl" class="required">接口地址（OpenAI URL）</label>
+            <input type="text" id="cfgVisionBaseUrl" autocomplete="off"
+                   placeholder="例如 http://localhost:11434/v1">
+          </div>
+          <div class="form-row" id="visionLocalKeyRow" style="display:none;">
+            <label for="cfgVisionLocalKey" class="key-label">API Key</label>
+            <input type="text" id="cfgVisionLocalKey" autocomplete="off"
+                   placeholder="本地服务不校验时可留空">
+          </div>
+          <div class="form-row" id="visionTemperatureRow" style="display:none;">
+            <label for="cfgVisionTemperature">采样温度</label>
+            <select id="cfgVisionTemperature"></select>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>问答最大轮数</h2>
+          <p class="card-sub">单次问答中，Agent（模型 ↔ 工具）循环允许的最大轮数（对应 LangGraph 的 recursion_limit）。轮数越高越能处理需要多次检索的复杂问题，但更慢、更耗 token；达到上限仍未得出最终答案时，该次问答会终止并提示。</p>
+          <div class="form-row">
+            <label for="cfgMaxRounds">最大轮数</label>
+            <select id="cfgMaxRounds"></select>
+            <div class="form-hint">可选 25 ~ 100，每档间隔 5（默认 30）。</div>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>单轮输出上限</h2>
+          <p class="card-sub">模型单次回答（含单轮工具调用）允许输出的最大 token 数。值越大，单次能写入或读取的内容越多，但生成更慢、更耗 token；且并非所有模型都支持高值，请按所选模型的实际能力选择（可选 4k / 8k / 16k / 32k / 64k / 128k）。</p>
+          <div class="form-row">
+            <label for="cfgMaxTokens">输出上限</label>
+            <select id="cfgMaxTokens"></select>
+            <div class="form-hint">超过所选模型上限的高值可能被服务端截断或报错（默认 8192）。</div>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>系统提示词</h2>
+          <p class="card-sub">输入的内容将追加到内置系统提示词之后；留空则仅使用内置提示词；修改后点击「应用」立即生效。</p>
+          <div class="form-row">
+            <textarea id="cfgSystemPrompt" rows="7" placeholder="在此输入将追加到内置提示词之后的自定义内容（留空则仅使用内置提示词）…" style="width:100%;font-family:monospace;font-size:12px;line-height:1.5;padding:10px;border:1px solid #d1d5db;border-radius:8px;resize:vertical;box-sizing:border-box;"></textarea>
+            <div class="form-hint">提示：清空文本框并应用，可恢复为仅使用内置提示词。</div>
+          </div>
+        </div>
+      </div>
+      <div class="settings-pane" data-settings-pane="knowledge" hidden>
+        <h2 class="settings-pane-title">知识库</h2>
+        <div class="settings-card">
+          <h2>向量化模型</h2>
+          <p class="card-sub">用于知识库文档的向量化与检索，可选择 DashScope 云端或 OpenAI 兼容（或本地部署）。</p>
+          <div class="form-row">
+            <label for="cfgEmbProvider">提供方</label>
+            <select id="cfgEmbProvider">
+              <option value="dashscope">DashScope 云端</option>
+              <option value="local">OpenAI 兼容（或本地部署）</option>
+            </select>
+          </div>
+          <div class="form-row" id="embModelRow">
+            <div class="label-row">
+              <label for="cfgEmbModel">模型名称</label>
+              <button type="button" class="model-refresh-btn" id="btnRefreshEmb"
+                      title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
+            </div>
+            <select id="cfgEmbModel"></select>
+            <input type="text" id="cfgEmbModelCustom" class="model-custom-input" autocomplete="off"
+                   placeholder="自定义模型名称，例如 text-embedding-v4" style="display:none;">
+          </div>
+          <div class="form-row" id="embDashKeyRow">
+            <label for="cfgEmbDashKey" class="required key-label">DashScope API Key</label>
+            <input type="password" id="cfgEmbDashKey" autocomplete="off" placeholder="sk-...">
+            <div class="form-hint">没有密钥？
+              <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+            </div>
+          </div>
+          <div class="form-row" id="embLocalModelRow" style="display:none;">
+            <label for="cfgEmbLocalModel" class="required">模型名称</label>
+            <input type="text" id="cfgEmbLocalModel" autocomplete="off"
+                   placeholder="本地部署的模型名称，例如 bge-m3">
+          </div>
+          <div class="form-row" id="embLocalUrlRow" style="display:none;">
+            <label for="cfgEmbBaseUrl" class="required">接口地址（OpenAI URL）</label>
+            <input type="text" id="cfgEmbBaseUrl" autocomplete="off"
+                   placeholder="例如 http://localhost:11434/v1">
+          </div>
+          <div class="form-row" id="embLocalKeyRow" style="display:none;">
+            <label for="cfgEmbLocalKey" class="key-label">API Key</label>
+            <input type="text" id="cfgEmbLocalKey" autocomplete="off"
+                   placeholder="本地服务不校验时可留空">
+          </div>
+          <div class="form-hint emb-change-hint" id="embChangedHint" style="display:none;">
+            ⚠️ 向量化配置已变更，需<b>重新解析全部文档</b>（左侧「知识库」→ 重新重建）后才能正常检索。
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>向量数据库切片</h2>
+          <p class="card-sub">仅影响新加入或重新解析的文档，详见下方说明。</p>
+          <div class="form-row-selects">
+            <div class="form-row">
+              <label for="cfgChunkSize">切片大小（字符数）</label>
+              <select id="cfgChunkSize">
+                <option value="250">250</option>
+                <option value="500" selected>500（推荐 / 默认）</option>
+                <option value="1000">1000</option>
+                <option value="2000">2000</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label for="cfgOverlap">切片重叠（Overlap）</label>
+              <select id="cfgOverlap">
+                <option value="0.1" selected>切片大小的 10%（推荐 / 默认）</option>
+                <option value="0.2">切片大小的 20%</option>
+                <option value="0.3">切片大小的 30%</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="settings-note">
+          ⚠️ 修改切片大小 / Overlap 后，<b>不会</b>自动对已导入的文档重新切片和向量化。
+          新配置将在<b>新文档加入</b>时生效；若希望已有文档也采用新切片方式，请在左侧「知识库」中手动重新触发文档解析（重建）。
+        </div>
+        <div class="settings-card">
+          <h2>检索相似度阈值</h2>
+          <p class="card-sub">向量检索与 BM25向量检索共用此阈值。最终相似度（归一化到 0~1）低于该值的文档不会被选用；若全部候选文档均低于阈值，则不选用任何文档。</p>
+          <div class="form-row">
+            <label for="cfgThreshold">相似度阈值</label>
+            <select id="cfgThreshold">
+              <option value="0">0%（不过滤）</option>
+              <option value="0.1">10%</option>
+              <option value="0.2">20%</option>
+              <option value="0.3" selected>30%（默认）</option>
+              <option value="0.4">40%</option>
+              <option value="0.5">50%</option>
+              <option value="0.6">60%</option>
+              <option value="0.7">70%</option>
+              <option value="0.8">80%</option>
+              <option value="0.9">90%</option>
+              <option value="1">100%（最严格）</option>
+            </select>
+            <div class="form-hint">取值 0~100%（默认 30%）。数值越大，召回越严格；设为 0% 则不过滤。向量检索用余弦相似度，BM25向量检索用 BM25 与向量的加权融合分。</div>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>BM25 融合权重</h2>
+          <p class="card-sub">仅对 BM25向量检索生效。融合分 = BM25权重 × BM25得分 + (1 − BM25权重) × 向量余弦相似度。</p>
+          <div class="form-row">
+            <label for="cfgBm25Weight">BM25 权重</label>
+            <select id="cfgBm25Weight">
+              <option value="0">0%（仅向量检索）</option>
+              <option value="0.1">10%</option>
+              <option value="0.2">20%</option>
+              <option value="0.3">30%</option>
+              <option value="0.4">40%</option>
+              <option value="0.5" selected>50%（推荐 · 均衡）</option>
+              <option value="0.6">60%</option>
+              <option value="0.7">70%</option>
+              <option value="0.8">80%</option>
+              <option value="0.9">90%</option>
+              <option value="1">100%（仅 BM25 词面匹配）</option>
+            </select>
+            <div class="form-hint">推荐 50%：词面与语义均衡，不相关内容通常低于 30% 阈值。值越大越偏 BM25 词面匹配（适合精确关键词），越小越偏向量语义检索（适合语义相近但措辞不同的查询）。</div>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>重建并发</h2>
+          <p class="card-sub">重建文档时并行处理的文件数。并发越高越快，但更容易触发接口限流。</p>
+          <div class="form-row">
+            <label for="cfgWorkers">并发数量</label>
+            <select id="cfgWorkers"></select>
+            <input type="text" id="cfgWorkersCustom" class="model-custom-input" autocomplete="off"
+                   placeholder="自定义并发数（1~100 的整数）" style="display:none;">
+            <div class="form-hint">可选 1 / 2 / 4 / 8 / 16 / 32，或选「自定义…」手动输入 1~100 的整数（默认 8）。</div>
+          </div>
+        </div>
+        <div class="settings-card danger">
+          <h2>清空知识库</h2>
+          <p class="card-sub">等同于运行 pipeline.py --clean，仅清除派生产物，不删除 Raw 原始文件。</p>
+          <div class="danger-row">
+            <div class="danger-text">
+              将删除派生源文档（source，含 Word 分页 md 与提取图片）、<b>实体 / 概念页面</b>、index.md、
+              <b>SQLite 关联索引</b>与 <b>FAISS 向量数据库</b>；Workspace/Raw 中的原始文件会保留。
+              清空后问答将无知识库可用，需重新构建才能恢复。
+            </div>
+            <button type="button" class="btn-danger" id="btnCleanKb">清空知识库</button>
+          </div>
+        </div>
+      </div>
+      <div class="settings-pane" data-settings-pane="media" hidden>
+        <h2 class="settings-pane-title">图片视频生成</h2>
+        <div class="settings-card">
+          <h2>图像生成模型</h2>
+          <p class="card-sub">文生图与图生图可分别选择模型，暂不支持本地部署。</p>
+          <div class="form-row">
+            <label for="cfgImgProvider">提供方</label>
+            <select id="cfgImgProvider">
+              <option value="dashscope">DashScope 云端</option>
+            </select>
+          </div>
+          <div class="form-row" id="imgModelRow">
+            <div class="label-row">
+              <label for="cfgImgModel">模型名称</label>
+              <button type="button" class="model-refresh-btn" id="btnRefreshImg"
+                      title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
+            </div>
+            <select id="cfgImgModel"></select>
+            <input type="text" id="cfgImgModelCustom" class="model-custom-input" autocomplete="off"
+                   placeholder="自定义模型名称，例如 qwen-image-3.0-pro" style="display:none;">
+          </div>
+          <div class="form-row" id="imgEditModelRow">
+            <label for="cfgImgEditModel">图生图模型</label>
+            <select id="cfgImgEditModel"></select>
+            <input type="text" id="cfgImgEditModelCustom" class="model-custom-input" autocomplete="off"
+                   placeholder="自定义模型名称，例如 qwen-image-3.0-pro" style="display:none;">
+          </div>
+          <div class="form-row" id="imgDashKeyRow">
+            <label for="cfgImgDashKey" class="key-label">DashScope API Key</label>
+            <input type="password" id="cfgImgDashKey" autocomplete="off" placeholder="sk-...">
+            <div class="form-hint">没有密钥？
+              <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+            </div>
+          </div>
+          <div class="form-row">
+            <label for="cfgImgGenTimeout">文生图最大等待时间</label>
+            <select id="cfgImgGenTimeout"></select>
+          </div>
+          <div class="form-row">
+            <label for="cfgImgEditTimeout">图生图最大等待时间</label>
+            <select id="cfgImgEditTimeout"></select>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>视频生成模型</h2>
+          <p class="card-sub">文生视频、图生视频与参考音频成片共用此模型配置，暂不支持本地部署。</p>
+          <div class="form-row">
+            <label for="cfgVideoProvider">提供方</label>
+            <select id="cfgVideoProvider">
+              <option value="dashscope">DashScope 云端</option>
+            </select>
+          </div>
+          <div class="form-row" id="videoModelRow">
+            <div class="label-row">
+              <label for="cfgVideoModel">模型名称</label>
+              <button type="button" class="model-refresh-btn" id="btnRefreshVideo"
+                      title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
+            </div>
+            <select id="cfgVideoModel"></select>
+            <input type="text" id="cfgVideoModelCustom" class="model-custom-input" autocomplete="off"
+                   placeholder="自定义模型名称，例如 wan3.0-video" style="display:none;">
+          </div>
+          <div class="form-row" id="videoDashKeyRow">
+            <label for="cfgVideoDashKey" class="key-label">DashScope API Key</label>
+            <input type="password" id="cfgVideoDashKey" autocomplete="off" placeholder="sk-...">
+            <div class="form-hint">没有密钥？
+              <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+            </div>
+          </div>
+          <div class="form-row">
+            <label for="cfgVideoTimeout">视频生成最大等待时间</label>
+            <select id="cfgVideoTimeout"></select>
+          </div>
+          <div class="form-row">
+            <label for="cfgAudioSplitSeconds">音频切分长度</label>
+            <select id="cfgAudioSplitSeconds"></select>
+          </div>
+        </div>
+      </div>
+      <div class="settings-pane" data-settings-pane="external" hidden>
+        <h2 class="settings-pane-title">外部服务</h2>
+        <div class="settings-card">
+          <h2>Tavily 联网搜索</h2>
+          <p class="card-sub">密钥保存在本地配置文件 Workspace/config.json 中，不会上传到其他位置。</p>
+          <div class="form-row">
+            <label for="cfgTavilyKey">Tavily API Key（联网搜索）</label>
+            <input type="password" id="cfgTavilyKey" autocomplete="off" placeholder="tvly-...">
+            <div class="form-hint">用于「联网搜索」功能。没有密钥？
+              <a href="https://app.tavily.com/" target="_blank" rel="noopener noreferrer">前往 Tavily 官网申请 API Key ↗</a>
+            </div>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>阿里云 OSS 媒体托管（可选）</h2>
+          <p class="card-sub">把本地音频等素材上传为公网可访问链接，供视频生成等服务端拉取。密钥保存在本地配置文件 Workspace/config.json 中。</p>
+          <div class="form-row">
+            <label for="cfgOssAccessKeyId">RAM AccessKey ID</label>
+            <input type="text" id="cfgOssAccessKeyId" autocomplete="off" placeholder="LTAI...">
+          </div>
+          <div class="form-row">
+            <label for="cfgOssAccessKeySecret">AccessKey Secret</label>
+            <input type="password" id="cfgOssAccessKeySecret" autocomplete="off" placeholder="AccessKey Secret">
+            <div class="form-hint">没有 AccessKey？
+              <a href="https://ram.console.aliyun.com/manage/ak" target="_blank" rel="noopener noreferrer">前往阿里云 RAM 控制台申请 AccessKey ↗</a>
+            </div>
+          </div>
+          <div class="form-row">
+            <label for="cfgOssEndpoint">Endpoint</label>
+            <div class="field-with-action">
+              <input type="text" id="cfgOssEndpoint" list="ossEndpointList" autocomplete="off"
+                     placeholder="oss-cn-beijing.aliyuncs.com">
+              <button type="button" class="btn-field-action" id="btnOssTest">测试连接</button>
+            </div>
+            <datalist id="ossEndpointList">
+              <option value="oss-cn-beijing.aliyuncs.com">华北2（北京）</option>
+              <option value="oss-cn-shanghai.aliyuncs.com">华东1（上海）</option>
+              <option value="oss-cn-hangzhou.aliyuncs.com">华东2（杭州）</option>
+              <option value="oss-cn-shenzhen.aliyuncs.com">华南1（深圳）</option>
+              <option value="oss-cn-guangzhou.aliyuncs.com">华南2（广州）</option>
+              <option value="oss-cn-chengdu.aliyuncs.com">西南1（成都）</option>
+              <option value="oss-cn-hongkong.aliyuncs.com">中国香港</option>
+              <option value="oss-ap-southeast-1.aliyuncs.com">新加坡</option>
+            </datalist>
+          </div>
+          <div class="form-row">
+            <label for="cfgOssBucket">Bucket</label>
+            <div class="field-with-action">
+              <input type="text" id="cfgOssBucket" autocomplete="off" placeholder="例如 cat-workshop-media">
+              <button type="button" class="btn-field-action" id="btnOssCreate">创建</button>
+            </div>
+            <div class="form-hint" id="ossStatus"></div>
+          </div>
+        </div>
+      </div>
+      <div class="settings-pane" data-settings-pane="other" hidden>
+        <h2 class="settings-pane-title">其他</h2>
+        <div class="settings-card">
+          <h2>网络</h2>
+          <p class="card-sub">选择是否把服务暴露给同一局域网内的其他设备。</p>
+          <div class="form-row switch-row">
+            <div class="switch-text">
+              <label for="cfgExposeNetwork">暴露到网络</label>
+              <div class="form-hint">关闭时仅本机可访问（监听 127.0.0.1）；开启后监听 0.0.0.0，
+                同一局域网内的设备可通过 <b id="cfgLanUrl">加载中…</b> 访问本页面。
+                切换后服务会自动重新绑定监听地址，无需手动重启程序。</div>
+            </div>
+            <label class="switch" title="开启/关闭局域网访问">
+              <input type="checkbox" id="cfgExposeNetwork">
+              <span class="slider"></span>
+            </label>
+          </div>
         </div>
       </div>
     </div>
-    <div class="settings-card">
-      <h2>模型选择</h2>
-      <p class="card-sub">大模型、向量化模型与视觉模型可分别选择 DashScope 云端或 OpenAI 兼容（或本地部署），三者独立、可自由组合。</p>
-      <div class="form-subgroup-title">大模型</div>
-      <div class="form-row">
-        <label for="cfgLlmProvider">提供方</label>
-        <select id="cfgLlmProvider">
-          <option value="dashscope">DashScope 云端</option>
-          <option value="local">OpenAI 兼容（或本地部署）</option>
-        </select>
-      </div>
-      <div class="form-row" id="llmModelRow">
-        <div class="label-row">
-          <label for="cfgLlmModel">模型名称</label>
-          <button type="button" class="model-refresh-btn" id="btnRefreshLlm"
-                  title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
-        </div>
-        <select id="cfgLlmModel"></select>
-        <input type="text" id="cfgLlmModelCustom" class="model-custom-input" autocomplete="off"
-               placeholder="自定义模型名称，例如 qwen3.7-plus" style="display:none;">
-      </div>
-      <div class="form-row" id="llmDashKeyRow">
-        <label for="cfgLlmDashKey" class="required key-label">DashScope API Key</label>
-        <input type="password" id="cfgLlmDashKey" autocomplete="off" placeholder="sk-...">
-        <div class="form-hint">没有密钥？
-          <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
-        </div>
-      </div>
-      <div class="form-row" id="llmLocalModelRow" style="display:none;">
-        <label for="cfgLlmLocalModel" class="required">模型名称</label>
-        <input type="text" id="cfgLlmLocalModel" autocomplete="off"
-               placeholder="本地部署的模型名称，例如 qwen2.5:7b">
-      </div>
-      <div class="form-row" id="llmLocalUrlRow" style="display:none;">
-        <label for="cfgLlmBaseUrl" class="required">接口地址（OpenAI URL）</label>
-        <input type="text" id="cfgLlmBaseUrl" autocomplete="off"
-               placeholder="例如 http://localhost:11434/v1">
-      </div>
-      <div class="form-row" id="llmLocalKeyRow" style="display:none;">
-        <label for="cfgLlmLocalKey" class="required key-label">API Key</label>
-        <input type="text" id="cfgLlmLocalKey" autocomplete="off"
-               placeholder="本地服务不校验时可留空">
-      </div>
-      <div class="form-row" id="llmTemperatureRow" style="display:none;">
-        <label for="cfgLlmTemperature">采样温度</label>
-        <select id="cfgLlmTemperature"></select>
-      </div>
-      <div class="form-subgroup-title">向量化模型</div>
-      <div class="form-row">
-        <label for="cfgEmbProvider">提供方</label>
-        <select id="cfgEmbProvider">
-          <option value="dashscope">DashScope 云端</option>
-          <option value="local">OpenAI 兼容（或本地部署）</option>
-        </select>
-      </div>
-      <div class="form-row" id="embModelRow">
-        <div class="label-row">
-          <label for="cfgEmbModel">模型名称</label>
-          <button type="button" class="model-refresh-btn" id="btnRefreshEmb"
-                  title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
-        </div>
-        <select id="cfgEmbModel"></select>
-        <input type="text" id="cfgEmbModelCustom" class="model-custom-input" autocomplete="off"
-               placeholder="自定义模型名称，例如 text-embedding-v4" style="display:none;">
-      </div>
-      <div class="form-row" id="embDashKeyRow">
-        <label for="cfgEmbDashKey" class="required key-label">DashScope API Key</label>
-        <input type="password" id="cfgEmbDashKey" autocomplete="off" placeholder="sk-...">
-        <div class="form-hint">没有密钥？
-          <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
-        </div>
-      </div>
-      <div class="form-row" id="embLocalModelRow" style="display:none;">
-        <label for="cfgEmbLocalModel" class="required">模型名称</label>
-        <input type="text" id="cfgEmbLocalModel" autocomplete="off"
-               placeholder="本地部署的模型名称，例如 bge-m3">
-      </div>
-      <div class="form-row" id="embLocalUrlRow" style="display:none;">
-        <label for="cfgEmbBaseUrl" class="required">接口地址（OpenAI URL）</label>
-        <input type="text" id="cfgEmbBaseUrl" autocomplete="off"
-               placeholder="例如 http://localhost:11434/v1">
-      </div>
-      <div class="form-row" id="embLocalKeyRow" style="display:none;">
-        <label for="cfgEmbLocalKey" class="required key-label">API Key</label>
-        <input type="text" id="cfgEmbLocalKey" autocomplete="off"
-               placeholder="本地服务不校验时可留空">
-      </div>
-      <div class="form-hint emb-change-hint" id="embChangedHint" style="display:none;">
-        ⚠️ 向量化配置已变更，需<b>重新解析全部文档</b>（左侧「知识库」→ 重新重建）后才能正常检索。
-      </div>
-      <div class="form-subgroup-title">图像生成模型</div>
-      <div class="form-row">
-        <label for="cfgImgProvider">提供方</label>
-        <select id="cfgImgProvider">
-          <option value="dashscope">DashScope 云端</option>
-        </select>
-        <div class="form-hint">文生图与图生图可分别选择模型；暂不支持本地部署。</div>
-      </div>
-      <div class="form-row" id="imgModelRow">
-        <div class="label-row">
-          <label for="cfgImgModel">模型名称</label>
-          <button type="button" class="model-refresh-btn" id="btnRefreshImg"
-                  title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
-        </div>
-        <select id="cfgImgModel"></select>
-        <input type="text" id="cfgImgModelCustom" class="model-custom-input" autocomplete="off"
-               placeholder="自定义模型名称，例如 qwen-image-3.0-pro" style="display:none;">
-      </div>
-      <div class="form-row" id="imgEditModelRow">
-        <label for="cfgImgEditModel">图生图模型</label>
-        <select id="cfgImgEditModel"></select>
-        <input type="text" id="cfgImgEditModelCustom" class="model-custom-input" autocomplete="off"
-               placeholder="自定义模型名称，例如 qwen-image-3.0-pro" style="display:none;">
-      </div>
-      <div class="form-row" id="imgDashKeyRow">
-        <label for="cfgImgDashKey" class="key-label">DashScope API Key</label>
-        <input type="password" id="cfgImgDashKey" autocomplete="off" placeholder="sk-...">
-        <div class="form-hint">没有密钥？
-          <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
-        </div>
-      </div>
-      <div class="form-row">
-        <label for="cfgImgGenTimeout">文生图最大等待时间</label>
-        <select id="cfgImgGenTimeout"></select>
-      </div>
-      <div class="form-row">
-        <label for="cfgImgEditTimeout">图生图最大等待时间</label>
-        <select id="cfgImgEditTimeout"></select>
-      </div>
-      <div class="form-subgroup-title">视频生成模型</div>
-      <div class="form-row">
-        <label for="cfgVideoProvider">提供方</label>
-        <select id="cfgVideoProvider">
-          <option value="dashscope">DashScope 云端</option>
-        </select>
-      </div>
-      <div class="form-row" id="videoModelRow">
-        <div class="label-row">
-          <label for="cfgVideoModel">模型名称</label>
-          <button type="button" class="model-refresh-btn" id="btnRefreshVideo"
-                  title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
-        </div>
-        <select id="cfgVideoModel"></select>
-        <input type="text" id="cfgVideoModelCustom" class="model-custom-input" autocomplete="off"
-               placeholder="自定义模型名称，例如 wan3.0-video" style="display:none;">
-      </div>
-      <div class="form-row" id="videoDashKeyRow">
-        <label for="cfgVideoDashKey" class="key-label">DashScope API Key</label>
-        <input type="password" id="cfgVideoDashKey" autocomplete="off" placeholder="sk-...">
-        <div class="form-hint">没有密钥？
-          <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
-        </div>
-      </div>
-      <div class="form-row">
-        <label for="cfgVideoTimeout">视频生成最大等待时间</label>
-        <select id="cfgVideoTimeout"></select>
-      </div>
-      <div class="form-row">
-        <label for="cfgAudioSplitSeconds">音频切分长度</label>
-        <select id="cfgAudioSplitSeconds"></select>
-      </div>
-      <div class="form-subgroup-title">视觉模型</div>
-      <div class="form-row">
-        <label for="cfgVisionProvider">提供方</label>
-        <select id="cfgVisionProvider">
-          <option value="dashscope">DashScope 云端</option>
-          <option value="local">OpenAI 兼容（或本地部署）</option>
-        </select>
-        <div class="form-hint">用于导入 Word / Markdown 时识别图片（生成文字描述或转换为 Mermaid 图表），与上方模型相互独立。</div>
-      </div>
-      <div class="form-row" id="visionModelRow">
-        <div class="label-row">
-          <label for="cfgVisionModel">模型名称</label>
-          <button type="button" class="model-refresh-btn" id="btnRefreshVision"
-                  title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
-        </div>
-        <select id="cfgVisionModel"></select>
-        <input type="text" id="cfgVisionModelCustom" class="model-custom-input" autocomplete="off"
-               placeholder="自定义模型名称，例如 qwen3-vl-plus" style="display:none;">
-      </div>
-      <div class="form-row" id="visionDashKeyRow">
-        <label for="cfgVisionDashKey" class="required key-label">DashScope API Key</label>
-        <input type="password" id="cfgVisionDashKey" autocomplete="off" placeholder="sk-...">
-        <div class="form-hint">没有密钥？
-          <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
-        </div>
-      </div>
-      <div class="form-row" id="visionLocalModelRow" style="display:none;">
-        <label for="cfgVisionLocalModel" class="required">模型名称</label>
-        <input type="text" id="cfgVisionLocalModel" autocomplete="off"
-               placeholder="本地部署的视觉模型名称，例如 qwen2.5-vl:7b">
-      </div>
-      <div class="form-row" id="visionLocalUrlRow" style="display:none;">
-        <label for="cfgVisionBaseUrl" class="required">接口地址（OpenAI URL）</label>
-        <input type="text" id="cfgVisionBaseUrl" autocomplete="off"
-               placeholder="例如 http://localhost:11434/v1">
-      </div>
-      <div class="form-row" id="visionLocalKeyRow" style="display:none;">
-        <label for="cfgVisionLocalKey" class="key-label">API Key</label>
-        <input type="text" id="cfgVisionLocalKey" autocomplete="off"
-               placeholder="本地服务不校验时可留空">
-      </div>
-      <div class="form-row" id="visionTemperatureRow" style="display:none;">
-        <label for="cfgVisionTemperature">采样温度</label>
-        <select id="cfgVisionTemperature"></select>
-      </div>
-    </div>
-    <div class="settings-card">
-      <h2>向量数据库切片</h2>
-      <p class="card-sub">仅影响新加入或重新解析的文档，详见下方说明。</p>
-      <div class="form-row-selects">
-        <div class="form-row">
-          <label for="cfgChunkSize">切片大小（字符数）</label>
-          <select id="cfgChunkSize">
-            <option value="250">250</option>
-            <option value="500" selected>500（推荐 / 默认）</option>
-            <option value="1000">1000</option>
-            <option value="2000">2000</option>
-          </select>
-        </div>
-        <div class="form-row">
-          <label for="cfgOverlap">切片重叠（Overlap）</label>
-          <select id="cfgOverlap">
-            <option value="0.1" selected>切片大小的 10%（推荐 / 默认）</option>
-            <option value="0.2">切片大小的 20%</option>
-            <option value="0.3">切片大小的 30%</option>
-          </select>
-        </div>
-      </div>
-    </div>
-    <div class="settings-note">
-      ⚠️ 修改切片大小 / Overlap 后，<b>不会</b>自动对已导入的文档重新切片和向量化。
-      新配置将在<b>新文档加入</b>时生效；若希望已有文档也采用新切片方式，请在左侧「知识库」中手动重新触发文档解析（重建）。
-    </div>
-    <div class="settings-card">
-      <h2>检索相似度阈值</h2>
-      <p class="card-sub">向量检索与 BM25向量检索共用此阈值。最终相似度（归一化到 0~1）低于该值的文档不会被选用；若全部候选文档均低于阈值，则不选用任何文档。</p>
-      <div class="form-row">
-        <label for="cfgThreshold">相似度阈值</label>
-        <select id="cfgThreshold">
-          <option value="0">0%（不过滤）</option>
-          <option value="0.1">10%</option>
-          <option value="0.2">20%</option>
-          <option value="0.3" selected>30%（默认）</option>
-          <option value="0.4">40%</option>
-          <option value="0.5">50%</option>
-          <option value="0.6">60%</option>
-          <option value="0.7">70%</option>
-          <option value="0.8">80%</option>
-          <option value="0.9">90%</option>
-          <option value="1">100%（最严格）</option>
-        </select>
-        <div class="form-hint">取值 0~100%（默认 30%）。数值越大，召回越严格；设为 0% 则不过滤。向量检索用余弦相似度，BM25向量检索用 BM25 与向量的加权融合分。</div>
-      </div>
-    </div>
-    <div class="settings-card">
-      <h2>BM25 融合权重</h2>
-      <p class="card-sub">仅对 BM25向量检索生效。融合分 = BM25权重 × BM25得分 + (1 − BM25权重) × 向量余弦相似度。</p>
-      <div class="form-row">
-        <label for="cfgBm25Weight">BM25 权重</label>
-        <select id="cfgBm25Weight">
-          <option value="0">0%（仅向量检索）</option>
-          <option value="0.1">10%</option>
-          <option value="0.2">20%</option>
-          <option value="0.3">30%</option>
-          <option value="0.4">40%</option>
-          <option value="0.5" selected>50%（推荐 · 均衡）</option>
-          <option value="0.6">60%</option>
-          <option value="0.7">70%</option>
-          <option value="0.8">80%</option>
-          <option value="0.9">90%</option>
-          <option value="1">100%（仅 BM25 词面匹配）</option>
-        </select>
-        <div class="form-hint">推荐 50%：词面与语义均衡，不相关内容通常低于 30% 阈值。值越大越偏 BM25 词面匹配（适合精确关键词），越小越偏向量语义检索（适合语义相近但措辞不同的查询）。</div>
-      </div>
-    </div>
-    <div class="settings-card">
-      <h2>重建并发</h2>
-      <p class="card-sub">重建文档时并行处理的文件数。并发越高越快，但更容易触发接口限流。</p>
-      <div class="form-row">
-        <label for="cfgWorkers">并发数量</label>
-        <select id="cfgWorkers"></select>
-        <input type="text" id="cfgWorkersCustom" class="model-custom-input" autocomplete="off"
-               placeholder="自定义并发数（1~100 的整数）" style="display:none;">
-        <div class="form-hint">可选 1 / 2 / 4 / 8 / 16 / 32，或选「自定义…」手动输入 1~100 的整数（默认 8）。</div>
-      </div>
-    </div>
-    <div class="settings-card">
-      <h2>问答最大轮数</h2>
-      <p class="card-sub">单次问答中，Agent（模型 ↔ 工具）循环允许的最大轮数（对应 LangGraph 的 recursion_limit）。轮数越高越能处理需要多次检索的复杂问题，但更慢、更耗 token；达到上限仍未得出最终答案时，该次问答会终止并提示。</p>
-      <div class="form-row">
-        <label for="cfgMaxRounds">最大轮数</label>
-        <select id="cfgMaxRounds"></select>
-        <div class="form-hint">可选 25 ~ 100，每档间隔 5（默认 30）。</div>
-      </div>
-    </div>
-    <div class="settings-card">
-      <h2>单轮输出上限</h2>
-      <p class="card-sub">模型单次回答（含单轮工具调用）允许输出的最大 token 数。值越大，单次能写入或读取的内容越多，但生成更慢、更耗 token；且并非所有模型都支持高值，请按所选模型的实际能力选择（可选 4k / 8k / 16k / 32k / 64k / 128k）。</p>
-      <div class="form-row">
-        <label for="cfgMaxTokens">输出上限</label>
-        <select id="cfgMaxTokens"></select>
-        <div class="form-hint">超过所选模型上限的高值可能被服务端截断或报错（默认 8192）。</div>
-      </div>
-    </div>
-    <div class="settings-card">
-      <h2>系统提示词</h2>
-      <p class="card-sub">输入的内容将追加到内置系统提示词之后；留空则仅使用内置提示词；修改后点击「应用」立即生效。</p>
-      <div class="form-row">
-        <textarea id="cfgSystemPrompt" rows="7" placeholder="在此输入将追加到内置提示词之后的自定义内容（留空则仅使用内置提示词）…" style="width:100%;font-family:monospace;font-size:12px;line-height:1.5;padding:10px;border:1px solid #d1d5db;border-radius:8px;resize:vertical;box-sizing:border-box;"></textarea>
-        <div class="form-hint">提示：清空文本框并应用，可恢复为仅使用内置提示词。</div>
-      </div>
-    </div>
-    <div class="settings-card">
-      <h2>网络</h2>
-      <p class="card-sub">选择是否把服务暴露给同一局域网内的其他设备。</p>
-      <div class="form-row switch-row">
-        <div class="switch-text">
-          <label for="cfgExposeNetwork">暴露到网络</label>
-          <div class="form-hint">关闭时仅本机可访问（监听 127.0.0.1）；开启后监听 0.0.0.0，
-            同一局域网内的设备可通过 <b id="cfgLanUrl">加载中…</b> 访问本页面。
-            切换后服务会自动重新绑定监听地址，无需手动重启程序。</div>
-        </div>
-        <label class="switch" title="开启/关闭局域网访问">
-          <input type="checkbox" id="cfgExposeNetwork">
-          <span class="slider"></span>
-        </label>
-      </div>
-    </div>
-    <div class="settings-card danger">
-      <h2>清空知识库</h2>
-      <p class="card-sub">等同于运行 pipeline.py --clean，仅清除派生产物，不删除 Raw 原始文件。</p>
-      <div class="danger-row">
-        <div class="danger-text">
-          将删除派生源文档（source，含 Word 分页 md 与提取图片）、<b>实体 / 概念页面</b>、index.md、
-          <b>SQLite 关联索引</b>与 <b>FAISS 向量数据库</b>；Workspace/Raw 中的原始文件会保留。
-          清空后问答将无知识库可用，需重新构建才能恢复。
-        </div>
-        <button type="button" class="btn-danger" id="btnCleanKb">清空知识库</button>
-      </div>
-    </div>
-    <div class="settings-card">
-      <h2>外部服务</h2>
-      <p class="card-sub">密钥保存在本地配置文件 Workspace/config.json 中，不会上传到其他位置。</p>
-      <div class="form-row">
-        <label for="cfgTavilyKey">Tavily API Key（联网搜索）</label>
-        <input type="password" id="cfgTavilyKey" autocomplete="off" placeholder="tvly-...">
-        <div class="form-hint">用于「联网搜索」功能。没有密钥？
-          <a href="https://app.tavily.com/" target="_blank" rel="noopener noreferrer">前往 Tavily 官网申请 API Key ↗</a>
-        </div>
-      </div>
-      <div class="form-subgroup-title">阿里云 OSS 媒体托管（可选）</div>
-      <div class="form-row">
-        <label for="cfgOssAccessKeyId">RAM AccessKey ID</label>
-        <input type="text" id="cfgOssAccessKeyId" autocomplete="off" placeholder="LTAI...">
-      </div>
-      <div class="form-row">
-        <label for="cfgOssAccessKeySecret">AccessKey Secret</label>
-        <input type="password" id="cfgOssAccessKeySecret" autocomplete="off" placeholder="AccessKey Secret">
-        <div class="form-hint">没有 AccessKey？
-          <a href="https://ram.console.aliyun.com/manage/ak" target="_blank" rel="noopener noreferrer">前往阿里云 RAM 控制台申请 AccessKey ↗</a>
-        </div>
-      </div>
-      <div class="form-row">
-        <label for="cfgOssEndpoint">Endpoint</label>
-        <div class="field-with-action">
-          <input type="text" id="cfgOssEndpoint" list="ossEndpointList" autocomplete="off"
-                 placeholder="oss-cn-beijing.aliyuncs.com">
-          <button type="button" class="btn-field-action" id="btnOssTest">测试连接</button>
-        </div>
-        <datalist id="ossEndpointList">
-          <option value="oss-cn-beijing.aliyuncs.com">华北2（北京）</option>
-          <option value="oss-cn-shanghai.aliyuncs.com">华东1（上海）</option>
-          <option value="oss-cn-hangzhou.aliyuncs.com">华东2（杭州）</option>
-          <option value="oss-cn-shenzhen.aliyuncs.com">华南1（深圳）</option>
-          <option value="oss-cn-guangzhou.aliyuncs.com">华南2（广州）</option>
-          <option value="oss-cn-chengdu.aliyuncs.com">西南1（成都）</option>
-          <option value="oss-cn-hongkong.aliyuncs.com">中国香港</option>
-          <option value="oss-ap-southeast-1.aliyuncs.com">新加坡</option>
-        </datalist>
-      </div>
-      <div class="form-row">
-        <label for="cfgOssBucket">Bucket</label>
-        <div class="field-with-action">
-          <input type="text" id="cfgOssBucket" autocomplete="off" placeholder="例如 cat-workshop-media">
-          <button type="button" class="btn-field-action" id="btnOssCreate">创建</button>
-        </div>
-        <div class="form-hint" id="ossStatus"></div>
-      </div>
-    </div>
-    <div class="settings-actions">
-      <button type="button" class="btn-settings-reset" id="btnSettingsReset" title="将所有配置恢复为默认值（API Key 置空，不清空知识库）">恢复默认配置</button>
-      <button type="button" class="btn-settings-cancel" id="btnSettingsCancel">取消</button>
-      <button type="button" class="btn-settings-apply" id="btnSettingsApply">应用</button>
-    </div>
+  </div>
+  <div class="settings-actions">
+    <button type="button" class="btn-settings-reset" id="btnSettingsReset" title="将所有配置恢复为默认值（API Key 置空，不清空知识库）">恢复默认配置</button>
+    <button type="button" class="btn-settings-cancel" id="btnSettingsCancel">取消</button>
+    <button type="button" class="btn-settings-apply" id="btnSettingsApply">应用</button>
   </div>
 </div>
 <!-- 关于页面：头部样式与设置页一致（banner 文案为「关于」，同款滚动固定） -->

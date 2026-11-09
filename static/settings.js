@@ -6,6 +6,7 @@ function showSettingsView() {
   document.getElementById('logView').hidden = true;
   document.getElementById('aboutView').hidden = true;
   document.getElementById('settingsView').hidden = false;
+  switchSettingsTab(_settingsTab);
 }
 
 // ===== 关于页面（复用设置页头部样式，与各视图互斥）=====
@@ -28,6 +29,28 @@ function hideSettingsView() {
   document.getElementById('settingsView').hidden = true;
   document.getElementById('qaView').hidden = false;
 }
+
+// ===== 设置页侧栏分页：五个分类通过左侧导航切换，同一时刻只显示一个分类 =====
+const SETTINGS_TABS = ['general', 'knowledge', 'media', 'external', 'other'];
+let _settingsTab = 'general';
+function switchSettingsTab(tab) {
+  if (!SETTINGS_TABS.includes(tab)) tab = 'general';
+  _settingsTab = tab;
+  document.querySelectorAll('#settingsNav .settings-nav-item').forEach(btn => {
+    const active = btn.dataset.settingsTab === tab;
+    btn.classList.toggle('active', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('#settingsView .settings-pane').forEach(pane => {
+    pane.hidden = pane.dataset.settingsPane !== tab;
+  });
+  const content = document.getElementById('settingsContent');
+  if (content) content.scrollTop = 0;
+}
+document.querySelectorAll('#settingsNav .settings-nav-item').forEach(btn => {
+  btn.addEventListener('click', () => switchSettingsTab(btn.dataset.settingsTab));
+});
 
 // 模型下拉框：填充候选 + 自定义选项，返回当前实际选中的模型名
 // allowEmpty=true 时顶部追加空选项（图像模型留空表示未启用；图生图模型留空表示未设置）
@@ -244,11 +267,13 @@ _KEY_SYNC_GROUPS.forEach(group => {
   });
 });
 
-// 校验失败红框定位：给字段所在 form-row 打 has-error，滚动到可见并聚焦
+// 校验失败红框定位：切到字段所在分类，给 form-row 打 has-error，滚动到可见并聚焦
 function markFieldError(el) {
   if (!el) return;
   const row = el.closest('.form-row');
   if (row) row.classList.add('has-error');
+  const pane = el.closest('.settings-pane');
+  if (pane) switchSettingsTab(pane.dataset.settingsPane);
   el.focus();
   el.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }

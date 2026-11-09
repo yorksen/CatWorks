@@ -6,7 +6,7 @@
 
 ## 0. 测试准备
 
-- [ ] 准备真实 DashScope API Key（计费账号），在设置页「视频生成模型」分组填入并保存。
+- [ ] 准备真实 DashScope API Key（计费账号），在设置页「图片视频生成」分类的「视频生成模型」卡片填入并保存。
 - [ ] 确认可用模型：默认 `wan3.0-video`（参考图/首尾帧/音频），另备 `wan2.7-i2v`（仅首帧）、`wan2.7-t2v`（仅文生）用于能力差异测试。
 - [ ] （可选）准备阿里云 RAM 子账号 AccessKey 与可用地域 Endpoint，用于 OSS 媒体托管测试。
 - [ ] 找到磁盘观察路径：会话临时目录 `Workspace/SessionFiles/<sid>/videos/`、`SessionFiles/<sid>/audio_split/`、`SessionFiles/<sid>/images/frames/`；会话资产目录 `Workspace/Wiki/assets/<会话名>/`。
@@ -15,7 +15,8 @@
 
 ## 1. 设置与配置
 
-- [ ] ST-01 设置页存在「视频生成模型」分组，含 API Key、模型下拉、「视频生成最大等待时间」（5/10/15/20/30/45/60 分钟，默认 30）。
+- [ ] ST-00 设置页左侧有「通用 / 知识库 / 图片视频生成 / 外部服务 / 其他」5 个分类入口；点击后右侧只显示该分类内容，底部「恢复默认配置 / 取消 / 应用」始终可见，切换分类不丢失未保存编辑。
+- [ ] ST-01 设置页「图片视频生成」分类存在独立的「视频生成模型」卡片（与「图像生成模型」卡片并列，无分割线），含 API Key、模型下拉、「视频生成最大等待时间」（5/10/15/20/30/45/60 分钟，默认 30）。
 - [ ] ST-02 保存配置后关闭/重开设置页，四项内容持久保留。
 - [ ] ST-03 清空视频 Key（大模型 Key 保留）→ 让 AI 生成视频 → 返回「尚未配置视频生成的 DashScope API Key」，不发起请求、磁盘无新增文件。
 - [ ] ST-04 模型下拉留空/选不到时 → 返回「尚未配置视频生成模型」，不发起请求。
@@ -58,7 +59,7 @@
 
 ## 6. 设置页：OSS 媒体托管与音频切分长度
 
-- [ ] ST-27 设置页「外部服务」卡片 Tavily 组之后出现「阿里云 OSS 媒体托管（可选）」标题（无额外分割线），字段顺序为 AccessKey ID / AccessKey Secret / Endpoint / Bucket；Secret 字段为 password 显示；仅 Secret 下方有「没有 AccessKey？」+ RAM 控制台申请链接（新窗口打开），其余字段无说明文字。
+- [ ] ST-27 设置页「外部服务」分类下有「Tavily 联网搜索」与「阿里云 OSS 媒体托管（可选）」两张独立卡片（OSS 标题为卡片标题，无分割线）；OSS 卡片字段顺序为 AccessKey ID / AccessKey Secret / Endpoint / Bucket；Secret 字段为 password 显示；仅 Secret 下方有「没有 AccessKey？」+ RAM 控制台申请链接（新窗口打开），其余字段无说明文字。
 - [ ] ST-27b Endpoint 行尾有「测试连接」按钮、Bucket 行尾有「创建」按钮，均与所在输入框同一行；两按钮宽度、高度一致（96×38）且与输入框等高。
 - [ ] ST-28 OSS 四项保存后关闭/重开设置页，值持久保留；Endpoint 自动去掉 `http://` / `https://` 前缀与尾部 `/`；Bucket/Endpoint 留空保存后回退为默认值（`cat-workshop-media` / `oss-cn-beijing.aliyuncs.com`）。
 - [ ] ST-28b 打开设置页不出现「加载配置失败」提示；未填 AK/SK 时即使 Bucket/Endpoint 有默认值也不视为已启用（本地音频参考仍提示未配置 OSS）。
