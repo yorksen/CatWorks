@@ -24,8 +24,8 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 
 **2.1 OSS 媒体托管组（外部服务卡片）**
 
-- 位置：设置页「外部服务」卡片内，Tavily 设置项之后，以「阿里云 OSS 媒体托管（可选）」小标题
-  另起一组，不额外加分割线；除 AccessKey Secret 下方外，其余字段不显示说明文字。
+- 位置：设置页「外部服务」分类下，Tavily 卡片之后独立成一张「阿里云 OSS 媒体托管（可选）」
+  卡片（不再用分割线把两组拼在同一张卡片内）；除 AccessKey Secret 下方外，其余字段不显示说明文字。
 - AccessKey Secret 下方提示「没有 AccessKey？」并附 RAM 控制台申请链接
   （`https://ram.console.aliyun.com/manage/ak`，新窗口打开），与其他 DashScope Key 的申请提示样式一致。
 - 字段顺序与布局（Bucket 在后、Endpoint 在前，按钮与输入框同行）：
