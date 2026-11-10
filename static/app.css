@@ -709,6 +709,22 @@
   .msg-deep-thinking .dt-content { padding: 8px 12px; font-size: 0.82em; line-height: 1.6;
                                    color: #99a0b3; white-space: pre-wrap; word-break: break-word;
                                    border-top: 1px solid #eceef5; }
+  /* 图像 / 视频生成工具调用详情：默认为单行摘要，点击展开完整提示词与参数 */
+  .tool-call-line { margin: 4px 0 6px; color: #99a0b3; font-size: 12.5px; line-height: 1.6; }
+  .tool-call-details { border: 1px solid #e8eaf0; border-radius: 8px;
+                       background: #fafbff; overflow: hidden; color: inherit; font-size: inherit; line-height: inherit; }
+  .tool-call-details > summary { padding: 6px 12px; cursor: pointer; user-select: none; list-style: none;
+                                 color: inherit; font-size: inherit; line-height: inherit; }
+  .tool-call-details > summary::-webkit-details-marker { display: none; }
+  .tool-call-details > summary::before { content: '▸'; display: inline-block; margin-right: 6px;
+                                         transition: transform .15s; color: #aab4c8; font-size: 11px; }
+  .tool-call-details[open] > summary::before { transform: rotate(90deg); }
+  .tool-call-details .tcd-body { padding: 10px 14px; font-size: 12.5px; line-height: 1.6;
+                                  border-top: 1px solid #eef0f4; color: #4b5563; }
+  .tool-call-details .tcd-lbl { color: #9ca3af; margin-right: 4px; }
+  .tool-call-details .tcd-prompt { margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }
+  .tool-call-details .tcd-row { margin: 3px 0; word-break: break-word; }
+  .tool-call-details .tcd-no-prompt { color: #9ca3af; font-style: italic; }
 
   /* ＋ 弹出菜单：向上展开的浮层卡片（附件 + 检索模式互斥勾选项）
      与右键菜单统一：淡灰背景、线条图标、无快捷键列 */

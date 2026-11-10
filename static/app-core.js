@@ -583,7 +583,9 @@ const TOOL_LABELS = {
   save_image_to_assets: '图片落盘',
   // 视频生成
   video_gen_guide: '视频生成指南',
-  generate_video: '视频生成',
+  generate_video: '文生视频',
+  generate_video_frames: '首尾帧生视频',
+  generate_video_references: '参考图生视频',
   save_video_to_assets: '视频落盘',
   // 媒体操作
   split_audio: '切分音频',
@@ -834,7 +836,7 @@ function renderImageCards(meta, sid) {
 // ===== 视频生成：进度行、耗时行与视频卡片 =====
 // 视频任务执行时间常达数分钟到数十分钟，进度由后端进程内注册表提供，
 // 前端每 500ms 轮询 /api/video/progress；tool_result 的 metadata.videos 用于渲染播放卡片。
-const VIDEO_TOOL_NAMES = new Set(['generate_video']);
+const VIDEO_TOOL_NAMES = new Set(['generate_video', 'generate_video_frames', 'generate_video_references']);
 const VIDEO_PROGRESS_MS = 500;
 
 // 视频播放地址：落盘结果走资产静态直出，临时结果走会话临时媒体接口（均支持 Range）
@@ -1078,6 +1080,39 @@ function _stopImageProgress(rec) {
   rec.videoProg = [];
 }
 
+// 图像 / 视频生成工具调用详情：默认只显示摘要（工具名 + 提示词截断），
+// 点击后展开完整提示词与关键参数。仅在后端事件携带 full_input 时渲染。
+function _renderToolCallDetails(tool, label, summary, full) {
+  const esc = escapeHtml;
+  // 构建详细参数行：优先展示 prompt，然后逐一列其它键
+  const items = [];
+  const prompt = (full.prompt || '').trim();
+  if (prompt) {
+    items.push('<div class="tcd-prompt"><span class="tcd-lbl">提示词：</span>' + esc(prompt) + '</div>');
+  }
+  // 剩余字段按固定顺序展示
+  const order = {
+    duration: '时长', resolution: '分辨率', ratio: '画幅',
+    first_frame: '首帧', last_frame: '尾帧',
+    audio_url: '参考音频', path: '输出路径',
+  };
+  for (const [key, zh] of Object.entries(order)) {
+    if (full[key] == null || full[key] === '') continue;
+    items.push('<div class="tcd-row"><span class="tcd-lbl">' + zh + '：</span>' + esc(String(full[key])) + '</div>');
+  }
+  if (full.references && full.references.length) {
+    items.push('<div class="tcd-row"><span class="tcd-lbl">参考图（' + full.references.length + '）：</span>'
+      + full.references.map(r => esc(String(r))).join('；') + '</div>');
+  }
+  const summaryText = '🔧 调用工具：' + label + '…';
+  return '<details class="tool-call-details">'
+    + '<summary>' + esc(summaryText) + '</summary>'
+    + '<div class="tcd-body">'
+    + (prompt ? '' : '<div class="tcd-no-prompt">（未传提示词）</div>')
+    + items.join('')
+    + '</div></details>';
+}
+
 
 // 把一个流式事件应用到问答记录的渲染节点上（实时流式与切回会话时的重放共用）
 function applyStreamEvent(rec, ev) {
@@ -1108,8 +1143,23 @@ function applyStreamEvent(rec, ev) {
       break;
     case 'tool_call': {
       const label = TOOL_LABELS[ev.tool] || ev.tool;
-      const line = `🔧 调用工具：${label}（"${ev.input}"）…`;
-      rec.curBlock.textContent = rec.curBlock.textContent ? rec.curBlock.textContent + '\n' + line : line;
+      // 图像 / 视频生成工具携带 full_input：渲染为可折叠块，默认只展示摘要，
+      // 点击后展开完整提示词与关键参数；其它工具维持简短摘要行
+      const hasFull = !!ev.full_input
+        && (IMAGE_TOOL_NAMES.has(ev.tool) || VIDEO_TOOL_NAMES.has(ev.tool));
+      const toolLine = document.createElement('div');
+      toolLine.className = 'tool-call-line';
+      if (hasFull) {
+        toolLine.innerHTML = _renderToolCallDetails(ev.tool, label, ev.input, ev.full_input);
+      } else {
+        toolLine.textContent = '🔧 调用工具：' + label + '（"' + ev.input + '"）…';
+      }
+      rec.bubble.insertBefore(toolLine, rec.curBlock);
+      // curBlock 可能已被 thinking_token 塞入纯文本：为避免后续 textContent 追加
+      // 把 toolLine 里的 HTML 元素冲掉，给 curBlock 换到 toolLine 之后
+      if (rec.curBlock.nextSibling !== toolLine) {
+        rec.bubble.insertBefore(rec.curBlock, toolLine.nextSibling);
+      }
       if (IMAGE_TOOL_NAMES.has(ev.tool)) {
         // 开始时间戳写入事件对象：随 rec.events 缓冲并持久化，
         // 切回会话重放/恢复后按真实起始时间继续计时

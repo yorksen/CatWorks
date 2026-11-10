@@ -126,23 +126,48 @@ def rel_posix(root, path):
 
 
 def resolve_reference(ref, root, registry):
-    """按顺序解析参考素材：资产相对路径 → 外部 key → 外部原名。"""
+    """按顺序解析参考素材：资产根相对路径 → 会话临时相对路径 → 外部 key → 外部原名。
+
+    root 通常是资产根（assets_root）或当前工具选定的根；若 root 下没找到，
+    会自动回退到当前会话的临时目录（session_temp_root）。
+    """
     token = (ref or "").strip().strip("/")
     if not token:
         return None, "参考路径为空"
-    try:
-        target = (Path(root) / token).resolve()
-        target.relative_to(Path(root))
-        if target.is_file():
-            return target, None
-    except (ValueError, OSError):
-        pass
+    tried = []  # 记录尝试过的根目录，便于 available_refs 提示
+    for r in (root, _session_temp_root_safe()):
+        if r is None:
+            continue
+        try:
+            target = (Path(r) / token).resolve()
+            target.relative_to(Path(r))
+            if target.is_file():
+                return target, None
+            tried.append(str(r))
+        except (ValueError, OSError):
+            pass
     reg = registry or {}
     for bucket in ("assets", "keys", "names"):
         p = (reg.get(bucket) or {}).get(token)
         if p:
             return Path(p), None
-    return None, f"找不到「{ref}」"
+    hint = f"（已在 {tried[0]} 尝试）" if tried else ""
+    return None, f"找不到「{ref}」{hint}"
+
+
+def _session_temp_root_safe():
+    """返回当前会话临时目录（Path）；无会话或失败返回 None。"""
+    try:
+        from sources.agents.agent_context import _get_session_id
+        sid = _get_session_id()
+        if not sid:
+            return None
+        root, err = session_temp_root(sid)
+        if err:
+            return None
+        return root
+    except Exception:
+        return None
 
 
 def available_refs(root, registry, suffixes, label="参考图"):

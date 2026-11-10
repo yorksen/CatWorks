@@ -338,8 +338,15 @@ def test_stream_tool_call_input_summary(monkeypatch):
     assert inputs[8] == "首帧开场"                    # 前端气泡保持简短
     assert "duration=5" in detail and "ratio=16:9" in detail
     assert "first_frame=img_red.png" in detail
-    # merge_videos：摘要为空时明细直接列出素材清单（含自然顺序）
-    assert events[9]["log_input"] == "sources=[seg_002.mp4, seg_001.mp4]（共 2 项）"
+    # 图像 / 视频生成工具额外带 full_input 给前端可折叠详情块
+    assert events[8]["full_input"]["prompt"] == "首帧开场"
+    assert events[8]["full_input"]["duration"] == 5
+    assert events[8]["full_input"]["ratio"] == "16:9"
+    assert events[8]["full_input"]["first_frame"] == "img_red.png"
+    # merge_videos：不是图像/视频生成工具，不带 full_input
+    assert "full_input" not in events[9]
+    # 非生成工具也不带 full_input
+    assert "full_input" not in events[0]
     assert inputs[6] == "一只橘猫走过绿荫街道"          # 生成类工具回退取 prompt
     assert inputs[7] == "长" * 60                    # prompt 摘要截断至 60 字符
 

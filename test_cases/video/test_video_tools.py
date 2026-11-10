@@ -115,30 +115,42 @@ def test_path_traversal_rejected(env):
     assert out.startswith("错误") and "越界" in out
 
 
-def test_last_frame_requires_first(env):
-    """AC-18：只有尾帧时拒绝。"""
-    out = env[0].generate_video.invoke({"prompt": "一只猫", "last_frame": "a.png"})
-    assert out.startswith("错误") and "首帧" in out
-
-
 def test_last_frame_unsupported_model(env, monkeypatch):
     """AC-19：wan2.7 不支持尾帧，错误提示更换模型。"""
     monkeypatch.setattr(env[0].app_core, "get_video_config",
                         lambda: dict(CONFIG, model="wan2.7-i2v"))
-    out = env[0].generate_video.invoke({"prompt": "一只猫", "first_frame": "a.png",
-                                        "last_frame": "b.png"})
+    out = env[0].generate_video_frames.invoke(
+        {"prompt": "一只猫", "first_frame": "a.png", "last_frame": "b.png"})
     assert out.startswith("错误") and "不支持尾帧" in out
 
 
-def test_first_frame_and_references_are_exclusive(env):
-    out = env[0].generate_video.invoke({"prompt": "一只猫", "first_frame": "a.png",
-                                        "references": ["b.png"]})
-    assert out.startswith("错误") and "不能同时" in out
+def test_frames_tool_rejects_references(env, monkeypatch):
+    """AC-18b：generate_video_frames 内部拒绝 references（签名无该参数，此处
+    用 direct call 覆盖 mode="frames" 运行时的 refs 非空校验路径）。"""
+    from sources.video.tools import _run_video_generate
+    monkeypatch.setattr(env[0], "_run_video_generate",
+                        lambda *a, **kw: _run_video_generate(*a, **kw))
+    # first_frame 由签名保证必填（@tool 参数），但 references 在 generate_video_frames 签名里
+    # 没有。invoke 传 references 会被 LangChain 直接抛 ValidationError，
+    # 所以用内部函数绕过签名层，测运行时互斥校验仍然生效。
+    out = _run_video_generate(
+        "frames", prompt="一只猫", path="", duration=0, resolution="", ratio="",
+        audio_url="", name="", first_frame="a.png", last_frame="", references=["b.png"])
+    assert out.startswith("错误") and "不接受 references" in out
+
+
+def test_references_tool_rejects_frames(env, monkeypatch):
+    """generate_video_references 内部拒绝 first_frame/last_frame（签名无该参数）。"""
+    from sources.video.tools import _run_video_generate
+    out = _run_video_generate(
+        "references", prompt="一只猫", path="", duration=0, resolution="", ratio="",
+        audio_url="", name="", first_frame="a.png", last_frame="", references=["b.png"])
+    assert out.startswith("错误") and "不接受 first_frame" in out
 
 
 def test_reference_image_limit(env):
     """AC-28：wan3.0 最多 10 张参考图（官方 API 上限）。"""
-    out = env[0].generate_video.invoke(
+    out = env[0].generate_video_references.invoke(
         {"prompt": "一只猫", "references": [f"{i}.png" for i in range(11)]})
     assert out.startswith("错误") and "10 张参考图" in out
 
@@ -146,7 +158,8 @@ def test_reference_image_limit(env):
 def test_references_unsupported_model(env, monkeypatch):
     monkeypatch.setattr(env[0].app_core, "get_video_config",
                         lambda: dict(CONFIG, model="wan2.7-t2v"))
-    out = env[0].generate_video.invoke({"prompt": "一只猫", "references": ["a.png"]})
+    out = env[0].generate_video_references.invoke(
+        {"prompt": "一只猫", "references": ["a.png"]})
     assert out.startswith("错误") and "不支持参考图" in out
 
 
@@ -234,11 +247,25 @@ def test_first_frame_mode_ignores_ratio(env, monkeypatch):
     frame.write_bytes(build_png_bytes(64, 64))
     ctx._set_reference_images({"assets": {"frame.png": str(frame)}})
     calls = _install(monkeypatch, tools)
-    out = tools.generate_video.invoke({"prompt": "让这张图动起来", "first_frame": "frame.png",
-                                       "ratio": "9:16"})
+    out = tools.generate_video_frames.invoke(
+        {"prompt": "让这张图动起来", "first_frame": "frame.png", "ratio": "9:16"})
     assert calls, out
     assert calls[0]["first_frame"] and calls[0]["ratio"] == ""
     assert "画幅由首帧决定" in out
+
+
+def test_frame_in_session_temp_resolves_without_asset(env, monkeypatch):
+    """提帧产物落在会话临时目录时，首帧引用仍需可解析（不依赖资产根）。"""
+    tools, ctx, assets, session_files = env
+    frame = session_files / "s1" / "images" / "frames" / "last.png"
+    frame.parent.mkdir(parents=True, exist_ok=True)
+    frame.write_bytes(build_png_bytes(64, 64))
+    calls = _install(monkeypatch, tools)
+    out = tools.generate_video_frames.invoke(
+        {"prompt": "接续上一段", "first_frame": "images/frames/last.png"})
+    assert calls, out
+    assert calls[0]["first_frame"]
+    assert not (assets / "images").exists()
 
 
 def test_generation_failure_returns_error_and_no_metadata(env, monkeypatch):
@@ -269,7 +296,7 @@ def test_guide_mentions_storage_and_audio_rules(env):
     assert "降级与如实汇报" in text and "已降级" in text and "不得" in text
     # ST-17/19/22：未提首帧时一律走参考图，多图不得拆成首帧+尾帧
     assert "判定口诀" in text and "references" in text
-    assert "不要拆成「第一张当首帧、第二张当尾帧」" in text
+    assert "不要拆成「第一张当首帧、其余当参考图」" in text
 
 
 # ---- 事后落盘（save_video_to_assets） ----

@@ -328,8 +328,11 @@ _RETRIEVAL_TOOL_NAMES = {
 
 # 图像生成工具：on_tool_end 时把本次调用新增的 metadata 作为图片卡片数据下发给前端
 _IMAGE_TOOL_NAMES = {"generate_image", "edit_image"}
-# 视频生成工具：同样按新增 metadata 下发视频卡片，并单独计时
-_VIDEO_TOOL_NAMES = {"generate_video"}
+# 视频生成工具：三种模式拆分。_VIDEO_TOOL_NAMES 用于进度计时、metadata 下发、
+# full_input 字段、错误熔断等通用逻辑，覆盖所有视频生成工具。
+_VIDEO_TOOL_NAMES = {
+    "generate_video", "generate_video_frames", "generate_video_references",
+}
 # 媒体操作工具：提帧返回图片卡片、合并返回视频卡片，均按新增 metadata 下发
 _MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos"}
 
@@ -1355,6 +1358,14 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                 detail = _media_log_detail(name, inp, q)
                 if detail:
                     ev["log_input"] = detail
+                # 图像 / 视频生成工具：前端气泡可展开查看完整提示词与关键参数
+                # （inp 为 dict 时才带，避免其它工具把全量文件内容塞进事件）
+                if isinstance(inp, dict) and name in _IMAGE_TOOL_NAMES | _VIDEO_TOOL_NAMES:
+                    # 精简成前端需要的字段：prompt、尺寸、画幅、时长、模型等
+                    ev["full_input"] = {k: v for k, v in inp.items()
+                                        if k in ("prompt", "duration", "resolution", "ratio",
+                                                 "path", "first_frame", "last_frame",
+                                                 "references", "audio_url")}
                 yield ev
 
             elif etype == "on_tool_end":

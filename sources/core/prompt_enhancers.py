@@ -366,39 +366,50 @@ def get_image_ops_guide() -> str:
 
 _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 
- 重要：本指南返回后，若本次要生成视频，必须立即调用 generate_video 真正执行；
+ 重要：本指南返回后，若本次要生成视频，必须立即调用对应工具真正执行；
  若只是把已生成的临时视频落盘，直接调用 save_video_to_assets，不要重新生成。
 
-- 工具一览
+- 工具一览（按用途选，**一次只选一个**）
 1) generate_video(prompt, path="", duration=0, resolution="", ratio="",
-   first_frame="", last_frame="", references=None, audio_url="", name="") —— 生成 MP4 视频。
-2) save_video_to_assets(path, target_path="") —— 把已生成的临时视频复制到资产目录
+   audio_url="", name="") —— **文生视频**：只靠提示词生成，**不接受任何图片输入**。
+2) generate_video_frames(prompt, first_frame, last_frame="", path="",
+   duration=0, resolution="", ratio="", audio_url="", name="")
+   —— **首尾帧生视频**：以指定图片控制开场/结束画面，**不接受 references**。
+3) generate_video_references(prompt, references, path="", duration=0,
+   resolution="", ratio="", audio_url="", name="")
+   —— **参考图生视频**：提供 1 张或多张图片作主体/风格参考，**不接受 first_frame/last_frame**。
+4) save_video_to_assets(path, target_path="") —— 把已生成的临时视频复制到资产目录
    （用于事后「落盘 / 留档 / 放进资产」；不要重新生成，也不要改用写文件工具）。
-3) split_audio(source, segment_seconds=0) —— 把本地音频按生效长度切成编号子音频 seg_NNN.wav。
-4) sort_media(sources) —— 按文件名编号自然排序，返回可照抄的升序清单（引用/合并前必须先调用）。
-5) extract_video_frames(source, which="both", path="") —— 提取视频首帧/尾帧 PNG。
-6) merge_videos(sources, path="") —— 把编号子视频按文件名升序合并为长视频。
-7) video_gen_guide() —— 本指南。
+5) split_audio(source, segment_seconds=0) —— 把本地音频按生效长度切成编号子音频 seg_NNN.wav。
+6) sort_media(sources) —— 按文件名编号自然排序，返回可照抄的升序清单（引用/合并前必须先调用）。
+7) extract_video_frames(source, which="both", path="") —— 提取视频首帧/尾帧 PNG。
+8) merge_videos(sources, path="") —— 把编号子视频按文件名升序合并为长视频。
+9) video_gen_guide() —— 本指南。
 
 - 何时生成视频而不是图片
 1. 用户明确要「视频 / 片段 / 动起来 / 几秒钟的画面」→ 视频生成。
 2. 只要静态画面、海报、插画 → 用图像生成，不要调用视频工具。
 
-- 参数格式
+- 参数格式（三个工具共享的通用参数）
 1. prompt：视频内容、镜头、动作与风格，越具体越好；超过 5000 字符会被拒绝。
 2. duration：秒；0 表示用模型默认。超出模型范围会自动取最近档位并告知「已降级」。
 3. resolution：480P / 720P / 1080P；ratio：16:9 / 9:16 / 1:1。
-4. first_frame / last_frame：图片的资产相对路径、外部拖入原名或落盘 key；
-   尾帧必须与首帧同时提供，且只有支持首尾帧的模型（名称含 kf2v 或 wan3.0-video）可用。
-   只有用户明确要求「开场画面 / 从这张图开始」时才传，用户只说「参考」时禁止传首尾帧。
-5. references：参考图列表，与 first_frame 互斥；数量与单张上限以当前模型画像为准
-   （wan3.0-video 最多 10 张、单张 ≤20MB）。
-6. audio_url：参考音频，支持公网 https:// 或 oss:// 的 wav / mp3，
+4. audio_url：参考音频，支持公网 https:// 或 oss:// 的 wav / mp3，
    时长 1~15 秒、单文件 ≤15MB；也接受会话临时音频 key 或资产相对路径
    （工具会在提交前自动上传 OSS、本轮结束立即删除对象，需先在设置页配置 OSS）。
    长音频不能整段提交，必须先 split_audio 切分后逐段引用。
-7. name：产物文件主名（不含目录与后缀）；分段成片时必须传 "<主题>_seg_NNN"，
+5. name：产物文件主名（不含目录与后缀）；分段成片时必须传 "<主题>_seg_NNN"，
    编号与所参考的子音频完全同号，便于后续按编号合并。
+
+- 图片参数（按工具不同而不同）
+1. generate_video_frames 专属：
+   - first_frame（必填）：首帧图片；资产相对路径、会话临时 key、外部拖入原名均可。
+   - last_frame（可选）：尾帧图片；填写则必须与 first_frame 同时提供，
+     且模型需支持首尾帧（名称含 kf2v 或画像有 last_frame 能力）。
+2. generate_video_references 专属：
+   - references（必填，list）：参考图列表；数量上限以当前模型画像为准
+     （wan3.0-video 最多 10 张、单张 ≤20MB）。
+     prompt 里请写明「角色外观参考第 1 张图、服装参考第 2 张图」等关系。
 
 - 降级与如实汇报（强制）
 1. 工具返回正文若含「已降级：…」，必须在回答中原样转述该条说明并写清最终生效值。
@@ -408,20 +419,21 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    回答中不得出现「画幅为 16:9」这类与工具结果矛盾的表述。
 3. 时长、分辨率、画幅、模型、文件大小等字段一律以工具返回正文为准，不得用请求值覆盖。
 
-- 生成方式选择（先定模式，再填参数）
-1. 判定口诀：先看用户有没有说「首帧 / 开场画面 / 从这张图开始」。
-   没说 → 一律参考图模式，只传 references，绝不传 first_frame / last_frame；
-   用户给了两张以上图片却没提首帧时，全部放进 references，
-   不要拆成「第一张当首帧、第二张当尾帧」——那是另一种模式，会直接报错。
-2. 首尾帧模式与参考图模式互斥，绝不能同时传 first_frame 和 references；
-   同时传会直接返回「错误：首帧与参考图是两种不同的生成方式，不能同时提供。」，不会生成视频。
-3. 用户明确「以这张图为首帧 / 从这张图开始 / 作为开场画面」→ 首尾帧模式：
-   只传 first_frame（需要时加 last_frame）；用户只说「参考 / 主体的样子 / 风格接近」时，
-   即使只给一张图也属于参考图模式，必须用 references。
-4. 用户要求按剧本、场景设定、角色设定生成，但没有指定首帧画面 → 参考图模式：
-   把角色/场景设定图放进 references，不要传 first_frame。
-5. 既想固定首帧又想用多张角色参考 → 先用 edit_image 以参考图合成首帧，
-   再把合成图作为 first_frame 生成视频；不要在一次 generate_video 里混用两种方式。
+- 生成方式选择（先看用户怎么说，再选工具）
+判定口诀：先看用户有没有明确说「首帧 / 开场画面 / 从这张图开始」。
+1. 没说 → **参考图模式** generate_video_references：把所有图片放进 references，
+   无论 1 张还是多张都用这个工具；绝不调用 generate_video_frames。
+   用户只给了图片但没提首帧，即便是单张图也属于参考图模式。
+2. 明确说「开场画面 / 从这张图开始 / 作为开场」→ **首尾帧模式** generate_video_frames：
+   传 first_frame（需要衔接时再加 last_frame）。
+3. 用户没给图片 → **纯文生** generate_video。
+4. 三种工具签名已从根本上互斥：generate_video 没有图片参数、
+   generate_video_frames 没有 references、generate_video_references 没有首尾帧参数。
+   只要选对工具，就不可能混用两种模式；选错工具会直接收到「错误：…请改用 XXX」的明确提示。
+5. 用户给了多张图、但没提首帧 → 全部放进 generate_video_references 的 references，
+   不要拆成「第一张当首帧、其余当参考图」——那会触发工具的互斥校验而报错。
+6. 既想固定首帧又想用多张角色参考 → 先用 edit_image 以参考图合成首帧，
+   再把合成图作为 first_frame 调用 generate_video_frames；不要混用两种工具。
 
 - 已有材料优先（强制）
 1. 生成视频前，先检查当前会话资产里是否已有本次要用的材料：
@@ -431,11 +443,11 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 2. 只要存在剧本或动作设计文档，**必须先用 read_file 读取相关章节**，把其中的分镜、
    招式/动作顺序、镜头运动、节奏、时长节点写进 prompt；严禁不看文档、仅凭用户一句话
    自行重写动作设计。
-3. 只要存在角色定妆图，**必须作为 references 传入**（未指定首帧时），并在 prompt 中写明
-   角色外观、服装、发型与参考图一致；存在场景图时，按用户要求一并作为 references，
-   保证背景一致。
-4. 用户明确指定某张场景图/定妆图作为开场画面时，改用 first_frame，并遵循首帧与参考图
-   互斥规则；不要同时传 references。
+3. 只要存在角色定妆图，**必须作为 references 传入 generate_video_references**
+   （未指定首帧时），并在 prompt 中写明角色外观、服装、发型与参考图一致；
+   存在场景图时，按用户要求一并作为 references，保证背景一致。
+4. 用户明确指定某张场景图/定妆图作为开场画面时，改用 generate_video_frames 传 first_frame；
+   不要再调用 generate_video_references。
 5. 复用前先确认文件内容与本次主题相关；不相关或仅为旧版本时不要硬套，改用其中可复用的
    角色/场景/动作片段，并在回答中说明取舍。
 6. 生成完成后，在回答中说明本次使用了哪些材料（例如「参考角色定妆图 3 张、剧本与动作设计」），
@@ -446,13 +458,16 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    （长度默认跟随当前视频模型画像的音频上限；用户在设置页选了具体秒数则按该值）。
 2. 需要逐段引用或合并前，先调用 sort_media 对相关子音频/子视频排序，
    以工具返回的顺序清单为准，不得自行推断顺序。
-3. 严格按 seg 编号从小到大依次把 seg_001、seg_002… 作为 generate_video 的 audio_url
-   逐段生成，不得乱序、不得跳段；每段必须传 name="<主题>_seg_NNN"，编号同号。
-4. 第 2 段起，先对上一段子视频调用 extract_video_frames(which="last") 取尾帧，
-   作为下一段的 first_frame，保证衔接；首段可按剧本指定开场图。
-5. 每段生成完成或失败后 OSS 切片自动删除，无需手动清理；未配置 OSS 时如实告知
+3. 逐段调用视频生成工具，把 seg_NNN 作为 audio_url：
+   - 首段：有剧本指定的开场图 → generate_video_frames(first_frame=开场图, audio_url=seg_001, …)；
+     无开场图 → generate_video_references(references=[剧本配图…], audio_url=seg_001, …)
+     或纯 generate_video。
+   - 第 2 段起：先对上一段子视频调用 extract_video_frames(which="last") 取尾帧，
+     作为下一段 first_frame → generate_video_frames(first_frame=上一段尾帧, audio_url=seg_NNN, …)。
+   - 每段必须传 name="<主题>_seg_NNN"，编号与子音频完全同号。
+4. 每段生成完成或失败后 OSS 切片自动删除，无需手动清理；未配置 OSS 时如实告知
    用户去设置页配置，或改用公网音频 URL。
-6. 用户要求合成完整长视频时：先 sort_media 排序，再把排序后的清单传给 merge_videos；
+5. 用户要求合成完整长视频时：先 sort_media 排序，再把排序后的清单传给 merge_videos；
    合并结果默认临时，按需落盘。禁止用通用文件工具搬运视频。
 
 - 存储规则（重点）
