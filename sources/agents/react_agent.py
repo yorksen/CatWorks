@@ -1000,23 +1000,44 @@ def _build_messages(query: str, mode: str, history: list, pinned_context: str = 
     return msgs
 
 
-def _recursion_limit():
-    """单次问答的最大步数（模型 与 工具往返轮数），取自设置页「问答最大轮数」。
+# 单轮执行的步数安全上限：LangGraph 的 recursion_limit 按 superstep 计数（模型一步 +
+# 工具一步各算一格）。该值与设置页的「最大对话轮数」无关，仅作死循环兜底，
+# 保证长任务（多图 / 多视频 / 多文件操作）不会因步数用尽被中途截断。
+_RECURSION_SAFETY_LIMIT = 200
 
-    作为 LangGraph 的 recursion_limit 传入，默认 30。设置值经 app_config 校验后
-    必为 25~100 的档位，这里再兜底一次以防配置文件被手工改坏。
-    """
-    try:
-        n = int(app_config.get("agent_max_rounds") or 30)
-    except (TypeError, ValueError):
-        n = 30
-    return n if 25 <= n <= 100 else 30
+
+def _recursion_limit() -> int:
+    """单轮执行的步数安全上限（与设置页对话轮数解耦，仅防死循环）。"""
+    return _RECURSION_SAFETY_LIMIT
 
 
 def _recursion_limit_hint() -> str:
-    """达到最大执行轮次时追加在答案末尾的提示文案（spec 问答与流式输出 §5）。"""
-    return (f"（已达到 React 智能体的最大执行轮次（{_recursion_limit()} 轮），"
-            "回答可能不完整。可在设置页调高「问答最大轮数」后重新提问。）")
+    """达到步数安全上限时追加在答案末尾的提示文案。"""
+    return (f"（本轮工具执行步数已达到安全上限（{_RECURSION_SAFETY_LIMIT} 步），"
+            "回答可能不完整。可发送「继续」让模型接着执行，或把任务拆成多步提问。）")
+
+
+def conversation_round_count(history) -> int:
+    """统计当前对话轮数：一条用户消息算一轮（工具调用不计），含本轮提问。"""
+    n = sum(1 for h in (history or [])
+            if isinstance(h, dict) and h.get("role") == "user")
+    return n + 1
+
+
+def round_limit_notice(history) -> str:
+    """对话轮数超过设置上限时返回提示文案，否则返回空串。
+
+    仅作提醒，不阻止本轮执行（spec 问答与流式输出 §5）。
+    """
+    try:
+        limit = int(app_config.get("agent_max_turns") or 50)
+    except (TypeError, ValueError):
+        limit = 50
+    n = conversation_round_count(history)
+    if n > limit:
+        return (f"当前对话轮数已超过设置的上限（{limit} 轮），继续对话会影响生成质量。"
+                "建议新建会话或将长任务拆分后再继续。")
+    return ""
 
 
 def _tool_args_truncated_hint() -> str:
@@ -1137,8 +1158,8 @@ def _run_once(query: str, mode: str = "auto", history: list = None, files: list 
             config={"recursion_limit": _recursion_limit()},
         )
     except GraphRecursionError:
-        # 达到最大执行轮次：LangGraph 直接抛错且不返回消息状态，
-        # 以提示文案作为答案兜底（spec：答案末尾追加「最大执行轮次」提示）
+        # 达到单轮步数安全上限：LangGraph 直接抛错且不返回消息状态，
+        # 以提示文案作为答案兜底（spec：答案末尾追加「安全上限」提示）
         return {"answer": _recursion_limit_hint(), "tool_calls": [],
                 "metadata": _metadata_list()}
     except Exception as e:
@@ -1435,11 +1456,11 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                     yield {"type": "finalize_answer", "text": text}
                     break
     except GraphRecursionError:
-        # 达到最大执行轮次：把已流出内容作为最终回答下发，末尾追加提示（spec §5）
+        # 达到单轮步数安全上限：把已流出内容作为最终回答下发，末尾追加提示（spec §5）
         hint = _recursion_limit_hint()
         base = final_answer or "".join(streamed_parts)
         text = f"{base}\n\n{hint}" if base else hint
-        _safe_print(f"[react_agent] 已达到最大执行轮次（{_recursion_limit()}），提前收尾")
+        _safe_print(f"[react_agent] 已达到单轮步数安全上限（{_recursion_limit()}），提前收尾")
         yield {"type": "finalize_answer", "text": text}
     except Exception as e:
         # 参数不被当前模型支持：仅在尚未产出任何内容时交给上层降级重试，

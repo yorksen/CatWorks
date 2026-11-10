@@ -3,9 +3,10 @@
 覆盖验收标准：
 - run_query 同步返回 {answer, tool_calls, metadata}，答案取最后一条非工具消息，
   tool_calls 收集自各消息的 tool_calls，metadata 为本轮收集的检索元数据；
-- recursion_limit 取自设置页 agent_max_rounds：合法档位（25~100）原样传入，
-  非法值（越界/非数字/空）回退默认 30；run_query/stream_query 均将其传入 config；
-  达到 recursion_limit 时答案末尾追加「已达到 React 智能体的最大执行轮次」提示；
+- 单轮执行步数安全上限为固定值（与设置页对话轮数解耦），run_query/stream_query
+  均以该值作为 recursion_limit 传入；达到安全上限时答案末尾追加提示文案；
+- 对话轮数按「一条用户消息算一轮」统计（工具调用不计），超过设置页的上限时
+  round_limit_notice 返回提示文案，未超过返回空串；
 - stream_query 按 thinking_token → tool_call/tool_result → finalize_answer → done
   顺序构造 SSE 事件；
 - tool_call 事件的输入摘要规则（query / path+content 字符数 / new_name 箭头 /
@@ -102,30 +103,26 @@ def _clean_ctx():
     ra._set_session_id(None)
 
 
-# ---- recursion_limit 取值
+# ---- recursion_limit：固定安全上限，与设置页对话轮数解耦
 
-@pytest.mark.parametrize("value,expected", [
-    (25, 25), (30, 30), (55, 55), (100, 100),   # 合法档位（25~100）原样采用
-    (10, 30), (200, 30),                         # 越界回退默认 30
-    ("abc", 30), (None, 30), ("", 30),           # 非法值回退默认 30
-])
-def test_recursion_limit_value(monkeypatch, value, expected):
-    _patch_config(monkeypatch, agent_max_rounds=value)
-    assert ra._recursion_limit() == expected
+def test_recursion_limit_is_fixed_safety_cap(monkeypatch):
+    """recursion_limit 为固定安全上限，不再随设置页轮数变化。"""
+    _patch_config(monkeypatch, agent_max_turns=25)
+    assert ra._recursion_limit() == 200
+    _patch_config(monkeypatch, agent_max_turns=100)
+    assert ra._recursion_limit() == 200
 
 
 def test_run_query_passes_recursion_limit(monkeypatch):
-    """run_query 把设置页轮数作为 recursion_limit 传入 agent.invoke。"""
-    _patch_config(monkeypatch, agent_max_rounds=45)
+    """run_query 把固定安全上限作为 recursion_limit 传入 agent.invoke。"""
     agent = _FakeInvokeAgent(result={"messages": [_msg("ai", "答案")]})
     monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     ra.run_query("问题")
-    assert agent.config == {"recursion_limit": 45}
+    assert agent.config == {"recursion_limit": 200}
 
 
 def test_stream_query_passes_recursion_limit(monkeypatch):
-    """stream_query 把设置页轮数作为 recursion_limit 传入 astream_events。"""
-    _patch_config(monkeypatch, agent_max_rounds=80)
+    """stream_query 把固定安全上限作为 recursion_limit 传入 astream_events。"""
 
     async def _events():
         yield {"event": "on_chat_model_end",
@@ -134,7 +131,38 @@ def test_stream_query_passes_recursion_limit(monkeypatch):
     agent = _FakeStreamAgent(_events)
     monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     _run_stream(agent)
-    assert agent.config == {"recursion_limit": 80}
+    assert agent.config == {"recursion_limit": 200}
+
+
+# ---- 对话轮数统计与超限提示
+
+@pytest.mark.parametrize("history,expected", [
+    ([], 1),
+    ([{"role": "user", "content": "a"}], 2),
+    ([{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}], 2),
+    ([{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"},
+      {"role": "user", "content": "c"}], 3),
+    ("bad", 1),
+])
+def test_conversation_round_count(history, expected):
+    """一条用户消息算一轮（工具调用不计），含本轮提问。"""
+    assert ra.conversation_round_count(history) == expected
+
+
+def test_round_limit_notice_within_limit(monkeypatch):
+    """未超过设置上限时不返回提示。"""
+    _patch_config(monkeypatch, agent_max_turns=50)
+    history = [{"role": "user", "content": "x"}] * 48   # 48 + 本轮 1 = 49 轮
+    assert ra.round_limit_notice(history) == ""
+
+
+def test_round_limit_notice_exceeded(monkeypatch):
+    """超过设置上限时返回带上限值的提示文案，且不影响本轮执行。"""
+    _patch_config(monkeypatch, agent_max_turns=50)
+    history = [{"role": "user", "content": "x"}] * 50   # 50 + 本轮 1 = 51 轮
+    notice = ra.round_limit_notice(history)
+    assert "当前对话轮数已超过设置的上限（50 轮）" in notice
+    assert "影响生成质量" in notice
 
 
 def test_finalize_does_not_backup_chat_images(monkeypatch, tmp_path):
@@ -461,26 +489,26 @@ def test_stream_done_carries_file_ops_flag(monkeypatch):
 # ---- recursion_limit 提示与 done 事件载荷（spec §3/§5）
 
 def test_stream_recursion_limit_hint_appended(monkeypatch):
-    """spec §5：达到最大执行轮次时答案末尾应出现提示文案。"""
+    """spec §5：达到单轮步数安全上限时答案末尾应出现提示文案。"""
 
     async def _events():
         yield {"event": "on_chat_model_stream",
                "data": {"chunk": SimpleNamespace(content="思考中")}}
-        raise GraphRecursionError("Recursion limit of 30 reached")
+        raise GraphRecursionError("Recursion limit of 200 reached")
 
     agent = _FakeStreamAgent(_events)
     monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     events = _run_stream(agent)
     texts = [e.get("text", "") for e in events if e["type"] == "finalize_answer"]
-    assert any("最大执行轮次" in t for t in texts)
+    assert any("安全上限" in t and "继续" in t for t in texts)
 
 
 def test_run_query_recursion_limit_hint_appended(monkeypatch):
-    """spec §5：run_query 达到最大执行轮次时答案末尾应出现提示文案。"""
-    agent = _FakeInvokeAgent(exc=GraphRecursionError("Recursion limit of 30 reached"))
+    """spec §5：run_query 达到单轮步数安全上限时答案末尾应出现提示文案。"""
+    agent = _FakeInvokeAgent(exc=GraphRecursionError("Recursion limit of 200 reached"))
     monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
     out = ra.run_query("问题")
-    assert "最大执行轮次" in out["answer"]
+    assert "安全上限" in out["answer"]
 
 
 def test_done_file_ops_is_operation_list(monkeypatch):

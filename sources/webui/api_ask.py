@@ -336,12 +336,17 @@ class AskApiMixin:
                   + (f" 联网搜索: 开" if web_search else "")
                   + (f" 深度思考: {deep_think}" if deep_think != "off" else ""))
             t0 = time.time()
+            notice = react_agent.round_limit_notice(history)
             try:
                 result = react_agent.run_query(query, mode=mode, history=history,
                                                files=pinned_files, external_docs=external_docs,
                                                web_search=web_search, deep_think=deep_think)
             except Exception as e:
                 result = {"answer": f"问答失败：{type(e).__name__}: {e}", "tool_calls": []}
+            if notice:
+                # 对话轮数超限仅提示，不中断本轮执行
+                result["notice"] = notice
+                result["answer"] = f"{notice}\n\n{result.get('answer', '')}"
             print(f"[完成] 耗时 {time.time()-t0:.1f}s，调用工具 {result['tool_calls']}")
             # 存入历史
             if query.strip():
@@ -422,6 +427,16 @@ class AskApiMixin:
                     if _att_names:
                         _user_fields["attachments"] = _att_names
                     append_session_log(session_id, "user", **_user_fields)
+                # 对话轮数超过设置上限：仅打印提示，不阻止本轮继续执行
+                _notice = react_agent.round_limit_notice(history)
+                if _notice:
+                    _ev = {"type": "notice", "text": _notice}
+                    turn_events.append(_ev)
+                    if session_id:
+                        append_session_log(session_id, "notice", text=_notice)
+                    self.wfile.write(
+                        ("data: " + json.dumps(_ev, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                    self.wfile.flush()
                 try:
                     async for ev in react_agent.stream_query(query, mode=mode, history=history,
                                                              files=pinned_files, external_docs=external_docs,

@@ -2,7 +2,7 @@
 """test_app_config.py — 应用统一配置（specs/设置与模型配置.md 中 app_config 相关部分）
 
 覆盖验收标准：
-- 非法 chunk_size / chunk_overlap_ratio / agent_max_rounds 保存时被归一到合法档位
+- 非法 chunk_size / chunk_overlap_ratio / agent_max_turns 保存时被归一到合法档位
 - retrieval_threshold 输入 1.5 保存后为 1.0，输入 -0.2 后为 0.0（hybrid_bm25_weight 同理）
 - 配置写入为原子操作（tmp + replace），不产生损坏的 config.json
 - 旧配置的 dashscope_api_key 在首次加载后迁移到新结构，旧字段不再使用
@@ -37,7 +37,7 @@ def _write_config(config_module, data: dict):
         json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
-# ---- 档位归一：chunk_size / chunk_overlap_ratio / agent_max_rounds ----
+# ---- 档位归一：chunk_size / chunk_overlap_ratio / agent_max_turns ----
 
 @pytest.mark.parametrize("valid", [250, 500, 1000, 2000])
 def test_chunk_size_valid_choices_kept(config_module, valid):
@@ -73,17 +73,17 @@ def test_chunk_overlap_ratio_invalid_falls_back_to_default(config_module, invali
 
 
 @pytest.mark.parametrize("valid", [25, 30, 55, 100])
-def test_agent_max_rounds_valid_choices_kept(config_module, valid):
-    """合法 agent_max_rounds 档位（25~100 步进 5）原样保留。"""
-    cfg = config_module.save_config({"agent_max_rounds": valid})
-    assert cfg["agent_max_rounds"] == valid
+def test_agent_max_turns_valid_choices_kept(config_module, valid):
+    """合法 agent_max_turns 档位（25~100 步进 5）原样保留。"""
+    cfg = config_module.save_config({"agent_max_turns": valid})
+    assert cfg["agent_max_turns"] == valid
 
 
 @pytest.mark.parametrize("invalid", [0, 24, 27, 101, "abc", None])
-def test_agent_max_rounds_invalid_falls_back_to_default(config_module, invalid):
-    """非法 agent_max_rounds 保存时归一到默认档位（默认 30）。"""
-    cfg = config_module.save_config({"agent_max_rounds": invalid})
-    assert cfg["agent_max_rounds"] == config_module.DEFAULTS["agent_max_rounds"]
+def test_agent_max_turns_invalid_falls_back_to_default(config_module, invalid):
+    """非法 agent_max_turns 保存时归一到默认档位（默认 50）。"""
+    cfg = config_module.save_config({"agent_max_turns": invalid})
+    assert cfg["agent_max_turns"] == 50
 
 
 # ---- 档位归一：llm_max_tokens ----
@@ -228,6 +228,12 @@ def test_load_config_tolerates_corrupted_file(config_module):
     config_module.CONFIG_FILE.write_text("{损坏", encoding="utf-8")
     cfg = config_module.load_config(force=True)
     assert cfg["llm_model"] == config_module.DEFAULTS["llm_model"]
+
+
+def test_default_llm_model_in_choices(config_module):
+    """默认大模型为 deepseek-v4.1-flash，且必须出现在设置页下拉候选中。"""
+    assert config_module.DEFAULTS["llm_model"] == "deepseek-v4.1-flash"
+    assert config_module.DEFAULTS["llm_model"] in config_module.LLM_MODEL_CHOICES
 
 
 # ---- get_dashscope_key 分组与回退（app_core）----
