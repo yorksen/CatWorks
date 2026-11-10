@@ -155,7 +155,10 @@ def test_validation_error_switches_to_owning_tab():
 def test_css_two_column_layout_and_footer():
     """布局样式：分栏容器、导航选中态、底部操作栏常驻。"""
     css = _css()
-    assert ".settings-view-tabbed { overflow: hidden; display: flex; flex-direction: column; }" in css
+    assert "--settings-side-pad: 4px;" in css
+    assert "--settings-top-pad: 24px;" in css
+    assert "--settings-title-line: 28px;" in css
+    assert "overflow: hidden; display: flex; flex-direction: column;" in css
     assert ".settings-layout { flex: 1; min-height: 0; display: flex; }" in css
     assert ".settings-nav-item.active" in css
     assert ".settings-pane-title {" in css
@@ -163,3 +166,23 @@ def test_css_two_column_layout_and_footer():
     assert "flex: none" in actions
     assert "position: sticky" not in actions
     assert ".settings-content { flex: 1; min-width: 0; overflow-y: auto;" in css
+
+
+def test_nav_aligns_with_first_card_and_tight_side_padding():
+    """首个分类项与内容卡片顶部对齐，内容区左右各留 4px。"""
+    css = _css()
+    nav = next(l for l in css.splitlines() if l.strip().startswith(".settings-nav {"))
+    assert "calc(var(--settings-top-pad) + var(--settings-title-line) + var(--settings-title-gap))" in nav
+    content = next(l for l in css.splitlines() if l.strip().startswith(".settings-content {"))
+    assert "padding: var(--settings-top-pad) var(--settings-side-pad) 32px;" in content
+    # 内容列不再居中收窄，否则左右留白会大于 4px
+    assert ".settings-pane { max-width" not in css
+
+
+def test_page_white_background_and_gray_cards():
+    """设置页与关于页均为白底，栏目卡片为淡灰底。"""
+    css = _css()
+    view = next(l for l in css.splitlines() if l.strip().startswith(".settings-view {"))
+    assert "background: #fff;" in view
+    card = next(l for l in css.splitlines() if l.strip().startswith(".settings-card {"))
+    assert "background: #f6f7fb;" in card
