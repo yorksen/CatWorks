@@ -66,14 +66,14 @@ def test_each_tab_has_pane_and_only_one_visible_initially():
 
 
 def test_general_pane_contents():
-    """通用：字体大小 / 大模型 / 视觉模型 / 问答最大轮数 / 单轮输出上限 / 系统提示词，各占一张卡片。"""
+    """通用：字体大小 / 大模型 / 视觉模型 / 最大对话轮数 / 单轮输出上限 / 系统提示词，各占一张卡片。"""
     pane = _pane("general")
     for field in ("cfgFontSize", "cfgLlmProvider", "cfgLlmModel",
                   "cfgVisionProvider", "cfgVisionModel",
-                  "cfgMaxRounds", "cfgMaxTokens", "cfgSystemPrompt"):
+                  "cfgMaxTurns", "cfgMaxTokens", "cfgSystemPrompt"):
         assert f'id="{field}"' in pane, f"通用分类缺少 {field}"
     assert pane.count('class="settings-card') == 6
-    for title in ("字体大小", "大模型", "视觉模型", "问答最大轮数", "单轮输出上限", "系统提示词"):
+    for title in ("字体大小", "大模型", "视觉模型", "最大对话轮数", "单轮输出上限", "系统提示词"):
         assert f"<h2>{title}</h2>" in pane
 
 

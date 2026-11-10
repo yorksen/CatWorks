@@ -697,34 +697,30 @@
                      font-family: inherit; outline: none; }
   .deep-think-btn .tool-label { flex: 1; text-align: left; }
 
-  /* 深度思考过程：灰色小字可折叠块 */
-  .msg-deep-thinking { margin: 0 0 8px 0; border: 1px solid #eceef5; border-radius: 8px;
-                       background: #f7f8fc; overflow: hidden; }
-  .msg-deep-thinking > summary { padding: 6px 10px; font-size: 12px; color: #8a93a8;
+  /* 深度思考 / 工具调用：可折叠块，无边框无底色，与聊天窗口融为一体 */
+  .msg-deep-thinking,
+  .tool-call-details { margin: 0 0 6px 0; border: 0; border-radius: 0; background: transparent; }
+  .msg-deep-thinking > summary,
+  .tool-call-details > summary { padding: 4px 0; font-size: 12.5px; line-height: 1.6; color: #99a0b3;
                                  cursor: pointer; user-select: none; list-style: none; }
-  .msg-deep-thinking > summary::-webkit-details-marker { display: none; }
-  .msg-deep-thinking > summary::before { content: '▸'; display: inline-block; margin-right: 5px;
-                                         transition: transform .15s; color: #aab4c8; }
-  .msg-deep-thinking[open] > summary::before { transform: rotate(90deg); }
-  .msg-deep-thinking .dt-content { padding: 8px 12px; font-size: 0.82em; line-height: 1.6;
-                                   color: #99a0b3; white-space: pre-wrap; word-break: break-word;
-                                   border-top: 1px solid #eceef5; }
-  /* 图像 / 视频生成工具调用详情：默认为单行摘要，点击展开完整提示词与参数 */
-  .tool-call-line { margin: 4px 0 6px; color: #99a0b3; font-size: 12.5px; line-height: 1.6; }
-  .tool-call-details { border: 1px solid #e8eaf0; border-radius: 8px;
-                       background: #fafbff; overflow: hidden; color: inherit; font-size: inherit; line-height: inherit; }
-  .tool-call-details > summary { padding: 6px 12px; cursor: pointer; user-select: none; list-style: none;
-                                 color: inherit; font-size: inherit; line-height: inherit; }
+  .msg-deep-thinking > summary::-webkit-details-marker,
   .tool-call-details > summary::-webkit-details-marker { display: none; }
-  .tool-call-details > summary::before { content: '▸'; display: inline-block; margin-right: 6px;
+  /* 三角形固定占 16px（12px 字形 + 4px 间距），与工具调用行左侧图标同一起点 */
+  .msg-deep-thinking > summary::before,
+  .tool-call-details > summary::before { content: '▸'; display: inline-block; width: 12px; margin-right: 4px;
                                          transition: transform .15s; color: #aab4c8; font-size: 11px; }
+  .msg-deep-thinking[open] > summary::before,
   .tool-call-details[open] > summary::before { transform: rotate(90deg); }
-  .tool-call-details .tcd-body { padding: 10px 14px; font-size: 12.5px; line-height: 1.6;
-                                  border-top: 1px solid #eef0f4; color: #4b5563; }
-  .tool-call-details .tcd-lbl { color: #9ca3af; margin-right: 4px; }
-  .tool-call-details .tcd-prompt { margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }
-  .tool-call-details .tcd-row { margin: 3px 0; word-break: break-word; }
-  .tool-call-details .tcd-no-prompt { color: #9ca3af; font-style: italic; }
+  .msg-deep-thinking .dt-content { padding: 2px 0 6px 16px; font-size: 12.5px; line-height: 1.65;
+                                   color: #99a0b3; white-space: pre-wrap; word-break: break-word; }
+  /* 图像 / 视频生成工具调用详情：默认只显示摘要，点击展开完整提示词与参数 */
+  .tool-call-line { margin: 4px 0 6px; color: #99a0b3; font-size: 12.5px; line-height: 1.6; }
+  .tool-call-details .tcd-body { padding: 2px 0 6px 16px; font-size: 12.5px; line-height: 1.65;
+                                 color: #99a0b3; word-break: break-word; }
+  .tool-call-details .tcd-lbl { color: #aab4c8; margin-right: 4px; }
+  .tool-call-details .tcd-prompt { margin-bottom: 6px; white-space: pre-wrap; word-break: break-word; }
+  .tool-call-details .tcd-row { margin: 2px 0; word-break: break-word; }
+  .tool-call-details .tcd-no-prompt { color: #b6bfd0; font-style: italic; }
 
   /* ＋ 弹出菜单：向上展开的浮层卡片（附件 + 检索模式互斥勾选项）
      与右键菜单统一：淡灰背景、线条图标、无快捷键列 */
@@ -744,6 +740,10 @@
   /* 推理过程（灰色小字）与最终回答（黑色大字） */
   .msg-reasoning { color: #9aa3b2; font-size: 12.5px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; margin-bottom: 6px; }
   .msg-reasoning.cursor::after { content: '▍'; color: #667eea; animation: blink 1s steps(2) infinite; }
+  /* 系统提示行（如对话轮数超过设置上限）：浅黄底提示条，独立于回答正文 */
+  .msg-notice { margin: 4px 0 8px; padding: 6px 10px; border-radius: 6px;
+                background: #fff9ec; border: 1px solid #ffe7bd; color: #a4700b;
+                font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
   .msg-answer { color: #1a1a1a; font-size: 15px; line-height: 1.75; white-space: normal; word-break: break-word; font-weight: 450; }
   .msg-answer.cursor::after { content: '▍'; color: #1a1a1a; animation: blink 1s steps(2) infinite; }
   /* 回答区 Markdown 元素排版 */

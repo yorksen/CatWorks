@@ -307,12 +307,12 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
           </div>
         </div>
         <div class="settings-card">
-          <h2>问答最大轮数</h2>
-          <p class="card-sub">单次问答中，Agent（模型 ↔ 工具）循环允许的最大轮数（对应 LangGraph 的 recursion_limit）。轮数越高越能处理需要多次检索的复杂问题，但更慢、更耗 token；达到上限仍未得出最终答案时，该次问答会终止并提示。</p>
+          <h2>最大对话轮数</h2>
+          <p class="card-sub">当前会话允许的最大对话轮数，一问一答算一轮（工具调用不计入）。超过上限后仍可继续对话，但上下文会越来越长、回答质量与速度都会下降，届时聊天窗口会给出提示；建议新建会话或把长任务拆分后再继续。</p>
           <div class="form-row">
-            <label for="cfgMaxRounds">最大轮数</label>
-            <select id="cfgMaxRounds"></select>
-            <div class="form-hint">可选 25 ~ 100，每档间隔 5（默认 30）。</div>
+            <label for="cfgMaxTurns">最大对话轮数</label>
+            <select id="cfgMaxTurns"></select>
+            <div class="form-hint">可选 25 ~ 100，每档间隔 5（默认 50）。</div>
           </div>
         </div>
         <div class="settings-card">

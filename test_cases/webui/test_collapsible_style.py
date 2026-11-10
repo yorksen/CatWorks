@@ -1,0 +1,51 @@
+"""聊天窗口可折叠块样式（static/app.css + static/app-core.js）测试。
+
+覆盖 specs/深度思考模式.md §6.2 与 specs/问答与流式输出.md §3：
+- 「深度思考」块与可展开的工具调用块共用同一套摘要规则；
+- 两者均无边框、无底色，与聊天窗口融为一体；
+- 三角形定宽 16px（12px 字形 + 4px 间距），与工具调用行左侧图标左对齐；
+- 可展开工具调用摘要不带扳手 emoji。
+"""
+
+from sources.core.paths import STATIC_DIR
+
+
+def _css() -> str:
+    return (STATIC_DIR / "app.css").read_text(encoding="utf-8")
+
+
+def _core() -> str:
+    return (STATIC_DIR / "app-core.js").read_text(encoding="utf-8")
+
+
+def _rule(css: str, selector_part: str) -> str:
+    """取包含 selector_part 的第一条规则体（{...} 之间的内容）。"""
+    idx = css.index(selector_part)
+    start = css.index("{", idx)
+    return css[start + 1:css.index("}", start)]
+
+
+def test_blocks_share_header_rules_without_frame():
+    """两类折叠块共用一条基础规则，且无边框、无底色。"""
+    css = _css()
+    rule = _rule(css, ".msg-deep-thinking,\n  .tool-call-details")
+    assert "border: 0" in rule
+    assert "background: transparent" in rule
+
+
+def test_summary_rules_shared_and_triangle_fixed_width():
+    """摘要行共用样式，三角形统一 16px 定宽，保证与工具调用行左对齐。"""
+    css = _css()
+    assert (".msg-deep-thinking > summary,\n  .tool-call-details > summary") in css
+    assert ("  .msg-deep-thinking > summary::before,\n  .tool-call-details > summary::before") in css
+    assert "width: 12px; margin-right: 4px;" in css
+    # 展开内容不再有分隔线
+    assert "border-top" not in _rule(css, ".tool-call-details .tcd-body")
+    assert "border-top" not in _rule(css, ".msg-deep-thinking .dt-content")
+
+
+def test_expandable_tool_summary_has_no_wrench_emoji():
+    """可展开工具调用摘要只保留「调用工具：<中文名>…」，不带扳手 emoji。"""
+    core = _core()
+    assert "const summaryText = '调用工具：' + label + '…';" in core
+    assert "🔧 调用工具：" not in core.split("_renderToolCallDetails", 1)[1].split("function ", 1)[0]

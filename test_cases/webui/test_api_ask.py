@@ -175,6 +175,47 @@ def test_post_ask_stream_sse_event_sequence(ask_mocks):
     assert events[-1]["file_ops"] is True
 
 
+def test_post_ask_stream_emits_round_limit_notice(ask_mocks, monkeypatch):
+    """对话轮数超限时先下发 notice 提示，回答照常完整输出、不被中断。"""
+    notice = "当前对话轮数已超过设置的上限（50 轮），继续对话会影响生成质量。"
+    monkeypatch.setattr(mod.react_agent, "round_limit_notice", lambda history: notice)
+    h = Handler()
+    body = json.dumps({"query": "继续", "session_id": "s1"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    data = h.wfile.getvalue().decode("utf-8")
+    events = [json.loads(b.strip()[6:]) for b in data.split("\n\n")
+              if b.strip().startswith("data: ")]
+    assert events[0]["type"] == "notice"
+    assert "上限（50 轮）" in events[0]["text"]
+    # 提示不阻断执行：其后的完整事件序列仍照常下发
+    assert [e["type"] for e in events[1:]] == [
+        "thinking_token", "tool_call", "tool_result", "finalize_answer", "done"]
+    # 会话日志记录提示，便于事后复盘
+    assert "notice" in [c["type"] for c in ask_mocks["append_log"]]
+
+
+def test_post_ask_sync_appends_round_limit_notice(ask_mocks, monkeypatch):
+    """同步接口超限时在答案前附加提示，并返回 notice 字段。"""
+    monkeypatch.setattr(mod.react_agent, "round_limit_notice", lambda history: "已超过上限提示")
+    h = Handler()
+    body = json.dumps({"query": "继续"}).encode("utf-8")
+    h._route_post_ask("/api/ask", body)
+    obj, _ = h.responses[-1]
+    assert obj["notice"] == "已超过上限提示"
+    assert obj["answer"].startswith("已超过上限提示")
+
+
+def test_post_ask_stream_no_notice_within_limit(ask_mocks):
+    """未超过对话轮数上限时不下发 notice 事件。"""
+    h = Handler()
+    body = json.dumps({"query": "首个问题", "session_id": "s1"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    data = h.wfile.getvalue().decode("utf-8")
+    events = [json.loads(b.strip()[6:]) for b in data.split("\n\n")
+              if b.strip().startswith("data: ")]
+    assert "notice" not in [e["type"] for e in events]
+
+
 def test_post_ask_stream_writes_session_log_in_order(ask_mocks):
     """会话日志按 user → tool_call → tool_result → answer 顺序追加。"""
     h = Handler()

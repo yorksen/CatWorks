@@ -15,7 +15,7 @@
   - llm_model            大模型名称（DashScope 或本地部署的模型名，可自定义）
   - embedding_model      向量化模型名称（DashScope 或本地部署的模型名，可自定义）
   - rebuild_max_workers  重建文档时的并行文件数（1~100，默认 8）
-  - agent_max_rounds     单次问答允许的最大 Agent 轮数（25~100 步进 5，默认 30）
+  - agent_max_turns      允许的最大对话轮数（一问一答算一轮，25~100 步进 5，默认 50）
   - llm_provider / embedding_provider  提供方：dashscope | local（各自独立）
   - image_provider / image_model / image_edit_model  图像生成（文生图/图生图）模型，仅 dashscope
   - video_provider / video_model / video_gen_timeout  视频生成模型与最大等待时间，仅 dashscope
@@ -45,12 +45,12 @@ DEFAULTS = {
     "tavily_api_key": "",
     "chunk_size": 500,
     "chunk_overlap_ratio": 0.1,
-    "llm_model": "qwen-max",
+    "llm_model": "deepseek-v4.1-flash",
     "embedding_model": "text-embedding-v1",
     "rebuild_max_workers": 8,
-    # 单次问答中 Agent（模型 与 工具）循环允许的最大轮数，作为 LangGraph 的
-    # recursion_limit 传入；越高越能处理需多次检索的复杂问题，但更慢、更耗 token
-    "agent_max_rounds": 30,
+    # 最大对话轮数：一问一答算一轮，工具调用不计入。仅用于超限时提示用户，
+    # 不会中断本轮执行；轮数越多上下文越长，回答质量与速度会逐步下降
+    "agent_max_turns": 50,
     # 单轮 LLM 输出上限（max_tokens）：控制模型单次回复最多生成的 token 数，
     # 越大单次能写入/读出的内容越多，但更慢、更耗 token，且需模型本身支持该上限
     "llm_max_tokens": 8192,
@@ -129,14 +129,15 @@ VIDEO_TIMEOUT_CHOICES = (300, 600, 900, 1200, 1800, 2700, 3600)
 # 参考音频切分长度（秒）：0 表示跟随当前视频模型画像的音频上限，其余为手动档位
 AUDIO_SPLIT_SECONDS_CHOICES = (0, 5, 10, 15)
 
-# 问答最大轮数：固定档位 25、30、…、100（步进 5），与设置页下拉一致
-AGENT_MAX_ROUNDS_CHOICES = tuple(range(25, 101, 5))
+# 最大对话轮数：固定档位 25、30、…、100（步进 5），与设置页下拉一致
+AGENT_MAX_TURNS_CHOICES = tuple(range(25, 101, 5))
 
 # 单轮 LLM 输出上限：固定档位 4k/8k/16k/32k/64k/128k，与设置页下拉一致
 LLM_MAX_TOKENS_CHOICES = (4096, 8192, 16384, 32768, 65536, 131072)
 
 # 设置页下拉推荐的模型（仅作候选提示，允许用户输入任意自定义模型名）
 LLM_MODEL_CHOICES = (
+    "deepseek-v4.1-flash",
     "qwen-max",
     "qwen3.8-max",
     "qwen3.7-plus",
@@ -307,14 +308,14 @@ def _coerce(values: dict) -> dict:
         )
     except (TypeError, ValueError):
         out["rebuild_max_workers"] = DEFAULTS["rebuild_max_workers"]
-    # 问答最大轮数：仅接受下拉固定档位（25~100 步进 5），非法值回退默认
+    # 最大对话轮数：仅接受下拉固定档位（25~100 步进 5），非法值回退默认
     try:
-        r = int(float(values.get("agent_max_rounds", DEFAULTS["agent_max_rounds"])))
-        out["agent_max_rounds"] = (
-            r if r in AGENT_MAX_ROUNDS_CHOICES else DEFAULTS["agent_max_rounds"]
+        t = int(float(values.get("agent_max_turns", DEFAULTS["agent_max_turns"])))
+        out["agent_max_turns"] = (
+            t if t in AGENT_MAX_TURNS_CHOICES else DEFAULTS["agent_max_turns"]
         )
     except (TypeError, ValueError):
-        out["agent_max_rounds"] = DEFAULTS["agent_max_rounds"]
+        out["agent_max_turns"] = DEFAULTS["agent_max_turns"]
     # 单轮 LLM 输出上限：仅接受下拉固定档位（4k~128k），非法值回退默认
     try:
         mt = int(float(values.get("llm_max_tokens", DEFAULTS["llm_max_tokens"])))

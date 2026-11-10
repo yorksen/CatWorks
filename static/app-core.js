@@ -1104,7 +1104,7 @@ function _renderToolCallDetails(tool, label, summary, full) {
     items.push('<div class="tcd-row"><span class="tcd-lbl">参考图（' + full.references.length + '）：</span>'
       + full.references.map(r => esc(String(r))).join('；') + '</div>');
   }
-  const summaryText = '🔧 调用工具：' + label + '…';
+  const summaryText = '调用工具：' + label + '…';
   return '<details class="tool-call-details">'
     + '<summary>' + esc(summaryText) + '</summary>'
     + '<div class="tcd-body">'
@@ -1233,6 +1233,15 @@ function applyStreamEvent(rec, ev) {
       rec.finalAnswer = true;
       scroll();
       break;
+    case 'notice': {
+      // 系统提示（如对话轮数超过设置上限）：灰色提示行，插在回答块之前，不中断回答
+      const notice = document.createElement('div');
+      notice.className = 'msg-notice';
+      notice.textContent = ev.text || '';
+      rec.bubble.insertBefore(notice, rec.curBlock);
+      scroll();
+      break;
+    }
     case 'error':
       rec.curBlock.classList.remove('cursor');
       _stopImageProgress(rec);

@@ -85,7 +85,7 @@ function fillModelSelect(sel, custom, choices, current, allowEmpty, emptyLabel) 
 function getModelValue(sel, custom) {
   return sel.value === CUSTOM_OPT ? custom.value.trim() : sel.value;
 }
-// 纯档位下拉（无「自定义…」项）：用于问答最大轮数等固定候选
+// 纯档位下拉（无「自定义…」项）：用于最大对话轮数等固定候选
 // label 可选：把候选值格式化为显示文案（默认直接显示原值）
 function fillChoiceSelect(sel, choices, current, label) {
   sel.innerHTML = '';
@@ -327,7 +327,7 @@ async function openSettings() {
   fillChoiceSelect(document.getElementById('cfgImgEditTimeout'), IMAGE_TIMEOUT_CHOICES, 300, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgVideoTimeout'), VIDEO_TIMEOUT_CHOICES, 1800, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'), AUDIO_SPLIT_CHOICES, 0, fmtAudioSplitChoice);
-  document.getElementById('cfgMaxRounds').innerHTML = '';
+  document.getElementById('cfgMaxTurns').innerHTML = '';
   document.getElementById('cfgMaxTokens').innerHTML = '';
   try {
     const r = await fetch('/api/config');
@@ -351,7 +351,7 @@ async function openSettings() {
                     j.image_model_choices || [], c.image_edit_model || '',
                     true, '（未设置）');
     fillModelSelect(wk, wkc, (j.rebuild_worker_choices || []).map(String), String(c.rebuild_max_workers || 8));
-    fillChoiceSelect(document.getElementById('cfgMaxRounds'), j.agent_max_rounds_choices || [], c.agent_max_rounds || 30);
+    fillChoiceSelect(document.getElementById('cfgMaxTurns'), j.agent_max_turns_choices || [], c.agent_max_turns || 50);
     fillChoiceSelect(document.getElementById('cfgMaxTokens'), j.llm_max_tokens_choices || [], c.llm_max_tokens || 8192, fmtTokenChoice);
     fillChoiceSelect(document.getElementById('cfgImgGenTimeout'),
                      j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
@@ -450,7 +450,7 @@ async function openSettings() {
       oss_bucket: 'cat-workshop-media',
       oss_endpoint: 'oss-cn-beijing.aliyuncs.com',
       rebuild_max_workers: c.rebuild_max_workers || 8,
-      agent_max_rounds: c.agent_max_rounds || 30,
+      agent_max_turns: c.agent_max_turns || 50,
       llm_max_tokens: c.llm_max_tokens || 8192,
       retrieval_threshold: c.retrieval_threshold != null ? c.retrieval_threshold : 0.3,
       hybrid_bm25_weight: c.hybrid_bm25_weight != null ? c.hybrid_bm25_weight : 0.5,
@@ -467,7 +467,7 @@ async function openSettings() {
       video_timeout_choices: j.video_timeout_choices || VIDEO_TIMEOUT_CHOICES,
       audio_split_seconds_choices: j.audio_split_seconds_choices || AUDIO_SPLIT_CHOICES,
       rebuild_worker_choices: j.rebuild_worker_choices || [],
-      agent_max_rounds_choices: j.agent_max_rounds_choices || [],
+      agent_max_turns_choices: j.agent_max_turns_choices || [],
       llm_max_tokens_choices: j.llm_max_tokens_choices || [],
     };
   } catch (e) {
@@ -505,7 +505,7 @@ function resetToDefaultConfig() {
                   document.getElementById('cfgImgEditModelCustom'),
                   d.image_model_choices, d.image_edit_model, true, '（未设置）');
   fillModelSelect(wk, wkc, d.rebuild_worker_choices.map(String), String(d.rebuild_max_workers));
-  fillChoiceSelect(document.getElementById('cfgMaxRounds'), d.agent_max_rounds_choices, d.agent_max_rounds);
+  fillChoiceSelect(document.getElementById('cfgMaxTurns'), d.agent_max_turns_choices, d.agent_max_turns);
   fillChoiceSelect(document.getElementById('cfgMaxTokens'), d.llm_max_tokens_choices, d.llm_max_tokens, fmtTokenChoice);
   fillChoiceSelect(document.getElementById('cfgImgGenTimeout'),
                    d.image_timeout_choices, d.image_gen_timeout, fmtImageTimeoutChoice);
@@ -803,7 +803,7 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     llm_model: llmModel,
     embedding_model: embModel,
     rebuild_max_workers: workers,
-    agent_max_rounds: Number(document.getElementById('cfgMaxRounds').value) || 30,
+    agent_max_turns: Number(document.getElementById('cfgMaxTurns').value) || 50,
     llm_max_tokens: Number(document.getElementById('cfgMaxTokens').value) || 8192,
     llm_provider: llmProvider,
     llm_local_base_url: document.getElementById('cfgLlmBaseUrl').value.trim(),
