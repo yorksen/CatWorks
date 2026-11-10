@@ -29,6 +29,7 @@ def begin(session_id, tool, model):
             "stage": "submitting",
             "task_status": "",
             "elapsed": 0,
+            "began_at": now,
             "download_received": 0,
             "download_total": 0,
             "updated_at": now,
@@ -59,7 +60,12 @@ def finish(job_id):
 
 
 def snapshot(session_id):
-    """读取会话当前任务快照；无任务或已过期返回 {"active": False}。"""
+    """读取会话当前任务快照；无任务或已过期返回 {"active": False}。
+
+    关键：elapsed 在每次读取时按 began_at 实时推进，而不是依赖工具端回调写值。
+    这样即使 DashScope 轮询间隔拉长到 10 秒、工具端沉默期间，前端也能拿到递增的秒数，
+    避免视频生成"已用时"卡住不动的 bug。
+    """
     sid = str(session_id or "")
     now = int(time.time())
     with _LOCK:
@@ -71,5 +77,9 @@ def snapshot(session_id):
         if not job:
             return {"active": False}
         out = {k: v for k, v in job.items() if k != "job_id"}
+        # elapsed 实时推进：取 max(工具端写入值, 当前时间 - began_at)
+        began = int(job.get("began_at") or 0)
+        wall = now - began if began else 0
+        out["elapsed"] = max(int(job.get("elapsed") or 0), wall)
         out["active"] = True
         return out

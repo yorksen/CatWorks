@@ -120,6 +120,27 @@ def test_progress_expires_stale_job(clean_progress, monkeypatch):
     assert progress.snapshot("s1") == {"active": False}
 
 
+def test_progress_elapsed_advances_in_read(clean_progress, monkeypatch):
+    """elapsed 应在 snapshot() 时按 began_at 实时推进，避免 DashScope 轮询沉默期间前端秒数卡住。"""
+    import time
+    job = progress.begin("s1", "generate_video", "m")
+    # 工具端长时间不调用 update（模拟 10 秒轮询间隔内的沉默期）
+    snap1 = progress.snapshot("s1")
+    began = progress._JOBS["s1"]["began_at"]
+    monkeypatch.setattr(time, "time", lambda: began + 7)
+    snap2 = progress.snapshot("s1")
+    monkeypatch.setattr(time, "time", lambda: began + 23)
+    snap3 = progress.snapshot("s1")
+    # elapsed 应按墙钟递增，不受工具端回调间隔影响
+    assert snap1["elapsed"] <= snap2["elapsed"] < snap3["elapsed"]
+    assert snap3["elapsed"] == 23
+    # 工具端主动传入更小或更旧的 elapsed 也不会让秒数回退
+    progress.update(job, stage="polling", task_status="RUNNING", elapsed=5)
+    monkeypatch.setattr(time, "time", lambda: began + 30)
+    snap4 = progress.snapshot("s1")
+    assert snap4["elapsed"] == 30  # 取 max(5, 30)
+
+
 # ---- 下载与文件校验 ----
 
 def test_is_mp4_and_human_size():
