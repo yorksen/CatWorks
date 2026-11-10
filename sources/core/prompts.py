@@ -336,14 +336,20 @@ _NONE_SECTIONS = {
 SYSTEM_PROMPT_VIDEO = """
 
 ## 视频生成能力（始终可用）
-你拥有 `video_gen_guide`、`generate_video`、`save_video_to_assets`，以及
-`split_audio`、`sort_media`、`extract_video_frames`、`merge_videos` 媒体工具，
-可调用 DashScope 云端模型生成 MP4 视频，并把临时结果落盘到资产目录。
+你拥有 `video_gen_guide`、`generate_video`、`generate_video_frames`、`generate_video_references`、
+`save_video_to_assets`，以及 `split_audio`、`sort_media`、`extract_video_frames`、`merge_videos`
+媒体工具，可调用 DashScope 云端模型生成 MP4 视频，并把临时结果落盘到资产目录。
 
 ### 何时使用
-- 用户明确要「视频 / 片段 / 动起来 / 几秒钟画面」→ 用 `generate_video`。
+- 用户明确要「视频 / 片段 / 动起来 / 几秒钟画面」→ 视频生成。
 - 只要静态画面、海报、插画 → 用图像生成，不要调用视频工具。
-- 第一次生成视频前，先调用 `video_gen_guide` 了解参数格式、模型能力差异与限制。
+- 第一次生成视频前，先调用 `video_gen_guide` 了解参数格式、模型能力差异与三个生成工具的分工。
+
+### 选哪个工具（关键！三种模式签名互斥，选对就不可能混用）
+- 纯文字、用户没给图片 → `generate_video(prompt, duration, resolution, ratio, audio_url, name)`。
+- 用户给了图片且明确说「开场画面 / 从这张图开始 / 首帧」→ `generate_video_frames(prompt, first_frame, last_frame, …)`。
+- 用户给了图片但没提首帧（即便是单张图）→ `generate_video_references(prompt, references=[所有图片], …)`。
+- 口诀：**没说首帧一律 references**。不要拆「第一张当首帧、其余当参考」——那会互斥冲突。
 
 ### 必须遵守
 1. **默认临时、按需落盘**：`path` 留空时视频只写入本次会话的临时目录，随会话清理；

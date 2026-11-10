@@ -213,29 +213,63 @@ def _resolve_images(refs, root, registry):
 
 @tool
 def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: str = "",
-                   ratio: str = "", first_frame: str = "", last_frame: str = "",
-                   references: list[str] = None, audio_url: str = "",
-                   name: str = "") -> str:
-    """视频生成：调用 DashScope 云端视频模型生成 MP4 视频。
+                   ratio: str = "", audio_url: str = "", name: str = "") -> str:
+    """文生视频：只根据提示词生成 MP4，不接受任何图片输入。
+
+    若需要「从某张图开始 / 首尾帧」请改用 generate_video_frames；
+    需要主体/风格参考图请改用 generate_video_references。
+    """
+    return _run_video_generate(
+        mode="text", prompt=prompt, path=path, duration=duration,
+        resolution=resolution, ratio=ratio, audio_url=audio_url, name=name,
+        first_frame="", last_frame="", references=None)
+
+
+@tool
+def generate_video_frames(prompt: str, first_frame: str, last_frame: str = "",
+                          path: str = "", duration: int = 0, resolution: str = "",
+                          ratio: str = "", audio_url: str = "",
+                          name: str = "") -> str:
+    """首尾帧生视频：以一张（或两张）指定图片控制视频的开场/结束画面。
 
     参数：
-      prompt       视频描述（中文或英文均可，越具体越好）；不要超过 5000 字符
-      path         可选。留空（默认）= 只生成到本次会话的临时目录，随会话清理；
-                   仅当用户明确或可合理推断要求保存/留档/放进资产时，才传资产相对路径
-                   （如 "videos/cat.mp4"；只传文件名时落在资产根；传目录则目录内自动命名）
-      duration     视频时长（秒）；0 表示使用模型默认值
-      resolution   480P / 720P / 1080P；留空由模型默认
-      ratio        16:9 / 9:16 / 1:1；留空由模型默认；首帧模式该值被忽略
-      first_frame  首帧图片：资产相对路径、外部拖入图片原名或落盘 key
-      last_frame   尾帧图片，规则同 first_frame；必须与 first_frame 同时提供
-      references   参考图列表（主体/风格参考）；与 first_frame 互斥
-      audio_url    参考音频：公网 https:// 或 oss:// 的 wav / mp3（1~15 秒、≤15MB），
-                   也接受会话临时音频 key 或资产相对路径（需先配置 OSS 媒体托管）
-      name         可选。产物文件主名（不含目录与后缀）；分段成片时传
-                   "<主题>_seg_NNN" 且编号与所参考的子音频完全同号
+      prompt       视频描述（镜头、动作、风格）
+      first_frame  必填，首帧图片；资产相对路径、会话临时 key、外部拖入原名均可
+      last_frame   可选，尾帧图片；填写则必须与 first_frame 同时提供，
+                   且模型需支持首尾帧（名称含 kf2v 或画像有 last_frame 能力）
 
-    视频生成通常需要数分钟到数十分钟，请勿重复调用。成功后返回存储位置与规格；
-    失败返回以「错误：」开头的中文说明（失败不产生文件）。"""
+    与 generate_video_references 互斥：本工具里**不能**传参考图列表。
+    """
+    return _run_video_generate(
+        mode="frames", prompt=prompt, path=path, duration=duration,
+        resolution=resolution, ratio=ratio, audio_url=audio_url, name=name,
+        first_frame=first_frame, last_frame=last_frame, references=None)
+
+
+@tool
+def generate_video_references(prompt: str, references: list,
+                              path: str = "", duration: int = 0, resolution: str = "",
+                              ratio: str = "", audio_url: str = "",
+                              name: str = "") -> str:
+    """参考图生视频：提供一张或多张图片作为主体/风格参考，生成的视频整体向参考图靠拢。
+
+    参数：
+      prompt       视频描述（镜头、动作、风格）；请写明与参考图的关系，
+                   例如「角色外观参考第 1 张图、服装参考第 2 张图」。
+      references   必填，参考图列表；数量上限以当前模型画像为准。
+
+    与 generate_video_frames 互斥：本工具里**不能**传 first_frame / last_frame。
+    只要用户没明确说「开场画面 / 从这张图开始」，即便是单张参考图也必须用本工具。
+    """
+    return _run_video_generate(
+        mode="references", prompt=prompt, path=path, duration=duration,
+        resolution=resolution, ratio=ratio, audio_url=audio_url, name=name,
+        first_frame="", last_frame="", references=references)
+
+
+def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
+                        audio_url, name, first_frame, last_frame, references):
+    """三个公开视频生成工具共用的内部实现。mode: text | frames | references。"""
     cfg, err = _config_or_error()
     if err:
         return err
@@ -260,13 +294,29 @@ def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: s
     text, err = _check_prompt(prompt)
     if err:
         return err
-    refs = [str(r).strip() for r in (references or []) if str(r).strip()]
     first = (first_frame or "").strip()
     last = (last_frame or "").strip()
-    if first and refs:
-        return "错误：首帧与参考图是两种不同的生成方式，不能同时提供。"
-    if last and not first:
-        return "错误：使用尾帧时必须同时提供首帧。"
+    refs = [str(r).strip() for r in (references or []) if str(r).strip()]
+
+    # 模式专属校验（工具签名已保证，但运行时再防一次）
+    if mode == "text":
+        if first or last or refs:
+            return ("错误：文生视频不接受图片输入。"
+                    "需要首尾帧请改用 generate_video_frames；"
+                    "需要参考图请改用 generate_video_references。")
+    elif mode == "frames":
+        if not first:
+            return "错误：generate_video_frames 必须提供 first_frame。"
+        if refs:
+            return "错误：generate_video_frames 不接受 references；请改用 generate_video_references。"
+        if last and not first:
+            return "错误：使用尾帧时必须同时提供首帧。"
+    elif mode == "references":
+        if not refs:
+            return "错误：generate_video_references 必须提供至少一张参考图。"
+        if first or last:
+            return "错误：generate_video_references 不接受 first_frame / last_frame；请改用 generate_video_frames。"
+
     profile = capabilities.profile_for(model)
     if last and not _supports_last_frame(model, profile):
         return (f"错误：当前模型 {model} 不支持尾帧，可改用仅首帧，"
@@ -305,7 +355,12 @@ def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: s
         idx += 1
     ref_uris = uris[idx:]
 
-    job = progress.begin(_get_session_id(), "generate_video", model)
+    tool_name = {
+        "text": "generate_video",
+        "frames": "generate_video_frames",
+        "references": "generate_video_references",
+    }[mode]
+    job = progress.begin(_get_session_id(), tool_name, model)
 
     def on_progress(stage=None, task_status=None, elapsed=None):
         progress.update(job, stage=stage, task_status=task_status, elapsed=elapsed)
@@ -335,9 +390,9 @@ def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: s
         root = asset_root if want_asset else temp_root
         rel = asset_paths.rel_posix(root, final)
         if want_asset:
-            _flag_file_ops({"tool": "generate_video", "path": rel})
+            _flag_file_ops({"tool": tool_name, "path": rel})
         _append_metadata({
-            "tool": "generate_video",
+            "tool": tool_name,
             "videos": [{
                 "path": rel,
                 "storage": "asset" if want_asset else "temp",
@@ -364,7 +419,6 @@ def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: s
         return head
     finally:
         if oss_key:
-            # 删除失败只记日志，不影响本次生成结果返回
             ok, why = oss_client.delete_object(oss_key)
             if not ok:
                 print(f"[oss] 临时音频删除失败（{oss_key}）：{why}")
@@ -433,4 +487,5 @@ def video_gen_guide() -> str:
     return prompt_enhancers.get_video_ops_guide()
 
 
-VIDEO_TOOLS = [video_gen_guide, generate_video, save_video_to_assets]
+VIDEO_TOOLS = [video_gen_guide, generate_video, generate_video_frames,
+               generate_video_references, save_video_to_assets]

@@ -6,7 +6,7 @@
   - client.py        异步提交 + 轮询 + 错误翻译
   - video_io.py      MP4 校验、流式下载、落盘与大小格式化
   - progress.py      按会话隔离的进度注册表（前端轮询用）
-  - tools.py         @tool 定义（generate_video / save_video_to_assets / video_gen_guide）
+  - tools.py         @tool 定义（generate_video_* / save_video_to_assets / video_gen_guide）
 
 模型配置与密钥读取统一走 sources.core.app_core.get_video_config()；
 默认写入会话临时目录，用户要求落盘时才写入会话资产目录。
@@ -15,8 +15,14 @@
 from sources.video.tools import (
     VIDEO_TOOLS,
     generate_video,
+    generate_video_frames,
+    generate_video_references,
     save_video_to_assets,
     video_gen_guide,
 )
 
-__all__ = ["VIDEO_TOOLS", "generate_video", "save_video_to_assets", "video_gen_guide"]
+__all__ = [
+    "VIDEO_TOOLS",
+    "generate_video", "generate_video_frames", "generate_video_references",
+    "save_video_to_assets", "video_gen_guide",
+]
