@@ -362,6 +362,111 @@ def test_reveal_unsupported_platform(monkeypatch, tmp_path):
     assert "不支持" in obj["error"]
 
 
+# ---- POST /api/system/open_session_dir ----
+
+
+def _setup_open_dir(monkeypatch, tmp_path, platform):
+    """mock 会话存在性与会话临时目录，返回（临时目录, subprocess 调用记录）。"""
+    temp = tmp_path / "SessionFiles" / "s1"
+    temp.mkdir(parents=True)
+    monkeypatch.setattr(mod, "get_session",
+                        lambda sid: {"id": sid} if sid == "s1" else None)
+    monkeypatch.setattr(mod, "session_temp_root",
+                        lambda sid: (temp, None) if sid == "s1" else (None, "错误：不可用"))
+    monkeypatch.setattr(_sys_mod, "platform", platform)
+    calls = []
+    monkeypatch.setattr(mod.subprocess, "run",
+                        lambda args, **kw: calls.append((args, kw)))
+    return temp, calls
+
+
+def test_open_session_dir_macos(monkeypatch, tmp_path):
+    """macOS：open <会话临时目录>（打开目录本身，而非 reveal 选中）。"""
+    temp, calls = _setup_open_dir(monkeypatch, tmp_path, "darwin")
+
+    h = Handler()
+    h._route_post_misc("/api/system/open_session_dir",
+                       json.dumps({"sid": "s1"}).encode("utf-8"))
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert obj["ok"] is True
+
+    assert len(calls) == 1
+    assert calls[0][0] == ["open", str(temp)]
+    assert "-R" not in calls[0][0]
+
+
+def test_open_session_dir_windows(monkeypatch, tmp_path):
+    """Windows：explorer <会话临时目录>，shell=True。"""
+    temp, calls = _setup_open_dir(monkeypatch, tmp_path, "win32")
+
+    h = Handler()
+    h._route_post_misc("/api/system/open_session_dir",
+                       json.dumps({"sid": "s1"}).encode("utf-8"))
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert obj["ok"] is True
+
+    assert len(calls) == 1
+    assert calls[0][0] == ["explorer", str(temp)]
+    assert calls[0][1].get("shell") is True
+
+
+def test_open_session_dir_missing_sid(monkeypatch, tmp_path):
+    """缺少 sid → 400。"""
+    _setup_open_dir(monkeypatch, tmp_path, "darwin")
+    h = Handler()
+    h._route_post_misc("/api/system/open_session_dir",
+                       json.dumps({}).encode("utf-8"))
+    obj, status = h.responses[-1]
+    assert status == 400
+    assert obj["ok"] is False
+
+
+def test_open_session_dir_session_not_found(monkeypatch, tmp_path):
+    """会话不存在 → 404，且不执行系统命令。"""
+    _temp, calls = _setup_open_dir(monkeypatch, tmp_path, "darwin")
+    h = Handler()
+    h._route_post_misc("/api/system/open_session_dir",
+                       json.dumps({"sid": "no-such"}).encode("utf-8"))
+    obj, status = h.responses[-1]
+    assert status == 404
+    assert obj["ok"] is False
+    assert calls == []
+
+
+def test_open_session_dir_temp_unavailable(monkeypatch, tmp_path):
+    """临时目录创建失败 → 400 并透出错误文案。"""
+    _setup_open_dir(monkeypatch, tmp_path, "darwin")
+    monkeypatch.setattr(mod, "session_temp_root", lambda sid: (None, "错误：创建失败"))
+    h = Handler()
+    h._route_post_misc("/api/system/open_session_dir",
+                       json.dumps({"sid": "s1"}).encode("utf-8"))
+    obj, status = h.responses[-1]
+    assert status == 400
+    assert "创建失败" in obj["error"]
+
+
+def test_open_session_dir_unsupported_platform(monkeypatch, tmp_path):
+    """非 macOS/Windows 平台 → 400。"""
+    _setup_open_dir(monkeypatch, tmp_path, "linux")
+    h = Handler()
+    h._route_post_misc("/api/system/open_session_dir",
+                       json.dumps({"sid": "s1"}).encode("utf-8"))
+    obj, status = h.responses[-1]
+    assert status == 400
+    assert "不支持" in obj["error"]
+
+
+def test_open_session_dir_invalid_body():
+    """请求体非 JSON → 400。"""
+    h = Handler()
+    h._route_post_misc("/api/system/open_session_dir", b"not-json")
+    obj, status = h.responses[-1]
+    assert status == 400
+    assert "格式错误" in obj["error"]
+
+
 def test_reveal_target_is_directory(monkeypatch, tmp_path):
     """reveal 目标本身就是目录：Path.parent 正确参与分组 key，且目录本身参与 reveal。"""
     root = tmp_path / "assets"; root.mkdir()

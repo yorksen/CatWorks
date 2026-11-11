@@ -5,7 +5,7 @@
 封装成 generate_video()，供 video/tools.py 调用；不负责本地参数校验与落盘。
 
 约定：
-  - 连接超时统一 60 秒；提交响应等待 60 秒、轮询响应等待 30 秒；
+  - 提交阶段超时由调用方配置（默认 600 秒）；轮询响应等待 30 秒；
   - 提交非幂等：网络异常不重试，避免重复任务与重复扣费；
   - 轮询幂等：网络异常重试 1 次（间隔 2 秒）；
   - 不共享模块级 requests.Session，跨线程安全。
@@ -110,10 +110,12 @@ def _extract_video_url(output):
 
 def generate_video(prompt, *, model, profile, api_key, duration=0, resolution="",
                    ratio="", first_frame=None, last_frame=None, references=None,
-                   audio_url="", timeout=1800, on_progress=None):
+                   audio_url="", timeout=1800, submit_timeout=600, on_progress=None):
     """提交并等待视频生成任务成功，返回 {"task_id", "video_url", "elapsed"}。
 
     timeout 只约束「提交 → 任务成功」的轮询，不含下载耗时。
+    submit_timeout 约束提交阶段 HTTP 超时（连接 + 读取），参考图多、payload 大时
+    需适当调大，默认 600 秒。
     """
     import requests
 
@@ -123,7 +125,8 @@ def generate_video(prompt, *, model, profile, api_key, duration=0, resolution=""
         on_progress(stage="submitting", elapsed=0)
     try:
         resp = requests.post(_SUBMIT_URL, json=payload,
-                             headers=_headers(api_key, async_submit=True), timeout=(60, 60))
+                             headers=_headers(api_key, async_submit=True),
+                             timeout=(submit_timeout, submit_timeout))
     except Exception as e:
         raise VideoGenError(f"提交视频生成任务时网络异常：{type(e).__name__}: {e}")
     if resp.status_code >= 400:

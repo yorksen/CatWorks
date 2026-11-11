@@ -296,6 +296,13 @@ let _menuSid = null;
 const sessCtxMenu = document.getElementById('sessCtxMenu');
 function showSessionMenu(sid, x, y) {
   _menuSid = sid;
+  // 「打开临时目录」仅在 macOS/Windows 原生应用（pywebview）下提供；浏览器访问时隐藏。
+  // pywebview 桥在页面加载完成后才注入，必须在打开菜单时判断而非脚本加载时。
+  const nativeApp = !!window.pywebview;
+  const openBtn = document.getElementById('sessCtxOpenTempDir');
+  const openSep = document.getElementById('sessCtxOpenTempSep');
+  if (openBtn) openBtn.style.display = nativeApp ? '' : 'none';
+  if (openSep) openSep.style.display = nativeApp ? '' : 'none';
   const mp = window.menuPosFromRect ? window.menuPosFromRect(x, y) : { x: x, y: y };
   window.showMenuAt(sessCtxMenu, mp.x, mp.y);
 }
@@ -309,7 +316,8 @@ sessCtxMenu.querySelectorAll('button').forEach(btn => {
     const sid = _menuSid;
     hideSessionMenu();
     if (!sid) return;
-    if (action === 'rename') doRenameSession(sid);
+    if (action === 'open-temp-dir') openSessionTempDir(sid);
+    else if (action === 'rename') doRenameSession(sid);
     else if (action === 'copy-name') {
       const sess = sessions.find(s => s.id === sid);
       if (sess) _copyText(sess.name || '新会话', '已复制');
@@ -318,6 +326,19 @@ sessCtxMenu.querySelectorAll('button').forEach(btn => {
     else if (action === 'delete') doDeleteSession(sid);
   });
 });
+
+// 打开会话临时目录：macOS → Finder，Windows → 资源管理器（后端按平台分发）
+async function openSessionTempDir(sid) {
+  try {
+    const r = await fetch('/api/system/open_session_dir', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sid })
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok) showToast(j.error || '打开临时目录失败', 'error');
+    // 成功时不提示——系统文件管理器已打开即反馈
+  } catch (e) { showToast('打开临时目录失败', 'error'); }
+}
 
 async function doRenameSession(sid) {
   const sess = sessions.find(s => s.id === sid);

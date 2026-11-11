@@ -150,6 +150,8 @@ def get_video_config() -> dict:
         "model": cfg.get("video_model", ""),
         "api_key": cfg.get("video_dashscope_api_key", ""),
         "timeout": cfg.get("video_gen_timeout", 1800),
+        # 提交阶段 HTTP 超时（秒），默认 600；参考图多、payload 大时需适当调大
+        "submit_timeout": cfg.get("video_submit_timeout", 600),
         # 0 表示跟随当前模型画像的音频上限；5/10/15 为手动指定
         "audio_split_seconds": cfg.get("audio_split_seconds", 0),
     }

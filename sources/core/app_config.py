@@ -19,6 +19,7 @@
   - llm_provider / embedding_provider  提供方：dashscope | local（各自独立）
   - image_provider / image_model / image_edit_model  图像生成（文生图/图生图）模型，仅 dashscope
   - video_provider / video_model / video_gen_timeout  视频生成模型与最大等待时间，仅 dashscope
+  - video_submit_timeout  视频生成任务提交阶段超时（秒），默认 600
   - audio_split_seconds  参考音频切分长度：0=跟随模型画像，5/10/15=手动指定
   - oss_*                阿里云 OSS 媒体托管四项配置（可选，本地媒体转公网 URL 用）
   - *_local_base_url / *_local_api_key 本地部署模型的 OpenAI 兼容接口地址与密钥
@@ -78,9 +79,12 @@ DEFAULTS = {
     "image_edit_timeout": 300,
     # 视频生成：仅支持 DashScope 云端；单个模型即可，无需图生视频/编辑模型
     # video_model 为空表示未启用；video_gen_timeout 只约束「提交 → 任务成功」的轮询
+    # video_submit_timeout 约束「提交 DashScope 生成任务」这一步的 HTTP 超时（秒），
+    # 默认 600 秒（10 分钟），避免参考图多、payload 大时提交阶段过早超时
     "video_provider": "dashscope",
     "video_model": "wan3.0-video",
     "video_gen_timeout": 1800,
+    "video_submit_timeout": 600,
     # 参考音频切分长度（秒）：0 = 跟随当前视频模型画像的音频上限；
     # 5/10/15 = 用户手动指定（超过画像上限时工具直接报错，不静默提交）
     "audio_split_seconds": 0,
@@ -125,6 +129,9 @@ IMAGE_TIMEOUT_CHOICES = (300, 600, 900, 1200, 1500, 1800)
 
 # 视频生成最大等待时间（秒）：固定档位 5/10/15/20/30/45/60 分钟，与设置页下拉一致
 VIDEO_TIMEOUT_CHOICES = (300, 600, 900, 1200, 1800, 2700, 3600)
+
+# 视频生成任务提交超时（秒）：固定档位 5/10/15/20/30 分钟，与设置页下拉一致
+VIDEO_SUBMIT_TIMEOUT_CHOICES = (300, 600, 900, 1200, 1800)
 
 # 参考音频切分长度（秒）：0 表示跟随当前视频模型画像的音频上限，其余为手动档位
 AUDIO_SPLIT_SECONDS_CHOICES = (0, 5, 10, 15)
@@ -275,6 +282,14 @@ def _coerce(values: dict) -> dict:
         out["video_gen_timeout"] = vt if vt in VIDEO_TIMEOUT_CHOICES else DEFAULTS["video_gen_timeout"]
     except (TypeError, ValueError):
         out["video_gen_timeout"] = DEFAULTS["video_gen_timeout"]
+    # 视频提交超时：仅接受下拉固定档位（5~30 分钟），非法值回退默认 10 分钟
+    try:
+        st = int(float(values.get("video_submit_timeout", DEFAULTS["video_submit_timeout"])))
+        out["video_submit_timeout"] = (
+            st if st in VIDEO_SUBMIT_TIMEOUT_CHOICES else DEFAULTS["video_submit_timeout"]
+        )
+    except (TypeError, ValueError):
+        out["video_submit_timeout"] = DEFAULTS["video_submit_timeout"]
     # 参考音频切分长度：只接受「跟随模型(0) / 5 / 10 / 15」，非法值归一为跟随模型
     try:
         a = int(float(values.get("audio_split_seconds", DEFAULTS["audio_split_seconds"])))

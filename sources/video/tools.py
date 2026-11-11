@@ -413,7 +413,9 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
                 duration=final_duration, resolution=final_resolution, ratio=final_ratio,
                 first_frame=first_uri or None, last_frame=last_uri or None,
                 references=ref_uris, audio_url=audio,
-                timeout=cfg.get("timeout") or 1800, on_progress=on_progress)
+                timeout=cfg.get("timeout") or 1800,
+                submit_timeout=cfg.get("submit_timeout") or 600,
+                on_progress=on_progress)
         except client.VideoGenError as e:
             return f"错误：{e}"
         progress.update(job, stage="downloading", download_received=0, download_total=0)

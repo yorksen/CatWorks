@@ -142,3 +142,39 @@ def test_css_scopes_session_toolbar_and_checkbox():
     assert ".sess-item.selectable .sb-check { display: inline-flex; }" in css
     assert ".sess-item.selected .sb-check { background: #3b82f6; }" in css
     assert ".sess-item.selectable .sess-menu-btn { visibility: visible; }" in css
+
+
+# ---- 「打开临时目录」菜单项（原生应用限定） ----
+
+
+def _sess_ctx_block():
+    """截取会话弹出菜单 DOM 片段（sessCtxMenu 到 sbCtxMenu 之间）。"""
+    html = _html()
+    start = html.index('id="sessCtxMenu"')
+    end = html.index('id="sbCtxMenu"', start)
+    return html[start:end]
+
+
+def test_session_menu_has_open_temp_dir_as_first_item():
+    """「打开临时目录」位于会话菜单第一个菜单项，后接分割线，再是「重命名」。"""
+    block = _sess_ctx_block()
+    open_idx = block.index('data-action="open-temp-dir"')
+    sep_idx = block.index('id="sessCtxOpenTempSep"')
+    rename_idx = block.index('data-action="rename"')
+    assert open_idx < sep_idx < rename_idx
+    # 位于第一个菜单项：该项标签之前只有它自己的 <button 起始标签
+    assert block.count("<button", 0, open_idx) == 1
+    assert "打开临时目录" in block
+    # 默认隐藏，由前端按运行环境决定是否显示
+    assert 'id="sessCtxOpenTempDir" style="display:none"' in block
+
+
+def test_session_menu_open_temp_dir_only_in_native_app():
+    """仅在 pywebview 原生应用下显示，浏览器访问隐藏；点击调用后端接口。"""
+    js = _js()
+    assert "const nativeApp = !!window.pywebview;" in js
+    assert "document.getElementById('sessCtxOpenTempDir')" in js
+    assert "document.getElementById('sessCtxOpenTempSep')" in js
+    assert "if (action === 'open-temp-dir') openSessionTempDir(sid);" in js
+    assert "fetch('/api/system/open_session_dir'" in js
+    assert "body: JSON.stringify({ sid })" in js

@@ -10,12 +10,14 @@ from collections import defaultdict
 from io import StringIO
 from urllib.parse import parse_qs, urlparse
 
+from sources.core.asset_paths import session_temp_root
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
 from sources.kb import pipeline
 from sources.video import progress
 
 from .assets import _assets_root, _safe_assets_path
+from .sessions import get_session
 
 
 class MiscApiMixin:
@@ -70,6 +72,8 @@ class MiscApiMixin:
                              "not_found": resp.get("not_found", [])})
         elif path == "/api/system/reveal":
             self._handle_system_reveal(body)
+        elif path == "/api/system/open_session_dir":
+            self._handle_open_session_dir(body)
         elif path == "/api/knowledge_base/clean":
             # 清空知识库：进程内调用 pipeline.clean_wiki，删除 Raw 之外的全部派生产物
             # （source/entity/concept md、index.md、SQLite 索引、FAISS 向量库、
@@ -179,6 +183,48 @@ class MiscApiMixin:
             return
 
         self._send_json({"ok": True, "groups": len(grouped)})
+
+    def _handle_open_session_dir(self, body):
+        """POST /api/system/open_session_dir — 用系统文件管理器打开会话临时目录。
+
+        目录固定为 Workspace/SessionFiles/<sid>（session_temp_root 自动创建）；
+        macOS 用 open 打开目录本身，Windows 用 explorer 打开目录。
+        前端仅在 pywebview 封装环境下展示入口，后端仍校验会话存在性。
+        """
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except Exception:
+            self._send_json({"ok": False, "error": "请求体格式错误"}, 400)
+            return
+
+        sid = str(data.get("sid") or "").strip()
+        if not sid:
+            self._send_json({"ok": False, "error": "参数不完整"}, 400)
+            return
+        if not get_session(sid):
+            self._send_json({"ok": False, "error": "会话不存在"}, 404)
+            return
+
+        root, err = session_temp_root(sid)
+        if root is None:
+            self._send_json({"ok": False, "error": err or "临时目录不可用"}, 400)
+            return
+
+        try:
+            if sys.platform == "darwin":
+                subprocess.run(["open", str(root)], check=False)
+            elif sys.platform.startswith("win"):
+                # explorer 需要 shell=True（与 reveal 的处理保持一致）
+                subprocess.run(["explorer", str(root)], check=False, shell=True)
+            else:
+                self._send_json({"ok": False, "error": "当前平台不支持"}, 400)
+                return
+        except Exception as e:
+            self._send_json(
+                {"ok": False, "error": f"打开目录失败：{type(e).__name__}: {e}"}, 500)
+            return
+
+        self._send_json({"ok": True})
 
     @staticmethod
     def _reveal_macos(grouped: dict[str, list]) -> None:
