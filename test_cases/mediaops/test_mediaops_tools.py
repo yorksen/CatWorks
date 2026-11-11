@@ -47,23 +47,28 @@ def env(tmp_path, monkeypatch):
 
 
 def _fake_split(monkeypatch, tools, count=3):
-    """替身：在目标目录写入 count 个 wav，并让时长探测返回 3 秒。"""
-    def fake_split(src, out_dir, seconds):
-        out_dir.mkdir(parents=True, exist_ok=True)
-        paths = []
-        for i in range(1, count + 1):
-            p = out_dir / f"seg_{i:03d}.wav"
-            p.write_bytes(b"RIFF" + b"\x00" * 20)
-            paths.append(p)
-        return paths
+    """替身：mock clip_media（split_local_audio 现在循环调它）+ mock resolve_split_seconds 让分段数与 count 匹配。"""
+    seg_seconds = 3.0  # 每段 3 秒，总时长 = count * seg_seconds
+    total_dur = seg_seconds * count
+
+    def fake_clip(src, out_path, start_second, duration, audio_codec=""):
+        out_path = out_path if hasattr(out_path, "write_bytes") else __import__("pathlib").Path(out_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(b"RIFF" + b"\x00" * 20)
+        return out_path
 
     def fake_probe(path):
+        # 源音频返回总时长；切片返回 segment 时长
         if path.suffix.lower() == ".wav" and "seg_" in path.name:
-            return 3.0
-        return 3.0 * count
+            return seg_seconds
+        return total_dur
 
-    monkeypatch.setattr(tools.ffmpeg, "split_audio", fake_split)
+    def fake_resolve(explicit):
+        return (seg_seconds, None)
+
+    monkeypatch.setattr(tools.ffmpeg, "clip_media", fake_clip)
     monkeypatch.setattr(tools.ffmpeg, "probe_duration", fake_probe)
+    monkeypatch.setattr(tools, "resolve_split_seconds", fake_resolve)
 
 
 # ---- 编号与自然排序 ----

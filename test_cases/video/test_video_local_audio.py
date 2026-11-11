@@ -42,11 +42,13 @@ def env(tmp_path, monkeypatch):
 
 def _install_gen(monkeypatch, tools, gen_exc=None):
     calls = []
+    durations = []
 
     def fake_gen(prompt, *, model, profile, api_key, duration, resolution, ratio,
                  first_frame=None, last_frame=None, references=None,
                  audio_url="", timeout=1800, on_progress=None):
         calls.append(audio_url)
+        durations.append(duration)
         if gen_exc is not None:
             raise gen_exc
         return {"task_id": "t1", "video_url": "https://example.com/a.mp4", "elapsed": 5}
@@ -58,7 +60,7 @@ def _install_gen(monkeypatch, tools, gen_exc=None):
 
     monkeypatch.setattr(tools.client, "generate_video", fake_gen)
     monkeypatch.setattr(tools.video_io, "download_to_target", fake_download)
-    return calls
+    return calls, durations
 
 
 def _seed_audio(session_files, name="slice.wav", seconds=15):
@@ -110,7 +112,7 @@ def test_local_audio_upload_and_delete_on_success(env, monkeypatch):
     monkeypatch.setattr(tools.oss_client, "upload_local", fake_upload)
     monkeypatch.setattr(tools.oss_client, "delete_object",
                         lambda key: (deleted.append(key) or (True, None)))
-    calls = _install_gen(monkeypatch, tools)
+    calls, durations = _install_gen(monkeypatch, tools)
     out = tools.generate_video.invoke({"prompt": "猫", "audio_url": "slice.wav"})
     assert not out.startswith("错误")
     assert uploaded and calls == ["https://oss.example.com/audio/a.wav"]
@@ -142,12 +144,53 @@ def test_public_audio_url_no_upload(env, monkeypatch):
     upload_calls = []
     monkeypatch.setattr(tools.oss_client, "upload_local",
                         lambda *a, **k: (upload_calls.append(1) or ("", "", "x")))
-    calls = _install_gen(monkeypatch, tools)
+    calls, durations = _install_gen(monkeypatch, tools)
     out = tools.generate_video.invoke({
         "prompt": "猫", "audio_url": "https://example.com/a.mp3"})
     assert not out.startswith("错误")
     assert calls == ["https://example.com/a.mp3"]
     assert upload_calls == []
+
+
+def test_local_audio_duration_cannot_exceed_clip_length(env, monkeypatch):
+    """18 秒总时长不得塞给 15 秒切片一次生成，必须提示分段后合并。"""
+    tools, _, _, session_files = env
+    _seed_audio(session_files, seconds=15)
+    _install_probe(monkeypatch, tools, 15)
+    monkeypatch.setattr(tools.oss_client, "load_oss_config",
+                        lambda: {"access_key_id": "ak", "access_key_secret": "sk",
+                                 "bucket": "b", "endpoint": "e"})
+    monkeypatch.setattr(tools.oss_client, "missing_fields", lambda cfg: [])
+    uploads = []
+    monkeypatch.setattr(tools.oss_client, "upload_local",
+                        lambda *a, **k: (uploads.append(1) or ("", "", "x")))
+    calls, durations = _install_gen(monkeypatch, tools)
+
+    out = tools.generate_video.invoke({
+        "prompt": "猫", "audio_url": "slice.wav", "duration": 18})
+
+    assert out.startswith("错误") and "merge_videos" in out and "seg_NNN" in out
+    assert calls == [] and uploads == []
+
+
+def test_local_audio_duration_defaults_to_clip_length(env, monkeypatch):
+    """未显式传 duration 时按切片实际时长生成，避免默认 5 秒造成成片时长错位。"""
+    tools, _, _, session_files = env
+    _seed_audio(session_files, seconds=15)
+    _install_probe(monkeypatch, tools, 15)
+    monkeypatch.setattr(tools.oss_client, "load_oss_config",
+                        lambda: {"access_key_id": "ak", "access_key_secret": "sk",
+                                 "bucket": "b", "endpoint": "e"})
+    monkeypatch.setattr(tools.oss_client, "missing_fields", lambda cfg: [])
+    monkeypatch.setattr(tools.oss_client, "upload_local",
+                        lambda *a, **k: ("https://oss.example.com/a.wav", "audio/a.wav", None))
+    monkeypatch.setattr(tools.oss_client, "delete_object", lambda key: (True, None))
+    calls, durations = _install_gen(monkeypatch, tools)
+
+    out = tools.generate_video.invoke({"prompt": "猫", "audio_url": "slice.wav"})
+
+    assert not out.startswith("错误")
+    assert durations == [15]
 
 
 def test_name_overrides_temp_filename(env, monkeypatch):

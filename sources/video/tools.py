@@ -141,45 +141,30 @@ def _is_public_audio(text):
         return False
 
 
-def _prepare_audio_ref(audio_ref, profile):
-    """解析参考音频，返回 (最终音频地址, OSS 对象键或 None, 错误文案)。
+def _resolve_local_audio(ref):
+    """解析本地参考音频，返回 (文件 Path, 实际时长秒, 错误文案)。
 
-    - 公网 https/oss URL：原样返回（行为不变）；
-    - 本地音频（会话临时 key 或资产相对路径）：校验时长/大小后上传 OSS，
-      返回 2 小时签名 URL 与对象键（调用方在 finally 中删除）。
+    公网 URL 或带其他协议前缀的引用不在本函数处理范围，由调用方分流。
     """
-    text = (audio_ref or "").strip()
-    if not text:
-        return "", None, None
-    if not profile.audio_input:
-        return "", None, None
-    if _is_public_audio(text):
-        return text, None, _check_audio(text)
-    try:
-        scheme = (urlsplit(text).scheme or "").lower()
-    except Exception:
-        scheme = ""
-    if scheme:
-        # 非 https/oss 的其他协议（file://、data: 等）保持原有拒绝提示
-        return "", None, _check_audio(text)
-    media, err = resolve_media_source(text, media_io.REF_AUDIO_SUFFIXES, "参考音频")
+    media, err = resolve_media_source(ref, media_io.REF_AUDIO_SUFFIXES, "参考音频")
     if err:
-        return "", None, err
+        return None, 0.0, err
     src = media["path"]
     try:
         size_bytes = src.stat().st_size
     except OSError:
-        return "", None, "错误：无法读取参考音频文件。"
+        return None, 0.0, "错误：无法读取参考音频文件。"
     if size_bytes > AUDIO_REF_MAX_BYTES:
-        return "", None, "错误：参考音频文件超过 15MB，请改用更短的片段。"
+        return None, 0.0, "错误：参考音频文件超过 15MB，请改用更短的片段。"
     try:
         duration = media_ffmpeg.probe_duration(src)
     except media_ffmpeg.FFmpegError as e:
-        return "", None, f"错误：无法读取参考音频时长：{e}"
-    limit = int(profile.audio_max_seconds or 0)
-    if limit and duration > limit + 0.05:
-        return "", None, (f"错误：参考音频时长 {round(duration, 2)} 秒超过当前模型上限 "
-                          f"{limit} 秒；请先调用 split_audio 切分，再逐段生成。")
+        return None, 0.0, f"错误：无法读取参考音频时长：{e}"
+    return src, duration, None
+
+
+def _upload_audio_ref(src):
+    """把已校验的本地音频上传 OSS，返回 (签名 URL, 对象键, 错误文案)。"""
     cfg = oss_client.load_oss_config()
     missing = oss_client.missing_fields(cfg)
     if missing:
@@ -330,11 +315,61 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
     audio = (audio_url or "").strip()
     if audio and not profile.audio_input:
         return f"错误：当前模型 {model} 不支持参考音频，请更换支持音频的模型。"
+    # 首帧/尾帧与参考音频互斥（wan3.0 服务端限制：first_frame 只能与 last_frame 共存）。
+    # 此时自动降级为「参考图 + 参考音频」继续生成，并在正文如实标注，避免整段任务白等一次失败。
+    media_degradations = []
+    if audio and (first or last) and profile.keyframe_audio_exclusive:
+        if first:
+            refs.insert(0, first)
+            media_degradations.append("首帧不能与参考音频同时使用，已把首帧改为参考图")
+        if last:
+            media_degradations.append("尾帧不能在参考图模式使用，已忽略尾帧")
+        first = last = ""
+        if len(refs) > profile.ref_images_max:
+            return (f"错误：模型 {model} 最多支持 {profile.ref_images_max} 张参考图"
+                    f"（首帧转参考图后共 {len(refs)} 张）。")
+    try:
+        req_duration = int(duration or 0)
+    except (TypeError, ValueError):
+        return "错误：duration 必须为整数秒。"
+    local_audio = None
+    if audio and not _is_public_audio(audio):
+        try:
+            scheme = (urlsplit(audio).scheme or "").lower()
+        except Exception:
+            scheme = ""
+        if scheme:
+            # file://、data: 等非公网协议保持原有拒绝提示
+            err = _check_audio(audio)
+            if err:
+                return err
+        else:
+            # 本地音频：先探测实际时长，用于能力上限校验与时序对齐校验
+            local_audio, local_seconds, err = _resolve_local_audio(audio)
+            if err:
+                return err
+            limit = int(profile.audio_max_seconds or 0)
+            if limit and local_seconds > limit + 0.05:
+                return (f"错误：参考音频时长 {round(local_seconds, 2)} 秒超过当前模型上限 "
+                        f"{limit} 秒；请先调用 split_audio 切分，再逐段生成。")
+            if req_duration and req_duration > local_seconds + 0.5:
+                return (f"错误：本次参考音频片段只有 {round(local_seconds, 2)} 秒，"
+                        f"单次视频时长不能超过该片段长度（请求 {req_duration} 秒）。"
+                        "要生成更长的总时长，请按 split_audio 切出的 seg_NNN 逐段生成："
+                        "每段 duration 与对应子音频长度一致，全部生成完再用 merge_videos 合并；"
+                        "禁止用一段音频一次性生成长于该音频的整段视频。")
+            if not req_duration:
+                # 未显式指定时长时按片段实际长度生成，保证逐段成片与音频时间轴对齐
+                req_duration = max(1, int(round(local_seconds)))
+    elif audio:
+        err = _check_audio(audio)
+        if err:
+            return err
     # 规格归一：只做就近降级，不擅自换模型
-    final_duration, degrade_duration = capabilities.nearest_duration(profile, duration)
+    final_duration, degrade_duration = capabilities.nearest_duration(profile, req_duration)
     final_resolution, degrade_resolution = capabilities.nearest_resolution(profile, resolution)
     final_ratio, degrade_ratio = capabilities.nearest_ratio(profile, ratio)
-    degradations = [d for d in (degrade_duration, degrade_resolution, degrade_ratio) if d]
+    degradations = media_degradations + [d for d in (degrade_duration, degrade_resolution, degrade_ratio) if d]
     if ratio and (first or last):
         degradations.append("首帧模式下画幅由首帧决定，已忽略 ratio")
         final_ratio = ""
@@ -368,9 +403,10 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
     # 本地音频：仅在提交生成前上传 OSS，任务结束（成功/失败）立即删除对象
     oss_key = None
     try:
-        audio, oss_key, err = _prepare_audio_ref(audio, profile)
-        if err:
-            return err
+        if local_audio is not None:
+            audio, oss_key, err = _upload_audio_ref(local_audio)
+            if err:
+                return err
         try:
             result = client.generate_video(
                 text, model=model, profile=profile, api_key=cfg["api_key"],

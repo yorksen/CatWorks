@@ -589,6 +589,7 @@ const TOOL_LABELS = {
   save_video_to_assets: '视频落盘',
   // 媒体操作
   split_audio: '切分音频',
+  clip_media: '截取媒体片段',
   sort_media: '媒体排序',
   extract_video_frames: '提取首尾帧',
   merge_videos: '合并视频'
