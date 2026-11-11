@@ -106,6 +106,7 @@ function fmtTokenChoice(v) {
 // 图像/视频生成超时档位（秒）：300 -> "5 分钟"
 const IMAGE_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1500, 1800];
 const VIDEO_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1800, 2700, 3600];
+const VIDEO_SUBMIT_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1800];
 function fmtImageTimeoutChoice(v) {
   return (Number(v) / 60) + ' 分钟';
 }
@@ -325,6 +326,7 @@ async function openSettings() {
                   document.getElementById('cfgImgEditModelCustom'), [], '', true, '（未设置）');
   fillChoiceSelect(document.getElementById('cfgImgGenTimeout'), IMAGE_TIMEOUT_CHOICES, 300, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgImgEditTimeout'), IMAGE_TIMEOUT_CHOICES, 300, fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgVideoSubmitTimeout'), VIDEO_SUBMIT_TIMEOUT_CHOICES, 600, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgVideoTimeout'), VIDEO_TIMEOUT_CHOICES, 1800, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'), AUDIO_SPLIT_CHOICES, 0, fmtAudioSplitChoice);
   document.getElementById('cfgMaxTurns').innerHTML = '';
@@ -359,6 +361,9 @@ async function openSettings() {
     fillChoiceSelect(document.getElementById('cfgImgEditTimeout'),
                      j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
                      c.image_edit_timeout || 300, fmtImageTimeoutChoice);
+    fillChoiceSelect(document.getElementById('cfgVideoSubmitTimeout'),
+                     j.video_submit_timeout_choices || VIDEO_SUBMIT_TIMEOUT_CHOICES,
+                     c.video_submit_timeout || 600, fmtImageTimeoutChoice);
     fillChoiceSelect(document.getElementById('cfgVideoTimeout'),
                      j.video_timeout_choices || VIDEO_TIMEOUT_CHOICES,
                      c.video_gen_timeout || 1800, fmtImageTimeoutChoice);
@@ -444,6 +449,7 @@ async function openSettings() {
       video_model: 'wan3.0-video',
       video_dashscope_api_key: '',
       video_gen_timeout: 1800,
+      video_submit_timeout: 600,
       audio_split_seconds: 0,
       oss_access_key_id: '',
       oss_access_key_secret: '',
@@ -465,6 +471,7 @@ async function openSettings() {
       video_model_choices: j.video_model_choices || [],
       image_timeout_choices: j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
       video_timeout_choices: j.video_timeout_choices || VIDEO_TIMEOUT_CHOICES,
+      video_submit_timeout_choices: j.video_submit_timeout_choices || VIDEO_SUBMIT_TIMEOUT_CHOICES,
       audio_split_seconds_choices: j.audio_split_seconds_choices || AUDIO_SPLIT_CHOICES,
       rebuild_worker_choices: j.rebuild_worker_choices || [],
       agent_max_turns_choices: j.agent_max_turns_choices || [],
@@ -511,6 +518,8 @@ function resetToDefaultConfig() {
                    d.image_timeout_choices, d.image_gen_timeout, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgImgEditTimeout'),
                    d.image_timeout_choices, d.image_edit_timeout, fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgVideoSubmitTimeout'),
+                   d.video_submit_timeout_choices, d.video_submit_timeout, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgVideoTimeout'),
                    d.video_timeout_choices, d.video_gen_timeout, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'),
@@ -825,6 +834,7 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     video_model: videoModel,
     video_dashscope_api_key: document.getElementById('cfgVideoDashKey').value.trim(),
     video_gen_timeout: parseInt(document.getElementById('cfgVideoTimeout').value, 10) || 1800,
+    video_submit_timeout: parseInt(document.getElementById('cfgVideoSubmitTimeout').value, 10) || 600,
     audio_split_seconds: parseInt(document.getElementById('cfgAudioSplitSeconds').value, 10) || 0,
     oss_access_key_id: document.getElementById('cfgOssAccessKeyId').value.trim(),
     oss_access_key_secret: document.getElementById('cfgOssAccessKeySecret').value.trim(),
