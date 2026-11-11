@@ -254,6 +254,40 @@ def test_first_frame_mode_ignores_ratio(env, monkeypatch):
     assert "画幅由首帧决定" in out
 
 
+def test_first_frame_with_audio_degrades_to_reference(env, monkeypatch):
+    """AC-37b：首帧+音频互斥时自动降级为参考图+音频，并如实标注已降级。"""
+    tools, ctx, assets, _ = env
+    frame = assets / "frame.png"
+    frame.write_bytes(build_png_bytes(64, 64))
+    ctx._set_reference_images({"assets": {"frame.png": str(frame)}})
+    calls = _install(monkeypatch, tools)
+    out = tools.generate_video_frames.invoke({
+        "prompt": "接续上一段并续上音乐", "first_frame": "frame.png",
+        "audio_url": "https://example.com/a.mp3", "duration": 3})
+    assert calls, out
+    assert calls[0]["first_frame"] is None
+    assert calls[0]["references"], out
+    assert calls[0]["audio_url"] == "https://example.com/a.mp3"
+    assert "已降级" in out and "首帧改为参考图" in out
+
+
+def test_last_frame_dropped_when_audio_present(env, monkeypatch):
+    """AC-37c：首尾帧+音频时尾帧无法在参考图模式表达，忽略并在正文如实说明。"""
+    tools, ctx, assets, _ = env
+    for key in ("a.png", "b.png"):
+        (assets / key).write_bytes(build_png_bytes(64, 64))
+    ctx._set_reference_images(
+        {"assets": {"a.png": str(assets / "a.png"), "b.png": str(assets / "b.png")}})
+    calls = _install(monkeypatch, tools)
+    out = tools.generate_video_frames.invoke({
+        "prompt": "续接", "first_frame": "a.png", "last_frame": "b.png",
+        "audio_url": "https://example.com/a.mp3"})
+    assert calls, out
+    assert calls[0]["first_frame"] is None and calls[0]["last_frame"] is None
+    assert len(calls[0]["references"]) == 1
+    assert "已忽略尾帧" in out
+
+
 def test_frame_in_session_temp_resolves_without_asset(env, monkeypatch):
     """提帧产物落在会话临时目录时，首帧引用仍需可解析（不依赖资产根）。"""
     tools, ctx, assets, session_files = env
@@ -297,6 +331,10 @@ def test_guide_mentions_storage_and_audio_rules(env):
     # ST-17/19/22：未提首帧时一律走参考图，多图不得拆成首帧+尾帧
     assert "判定口诀" in text and "references" in text
     assert "不要拆成「第一张当首帧、其余当参考图」" in text
+    # AC-33b：单次时长不得超过音频片段长度，18s 须拆 15s+3s 再合并
+    assert "单次生成时长绝对不得超过本次传入的 audio_url 片段长度" in text
+    assert "15 秒和 3 秒" in text and "merge_videos" in text
+    assert "clip_media" in text
 
 
 # ---- 事后落盘（save_video_to_assets） ----

@@ -71,34 +71,6 @@ def probe_duration(path):
     return total
 
 
-def split_audio(src, out_dir, segment_seconds):
-    """把音频按固定秒数切片，输出 seg_001.wav、seg_002.wav…
-
-    调用方负责先清空 out_dir；本函数只做转码与切分，失败时清理已产生的切片。
-    返回切片路径列表（按文件名自然升序）。
-    """
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    pattern = out_dir / "seg_%03d.wav"
-    args = [
-        "-y", "-i", str(src), "-vn", "-map", "0:a:0",
-        "-c:a", "pcm_s16le", "-f", "segment",
-        "-segment_time", str(int(segment_seconds)),
-        "-segment_start_number", "1",
-        "-reset_timestamps", "1",
-        str(pattern),
-    ]
-    code, out = _run(args, timeout=600)
-    if code != 0:
-        for p in out_dir.glob("seg_*.wav"):
-            try:
-                p.unlink()
-            except OSError:
-                pass
-        raise FFmpegError(f"音频切分失败：{_last_error_line(out)}")
-    return sorted(out_dir.glob("seg_*.wav"))
-
-
 def extract_frame(src, out_png, which="first"):
     """提取视频首帧或尾帧为 PNG；失败时删除半成品并抛 FFmpegError。"""
     out_png = Path(out_png)
@@ -125,6 +97,58 @@ def _write_concat_list(paths, list_file):
         text = Path(p).resolve().as_posix().replace("'", "'\\''")
         lines.append(f"file '{text}'")
     Path(list_file).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def clip_media(src, out_path, start_second, duration, audio_codec=""):
+    """从媒体中截取指定时间段（音视频均支持）。
+
+    Args:
+        src: 输入音视频路径
+        out_path: 输出路径（后缀决定封装格式）
+        start_second: 起始秒数（含）；可以是整数或小数
+        duration: 截取时长（秒）；必须 > 0
+        audio_codec: 可选。留空（默认）= 无损复制原音频流；
+            传 "pcm_s16le" / "aac" 等则强制重编码音频轨
+
+    Returns:
+        输出文件 Path
+
+    Raises:
+        FFmpegError: 参数非法或 ffmpeg 执行失败；失败时清理半成品
+    """
+    try:
+        start = float(start_second)
+        dur = float(duration)
+    except (TypeError, ValueError) as e:
+        raise FFmpegError(f"起始时间或时长必须是数字秒：{e}")
+    if start < 0:
+        raise FFmpegError(f"起始时间不能为负数：{start_second}")
+    if dur <= 0:
+        raise FFmpegError(f"截取时长必须大于 0：{duration}")
+
+    src = Path(src)
+    out_path = Path(out_path)
+    if not src.is_file():
+        raise FFmpegError(f"源文件不存在：{src}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # -ss 放在 -i 之前让 ffmpeg 在索引层定位，速度快但输出会有起点误差；
+    # 对参考音频截取这个误差可忽略（通常 < 0.1s），优先用快速模式
+    args = ["-y", "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{dur:.3f}"]
+    if audio_codec:
+        # 指定音频编码：视频轨 copy，音频轨重编码
+        args += ["-c:v", "copy", "-c:a", audio_codec]
+    else:
+        args += ["-c", "copy"]
+    args += ["-avoid_negative_ts", "make_zero", str(out_path)]
+    code, out = _run(args, timeout=300)
+    if code != 0 or not out_path.is_file():
+        try:
+            out_path.unlink()
+        except OSError:
+            pass
+        raise FFmpegError(f"媒体截取失败：{_last_error_line(out)}")
+    return out_path
 
 
 def merge_videos(paths, out_path):
