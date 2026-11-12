@@ -52,6 +52,8 @@ COLLECT_PACKAGES = [
     "imageio_ffmpeg",
     # oss2：纯 Python OSS SDK（含 crcmod 扩展），媒体托管上传/删除用。
     "oss2",
+    # certifi：HTTPS 请求的根证书包，macOS urllib 默认不自带，必须收集
+    "certifi",
     # ── Windows 原生 WebView 后端 ─────────────────────────────────────
     # webview：含 webview/lib 下的 WebView2 交互 DLL 与 js 资源
     "webview",

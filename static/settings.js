@@ -136,6 +136,56 @@ bindModelSelectToggle(document.getElementById('cfgImgEditModel'), document.getEl
 bindModelSelectToggle(document.getElementById('cfgVideoModel'), document.getElementById('cfgVideoModelCustom'));
 bindModelSelectToggle(document.getElementById('cfgWorkers'), document.getElementById('cfgWorkersCustom'));
 
+// OSS Endpoint：纯预设 Region 下拉；不在预设列表的值（如私有云 endpoint）
+// 自动触发下面单独一行的自定义 input
+function ossEndpointValue() {
+  const sel = document.getElementById('cfgOssEndpointSelect');
+  const customRow = document.getElementById('ossCustomEndpointRow');
+  if (customRow && !customRow.hidden) {
+    return document.getElementById('cfgOssEndpointCustom').value.trim();
+  }
+  return sel.value.trim();
+}
+
+// 初始化 OSS endpoint 下拉：从后端拿预设 Region 列表（静态常量，无网络开销）
+async function initOssEndpoints(currentEndpoint) {
+  const sel = document.getElementById('cfgOssEndpointSelect');
+  const customRow = document.getElementById('ossCustomEndpointRow');
+  const custom = document.getElementById('cfgOssEndpointCustom');
+  sel.innerHTML = '';
+  let regions = [];
+  try {
+    const r = await fetch('/api/oss/endpoints');
+    const j = await r.json().catch(() => ({}));
+    regions = j.regions || [];
+  } catch (_) { /* 后端没通则下拉留空 */ }
+  regions.forEach(([ep, label]) => {
+    const o = document.createElement('option');
+    o.value = ep;
+    o.textContent = label + '  (' + ep + ')';
+    sel.appendChild(o);
+  });
+  // 回显当前值：匹配到预设项则选中；否则显示下面的自定义 input
+  if (currentEndpoint) {
+    const match = Array.from(sel.options).find(o => o.value === currentEndpoint);
+    if (match) {
+      sel.value = currentEndpoint;
+      customRow.hidden = true;
+    } else {
+      sel.selectedIndex = 0;
+      custom.value = currentEndpoint;
+      customRow.hidden = false;
+    }
+  } else if (sel.options.length) {
+    sel.selectedIndex = 0;
+    customRow.hidden = true;
+  }
+  // select 变更时，如果选到预设项则隐藏自定义 input
+  sel.addEventListener('change', function _onOssSelChange() {
+    customRow.hidden = !sel.value || Array.from(sel.options).some(o => o.value === sel.value);
+  });
+}
+
 // 提供方切换/初始化：DashScope 显示云端模型下拉 + DashScope API Key；本地显示模型名输入框 + OpenAI URL + API Key
 function syncProviderUI(providerSelId, cloudRowId, dashRowId, localRowIds) {
   const isLocal = document.getElementById(providerSelId).value === 'local';
@@ -374,7 +424,7 @@ async function openSettings() {
     document.getElementById('cfgOssAccessKeyId').value = c.oss_access_key_id || '';
     document.getElementById('cfgOssAccessKeySecret').value = c.oss_access_key_secret || '';
     document.getElementById('cfgOssBucket').value = c.oss_bucket || '';
-    document.getElementById('cfgOssEndpoint').value = c.oss_endpoint || '';
+    await initOssEndpoints(c.oss_endpoint || '');
     document.getElementById('ossStatus').textContent = '';
     // 提供方与本地连接信息
     document.getElementById('cfgLlmProvider').value = c.llm_provider || 'dashscope';
@@ -484,7 +534,7 @@ async function openSettings() {
 }
 
 // 恢复默认配置：将表单各字段重置为打开设置时的快照值（API Key 已置空）
-function resetToDefaultConfig() {
+async function resetToDefaultConfig() {
   if (!_defaultConfigSnapshot) { showToast('默认配置未加载', true); return; }
   const d = _defaultConfigSnapshot;
   const lm = document.getElementById('cfgLlmModel');
@@ -527,7 +577,7 @@ function resetToDefaultConfig() {
   document.getElementById('cfgOssAccessKeyId').value = d.oss_access_key_id;
   document.getElementById('cfgOssAccessKeySecret').value = d.oss_access_key_secret;
   document.getElementById('cfgOssBucket').value = d.oss_bucket;
-  document.getElementById('cfgOssEndpoint').value = d.oss_endpoint;
+  await initOssEndpoints(d.oss_endpoint || '');
   document.getElementById('ossStatus').textContent = '';
   document.getElementById('cfgLlmProvider').value = d.llm_provider;
   document.getElementById('cfgEmbProvider').value = d.embedding_provider;
@@ -639,7 +689,7 @@ function ossPayload() {
     oss_access_key_id: document.getElementById('cfgOssAccessKeyId').value.trim(),
     oss_access_key_secret: document.getElementById('cfgOssAccessKeySecret').value.trim(),
     oss_bucket: document.getElementById('cfgOssBucket').value.trim(),
-    oss_endpoint: document.getElementById('cfgOssEndpoint').value.trim(),
+    oss_endpoint: ossEndpointValue(),
   };
 }
 
@@ -839,7 +889,7 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     oss_access_key_id: document.getElementById('cfgOssAccessKeyId').value.trim(),
     oss_access_key_secret: document.getElementById('cfgOssAccessKeySecret').value.trim(),
     oss_bucket: document.getElementById('cfgOssBucket').value.trim(),
-    oss_endpoint: document.getElementById('cfgOssEndpoint').value.trim(),
+    oss_endpoint: ossEndpointValue(),
     system_prompt: document.getElementById('cfgSystemPrompt').value,
     expose_network: document.getElementById('cfgExposeNetwork').checked,
     retrieval_threshold: Number(document.getElementById('cfgThreshold').value),

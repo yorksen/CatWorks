@@ -8,13 +8,52 @@
 
 import random
 import socket
+import ssl
 import string
 import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+import certifi
+
 from sources.core import app_config
+
+
+# macOS Python 3.11+ 默认不信任系统钥匙串的所有根证书，需要显式用 certifi CA 包
+# 构造 SSL context，否则 urllib.request.urlopen 访问 HTTPS 站点会报
+# CERTIFICATE_VERIFY_FAILED。requests 库内部已自动使用 certifi，不受影响。
+_SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+
+# 阿里云 OSS 公开 Region 列表（endpoint 为 public endpoint）。
+# 参考 https://help.aliyun.com/zh/oss/user-guide/regions-and-endpoints
+# 私有云/专有云部署的 endpoint 不在此列，界面提供"自定义"入口填入。
+OSS_REGIONS = [
+    ("oss-cn-hangzhou.aliyuncs.com",   "华东1（杭州）"),
+    ("oss-cn-shanghai.aliyuncs.com",    "华东2（上海）"),
+    ("oss-cn-qingdao.aliyuncs.com",     "华东5（青岛）"),
+    ("oss-cn-beijing.aliyuncs.com",     "华北2（北京）"),
+    ("oss-cn-zhangjiakou.aliyuncs.com", "华北3（张家口）"),
+    ("oss-cn-huhehaote.aliyuncs.com",   "华北5（呼和浩特）"),
+    ("oss-cn-shenzhen.aliyuncs.com",    "华南1（深圳）"),
+    ("oss-cn-guangzhou.aliyuncs.com",   "华南2（广州）"),
+    ("oss-cn-fuzhou.aliyuncs.com",      "华南3（福州）"),
+    ("oss-cn-chengdu.aliyuncs.com",    "西南1（成都）"),
+    ("oss-cn-hongkong.aliyuncs.com",    "中国香港"),
+    ("oss-ap-southeast-1.aliyuncs.com",  "新加坡"),
+    ("oss-ap-northeast-1.aliyuncs.com", "日本（东京）"),
+    ("oss-ap-southeast-2.aliyuncs.com",  "澳大利亚（悉尼）"),
+    ("oss-us-west-1.aliyuncs.com",      "美国（硅谷）"),
+    ("oss-us-east-1.aliyuncs.com",      "美国（弗吉尼亚）"),
+    ("oss-eu-central-1.aliyuncs.com",   "德国（法兰克福）"),
+    ("oss-me-east-1.aliyuncs.com",      "阿联酋（迪拜）"),
+]
+
+
+def region_choices():
+    """返回前端下拉可用的 (endpoint, label) 列表副本。"""
+    return list(OSS_REGIONS)
+
 
 # 配置字段与界面名称（缺项提示用）
 _CFG_FIELDS = (
@@ -102,7 +141,8 @@ def test_connection(cfg=None):
     url = f"https://{endpoint}/"
     try:
         with urllib.request.urlopen(
-                urllib.request.Request(url, method="HEAD"), timeout=8):
+                urllib.request.Request(url, method="HEAD"),
+                timeout=8, context=_SSL_CTX):
             pass
         return True, f"连接成功（{endpoint} 可达）"
     except urllib.error.HTTPError:
@@ -126,30 +166,31 @@ def test_connection(cfg=None):
 def create_bucket(cfg=None):
     """只创建 Bucket（私有 ACL + 7 天生命周期）；已存在时直接提示，不做连接测试。
 
-    返回 (成功?, 中文提示)。
+    返回 (成功?, 中文提示, 是否已存在)。
+    第三个标志供调用方区分「自动创建已存在 → 静默」和「新建/失败 → 弹提示」。
     """
     cfg = cfg or load_oss_config()
     missing = missing_fields(cfg)
     if missing:
-        return False, f"请先填写：{'、'.join(missing)}。"
+        return False, f"请先填写：{'、'.join(missing)}。", False
     name = cfg["bucket"]
     try:
         import oss2
         from oss2.models import (BucketCreateConfig, BucketLifecycle,
                                  LifecycleExpiration, LifecycleRule)
     except Exception as e:
-        return False, f"缺少 oss2 依赖，无法使用 OSS 媒体托管：{type(e).__name__}: {e}"
+        return False, f"缺少 oss2 依赖，无法使用 OSS 媒体托管：{type(e).__name__}: {e}", False
     try:
         bucket = _auth_bucket(cfg)
     except RuntimeError as e:
-        return False, str(e)
+        return False, str(e), False
     # 1. 已存在则无需创建
     try:
         bucket.get_bucket_info()
-        return True, f"Bucket「{name}」已存在，无需创建"
+        return True, f"Bucket「{name}」已存在，无需创建", True
     except Exception as e:
         if not _no_such_bucket(e):
-            return False, _friendly_error(e)
+            return False, _friendly_error(e), False
     # 2. 不存在 → 创建（私有 ACL + 标准存储）
     try:
         bucket.create_bucket(
@@ -162,12 +203,12 @@ def create_bucket(cfg=None):
             # 并发或名称被他人刚创建：再探测一次
             try:
                 bucket.get_bucket_info()
-                return True, f"Bucket「{name}」已存在，无需创建"
+                return True, f"Bucket「{name}」已存在，无需创建", True
             except Exception as e2:
-                return False, _friendly_error(e2)
+                return False, _friendly_error(e2), False
         if "already exist" in str(e).lower():
-            return True, f"Bucket「{name}」已存在，无需创建"
-        return False, _friendly_error(e)
+            return True, f"Bucket「{name}」已存在，无需创建", True
+        return False, _friendly_error(e), False
     # 3. 配置 7 天生命周期：只清理 audio/、video/ 前缀下的对象，Bucket 本身永久有效
     try:
         rules = [
@@ -179,8 +220,8 @@ def create_bucket(cfg=None):
         bucket.put_bucket_lifecycle(BucketLifecycle(rules))
     except Exception as e:
         # 生命周期配置失败不阻塞使用：上传/删除本就走即传即删，7 天规则只是兜底
-        return True, f"已创建 Bucket「{name}」（7 天生命周期规则配置失败：{_friendly_error(e)}）"
-    return True, f"已创建 Bucket「{name}」（私有 ACL + 7 天自动清理临时媒体）"
+        return True, f"已创建 Bucket「{name}」（7 天生命周期规则配置失败：{_friendly_error(e)}）", False
+    return True, f"已创建 Bucket「{name}」（私有 ACL + 7 天自动清理临时媒体）", False
 
 
 def _object_key(sid, suffix):

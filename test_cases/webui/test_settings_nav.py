@@ -106,7 +106,8 @@ def test_external_pane_splits_tavily_and_oss_cards():
     assert pane.count('class="settings-card') == 2
     assert 'id="cfgTavilyKey"' in pane
     assert "<h2>阿里云 OSS 媒体托管（可选）</h2>" in pane
-    for field in ("cfgOssAccessKeyId", "cfgOssAccessKeySecret", "cfgOssEndpoint", "cfgOssBucket"):
+    for field in ("cfgOssAccessKeyId", "cfgOssAccessKeySecret",
+                  "cfgOssEndpointSelect", "cfgOssBucket"):
         assert f'id="{field}"' in pane, f"OSS 卡片缺少 {field}"
     assert "form-subgroup-title" not in pane
 

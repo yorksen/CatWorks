@@ -588,22 +588,16 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
             </div>
           </div>
           <div class="form-row">
-            <label for="cfgOssEndpoint">Endpoint</label>
+            <label for="cfgOssEndpointSelect">Endpoint</label>
             <div class="field-with-action">
-              <input type="text" id="cfgOssEndpoint" list="ossEndpointList" autocomplete="off"
-                     placeholder="oss-cn-beijing.aliyuncs.com">
+              <select id="cfgOssEndpointSelect"></select>
               <button type="button" class="btn-field-action" id="btnOssTest">测试连接</button>
             </div>
-            <datalist id="ossEndpointList">
-              <option value="oss-cn-beijing.aliyuncs.com">华北2（北京）</option>
-              <option value="oss-cn-shanghai.aliyuncs.com">华东1（上海）</option>
-              <option value="oss-cn-hangzhou.aliyuncs.com">华东2（杭州）</option>
-              <option value="oss-cn-shenzhen.aliyuncs.com">华南1（深圳）</option>
-              <option value="oss-cn-guangzhou.aliyuncs.com">华南2（广州）</option>
-              <option value="oss-cn-chengdu.aliyuncs.com">西南1（成都）</option>
-              <option value="oss-cn-hongkong.aliyuncs.com">中国香港</option>
-              <option value="oss-ap-southeast-1.aliyuncs.com">新加坡</option>
-            </datalist>
+          </div>
+          <div class="form-row" id="ossCustomEndpointRow" hidden>
+            <label for="cfgOssEndpointCustom">自定义 Endpoint</label>
+            <input type="text" id="cfgOssEndpointCustom" autocomplete="off"
+                   placeholder="私有云/专有云 endpoint，如 oss-cn-hangzhou-internal.aliyuncs.com">
           </div>
           <div class="form-row">
             <label for="cfgOssBucket">Bucket</label>
