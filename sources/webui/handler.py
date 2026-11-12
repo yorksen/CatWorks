@@ -15,6 +15,7 @@ from .api_config import ConfigApiMixin
 from .api_editor import EditorApiMixin
 from .api_files import FilesApiMixin
 from .api_misc import MiscApiMixin
+from .api_msg_queue import MsgQueueApiMixin
 from .api_pages import PageApiMixin
 from .api_sessions import SessionsApiMixin
 
@@ -26,6 +27,7 @@ class Handler(
     AssetsApiMixin,
     EditorApiMixin,
     AskApiMixin,
+    MsgQueueApiMixin,
     FilesApiMixin,
     MiscApiMixin,
     BaseHTTPRequestHandler,
@@ -79,6 +81,8 @@ class Handler(
                 return
             if self._route_get_editor(path):
                 return
+            if self._route_get_msg_queue(path):
+                return
             if self._route_get_files(path):
                 return
             if self._route_get_wiki(path):
@@ -107,6 +111,8 @@ class Handler(
                 return
             if self._route_post_ask(path, body):
                 return
+            if self._route_post_msg_queue(path, body):
+                return
             if self._route_post_files(path, body):
                 return
             self._route_post_misc(path, body)
@@ -121,6 +127,8 @@ class Handler(
     def do_DELETE(self):
         path = urlparse(self.path).path
         try:
+            if self._route_delete_msg_queue(path):
+                return
             if self._route_delete_files(path):
                 return
             if self._route_delete_history(path):

@@ -10,7 +10,7 @@ from http.server import ThreadingHTTPServer
 # main 线程在 _server_serve_loop 中循环 serve_forever；切换时由定时器线程调用
 # old.shutdown()，循环线程关闭旧 socket、按 pending_host 绑定新 socket 后继续服务。
 _server_lock = threading.RLock()
-_server_state = {"server": None, "port": 8765, "pending_host": None}
+_server_state = {"server": None, "port": 50051, "pending_host": None}
 
 
 def _lan_ip() -> str:

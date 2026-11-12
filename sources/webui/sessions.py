@@ -403,20 +403,33 @@ def generate_session_name(user_text: str, ai_text: str) -> str:
 
 
 def _persist_session_messages(session_id, query, answer_text, events=None, attachments=None,
-                              reasoning_content=""):
-    """把一轮问答持久化到会话；若是首条对话则用 LLM 自动命名。"""
-    if not session_id or not query.strip() or not answer_text:
+                              reasoning_content="", allow_empty_answer=False):
+    """把一轮问答持久化到会话；若是首条对话则用 LLM 自动命名。
+
+    allow_empty_answer：用户停止本轮时没有完整回答，仍需把用户消息写入会话，
+    保证下一轮（以及重启后）仍能带上被中断问题的上下文；此时不写 assistant 消息、
+    也不触发自动命名，避免把空回答当成完整回复。
+    """
+    if not session_id or not query.strip():
+        return
+    if not answer_text and not allow_empty_answer:
         return
     sess = get_session(session_id)
-    was_empty = (sess is not None) and (len(sess.get("messages", [])) == 0)
+    # 以「是否已有完整回答」判断首轮：被停止的轮次只落了用户消息，
+    # 不能因此跳过首次自动命名，否则该会话会长期停留在「新会话」。
+    was_first_answer = (sess is not None) and not any(
+        m.get("role") == "assistant" for m in sess.get("messages", []))
     user_msg = {"role": "user", "content": query}
     if attachments:
         user_msg["attachments"] = attachments
-    ai_msg = {"role": "assistant", "content": answer_text, "events": events or []}
-    if reasoning_content:
-        ai_msg["reasoning_content"] = reasoning_content
-    append_session_messages(session_id, [user_msg, ai_msg])
-    if was_empty:
+    msgs = [user_msg]
+    if answer_text:
+        ai_msg = {"role": "assistant", "content": answer_text, "events": events or []}
+        if reasoning_content:
+            ai_msg["reasoning_content"] = reasoning_content
+        msgs.append(ai_msg)
+    append_session_messages(session_id, msgs)
+    if was_first_answer and answer_text:
         new_name = generate_session_name(query, answer_text)
         rename_session(session_id, new_name)
         print(f"[会话] 自动命名：{new_name}")

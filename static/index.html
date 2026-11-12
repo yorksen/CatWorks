@@ -114,6 +114,17 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 </div>
 <div class="chat-input-area">
   <div class="chat-input-col">
+    <!-- 等待发送队列：悬浮在输入卡片上方（容器透明，卡片淡灰底），仅在队列非空时显示 -->
+    <div class="msg-queue-panel" id="msgQueuePanel" hidden>
+      <div class="mq-card">
+        <div class="mq-list" id="msgQueueList"></div>
+        <button type="button" class="mq-toggle" id="msgQueueToggle" title="展开/折叠等待发送的消息">
+          <span class="mq-toggle-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v12H8l-4 4z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="12" x2="13" y2="12"/></svg></span>
+          <span class="mq-toggle-label">等待发送...</span>
+          <span class="mq-arrow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 15 12 9 18 15"/></svg></span>
+        </button>
+      </div>
+    </div>
     <div class="chat-input-wrap" id="chatInputWrap">
       <div class="attach-chips" id="attachChips"></div>
       <textarea id="query" rows="3" placeholder="输入消息或拖入文档以便解读（Shift + Enter换行）" autocomplete="off"></textarea>
@@ -728,6 +739,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 <script src="/static/app-history.js?v=__ASSET_VER__"></script>
 <script src="/static/assets-sidebar.js?v=__ASSET_VER__"></script>
 <script src="/static/app-attach.js?v=__ASSET_VER__"></script>
+<script src="/static/msg-queue.js?v=__ASSET_VER__"></script>
 <script src="/static/doc-view.js?v=__ASSET_VER__"></script>
 <script src="/static/doc-editor.js?v=__ASSET_VER__"></script>
 <script src="/static/docx-export.js?v=__ASSET_VER__"></script>

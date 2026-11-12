@@ -680,6 +680,49 @@
   #askBtn.stop:hover { background: #c0392b; }
   #askBtn.stop .ic-send { display: none; }
   #askBtn.stop .ic-stop { display: block; }
+  /* 停止中：按钮禁用并显示进度圈，直到后端真正结束才恢复为发送 */
+  #askBtn.stopping { background: #b9bfd0; cursor: default; }
+  #askBtn.stopping:hover { background: #b9bfd0; }
+  #askBtn.stopping:active { transform: none; }
+  #askBtn.stopping .ic-stop { display: none; }
+  #askBtn.stopping::after { content: ''; width: 13px; height: 13px; border: 2px solid rgba(255,255,255,.45); border-top-color: #fff; border-radius: 50%; animation: mq-spin .8s linear infinite; }
+  @keyframes mq-spin { to { transform: rotate(360deg); } }
+
+  /* 等待发送队列：容器透明悬浮于输入卡片上方，卡片淡灰底；
+     下边距留出输入卡片抓手（14px 热区）的空间 */
+  .msg-queue-panel { position: relative; margin-bottom: 20px; }
+  .msg-queue-panel[hidden] { display: none; }
+  .mq-card { background: rgba(245,246,250,.97); border: 1px solid #e2e6f0; border-radius: 16px; box-shadow: 0 6px 20px rgba(38,44,80,.10), 0 1px 3px rgba(38,44,80,.06); overflow: hidden; }
+  .mq-list { max-height: 180px; overflow-y: auto; }
+  .mq-list:empty { display: none; }
+  .mq-row { display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 8px; font-size: 12.5px; color: #5b6478; user-select: none; }
+  .mq-row + .mq-row { border-top: 1px solid rgba(226,230,240,.75); }
+  .mq-row.dragging { opacity: .45; }
+  .mq-row.drop-before { box-shadow: inset 0 2px 0 #667eea; }
+  .mq-row.drop-after { box-shadow: inset 0 -2px 0 #667eea; }
+  .mq-row.inserting { opacity: .55; }
+  .mq-handle { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 22px; color: #b8bfd8; cursor: grab; }
+  .mq-handle:active { cursor: grabbing; }
+  .mq-handle svg { width: 14px; height: 14px; }
+  .mq-row.inserting .mq-handle { cursor: default; }
+  .mq-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mq-text.empty { color: #9aa1b5; font-style: italic; }
+  .mq-att { flex: none; display: inline-flex; align-items: center; gap: 2px; color: #99a0b3; }
+  .mq-att svg { width: 13px; height: 13px; }
+  .mq-acts { flex: none; display: inline-flex; align-items: center; gap: 2px; opacity: 0; transition: opacity .12s; }
+  .mq-row:hover .mq-acts, .mq-row.inserting .mq-acts { opacity: 1; }
+  .mq-act { width: 22px; height: 22px; padding: 0; border: none; border-radius: 6px; background: transparent; color: #99a0b3; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+  .mq-act:hover { background: #e8ebf5; color: #5b6478; }
+  .mq-act:disabled { opacity: .35; cursor: default; background: transparent; }
+  .mq-act svg { width: 14px; height: 14px; }
+  .mq-toggle { width: 100%; display: flex; align-items: center; gap: 6px; padding: 7px 12px; border: none; background: transparent; color: #7a8194; font-size: 12.5px; font-family: inherit; cursor: pointer; text-align: left; }
+  .mq-toggle:hover { background: rgba(232,235,245,.7); }
+  .mq-toggle-icon { display: inline-flex; color: #99a0b3; }
+  .mq-toggle-icon svg { width: 14px; height: 14px; }
+  .mq-toggle-label { flex: 1 1 auto; }
+  .mq-arrow { display: inline-flex; color: #99a0b3; }
+  .mq-arrow svg { width: 14px; height: 14px; transition: transform .15s; }
+  .msg-queue-panel.expanded .mq-arrow svg { transform: rotate(180deg); }
 
   /* 卡片内底行：＋菜单按钮 / 联网搜索开关 / 发送按钮 */
   .input-bottom-row { display: flex; align-items: center; gap: 8px; padding: 2px 10px 10px; }

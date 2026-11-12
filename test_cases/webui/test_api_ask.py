@@ -76,10 +76,11 @@ def ask_mocks(monkeypatch, tmp_path):
     def fake_append_log(sid, entry_type, **fields):
         calls["append_log"].append({"sid": sid, "type": entry_type, **fields})
 
-    def fake_persist(sid, query, answer, events, attachments, reasoning_content=""):
+    def fake_persist(sid, query, answer, events, attachments, reasoning_content="",
+                     **kwargs):
         calls["persist"].append({"sid": sid, "query": query, "answer": answer,
                                  "events": events, "attachments": attachments,
-                                 "reasoning_content": reasoning_content})
+                                 "reasoning_content": reasoning_content, **kwargs})
 
     monkeypatch.setattr(mod.react_agent, "run_query", fake_run_query)
     monkeypatch.setattr(mod.react_agent, "stream_query", fake_stream_query)
@@ -173,6 +174,8 @@ def test_post_ask_stream_sse_event_sequence(ask_mocks):
     # done 事件携带 metadata 与 file_ops
     assert events[-1]["metadata"] == [{"tool": "vector_retrieve"}]
     assert events[-1]["file_ops"] is True
+    # 协作式取消回调透传给底层，供轮次在事件边界自行退出
+    assert callable(ask_mocks["stream_query"]["should_stop"])
 
 
 def test_post_ask_stream_emits_round_limit_notice(ask_mocks, monkeypatch):
@@ -277,6 +280,76 @@ def test_post_ask_stream_msg_attachments_recorded(ask_mocks):
     }).encode("utf-8")
     h._route_post_ask("/api/ask/stream", body)
     assert ask_mocks["append_log"][0]["attachments"] == ["a.md", "b.md"]
+
+
+# ---- 协作式取消（/api/ask/stream/cancel 与 stopped 事件） ----
+
+def _events(h):
+    data = h.wfile.getvalue().decode("utf-8")
+    return [json.loads(b.strip()[6:]) for b in data.split("\n\n")
+            if b.strip().startswith("data: ")]
+
+
+def test_cancel_route_unknown_turn_is_ok():
+    """取消接口幂等：turn_id 不存在或请求体非法时同样返回 ok。"""
+    h = Handler()
+    assert h._route_post_ask("/api/ask/stream/cancel",
+                             json.dumps({"turn_id": "nope"}).encode("utf-8")) is True
+    assert h.responses[-1] == ({"ok": True}, 200)
+    assert h._route_post_ask("/api/ask/stream/cancel", b"not-json") is True
+    assert h.responses[-1] == ({"ok": True}, 200)
+
+
+def test_cancel_route_sets_registered_turn_event():
+    """取消接口置位已注册轮次的停止标记。"""
+    evt = threading.Event()
+    mod._ASK_TURNS["turn-x"] = evt
+    try:
+        h = Handler()
+        h._route_post_ask("/api/ask/stream/cancel",
+                          json.dumps({"turn_id": "turn-x"}).encode("utf-8"))
+        assert evt.is_set()
+    finally:
+        mod._ASK_TURNS.pop("turn-x", None)
+
+
+def test_stream_stop_emits_stopped_and_keeps_user_message(ask_mocks, monkeypatch):
+    """取消生效时补发 stopped、不发送 done；用户消息仍写入会话以保留上下文。"""
+    async def fake_stream_query(query, **kwargs):
+        yield {"type": "thinking_token", "text": "思考中…"}
+        mod._ASK_TURNS["turn-abc"].set()   # 模拟前端停止 / 强行插入
+        if kwargs["should_stop"]():
+            return
+        yield {"type": "done", "metadata": []}
+    monkeypatch.setattr(mod.react_agent, "stream_query", fake_stream_query)
+    h = Handler()
+    body = json.dumps({"query": "问题", "session_id": "s1",
+                       "turn_id": "turn-abc"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    assert [e["type"] for e in _events(h)] == ["thinking_token", "stopped"]
+    # 停止的轮次不产出完整回答，但用户问题必须落库，否则下一轮丢失上下文
+    assert len(ask_mocks["persist"]) == 1
+    p = ask_mocks["persist"][0]
+    assert p["sid"] == "s1" and p["query"] == "问题"
+    assert p["answer"] == ""
+    assert p["allow_empty_answer"] is True
+    assert "turn-abc" not in mod._ASK_TURNS, "轮次结束后必须从注册表移除"
+
+
+def test_stream_late_cancel_does_not_override_done(ask_mocks, monkeypatch):
+    """done 已产出后晚到的取消不再补发 stopped（避免覆盖已持久化结果）。"""
+    async def fake_stream_query(query, **kwargs):
+        yield {"type": "finalize_answer", "text": "最终答案"}
+        yield {"type": "done", "metadata": []}
+        mod._ASK_TURNS["turn-late"].set()
+    monkeypatch.setattr(mod.react_agent, "stream_query", fake_stream_query)
+    h = Handler()
+    body = json.dumps({"query": "问题", "session_id": "s1",
+                       "turn_id": "turn-late"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    types = [e["type"] for e in _events(h)]
+    assert types == ["finalize_answer", "done"]
+    assert len(ask_mocks["persist"]) == 1
 
 
 # ---- 共享后台事件循环 ----

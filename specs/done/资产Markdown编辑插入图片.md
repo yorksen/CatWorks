@@ -150,7 +150,7 @@
 
 - 新增按钮沿用现有 `.md-tb-btn` 样式（28px 高、悬停浅紫底），不新增工具栏尺寸；窄编辑面板下随工具条现有 `flex-wrap` 自动换行，不溢出。
 - 拖拽高亮样式：内容容器加 `img-drop-over` 时显示 2px 虚线描边与浅色提示底（`outline` + 背景色，不改变布局、不遮挡文本）。
-- 三档字体大小下按钮与图标不溢出；macOS App（WKWebView）与 Windows App（WebView2）、浏览器访问 `localhost:8765` 均可用系统文件选择器。
+- 三档字体大小下按钮与图标不溢出；macOS App（WKWebView）与 Windows App（WebView2）、浏览器访问 `localhost:50051` 均可用系统文件选择器。
 - 预览态、浏览态、对照现有文档缩放（25%~500%）不产生布局或光标错位。
 
 ### 8. 异常与降级

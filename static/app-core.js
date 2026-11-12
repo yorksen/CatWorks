@@ -126,7 +126,17 @@ function curInflight() { return currentSessionId ? inflight.get(currentSessionId
 function updateAskBtn() {
   const btn = document.getElementById('askBtn');
   if (!btn) return;
-  if (curInflight()) {
+  const rec = curInflight();
+  if (rec && rec.stopping) {
+    // 停止中：按钮禁用以待后端真正结束，界面显示进度圈（不回退为发送）
+    btn.classList.add('stop', 'stopping');
+    btn.title = '正在停止…';
+    btn.onclick = null;
+    btn.disabled = true;
+    return;
+  }
+  btn.classList.remove('stopping');
+  if (rec) {
     btn.classList.add('stop');
     btn.title = '停止';
     btn.onclick = stopAsk;
@@ -742,12 +752,33 @@ function drawGraph(canvas, graph) {
 
 function stopAsk() {
   const rec = curInflight();
-  if (!rec) return;
+  if (!rec || rec.stopping) return;
   rec.stopped = true;
-  if (rec.abortCtrl) { rec.abortCtrl.abort(); rec.abortCtrl = null; }
+  rec.stopping = true;   // 等待后端真正结束（收到 stopped 事件后才解除）
+  updateAskBtn();
   // 用户点了停止后，异步等一个 tick 让 DOM 更新，然后看 AI 气泡是否已完整显示。
   // 如果还在生成中（有光标 / reasoning / 已停止文字），给上一条用户气泡加「编辑」按钮。
   setTimeout(() => { if (isLastAiIncomplete()) markLastUserEditable(); }, 0);
+  cancelTurn(rec);
+}
+
+// 协作式取消：通知后端在下一个事件边界退出，不立即断流；
+// 请求失败（网络/404/超时）才降级为 abort（此时无法保证旧轮串行结束）。
+function cancelTurn(rec) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 2000);
+  fetch('/api/ask/stream/cancel', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({turn_id: rec.turnId}),
+    signal: ctrl.signal
+  }).then(r => {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+  }).catch(err => {
+    console.warn('[ask] 取消请求失败，降级为断流', err);
+    rec.cancelFailed = true;
+    if (rec.abortCtrl) { try { rec.abortCtrl.abort(); } catch (_) {} rec.abortCtrl = null; }
+  }).finally(() => clearTimeout(timer));
 }
 
 // ===== 图像生成：工具标签、进度圈与图片卡片 =====
@@ -1259,20 +1290,43 @@ function applyStreamEvent(rec, ev) {
   }
 }
 
-async function ask() {
-  if (curInflight()) { showToast('当前会话正在回答中，请等待完成或先停止'); return; }
-  // 存在解析中的附件时统一拦截所有发送路径（发送按钮点击、回车键、重发等均汇入本函数）
-  if (typeof window.hasParsingAttach === 'function' && window.hasParsingAttach()) {
-    showToast('附件正在上传解析中，请等待完成或先移除解析中的附件', true);
+async function ask(opts) {
+  // 队列发送（自动发送/强行插入/编辑后回车）走参数化路径，不读输入框
+  const fromQueue = !!(opts && opts.fromQueue);
+  const cur = curInflight();
+  if (cur) {
+    if (fromQueue) return;
+    if (cur.stopping) { showToast('正在停止上一轮，请稍候'); return; }
+    // 有进行中问答时按 Enter：消息（含附件与配置快照）进入该会话队列
+    if (typeof window.msgQueueEnqueueCurrent === 'function') window.msgQueueEnqueueCurrent();
     return;
   }
-  const input = document.getElementById('query');
-  const query = input.value.trim();
+  let query, files, docs, refs, mode, webSearch, deepThink;
+  if (fromQueue) {
+    query = opts.query || '';
+    files = (opts.files || []).slice();
+    docs = (opts.docs || []).slice();
+    refs = (opts.refs || []).slice();
+    mode = opts.mode || currentMode;
+    webSearch = opts.webSearch === true;
+    deepThink = opts.deepThink || 'off';
+  } else {
+    // 存在解析中的附件时统一拦截所有发送路径（发送按钮点击、回车键、重发等均汇入本函数）
+    if (typeof window.hasParsingAttach === 'function' && window.hasParsingAttach()) {
+      showToast('附件正在上传解析中，请等待完成或先移除解析中的附件', true);
+      return;
+    }
+    const input = document.getElementById('query');
+    query = input.value.trim();
+    files = attachedFiles.slice();
+    docs = externalDocs.slice();  // [{name,text}]，仅本次请求随上下文发送
+    refs = refDocs.slice();       // [{name,orig}]，按名引用此前发送过的文件（不重复传内容）
+    mode = currentMode;
+    webSearch = document.getElementById('webSearchInput')?.checked === true;
+    deepThink = currentDeepThink;
+  }
   // 允许只附文件不输入文字（后端会让模型概括文档内容）
-  if (!query && !attachedFiles.length && !externalDocs.length && !refDocs.length) return;
-  const files = attachedFiles.slice();
-  const docs = externalDocs.slice();  // [{name,text}]，仅本次请求随上下文发送
-  const refs = refDocs.slice();       // [{name,orig}]，按名引用此前发送过的文件（不重复传内容）
+  if (!query && !files.length && !docs.length && !refs.length) return;
   const thisMid = ++_msgSeq;
 
   // 外部文件文本入页面级缓存（key 优先，同名多份互不覆盖）：发送后仍可双击气泡卡片查看
@@ -1283,12 +1337,15 @@ async function ask() {
   const docAtts = docs.map(d => ({name: d.name, kind: d.kind || 'ext', key: d.key, size: d.size}))
     .concat(refs.filter(r => r.orig !== 'in').map(r => ({name: r.name, kind: 'ref', orig: r.orig, key: r.key})));
 
+  const input = document.getElementById('query');
   appendMsg('user', query, null, thisMid, fileAtts, docAtts);
-  input.value = '';
-  attachedFiles = [];
-  externalDocs = [];
-  refDocs = [];
-  renderAttachedChips();
+  if (!fromQueue) {
+    input.value = '';
+    attachedFiles = [];
+    externalDocs = [];
+    refDocs = [];
+    renderAttachedChips();
+  }
 
   // 若无当前会话，尝试兜底选择已有会话；真没有才自动创建一个
   if (!currentSessionId) {
@@ -1322,7 +1379,9 @@ async function ask() {
     hist: chatHistory,             // 该会话的历史数组引用（完成/停止时回写）
     events: [],                    // 已收到的事件缓冲，供切回会话时重放
     abortCtrl: new AbortController(),
-    stopped: false, wasStopped: false,
+    stopped: false, wasStopped: false, stopping: false, hadError: false,
+    pendingInsertId: null,         // 强行插入等待当前轮结束时待发送的队列条目
+    turnId: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
     ansRaw: '', finalAnswer: false,
     bubble: null, curBlock: null,
     imgProg: [],                   // 图像工具进度圈元素，结束/出错/中断时统一清理
@@ -1345,9 +1404,9 @@ async function ask() {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
-        query, mode: currentMode,
+        query, mode: mode,
         files: files.concat(refInNames),
-        web_search: document.getElementById('webSearchInput')?.checked === true,
+        web_search: webSearch,
         // kind 必须透传：asset（含文件夹展开出的子文件）是工作区真实文件，
         // 后端据此给模型 read_file/write_file_content 引导；ext 外部临时附件
         // 则明确告知模型内容已附、禁止再用文件工具查找
@@ -1384,7 +1443,8 @@ async function ask() {
         history: rec.hist.map(h => ({role: h.role, content: h.content})),
         // 附件元信息（仅名称+类型，不含全文），用于会话恢复时重建附件胶囊
         msg_attachments: fileAtts.concat(docAtts),
-        deep_think: currentDeepThink
+        deep_think: deepThink,
+        turn_id: rec.turnId
       }),
       signal: rec.abortCtrl.signal
     });
@@ -1425,7 +1485,13 @@ async function ask() {
             // 无打开面板时没有轮询，需主动刷新未保存星号（文档树 + 会话列表）
             if (typeof refreshEditorDirty === 'function') refreshEditorDirty(rec.sid);
           }
+        } else if (ev.type === 'stopped') {
+          // 后端已真正结束本轮（取消生效），据此解除「停止中」
+          rec.wasStopped = true;
+          streamDone = true;
+          reader.cancel().catch(() => {});
         } else {
+          if (ev.type === 'error') rec.hadError = true;
           applyStreamEvent(rec, ev);
         }
         if (streamDone) break;  // done 事件后跳出内层事件解析循环
@@ -1441,9 +1507,10 @@ async function ask() {
   } finally {
     const stopped = rec.wasStopped || rec.stopped;
     if (stopped) {
-      // 被中断时添加视觉提示，让灰色推理块变为红色「已停止」标记
+      // 被中断时添加视觉提示，让灰色推理块变为红色「已停止」标记；
+      // 但「强行插入」打断是为了让新消息顶上，不显示「已停止」，避免误以为用户手动中止。
       rec.curBlock.classList.remove('cursor');
-      if (!rec.finalAnswer) {
+      if (!rec.finalAnswer && !rec.pendingInsertId) {
         rec.curBlock.innerHTML = '<span style="color:#e74c3c">（已停止）</span>';
       }
       // 给上一条用户气泡加上「编辑」按钮（仅当该会话正在显示）
@@ -1459,14 +1526,17 @@ async function ask() {
         content: rec.ansRaw.trim() + toolTraceSummary(rec.events)});
       if (rec.hist.length > 40) rec.hist.splice(0, rec.hist.length - 40);
     } else if (stopped) {
-      // 被停止的问答对不进入历史，避免污染后续对话上下文
-      const i = rec.hist.findIndex(h => h.mid === rec.mid);
-      if (i >= 0) rec.hist.splice(i, 1);
+      // 被停止的问答：未完成的 assistant 条目本就不入历史；用户消息必须保留，
+      // 下一轮（含强行插入/队列续发）依赖历史里的这一问题，否则模型会丢失上下文。
+      // 后端同样会把该用户消息写入会话，重启后从磁盘恢复时上下文依然连续。
     }
 
     inflight.delete(rec.sid);
+    rec.stopping = false;
     updateAskBtn();  // 恢复按钮为「发送」状态（若该会话仍在显示）
     input.focus();
+    // 队列续发：强行插入优先；普通完成才按序自动发送队首
+    if (typeof window.msgQueueOnTurnEnd === 'function') window.msgQueueOnTurnEnd(rec);
     // 回答完成后刷新会话列表（首条对话后后端已用 LLM 自动命名）
     loadSessions();
   }

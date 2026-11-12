@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from sources.core import chat_history
@@ -38,6 +39,11 @@ _stream_loop_lock = threading.Lock()
 _PARSE_TASKS = {}
 _parse_tasks_lock = threading.Lock()
 _TASK_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+
+# 流式问答取消注册表：turn_id → threading.Event（前端停止 / 强行插入时置位）
+_ASK_TURNS = {}
+_ask_turns_lock = threading.Lock()
+_TURN_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
 
 def _purge_parse_task_artifacts(task):
@@ -79,7 +85,20 @@ def _get_stream_loop():
 class AskApiMixin:
     def _route_post_ask(self, path, body):
         """POST /api/context/parse | /api/context/parse/cancel | /api/ask | /api/ask/stream"""
-        if path == "/api/context/parse/cancel":
+        if path == "/api/ask/stream/cancel":
+            # 协作式取消：置位该轮停止标记，由流式循环在下一个事件边界退出；
+            # 幂等（不存在/已结束/已取消一律 ok），不做持久化
+            try:
+                data = json.loads(body.decode("utf-8"))
+                turn_id = str(data.get("turn_id") or "")
+            except Exception:
+                turn_id = ""
+            with _ask_turns_lock:
+                stop = _ASK_TURNS.get(turn_id)
+                if stop is not None:
+                    stop.set()
+            self._send_json({"ok": True})
+        elif path == "/api/context/parse/cancel":
             # 取消解析任务：设置停止标记（幂等：不存在/已结束/已取消一律 ok）；
             # 已写入 SessionFiles 的半成品立即删除
             try:
@@ -368,6 +387,9 @@ class AskApiMixin:
             web_search = bool(data.get("web_search", False))
             deep_think = data.get("deep_think", "off")
             session_id = (data.get("session_id") or "").strip() or None
+            turn_id = str(data.get("turn_id") or "").strip()
+            if not _TURN_ID_RE.match(turn_id):
+                turn_id = uuid.uuid4().hex
             # 会话不存在时自动补建，保证资产目录与消息容器可用
             if session_id and not get_session(session_id):
                 create_session(sid=session_id)
@@ -407,6 +429,10 @@ class AskApiMixin:
                   + (f" 联网搜索: 开" if web_search else "")
                   + (f" 深度思考: {deep_think}" if deep_think != "off" else "")
                   + (f" 会话: {session_id}" if session_id else ""))
+            # 取消信号：必须在发送响应头前注册，避免前端极早取消时找不到 turn
+            _stop_evt = threading.Event()
+            with _ask_turns_lock:
+                _ASK_TURNS[turn_id] = _stop_evt
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
@@ -417,9 +443,10 @@ class AskApiMixin:
             answer_parts = []  # 收集最终回答文本，用于持久化到会话
             stream_meta = []
             turn_events = []  # 捕获本轮所有事件，用于会话恢复时重建工具调用块
+            done_seen = False  # 是否已正常完成（避免取消请求晚到导致 stopped 覆盖已持久化结果）
 
             async def _emit():
-                nonlocal stream_meta
+                nonlocal stream_meta, done_seen
                 # 1) 先记录本轮用户输入（日志时间顺序的起点）；附件名一并记录
                 if session_id and query.strip():
                     _user_fields = {"text": query}
@@ -443,7 +470,8 @@ class AskApiMixin:
                                                              web_search=web_search,
                                                              assets_root=_assets_root(session_id) if session_id else None,
                                                              session_id=session_id,
-                                                             deep_think=deep_think):
+                                                             deep_think=deep_think,
+                                                             should_stop=_stop_evt.is_set):
                         turn_events.append(ev)
                         etype = ev.get("type")
                         if etype == "finalize_answer":
@@ -459,6 +487,7 @@ class AskApiMixin:
                                                tool=ev.get("tool", ""),
                                                result=ev.get("output", ""))
                         if etype == "done":
+                            done_seen = True
                             stream_meta = ev.get("metadata", [])
                             # 4) 记录大模型最终回答（排在工具调用/结果之后，符合时间顺序）
                             _final_answer = "".join(answer_parts).strip()
@@ -474,6 +503,22 @@ class AskApiMixin:
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError):
                     pass
+                # 已请求取消：绝大多数情况下循环已在事件边界退出（不会产出 done），
+                # 这里统一补发 stopped 收尾事件，前端据此结束「停止中」状态
+                if _stop_evt.is_set() and not done_seen:
+                    # 被停止的轮次仍要把用户消息写入会话：否则下一轮（以及重启后
+                    # 从磁盘恢复时）拿不到上一轮的问题，模型会丢失上下文。
+                    # 未完成的回答不入库，避免半成品被当成完整回复继续复用。
+                    if session_id:
+                        _persist_session_messages(
+                            session_id, query, "", turn_events, msg_attachments,
+                            allow_empty_answer=True)
+                    try:
+                        stopped_ev = json.dumps({"type": "stopped"}, ensure_ascii=False)
+                        self.wfile.write(("data: " + stopped_ev + "\n\n").encode("utf-8"))
+                        self.wfile.flush()
+                    except Exception:
+                        pass
 
             try:
                 # 提交到共享的长期事件循环执行，避免跨循环复用 httpx 异步客户端
@@ -489,6 +534,9 @@ class AskApiMixin:
                     self.wfile.flush()
                 except Exception:
                     pass
+            finally:
+                with _ask_turns_lock:
+                    _ASK_TURNS.pop(turn_id, None)
             print(f"[完成·流式] {query}")
         else:
             return False

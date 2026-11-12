@@ -35,7 +35,7 @@ sys.path.insert(0, BASE_DIR)
 from sources.entry.window_state import load_window_state, save_window_state, set_maximized
 
 # ---------- 查找可用端口 ----------
-def find_free_port(start: int = 8765, count: int = 20) -> int:
+def find_free_port(start: int = 50051, count: int = 20) -> int:
     for port in range(start, start + count):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             try:
@@ -47,7 +47,7 @@ def find_free_port(start: int = 8765, count: int = 20) -> int:
 
 
 # ---------- 启动 Web 服务（子线程） ----------
-_port = 8765
+_port = 50051
 
 
 class JsApi:

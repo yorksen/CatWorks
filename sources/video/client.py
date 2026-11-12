@@ -13,6 +13,8 @@
 
 import time
 
+from sources.agents.agent_context import _should_stop
+
 _API_BASE = "https://dashscope.aliyuncs.com/api/v1"
 _SUBMIT_URL = _API_BASE + "/services/aigc/video-generation/video-synthesis"
 _TASK_URL = _API_BASE + "/tasks/{task_id}"
@@ -142,6 +144,9 @@ def generate_video(prompt, *, model, profile, api_key, duration=0, resolution=""
     started = time.time()
     network_failures = 0
     while True:
+        # 轮询间隙响应取消信号：用户停止/强行插入时不必等满整段轮询
+        if _should_stop():
+            raise VideoGenError("视频生成任务已取消（用户停止本轮问答）。")
         elapsed = int(time.time() - started)
         if elapsed >= timeout:
             raise VideoGenError(
