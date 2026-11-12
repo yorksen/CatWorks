@@ -101,7 +101,7 @@ def test_submit_headers_and_success(monkeypatch):
     assert out["video_url"] == "https://example.com/a.mp4"
     assert calls["post"][0]["headers"]["X-DashScope-Async"] == "enable"
     assert calls["post"][0]["headers"]["Authorization"] == "Bearer sk-test"
-    assert calls["post"][0]["timeout"] == (60, 60)
+    assert calls["post"][0]["timeout"] == (600, 600)
     assert calls["get"][0]["url"].endswith("/tasks/task-1")
     assert calls["get"][0]["timeout"] == (60, 30)
 
