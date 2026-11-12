@@ -156,7 +156,7 @@ def _sess_ctx_block():
 
 
 def test_session_menu_has_open_temp_dir_as_first_item():
-    """「打开临时目录」位于会话菜单第一个菜单项，后接分割线，再是「重命名」。"""
+    """「打开会话文件目录」位于会话菜单第一个菜单项，后接分割线，再是「重命名」。"""
     block = _sess_ctx_block()
     open_idx = block.index('data-action="open-temp-dir"')
     sep_idx = block.index('id="sessCtxOpenTempSep"')
@@ -164,7 +164,7 @@ def test_session_menu_has_open_temp_dir_as_first_item():
     assert open_idx < sep_idx < rename_idx
     # 位于第一个菜单项：该项标签之前只有它自己的 <button 起始标签
     assert block.count("<button", 0, open_idx) == 1
-    assert "打开临时目录" in block
+    assert "打开会话文件目录" in block
     # 默认隐藏，由前端按运行环境决定是否显示
     assert 'id="sessCtxOpenTempDir" style="display:none"' in block
 
