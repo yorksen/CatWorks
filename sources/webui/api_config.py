@@ -15,6 +15,14 @@ from .version import APP_VERSION
 class ConfigApiMixin:
     def _route_get_config(self, path):
         """GET /api/config：当前配置 + 选项列表 + 版本 + 局域网 IP"""
+        if path == "/api/oss/endpoints":
+            from sources.osshost import client as oss_client
+            # 静态公开 Region 列表，无需鉴权、无需网络请求
+            self._send_json({
+                "ok": True,
+                "regions": oss_client.region_choices(),  # [(endpoint, label), ...]
+            })
+            return True
         if path == "/api/config":
             cfg = app_config.load_config(force=True)
             # 模型下拉候选：优先用刷新保存的 DashScope 实测列表，无缓存时回退内置默认
@@ -165,9 +173,10 @@ class ConfigApiMixin:
                 if payload.get(src):
                     cfg[key] = oss_client.normalize_endpoint(payload[src]) \
                         if key == "endpoint" else str(payload[src]).strip()
-            action = (oss_client.test_connection if path == "/api/oss/test"
-                      else oss_client.create_bucket)
-            ok, msg = action(cfg)
+            if path == "/api/oss/test":
+                ok, msg = oss_client.test_connection(cfg)
+            else:
+                ok, msg, _existed = oss_client.create_bucket(cfg)
             self._send_json({"ok": ok, "message": msg})
             return True
         if path == "/api/config":
@@ -265,13 +274,15 @@ class ConfigApiMixin:
                 if saved["oss_access_key_id"] and saved["oss_access_key_secret"]:
                     from sources.osshost import client as oss_client
                     try:
-                        oss_ok, oss_msg = oss_client.create_bucket({
+                        oss_ok, oss_msg, oss_existed = oss_client.create_bucket({
                             "access_key_id": saved["oss_access_key_id"],
                             "access_key_secret": saved["oss_access_key_secret"],
                             "bucket": saved["oss_bucket"],
                             "endpoint": oss_client.normalize_endpoint(saved["oss_endpoint"]),
                         })
-                        oss_result = {"ok": oss_ok, "message": oss_msg}
+                        # 自动创建：已存在则静默，只有真正新建或失败才反馈
+                        if not oss_existed:
+                            oss_result = {"ok": oss_ok, "message": oss_msg}
                     except Exception as e:
                         oss_result = {"ok": False,
                                       "message": f"自动创建 Bucket 失败：{type(e).__name__}: {e}"}

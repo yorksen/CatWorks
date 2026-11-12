@@ -232,7 +232,8 @@ def test_post_config_auto_creates_oss_bucket_when_oss_changed(cfg_mocks, monkeyp
 
     def fake_create(cfg):
         called["bucket"] = cfg.get("bucket")
-        return True, "已创建 Bucket「new-bucket」（私有 ACL + 7 天自动清理临时媒体）"
+        # existed=False：新建成功，oss_result 应回传
+        return True, "已创建 Bucket「new-bucket」（私有 ACL + 7 天自动清理临时媒体）", False
 
     monkeypatch.setattr(oss_client, "create_bucket", fake_create)
     h = Handler("/api/config")

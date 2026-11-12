@@ -32,12 +32,15 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
 import urllib.request
 import zipfile
 from pathlib import Path
+
+import certifi
 
 from sources.core import parallel_utils
 from sources.core import app_core
@@ -202,7 +205,8 @@ def download_image_bytes(url, timeout=15):
     """
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout,
+                                    context=ssl.create_default_context(cafile=certifi.where())) as resp:
             blob = resp.read()
         # 校验 magic number：必须是已知图片格式
         _IMAGE_SIGS = (

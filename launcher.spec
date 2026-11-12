@@ -31,6 +31,7 @@ COLLECT_PACKAGES = [
     "imageio_ffmpeg",
     # 阿里云 OSS SDK（可选媒体托管）
     "oss2",
+    "certifi",
     # pypdfium2：PDF 版面栅格化（矢量图形 / 扫描页渲染为图片），必须收集其
     # pypdfium2_raw 内的 pdfium 动态库，否则打包后图形与扫描页无法渲染。
     "pypdfium2",

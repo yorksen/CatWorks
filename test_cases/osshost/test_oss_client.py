@@ -19,7 +19,7 @@ def test_missing_fields_and_not_configured():
     cfg = {"access_key_id": "", "access_key_secret": "", "bucket": "", "endpoint": ""}
     assert oss.missing_fields(cfg) == ["AccessKey ID", "AccessKey Secret",
                                        "Bucket", "Endpoint"]
-    ok, msg = oss.create_bucket(cfg)
+    ok, msg, _ = oss.create_bucket(cfg)
     assert ok is False and "AccessKey ID" in msg
 
 
@@ -31,7 +31,7 @@ def test_test_connection_requires_endpoint():
 def test_test_connection_reachable_when_anonymous_rejected(monkeypatch):
     import urllib.error
 
-    def fake_urlopen(req, timeout=0):
+    def fake_urlopen(req, timeout=0, **_):
         raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", None, None)
 
     monkeypatch.setattr(oss.urllib.request, "urlopen", fake_urlopen)
@@ -42,7 +42,7 @@ def test_test_connection_reachable_when_anonymous_rejected(monkeypatch):
 def test_test_connection_network_error(monkeypatch):
     import urllib.error
 
-    def fake_urlopen(req, timeout=0):
+    def fake_urlopen(req, timeout=0, **_):
         raise urllib.error.URLError("getaddrinfo failed")
 
     monkeypatch.setattr(oss.urllib.request, "urlopen", fake_urlopen)
@@ -59,7 +59,7 @@ def test_create_bucket_reports_existing(monkeypatch):
             return object()
 
     monkeypatch.setattr(oss, "_auth_bucket", lambda c: FakeBucket())
-    ok, msg = oss.create_bucket(cfg)
+    ok, msg, _ = oss.create_bucket(cfg)
     assert ok is True and "已存在" in msg
 
 

@@ -434,7 +434,7 @@ class TestDownloadImageBytes:
                 return payload
 
         monkeypatch.setattr(word_to_md.urllib.request, "urlopen",
-                            lambda req, timeout=15: Resp())
+                            lambda req, timeout=15, **_: Resp())
 
     def test_valid_png_downloaded(self, monkeypatch):
         self._fake_urlopen(monkeypatch, make_png())
@@ -448,7 +448,7 @@ class TestDownloadImageBytes:
         assert word_to_md.download_image_bytes("http://a.com/x.png") is None
 
     def test_network_failure_returns_none(self, monkeypatch):
-        def boom(req, timeout=15):
+        def boom(req, timeout=15, **_):
             raise OSError("network down")
 
         monkeypatch.setattr(word_to_md.urllib.request, "urlopen", boom)
