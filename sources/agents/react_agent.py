@@ -63,7 +63,7 @@ from sources.agents.agent_context import (
     _append_metadata, _file_ops_flagged, _file_ops_list, _flag_file_ops,
     _get_assets_root, _get_reference_images, _get_session_id, _metadata_list,
     _reset_file_ops_ctx, _reset_metadata_ctx, _set_assets_root,
-    _set_reference_images, _set_session_id,
+    _set_reference_images, _set_session_id, _set_should_stop,
 )
 from sources.agents.tools_fileops import FILEOPS_TOOLS
 from sources.imggen.tools import IMAGE_TOOLS
@@ -1235,7 +1235,8 @@ _TOOL_OUTPUT_LOG_LIMIT = 2000
 async def _stream_once(query: str, mode: str = "auto", history: list = None, files: list = None,
                        external_docs: list = None, web_search: bool = False,
                        assets_root: Path = None, session_id: str = None,
-                       deep_think: str = LEVEL_OFF, extra_body: dict = None):
+                       deep_think: str = LEVEL_OFF, extra_body: dict = None,
+                       should_stop=None):
     """流式执行问答，逐条 yield 事件字典。
 
     事件类型：
@@ -1256,6 +1257,8 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
     _set_assets_root(assets_root)
     _set_session_id(session_id)
     _set_reference_images(_build_reference_registry(external_docs))
+    # 取消信号注入请求上下文：工具（如视频生成轮询）可直接读取以尽快退出
+    _set_should_stop(should_stop)
     agent = get_agent(web_search=web_search, mode=mode, level=level, extra_body=extra_body)
     pinned = build_pinned_context(files, external_docs)
     # 深度思考策略：用于提取思考过程（屏蔽各模型返回方式差异）
@@ -1295,6 +1298,9 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
             version="v2",
             config={"recursion_limit": _recursion_limit()},
         ):
+            # 事件边界检查取消信号：命中即退出迭代，不再产出任何事件（含 done）
+            if callable(should_stop) and should_stop():
+                break
             etype = event.get("event")
             data = event.get("data", {})
 
@@ -1475,6 +1481,9 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
         _safe_print(f"[react_agent] LLM 调用异常：{type(e).__name__}: {e}")
         yield {"type": "error", "message": _humanize_llm_exception(e)}
 
+    # 已请求取消：不再下发 done（上层会以 stopped 事件收尾，且不做持久化）
+    if callable(should_stop) and should_stop():
+        return
     # 最终回答已通过 thinking_token + finalize_answer 流式输出给前端，
     # 这里发送结束信号与汇总的工具元数据、本轮文件操作列表、token 用量与完整思考过程。
     yield {"type": "done", "metadata": _metadata_list(),
@@ -1486,7 +1495,7 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
 async def stream_query(query: str, mode: str = "auto", history: list = None, files: list = None,
                        external_docs: list = None, web_search: bool = False,
                        assets_root: Path = None, session_id: str = None,
-                       deep_think: str = LEVEL_OFF):
+                       deep_think: str = LEVEL_OFF, should_stop=None):
     """流式执行问答（自适应包装）。
 
     按当前模型生成理想思考参数；若接口明确拒绝其中某个参数/取值，
@@ -1501,7 +1510,7 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
                     query, mode=mode, history=history, files=files,
                     external_docs=external_docs, web_search=web_search,
                     assets_root=assets_root, session_id=session_id,
-                    deep_think=level, extra_body=body):
+                    deep_think=level, extra_body=body, should_stop=should_stop):
                 yield ev
             return
         except _ParamRejection as rj:
@@ -1513,5 +1522,5 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
             query, mode=mode, history=history, files=files,
             external_docs=external_docs, web_search=web_search,
             assets_root=assets_root, session_id=session_id,
-            deep_think=level, extra_body={}):
+            deep_think=level, extra_body={}, should_stop=should_stop):
         yield ev

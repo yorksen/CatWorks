@@ -12,7 +12,7 @@ VENV_PY="$APP_DIR/venv/bin/python"
 PID_FILE="$APP_DIR/.gui_main.pid"
 LOG_DIR="$APP_DIR/logs"
 LOG_FILE="$LOG_DIR/gui_main.log"
-DEFAULT_PORT=8765
+DEFAULT_PORT=50051
 
 # ── 解析参数 ──────────────────────────────────────────────────────────────
 ACTION="start"

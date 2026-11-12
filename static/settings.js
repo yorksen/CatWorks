@@ -455,7 +455,7 @@ async function openSettings() {
     document.getElementById('cfgVersion').textContent = j.version || 'v1.0.0';
     document.getElementById('cfgExposeNetwork').checked = !!c.expose_network;
     document.getElementById('cfgLanUrl').textContent =
-      'http://' + (j.lan_ip || '127.0.0.1') + ':' + (location.port || '8765');
+      'http://' + (j.lan_ip || '127.0.0.1') + ':' + (location.port || '50051');
     syncProviderUI('cfgLlmProvider', 'llmModelRow', 'llmDashKeyRow', ['llmLocalModelRow', 'llmLocalUrlRow', 'llmLocalKeyRow']);
     syncProviderUI('cfgEmbProvider', 'embModelRow', 'embDashKeyRow', ['embLocalModelRow', 'embLocalUrlRow', 'embLocalKeyRow']);
     syncProviderUI('cfgVisionProvider', 'visionModelRow', 'visionDashKeyRow', ['visionLocalModelRow', 'visionLocalUrlRow', 'visionLocalKeyRow']);

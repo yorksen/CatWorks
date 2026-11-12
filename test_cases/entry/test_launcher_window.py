@@ -1,7 +1,7 @@
 """test_launcher_window.py — launcher 端口分配 / 保存对话框 / 本地化 / 窗口构造测试
 
 覆盖 specs/桌面应用壳与窗口生命周期.md 的验收标准：
-- find_free_port：8765 被占用时自动选用后续可用端口；范围耗尽抛错
+- find_free_port：50051 被占用时自动选用后续可用端口；范围耗尽抛错
 - JsApi.save_download：弹系统保存对话框写盘；取消不写盘；无窗口/拉取失败报错
 - 本地化：中文系统（GetUserDefaultUILanguage 低 10 位 == 0x04 / NSLocale）
   原生对话框按钮显示中文，其他语言用 pywebview 默认英文
@@ -28,18 +28,18 @@ from sources.entry import launcher
 # ---- find_free_port 端口分配 ----
 
 class TestFindFreePort:
-    def test_occupied_8765_falls_through_to_next(self):
-        """8765 被占用时自动选用后续可用端口。"""
+    def test_occupied_default_port_falls_through_to_next(self):
+        """50051 被占用时自动选用后续可用端口（默认 50051、占用后顺延到 50052 起）。"""
         blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            blocker.bind(("127.0.0.1", 8765))
+            blocker.bind(("127.0.0.1", 50051))
         except OSError:
             blocker.close()
-            pytest.skip("8765 已被其他进程占用，无法构造占用场景")
+            pytest.skip("50051 已被其他进程占用，无法构造占用场景")
         try:
             port = launcher.find_free_port()
-            assert port != 8765
-            assert 8766 <= port < 8765 + 20
+            assert port != 50051
+            assert 50052 <= port < 50051 + 20
             # 返回的端口确实可用
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.bind(("127.0.0.1", port))

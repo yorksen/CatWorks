@@ -197,6 +197,7 @@ async function newSession() {
       await loadSessions();
       loadAssetsTree();
       updateAskBtn();
+      if (typeof window.msgQueueOnSessionOpen === 'function') window.msgQueueOnSessionOpen(currentSessionId);
       showToast('已新建会话');
     }
   } catch (e) { showToast('新建会话失败', 'error'); }
@@ -270,6 +271,8 @@ async function openSession(sid) {
     renderSessions();
     updateAskBtn();  // 按钮状态跟随新会话（回答中显示「停止」）
     loadAssetsTree();
+    // 恢复该会话的等待发送队列（磁盘恢复的条目不自动发送）
+    if (typeof window.msgQueueOnSessionOpen === 'function') window.msgQueueOnSessionOpen(sid);
   } catch (e) { showToast('加载会话失败', 'error'); }
 }
 

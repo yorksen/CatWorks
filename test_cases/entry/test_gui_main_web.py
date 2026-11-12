@@ -73,5 +73,5 @@ class TestWebModeStartup:
             lambda key: True if key == "expose_network" else None)
         monkeypatch.setattr(sys, "argv", ["gui_main"])
         gui_main.main()
-        assert web_harness["addr"] == ("0.0.0.0", 8765)      # 默认端口 8765
+        assert web_harness["addr"] == ("0.0.0.0", 50051)     # 默认端口 50051
         assert web_harness["handler"] is gui_main.Handler

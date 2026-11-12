@@ -13,7 +13,7 @@
   自动检索不是独立流程：该模式下三种检索工具全部暴露，由 agent LLM 自行选择。
 
 用法:
-  python -m sources.entry.gui_main              # 启动 Web 服务（默认端口 8765）
+  python -m sources.entry.gui_main              # 启动 Web 服务（默认端口 50051）
   python -m sources.entry.gui_main --port 9000  # 指定端口
 """
 

@@ -1,4 +1,4 @@
-﻿# =================================================================
+# =================================================================
 #  猫工坊  启停脚本 (Windows / PowerShell)
 #  用法: .\run.ps1 [start|stop|restart|status] [--port PORT]
 #
@@ -15,7 +15,7 @@ param(
     [string]$Action = 'start',
 
     [Alias('p')]
-    [int]$Port = 8765
+    [int]$Port = 50051
 )
 
 $ErrorActionPreference = 'Stop'

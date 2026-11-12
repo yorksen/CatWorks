@@ -133,5 +133,5 @@ conftest.py 的 `ROOT` 计算保持 `Path(__file__).resolve().parent.parent`（�
 
 - **单元/集成测试**：`venv\Scripts\python.exe -m pytest test_cases -q --tb=short`
 - **导入冒烟**：`venv\Scripts\python.exe -c "from sources.entry import gui_main, launcher; print(gui_main.APP_VERSION)"`
-- **运行时冒烟**：`run.bat start` → 浏览器访问 `http://localhost:8765/` → `run.bat stop`，确认日志写入 `logs/gui_main.log`
+- **运行时冒烟**：`run.bat start` → 浏览器访问 `http://localhost:50051/` → `run.bat stop`，确认日志写入 `logs/gui_main.log`
 - **打包验证**：`bash build_win.sh build`，双击 `dist\猫工坊\猫工坊.exe` 启动，确认首页渲染

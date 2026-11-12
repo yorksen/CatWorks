@@ -42,7 +42,7 @@ def main():
         raise SystemExit(f"未找到索引数据库: {app_core.DB_PATH}\n请先运行 pipeline.py 构建索引。")
 
     parser = argparse.ArgumentParser(description="猫工坊")
-    parser.add_argument("--port", type=int, default=8765, help="服务端口")
+    parser.add_argument("--port", type=int, default=50051, help="服务端口")
     args = parser.parse_args()
 
     # 初始监听地址由配置 expose_network 决定（默认仅本机）

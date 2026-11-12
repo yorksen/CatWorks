@@ -304,6 +304,32 @@ def test_auto_name_also_renames_assets_dir(sess_env, monkeypatch):
     assert (sess_env.ASSETS_DIR / "标题").is_dir()
 
 
+def test_persist_stopped_turn_keeps_user_message_only(sess_env, monkeypatch):
+    """停止的轮次只落用户消息：保留后续上下文，不写空回答、不触发自动命名。"""
+    sess = sess_env.create_session("初始名")
+    calls = []
+
+    def _fake(*a, **k):
+        calls.append(1)
+        return "自动标题"
+
+    monkeypatch.setattr(sess_env.app_core, "call_llm", _fake)
+    sess_env._persist_session_messages(sess["id"], "被中断的问题", "",
+                                       allow_empty_answer=True)
+    got = sess_env.get_session(sess["id"])
+    assert [m["role"] for m in got["messages"]] == ["user"]
+    assert got["messages"][0]["content"] == "被中断的问题"
+    assert got["name"] == "初始名" and not calls
+    # 停止轮次之后的首个完整回答仍会触发自动命名（否则会话会永远停留在新会话）
+    sess_env._persist_session_messages(sess["id"], "继续", "完整回答")
+    assert sess_env.get_session(sess["id"])["name"] == "自动标题"
+    assert [m["role"] for m in sess_env.get_session(sess["id"])["messages"]] == [
+        "user", "user", "assistant"]
+    # 未显式允许空回答时维持原语义：直接忽略，不写入任何消息
+    sess_env._persist_session_messages(sess["id"], "另一问", "")
+    assert len(sess_env.get_session(sess["id"])["messages"]) == 3
+
+
 def test_persist_messages_assigns_incrementing_mid(sess_env):
     """消息 mid 会话内自增；events/attachments 仅在有值时写入。"""
     sess = sess_env.create_session()

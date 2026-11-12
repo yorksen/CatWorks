@@ -21,6 +21,9 @@ _ctx_metadata = contextvars.ContextVar("metadata", default=None)
 _ctx_session_id = contextvars.ContextVar("session_id", default=None)
 # 参考图注册表：{"keys": {落盘key: abs}, "names": {原名: abs}, "assets": {rel: abs}}
 _ctx_reference_images = contextvars.ContextVar("reference_images", default=None)
+# 本轮问答的取消信号：无参可调用对象，返回 True 表示已请求停止。
+# 工具内的长轮询循环可主动读取，在轮询间隙尽快退出（事件边界仍由 react_agent 兜底）。
+_ctx_should_stop = contextvars.ContextVar("should_stop", default=None)
 
 
 def _get_assets_root():
@@ -91,3 +94,19 @@ def _set_reference_images(registry):
 def _get_reference_images():
     """读取参考图注册表，形如 {"keys": {}, "names": {}, "assets": {}}。"""
     return _ctx_reference_images.get() or {}
+
+
+def _set_should_stop(fn):
+    """设置本轮取消信号（传入可调用对象；None 表示不启用取消）。"""
+    _ctx_should_stop.set(fn)
+
+
+def _should_stop():
+    """当前轮是否已请求停止；无信号或信号异常一律视为未停止。"""
+    fn = _ctx_should_stop.get()
+    if not callable(fn):
+        return False
+    try:
+        return bool(fn())
+    except Exception:
+        return False
