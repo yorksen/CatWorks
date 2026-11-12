@@ -533,24 +533,6 @@ document.getElementById('assetsTree').addEventListener('contextmenu', (e) => {
   showAssetsCtxMenu(e.clientX, e.clientY);
 });
 
-// 复制文本到剪贴板：优先 Clipboard API，失败则降级为 textarea + execCommand
-async function _copyText(text, okLabel) {
-  try {
-    await navigator.clipboard.writeText(text);
-    showToast(`${okLabel}：${text}`);
-  } catch (e) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); showToast(`${okLabel}：${text}`); }
-    catch (e2) { showToast('复制失败，请手动复制', true); }
-    document.body.removeChild(ta);
-  }
-}
-
 assetsCtxMenu.querySelectorAll('button').forEach(btn => {
   btn.addEventListener('click', async () => {
     const action = btn.dataset.action;

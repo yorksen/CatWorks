@@ -3,7 +3,7 @@
 覆盖 specs/done/会话管理.md §1.8 与 specs/done/知识库文件管理.md §7：
 - 会话菜单项顺序：重命名 → 复制名称 → 日志 → 删除；
 - 知识库菜单项顺序：打开 → 复制名称 → 重建 → 停止 → 删除；
-- 两个菜单均复用 assets-sidebar.js 的 `_copyText`，不重复实现剪贴板逻辑。
+- 所有剪贴板操作统一复用 boot.js 的 `_copyText`，不重复实现剪贴板逻辑。
 """
 
 from sources.core.paths import STATIC_DIR
@@ -48,7 +48,10 @@ def test_kb_menu_copies_file_name():
 
 
 def test_copy_name_reuses_shared_clipboard_helper():
-    # 剪贴板实现只在 assets-sidebar.js 定义一次，会话与知识库菜单直接调用
-    for f in ("sessions.js", "app-history.js"):
+    # 剪贴板实现只在 boot.js 定义一次（boot.js 最早加载，全局暴露），
+    # 其他文件直接调用；boot.js 还额外提供 silent=true 给文字右键菜单用。
+    for f in ("sessions.js", "app-history.js", "assets-sidebar.js", "app-core.js"):
         assert "async function _copyText(" not in _js(f)
-    assert "async function _copyText(text, okLabel) {" in _js("assets-sidebar.js")
+    assert "async function _copyText(text, okLabel, silent) {" in _js("boot.js")
+    # boot.js 内部的文字右键菜单走 silent 模式，不单独实现 copyToClipboard
+    assert "copyToClipboard" not in _js("boot.js")

@@ -1,3 +1,33 @@
+// ===== 剪贴板复制（全局复用，其他文件统一调用此函数）=====
+// 优先 Clipboard API，失败降级为 textarea + execCommand。
+// 第三个参数 silent=true 时不弹 toast（用于文字右键菜单这类已有交互反馈的场景）。
+async function _copyText(text, okLabel, silent) {
+  try {
+    await navigator.clipboard.writeText(text);
+    if (silent) return true;
+    showToast(`${okLabel}：${text}`);
+    return true;
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      if (silent) return true;
+      showToast(`${okLabel}：${text}`);
+      return true;
+    } catch (e2) {
+      if (!silent) showToast('复制失败，请手动复制', true);
+      return false;
+    } finally {
+      document.body.removeChild(ta);
+    }
+  }
+}
+
 // ===== Windows 滚动条自动隐藏 =====
 // html.is-win（index.html 打标）下，CSS 把滚动条滑块默认设为透明；此处滚动时给容器
 // 加 .is-scrolling 显示滑块，停止滚动 700ms 后移除。捕获阶段监听 document 即可覆盖
@@ -168,22 +198,11 @@ window.addEventListener('DOMContentLoaded', function () {
       const getSelText = () => isTI
         ? el.value.substring(el.selectionStart, el.selectionEnd)
         : window.getSelection().toString();
-      async function copyToClipboard(text) {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          try { await navigator.clipboard.writeText(text); return; } catch {}
-        }
-        // 回退：将选区设为 text 后用 execCommand
-        const ta = document.createElement('textarea');
-        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-        document.body.appendChild(ta); ta.select();
-        try { document.execCommand('copy'); } catch {}
-        document.body.removeChild(ta);
-      }
       if (action === 'copy') {
-        const t = getSelText(); if (t) await copyToClipboard(t);
+        const t = getSelText(); if (t) await _copyText(t, '', true);
       } else if (action === 'cut') {
         const t = getSelText();
-        if (t) { await copyToClipboard(t); }
+        if (t) { await _copyText(t, '', true); }
         if (isTI) {
           const s = el.selectionStart, e2 = el.selectionEnd;
           if (s !== e2) {
