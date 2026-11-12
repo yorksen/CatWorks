@@ -296,7 +296,7 @@ let _menuSid = null;
 const sessCtxMenu = document.getElementById('sessCtxMenu');
 function showSessionMenu(sid, x, y) {
   _menuSid = sid;
-  // 「打开临时目录」仅在 macOS/Windows 原生应用（pywebview）下提供；浏览器访问时隐藏。
+  // 「打开会话文件目录」仅在 macOS/Windows 原生应用（pywebview）下提供；浏览器访问时隐藏。
   // pywebview 桥在页面加载完成后才注入，必须在打开菜单时判断而非脚本加载时。
   const nativeApp = !!window.pywebview;
   const openBtn = document.getElementById('sessCtxOpenTempDir');
@@ -335,9 +335,9 @@ async function openSessionTempDir(sid) {
       body: JSON.stringify({ sid })
     });
     const j = await r.json().catch(() => ({}));
-    if (!j.ok) showToast(j.error || '打开临时目录失败', 'error');
+    if (!j.ok) showToast(j.error || '打开会话文件目录失败', 'error');
     // 成功时不提示——系统文件管理器已打开即反馈
-  } catch (e) { showToast('打开临时目录失败', 'error'); }
+  } catch (e) { showToast('打开会话文件目录失败', 'error'); }
 }
 
 async function doRenameSession(sid) {

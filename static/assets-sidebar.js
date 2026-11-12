@@ -449,7 +449,7 @@ function _syncDownloadMenuVisibility() {
   const showNew = !isMulti || sameParent;
   const isCtxRoot = _assetsCtxPath === '';
   const showRename = !isMulti && !isCtxRoot;
-  const showReveal = !!window.pywebview && targets.some(p => p);
+  const showReveal = !!window.pywebview && targets.length > 0;
   const isCtxDir = isCtxRoot || _isDirPath(_assetsCtxPath);
   const showUpload = isCtxDir && (!isMulti || sameParent);
   // 图片文件：下载项文案改为「下载图片」（后端按原文件直出或打 ZIP），
