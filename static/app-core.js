@@ -320,16 +320,24 @@ function matchWildcard(text, pattern) {
 }
 
 // 复制气泡内容到剪贴板（AI 气泡只复制最终回答，不含推理过程和元数据）
-function copyMsg(el) {
+// 复用 boot.js 里的全局 _copyText（含 Clipboard API → execCommand 降级链），
+// 底层返回 true/false 表示成功与否；成功后通过 CSS 类 + tooltip 文字做反馈，
+// 不改变按钮内的 SVG 图标结构，避免图标被文字替换后无法恢复。
+async function copyMsg(el) {
   const bubble = el.closest('.msg-bubble');
   if (!bubble) return;
   const ansEl = bubble.querySelector('.msg-answer');
   const text = ansEl ? ansEl.textContent.trim() : bubbleText(bubble);
   if (!text) return;
-  navigator.clipboard.writeText(text).then(() => {
-    el.textContent = '已复制';
-    setTimeout(() => { el.textContent = '复制'; }, 1200);
-  });
+  const ok = await _copyText(text, '', true);
+  if (!ok) return;  // 失败时 silent=true 不弹 toast，也不切换反馈
+  const origTip = el.getAttribute('data-tip');
+  el.classList.add('copied');
+  el.setAttribute('data-tip', '已复制');
+  setTimeout(() => {
+    el.classList.remove('copied');
+    if (origTip) el.setAttribute('data-tip', origTip);
+  }, 1200);
 }
 
 // 重发：用户消息重发该问题；AI 消息重发其上一条用户问题。
