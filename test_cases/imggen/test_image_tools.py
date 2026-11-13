@@ -453,12 +453,84 @@ def test_save_image_to_assets_target_and_errors(tool_env, monkeypatch):
 
 # ---- 指南 ----
 
+# ---- 识图 ----
+
+def _install_describer(monkeypatch, text="一只橘猫趴在窗台，窗外在下雨。"):
+    """替身视觉模型：记录 describe 调用参数并按需返回文本。"""
+    from sources.docproc import image_describer as idr
+
+    calls = []
+
+    class Fake:
+        def describe(self, image_path, blob, prompt=None):
+            calls.append({"path": image_path, "blob": blob, "prompt": prompt})
+            return text
+
+    monkeypatch.setattr(idr, "get_image_describer", lambda: Fake())
+    return calls
+
+
+def test_describe_image_resolves_external_name_and_key(tool_env, monkeypatch):
+    """AC-48：外部拖入图片的原名与落盘 key 均可识图，描述原样返回、不落盘。"""
+    tools, ctx, root = tool_env
+    ext = _asset_image(root, "ext/cat.1a2b3c4d.png")
+    ctx._set_reference_images({
+        "keys": {"cat.1a2b3c4d.png": str(ext)},
+        "names": {"猫.png": str(ext)},
+        "assets": {},
+    })
+    calls = _install_describer(monkeypatch)
+    for ref in ("猫.png", "cat.1a2b3c4d.png"):
+        out = tools.describe_image.func(ref)
+        assert out == "一只橘猫趴在窗台，窗外在下雨。"
+    assert len(calls) == 2
+    assert calls[0]["blob"] == ext.read_bytes()
+    assert calls[0]["prompt"] is None
+    assert _files(root) == ["ext/cat.1a2b3c4d.png"]
+    assert ctx._file_ops_list() == [] and ctx._metadata_list() == []
+
+
+def test_describe_image_asset_path_and_question(tool_env, monkeypatch):
+    """AC-48：资产图片相对路径可用；question 作为视觉模型提示词。"""
+    tools, ctx, root = tool_env
+    _asset_image(root, "images/cat.png")
+    calls = _install_describer(monkeypatch, "第三行是 TOTAL 128")
+    out = tools.describe_image.func("images/cat.png", "图里第三行文字是什么")
+    assert out == "第三行是 TOTAL 128"
+    assert calls[0]["prompt"] == "图里第三行文字是什么"
+
+
+def test_describe_image_errors(tool_env, monkeypatch):
+    """AC-49：空引用、不存在、非图片、超限、视觉失败均返回「错误：」，不产生文件。"""
+    tools, ctx, root = tool_env
+    from sources.imggen import image_io
+
+    _install_describer(
+        monkeypatch, "*（未设置 DASHSCOPE_API_KEY，无法生成图片描述）*")
+    assert tools.describe_image.func("").startswith("错误：")
+    missing = tools.describe_image.func("images/missing.png")
+    assert missing.startswith("错误：") and "找不到参考图" in missing
+    note = root / "images" / "note.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("文本", encoding="utf-8")
+    assert tools.describe_image.func("images/note.md").startswith("错误：")
+    _asset_image(root, "images/cat.png")
+    fail = tools.describe_image.func("images/cat.png")
+    assert fail.startswith("错误：") and "DASHSCOPE_API_KEY" in fail
+    big = root / "images" / "big.png"
+    big.write_bytes(build_png_bytes(64, 64)
+                    + b"\x00" * (image_io.MAX_REFERENCE_IMAGE_BYTES + 1))
+    assert "参考图片超过 10MB" in tools.describe_image.func("images/big.png")
+    assert ctx._file_ops_list() == [] and ctx._metadata_list() == []
+
+
 def test_image_gen_guide_content():
-    """AC-21：指南含三个工具名、临时/资产规则与路径规则。"""
+    """AC-21：指南含各工具名、临时/资产规则与路径规则。"""
     from sources.imggen import tools
 
     guide = tools.image_gen_guide.func()
     assert "generate_image" in guide and "edit_image" in guide
     assert "save_image_to_assets" in guide
+    assert "describe_image" in guide
     assert "images/" in guide and "10MB" in guide
     assert "临时" in guide and "session_ext_image" in guide

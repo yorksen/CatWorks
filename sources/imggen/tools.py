@@ -399,15 +399,67 @@ def save_image_to_assets(path: str, target_path: str = "") -> str:
 
 
 @tool
+def describe_image(reference: str, question: str = "") -> str:
+    """识图：调用视觉模型获取一张已有图片的文字描述，用于回答图片内容相关问题。
+
+    当用户询问「这张图里有什么 / 图上的字是什么 / 帮我看看这张图」等需要理解
+    图片内容的问题时调用；只返回文字描述，不修改、不生成图片。
+
+    参数：
+      reference  图片引用，取值与 edit_image 的 references 一致：
+                    - 资产目录中的图片相对路径（如 "images/cat.png"）
+                    - 上一轮生成图片的临时路径（如 "images/图片-….png"）
+                    - 用户本条消息拖入的外部图片原名（如 "cat.png"）
+                    - 外部图片的落盘 key（如 "cat.1a2b3c4d.png"）
+                    - /api/session_ext_image?sid=&key= 引用
+      question   可选。针对图片的具体追问（如 "图里第三行文字是什么"）；
+                 留空则返回完整描述（含画面内容、文字与结构图的 Mermaid 源码）
+
+    成功后返回中文描述；失败返回以「错误：」开头的中文说明。
+    识别结果按图片内容缓存，同一张图重复询问不会重复调用视觉模型。"""
+    ref = (reference or "").strip()
+    if not ref:
+        return "错误：请提供要识别的图片引用（如 images/cat.png）。"
+    q = (question or "").strip()
+    if len(q) > MAX_PROMPT_CHARS:
+        return f"错误：question 过长（最多 {MAX_PROMPT_CHARS} 字符）。"
+    roots = _ref_roots()
+    registry = _get_reference_images() or {}
+    path, why = _resolve_reference(ref, roots, registry)
+    if path is None:
+        return f"错误：{why}。\n" + _available_refs(roots, registry)
+    _kind, reason = image_io.validate_reference(path)
+    if reason:
+        return f"错误：{reason}（{reference}）"
+    try:
+        blob = path.read_bytes()
+    except OSError as e:
+        return f"错误：读取图片失败（{e}）。"
+    try:
+        from sources.docproc.image_describer import get_image_describer
+        text = get_image_describer().describe(path, blob, prompt=q or None)
+    except Exception as e:
+        return f"错误：图片识别失败（{type(e).__name__}: {e}）"
+    text = (text or "").strip()
+    if not text:
+        return "错误：图片识别失败（视觉模型未返回内容）。"
+    if text.startswith("*（"):
+        # 视觉模型失败说明形如「*（原因）*」，统一转成工具错误前缀
+        return "错误：" + text.strip("*").strip("（）")
+    return text
+
+
+@tool
 def image_gen_guide() -> str:
-    """查询图像生成工具的完整使用指南。**在首次生成或编辑图片前应先调用本工具**，
-    返回：三个工具的适用场景与参数格式、参考图来源与引用方式、临时/资产存储规则、
+    """查询图像生成与识图工具的完整使用指南。**在首次生成或编辑图片前应先调用本工具**，
+    返回：各工具的适用场景与参数格式、参考图来源与引用方式、临时/资产存储规则、
     事后落盘方式、失败语义与禁止事项。务必严格按其指引调用，
     不要仅凭记忆直接描述生成结果。"""
     return prompt_enhancers.get_image_ops_guide()
 
 
-IMAGE_TOOLS = [image_gen_guide, generate_image, edit_image, save_image_to_assets]
+IMAGE_TOOLS = [image_gen_guide, describe_image, generate_image, edit_image,
+               save_image_to_assets]
 
 # 兼容导出：供外部按模块调用（与 client.generate_images 同一实现）
 generate_images = client.generate_images

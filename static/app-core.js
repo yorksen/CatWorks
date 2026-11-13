@@ -688,6 +688,7 @@ const TOOL_LABELS = {
   save_current_edit_file: '保存当前编辑内容',
   // 图像生成与编辑
   image_gen_guide: '图像生成指南',
+  describe_image: '识图',
   generate_image: '文生图', edit_image: '图生图',
   save_image_to_assets: '图片落盘',
   // 视频生成
