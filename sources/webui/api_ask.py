@@ -40,10 +40,14 @@ _PARSE_TASKS = {}
 _parse_tasks_lock = threading.Lock()
 _TASK_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
-# 流式问答取消注册表：turn_id → threading.Event（前端停止 / 强行插入时置位）
+# 流式问答取消注册表：turn_id → {"stop": threading.Event, "reason": "manual"|"insert"}
+# reason 区分用户手动停止与「强行插入」顶替：仅手动停止才保留部分输出并补终止提示。
 _ASK_TURNS = {}
 _ask_turns_lock = threading.Lock()
 _TURN_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+
+# 手动停止提示：随已获取的部分输出一起写入会话历史，前端渲染为末尾灰色小字
+STOPPED_NOTE = "输出被手动终止"
 
 
 def _purge_parse_task_artifacts(task):
@@ -91,12 +95,16 @@ class AskApiMixin:
             try:
                 data = json.loads(body.decode("utf-8"))
                 turn_id = str(data.get("turn_id") or "")
+                reason = str(data.get("reason") or "manual")
             except Exception:
-                turn_id = ""
+                turn_id, reason = "", "manual"
+            if reason not in ("manual", "insert"):
+                reason = "manual"
             with _ask_turns_lock:
-                stop = _ASK_TURNS.get(turn_id)
-                if stop is not None:
-                    stop.set()
+                turn = _ASK_TURNS.get(turn_id)
+                if turn is not None:
+                    turn["reason"] = reason
+                    turn["stop"].set()
             self._send_json({"ok": True})
         elif path == "/api/context/parse/cancel":
             # 取消解析任务：设置停止标记（幂等：不存在/已结束/已取消一律 ok）；
@@ -422,6 +430,9 @@ class AskApiMixin:
                             msg_attachments.append(entry)
             if mode not in ("entity", "vector", "hybrid", "auto", "none"):
                 mode = "auto"
+            # 本轮配置快照：随用户消息一起入库，供气泡重发/排队时原样复用
+            _turn_options = {"mode": mode, "web_search": web_search,
+                             "deep_think": deep_think or "off"}
             if query.strip():
                 chat_history.add_history(query)
             print(f"\n[提问·流式] ({mode}) {query}" + (f" 附文件: {pinned_files}" if pinned_files else "")
@@ -432,7 +443,7 @@ class AskApiMixin:
             # 取消信号：必须在发送响应头前注册，避免前端极早取消时找不到 turn
             _stop_evt = threading.Event()
             with _ask_turns_lock:
-                _ASK_TURNS[turn_id] = _stop_evt
+                _ASK_TURNS[turn_id] = {"stop": _stop_evt, "reason": "manual"}
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
@@ -441,6 +452,7 @@ class AskApiMixin:
             self.end_headers()
 
             answer_parts = []  # 收集最终回答文本，用于持久化到会话
+            streamed_parts = []  # 已流出的全部正文 token（停止时兜底为部分输出）
             stream_meta = []
             turn_events = []  # 捕获本轮所有事件，用于会话恢复时重建工具调用块
             done_seen = False  # 是否已正常完成（避免取消请求晚到导致 stopped 覆盖已持久化结果）
@@ -476,6 +488,8 @@ class AskApiMixin:
                         etype = ev.get("type")
                         if etype == "finalize_answer":
                             answer_parts.append(ev.get("text", ""))
+                        elif etype == "thinking_token":
+                            streamed_parts.append(ev.get("text", ""))
                         elif etype == "tool_call" and session_id:
                             # 2) 记录工具的选择（名称 + 输入摘要；媒体工具取含素材参数的明细）
                             append_session_log(session_id, "tool_call",
@@ -497,7 +511,8 @@ class AskApiMixin:
                                                    reasoning_content=_reasoning)
                             # 拦截 done：先完成会话持久化（保存消息 + 事件 + 附件 + 首条自动命名），再发给前端
                             _persist_session_messages(session_id, query, _final_answer, turn_events,
-                                                      msg_attachments, reasoning_content=_reasoning)
+                                                      msg_attachments, reasoning_content=_reasoning,
+                                                      options=_turn_options)
                         line = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
                         self.wfile.write(line.encode("utf-8"))
                         self.wfile.flush()
@@ -506,13 +521,31 @@ class AskApiMixin:
                 # 已请求取消：绝大多数情况下循环已在事件边界退出（不会产出 done），
                 # 这里统一补发 stopped 收尾事件，前端据此结束「停止中」状态
                 if _stop_evt.is_set() and not done_seen:
+                    # 停止原因：manual（用户点停止）保留已获取的部分输出并补终止提示；
+                    # insert（被强行插入顶替）维持原语义，只保留用户消息、不写半成品回答。
+                    _stop_reason = "manual"
+                    with _ask_turns_lock:
+                        _turn = _ASK_TURNS.get(turn_id)
+                        if _turn is not None:
+                            _stop_reason = _turn.get("reason", "manual")
                     # 被停止的轮次仍要把用户消息写入会话：否则下一轮（以及重启后
                     # 从磁盘恢复时）拿不到上一轮的问题，模型会丢失上下文。
-                    # 未完成的回答不入库，避免半成品被当成完整回复继续复用。
                     if session_id:
-                        _persist_session_messages(
-                            session_id, query, "", turn_events, msg_attachments,
-                            allow_empty_answer=True)
+                        if _stop_reason == "manual":
+                            _partial = ("".join(answer_parts).strip()
+                                        or "".join(streamed_parts).strip())
+                            _stopped_answer = (
+                                (_partial + "\n\n") if _partial else "") + STOPPED_NOTE
+                            # stopped 事件随会话持久化：重开会话重放时据此渲染末尾提示
+                            _persist_session_messages(
+                                session_id, query, _stopped_answer,
+                                turn_events + [{"type": "stopped", "manual": True}],
+                                msg_attachments, options=_turn_options,
+                                auto_name=False)
+                        else:
+                            _persist_session_messages(
+                                session_id, query, "", turn_events, msg_attachments,
+                                allow_empty_answer=True, options=_turn_options)
                     try:
                         stopped_ev = json.dumps({"type": "stopped"}, ensure_ascii=False)
                         self.wfile.write(("data: " + stopped_ev + "\n\n").encode("utf-8"))

@@ -301,23 +301,25 @@ def test_cancel_route_unknown_turn_is_ok():
 
 
 def test_cancel_route_sets_registered_turn_event():
-    """取消接口置位已注册轮次的停止标记。"""
+    """取消接口置位已注册轮次的停止标记，并记录停止原因（手动/强行插入）。"""
     evt = threading.Event()
-    mod._ASK_TURNS["turn-x"] = evt
+    mod._ASK_TURNS["turn-x"] = {"stop": evt, "reason": "manual"}
     try:
         h = Handler()
         h._route_post_ask("/api/ask/stream/cancel",
-                          json.dumps({"turn_id": "turn-x"}).encode("utf-8"))
+                          json.dumps({"turn_id": "turn-x",
+                                      "reason": "insert"}).encode("utf-8"))
         assert evt.is_set()
+        assert mod._ASK_TURNS["turn-x"]["reason"] == "insert"
     finally:
         mod._ASK_TURNS.pop("turn-x", None)
 
 
-def test_stream_stop_emits_stopped_and_keeps_user_message(ask_mocks, monkeypatch):
-    """取消生效时补发 stopped、不发送 done；用户消息仍写入会话以保留上下文。"""
+def test_stream_stop_saves_partial_output_and_note(ask_mocks, monkeypatch):
+    """手动停止：已获取的部分输出与终止提示一并写入会话，用户消息保留。"""
     async def fake_stream_query(query, **kwargs):
         yield {"type": "thinking_token", "text": "思考中…"}
-        mod._ASK_TURNS["turn-abc"].set()   # 模拟前端停止 / 强行插入
+        mod._ASK_TURNS["turn-abc"]["stop"].set()   # 模拟前端点击停止
         if kwargs["should_stop"]():
             return
         yield {"type": "done", "metadata": []}
@@ -327,13 +329,36 @@ def test_stream_stop_emits_stopped_and_keeps_user_message(ask_mocks, monkeypatch
                        "turn_id": "turn-abc"}).encode("utf-8")
     h._route_post_ask("/api/ask/stream", body)
     assert [e["type"] for e in _events(h)] == ["thinking_token", "stopped"]
-    # 停止的轮次不产出完整回答，但用户问题必须落库，否则下一轮丢失上下文
     assert len(ask_mocks["persist"]) == 1
     p = ask_mocks["persist"][0]
     assert p["sid"] == "s1" and p["query"] == "问题"
+    # 部分输出 + 末尾终止提示一起入库，下一轮「继续」时模型能看到已输出到哪里
+    assert p["answer"] == "思考中…\n\n输出被手动终止"
+    assert p["events"][-1] == {"type": "stopped", "manual": True}
+    assert p["auto_name"] is False
+    assert "allow_empty_answer" not in p
+    assert "turn-abc" not in mod._ASK_TURNS, "轮次结束后必须从注册表移除"
+
+
+def test_stream_insert_stop_keeps_only_user_message(ask_mocks, monkeypatch):
+    """强行插入顶替的轮次：维持原语义，不写半成品回答、只保留用户消息。"""
+    async def fake_stream_query(query, **kwargs):
+        yield {"type": "thinking_token", "text": "思考中…"}
+        mod._ASK_TURNS["turn-ins"]["reason"] = "insert"
+        mod._ASK_TURNS["turn-ins"]["stop"].set()
+        if kwargs["should_stop"]():
+            return
+        yield {"type": "done", "metadata": []}
+    monkeypatch.setattr(mod.react_agent, "stream_query", fake_stream_query)
+    h = Handler()
+    body = json.dumps({"query": "问题", "session_id": "s1",
+                       "turn_id": "turn-ins"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    assert [e["type"] for e in _events(h)] == ["thinking_token", "stopped"]
+    p = ask_mocks["persist"][0]
     assert p["answer"] == ""
     assert p["allow_empty_answer"] is True
-    assert "turn-abc" not in mod._ASK_TURNS, "轮次结束后必须从注册表移除"
+    assert "turn-ins" not in mod._ASK_TURNS
 
 
 def test_stream_late_cancel_does_not_override_done(ask_mocks, monkeypatch):
@@ -341,7 +366,7 @@ def test_stream_late_cancel_does_not_override_done(ask_mocks, monkeypatch):
     async def fake_stream_query(query, **kwargs):
         yield {"type": "finalize_answer", "text": "最终答案"}
         yield {"type": "done", "metadata": []}
-        mod._ASK_TURNS["turn-late"].set()
+        mod._ASK_TURNS["turn-late"]["stop"].set()
     monkeypatch.setattr(mod.react_agent, "stream_query", fake_stream_query)
     h = Handler()
     body = json.dumps({"query": "问题", "session_id": "s1",

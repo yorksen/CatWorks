@@ -12,22 +12,22 @@ from sources.core.paths import STATIC_DIR
 from .uiprefs import load_ui_prefs
 
 _TEMPLATE = STATIC_DIR / "index.html"
-_static_ver_cache = None
 
 
 def _static_ver() -> str:
-    """静态资源版本：取 static 下 js/css 的最大 mtime（进程内缓存）。"""
-    global _static_ver_cache
-    if _static_ver_cache is None:
-        mt = 0
-        for p in STATIC_DIR.iterdir():
-            if p.suffix in (".js", ".css"):
-                try:
-                    mt = max(mt, int(p.stat().st_mtime))
-                except OSError:
-                    pass
-        _static_ver_cache = str(mt)
-    return _static_ver_cache
+    """静态资源版本：取 static 下 js/css 的最大 mtime。
+
+    不缓存结果：开发时改完前端文件立刻换版本号，避免浏览器继续用旧脚本
+    （每次渲染只 stat 少量文件，开销可忽略）。
+    """
+    mt = 0
+    for p in STATIC_DIR.iterdir():
+        if p.suffix in (".js", ".css"):
+            try:
+                mt = max(mt, int(p.stat().st_mtime))
+            except OSError:
+                pass
+    return str(mt)
 
 
 def _render_index_html():

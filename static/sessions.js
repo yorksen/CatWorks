@@ -239,7 +239,7 @@ async function openSession(sid) {
     // _msgSeq 只能增不能减：进行中的问答已占用了较大的 mid
     if (msgs.length) _msgSeq = Math.max(_msgSeq, ...msgs.map(m => m.mid));
     for (const m of msgs) {
-      if (m.role === 'user') appendMsg('user', m.content, null, m.mid, m.attachments || [], []);
+      if (m.role === 'user') appendMsg('user', m.content, null, m.mid, m.attachments || [], [], undefined, m.options);
       else if (m.events && m.events.length) replayMsg(m.mid, m.events);
       else appendMsg('ai', m.content, null, m.mid, [], [], m.reasoning_content);
     }

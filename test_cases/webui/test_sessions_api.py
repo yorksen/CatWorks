@@ -330,6 +330,27 @@ def test_persist_stopped_turn_keeps_user_message_only(sess_env, monkeypatch):
     assert len(sess_env.get_session(sess["id"])["messages"]) == 3
 
 
+def test_persist_stopped_turn_with_partial_skips_auto_name(sess_env, monkeypatch):
+    """手动停止：部分输出+终止提示写入 assistant 消息，但不据此自动命名。"""
+    sess = sess_env.create_session("初始名")
+    calls = []
+
+    def _fake(*a, **k):
+        calls.append(1)
+        return "自动标题"
+
+    monkeypatch.setattr(sess_env.app_core, "call_llm", _fake)
+    events = [{"type": "thinking_token", "text": "部分"},
+              {"type": "stopped", "manual": True}]
+    sess_env._persist_session_messages(
+        sess["id"], "被中断的问题", "部分\n\n输出被手动终止", events, auto_name=False)
+    got = sess_env.get_session(sess["id"])
+    assert [m["role"] for m in got["messages"]] == ["user", "assistant"]
+    assert got["messages"][1]["content"] == "部分\n\n输出被手动终止"
+    assert got["messages"][1]["events"][-1] == {"type": "stopped", "manual": True}
+    assert got["name"] == "初始名" and not calls
+
+
 def test_persist_messages_assigns_incrementing_mid(sess_env):
     """消息 mid 会话内自增；events/attachments 仅在有值时写入。"""
     sess = sess_env.create_session()
@@ -500,3 +521,26 @@ def test_route_get_unrelated_path_not_handled(api_env):
     h = api_env()
     assert h._route_get_sessions("/api/other") is False
     assert h.responses == []
+
+
+def test_persist_session_messages_stores_turn_options(sess_env, monkeypatch):
+    """用户消息随存本轮配置快照（检索模式/联网/深度思考），供重发与排队复用。"""
+    sess = sess_env.create_session()
+    monkeypatch.setattr(sess_env.app_core, "call_llm", lambda *a, **k: "标题")
+    opts = {"mode": "vector", "web_search": True, "deep_think": "high"}
+    sess_env._persist_session_messages(sess["id"], "带配置的问题", "答", options=opts)
+    msgs = sess_env.get_session(sess["id"])["messages"]
+    assert msgs[0]["role"] == "user"
+    assert msgs[0]["options"] == opts
+
+
+def test_persist_stopped_turn_keeps_options(sess_env, monkeypatch):
+    """被停止的轮次只落用户消息时同样保留配置快照。"""
+    sess = sess_env.create_session()
+    monkeypatch.setattr(sess_env.app_core, "call_llm", lambda *a, **k: "标题")
+    opts = {"mode": "none", "web_search": False, "deep_think": "off"}
+    sess_env._persist_session_messages(sess["id"], "被停止的问题", "",
+                                      allow_empty_answer=True, options=opts)
+    msgs = sess_env.get_session(sess["id"])["messages"]
+    assert msgs[0]["options"] == opts
+    assert all(m["role"] != "assistant" for m in msgs)

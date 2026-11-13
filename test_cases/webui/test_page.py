@@ -6,6 +6,7 @@
 """
 
 import json
+import os
 
 import pytest
 
@@ -24,8 +25,6 @@ def static_dir(tmp_path, monkeypatch):
     (d / "app.css").write_text("body{}", encoding="utf-8")
     monkeypatch.setattr(page, "_TEMPLATE", d / "index.html")
     monkeypatch.setattr(page, "STATIC_DIR", d)
-    # 清除缓存的版本号
-    monkeypatch.setattr(page, "_static_ver_cache", None)
     return d
 
 
@@ -48,6 +47,14 @@ def test_render_injects_asset_ver(static_dir):
     assert "app.js?v=" in html
     ver = html.split("app.js?v=")[1].split('"')[0]
     assert ver.isdigit()
+
+
+def test_asset_ver_updates_when_static_changes(static_dir):
+    """版本号不进程内缓存：静态文件 mtime 变化后立即换新版本（避免浏览器用旧脚本）。"""
+    v1 = page._static_ver()
+    target = static_dir / "app.css"
+    os.utime(target, (target.stat().st_mtime + 10, target.stat().st_mtime + 10))
+    assert page._static_ver() != v1
 
 
 def test_render_missing_template_raises(static_dir):
