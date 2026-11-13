@@ -33,8 +33,8 @@ _FILEOPS_TOOL_NAMES = {
     "save_current_edit_file",
 }
 # 与检索模式无关、任何模式下都必须暴露的工具
-_IMAGE_TOOL_NAMES = {"image_gen_guide", "generate_image", "edit_image",
-                     "save_image_to_assets"}
+_IMAGE_TOOL_NAMES = {"image_gen_guide", "describe_image", "generate_image",
+                     "edit_image", "save_image_to_assets"}
 _VIDEO_TOOL_NAMES = {"video_gen_guide", "generate_video", "generate_video_frames",
                      "generate_video_references", "save_video_to_assets"}
 _MEDIA_TOOL_NAMES = {"split_audio", "clip_media", "sort_media",

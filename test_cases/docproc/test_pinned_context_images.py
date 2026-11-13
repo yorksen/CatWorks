@@ -1,8 +1,9 @@
 """build_pinned_context 与参考图注册表：图片条目的固定上下文规则。
 
 覆盖《图片资产与图片参考》：
-- AC-18 资产图片拖入后固定上下文出现图片资产清单（完整相对路径），不含二进制；
-- AC-19 外部参考图片清单列出原名与落盘 key，并提示用 edit_image；
+- AC-18 资产图片拖入后固定上下文出现图片资产清单（完整相对路径），不含二进制，
+  并指引用 describe_image 识图、edit_image 改图；
+- AC-19 外部参考图片清单列出原名与落盘 key，并提示用 describe_image / edit_image；
 - AC-20 含图片的资产文件夹：文本正文正常注入，图片仅列路径；
 - AC-22 图片不会进入文本读取路径（_read_asset_text 返回 None）。
 """
@@ -26,6 +27,7 @@ def test_image_only_context_is_not_empty():
     assert "图片资产" in ctx
     assert "images/cat.png" in ctx
     assert "edit_image" in ctx
+    assert "describe_image" in ctx
     assert "不要用 read_file 读取图片" in ctx
 
 
@@ -54,6 +56,7 @@ def test_ext_reference_images_list_name_and_key():
     assert "cat.png" in ctx
     assert "cat.1a2b3c4d.png" in ctx
     assert "references 可直接传引用名或落盘 key" in ctx
+    assert "describe_image" in ctx
     assert "严禁用 read_file 查找这些图片" in ctx
 
 

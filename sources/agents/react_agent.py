@@ -909,12 +909,14 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
         parts.append(header)
         total += len(header)
 
-    # 图片清单：只列名称/路径，绝不注入图片二进制。图片内容由 edit_image
-    # 在执行时按 references 从磁盘读取（见 imggen.tools）
+    # 图片清单：只列名称/路径，绝不注入图片二进制。图片内容由 describe_image
+    # 按需调用视觉模型获取，编辑参考由 edit_image 执行时从磁盘读取（见 imggen.tools）
     if img_asset_rels and total < MAX_TOTAL_CONTEXT:
         lines = "\n".join(f"  - {r}" for r in img_asset_rels)
         header = (
             "【以下是用户拖入的图片资产（工作区真实文件），可作为图像编辑参考图：\n"
+            "  需要理解图片内容（用户问图里有什么、图上文字等）时，调用 describe_image，\n"
+            "  reference 参数传下方完整相对路径；\n"
             "  需要以其中任一图片为参考生成/修改图片时，调用 edit_image，\n"
             "  references 参数传下方完整相对路径；不要用 read_file 读取图片：\n"
             f"{lines}\n】\n"
@@ -929,8 +931,9 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
         header = (
             "【用户本条消息还附带了以下外部参考图片（仅随本条消息提供，不属于资产目录）：\n"
             f"{lines}\n"
-            "  规则：调用 edit_image 时 references 可直接传引用名或落盘 key；\n"
-            "  严禁用 read_file 查找这些图片；图片内容已由系统在调用工具时读取。\n】\n"
+            "  规则：需要理解图片内容时调用 describe_image，reference 可直接传引用名或落盘 key；\n"
+            "  调用 edit_image 时 references 可直接传引用名或落盘 key；\n"
+            "  严禁用 read_file 查找这些图片；图片内容以 describe_image 返回的描述为准。\n】\n"
         )
         parts.append(header)
         total += len(header)
