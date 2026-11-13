@@ -80,12 +80,23 @@ def test_panel_and_hover_action_styles():
 def test_stopping_button_style():
     """停止中：按钮禁用置灰，隐藏停止图标并显示旋转进度圈。"""
     css = _css()
-    rule = _rule(css, "#askBtn.stopping {")
+    rule = _rule(css, "#askBtn.stopping, #askBtn.parsing {")
     assert "background: #b9bfd0" in rule
     assert "cursor: default" in rule
     assert "#askBtn.stopping .ic-stop { display: none; }" in css
     assert "#askBtn.stopping::after" in css
     assert "@keyframes mq-spin" in css
+
+
+def test_parsing_disables_send_with_progress_spinner():
+    """附件解析中：发送按钮禁用并显示进度圈，而不是可点但无效果的发送图标。"""
+    core = _core_js()
+    fn = core.split("function updateAskBtn", 1)[1].split("\n}", 1)[0]
+    assert "btn.classList.toggle('parsing', parsing)" in fn
+    assert "btn.disabled = parsing;" in fn
+    css = _css()
+    assert "#askBtn.parsing .ic-send { display: none; }" in css
+    assert "#askBtn.parsing::after" in css
 
 
 def test_enter_is_the_only_enqueue_entry():
@@ -158,6 +169,28 @@ def test_attachment_snapshot_and_take_before_send():
     assert "take(sid, item.id)" in send
     assert "部分附件已失效，请编辑后重新选择" in send
     assert "payload.fromQueue = true" in send
+
+
+def test_missing_attachment_keeps_item_and_toasts():
+    """ST-MQ-15/16：知识库/资产引用失效时 take 返回 409，提示且条目保留、不发送。"""
+    queue = _queue_js()
+    send = queue.split("async function sendItem", 1)[1].split("async function", 1)[0]
+    # 409 分支必须在出队之前 return，条目才不会被静默丢弃
+    assert send.index("if (!j.ok)") < send.index("removeLocal(sid, item.id)")
+    assert "部分附件已失效，请编辑后重新选择" in send
+    # 编辑入口同样提示重新选择，不静默丢弃
+    assert "部分附件已失效，请重新选择后再发送" in queue
+
+
+def test_error_turn_pauses_auto_send_and_later_success_resumes():
+    """ST-MQ-28：本轮出错不自动续发，队列保留；之后任意一轮正常完成恢复自动发送。"""
+    core = _core_js()
+    queue = _queue_js()
+    assert "if (ev.type === 'error') rec.hadError = true;" in core
+    on_end = queue.split("function onTurnEnd", 1)[1].split("// ---", 1)[0]
+    assert "if (rec.wasStopped || rec.hadError) return;" in on_end
+    # 先判定出错/停止再续发：正常完成（无这两个标记）才会走到 maybeAutoSend
+    assert on_end.index("if (rec.wasStopped || rec.hadError) return;") < on_end.index("maybeAutoSend();")
 
 
 def test_turn_scoped_cancel_and_stopped_event():
@@ -259,3 +292,17 @@ def test_resend_while_inflight_enqueues_with_options():
     # 组件侧提供通用入队入口，并保留配置快照
     assert "window.msgQueueEnqueuePayload = enqueuePayload" in queue
     assert "const options = (data && data.options) || {" in queue
+
+
+def test_deep_think_switch_allowed_while_inflight():
+    """进行中也可切换深度思考：档位在发送/入队瞬间快照，不回改已发出的轮次。"""
+    core = _core_js()
+    queue = _queue_js()
+    handler = core.split("setupDeepThinkBtn", 1)[1].split("})();", 1)[0]
+    # 按钮点击不再被进行中状态拦截
+    assert "curInflight()" not in handler
+    assert "无法切换深度思考" not in core
+    # 手动发送按发送瞬间的档位写入本轮快照
+    assert "deepThink = ov && ov.deep_think ? ov.deep_think : currentDeepThink" in core
+    # 入队按入队瞬间的档位写入队列条目快照
+    assert "deep_think: typeof currentDeepThink !== 'undefined' ? currentDeepThink : 'off'" in queue
