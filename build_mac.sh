@@ -110,6 +110,57 @@ do_clean() {
   fi
 }
 
+# ── macOS 26+ 窗口外观：抬高主可执行文件 SDK 版本以启用 Liquid Glass ──────
+# macOS 26 起，系统依据主可执行文件 LC_BUILD_VERSION 里的 SDK 版本决定是否启用
+# Liquid Glass 窗口外观。PyInstaller 会把该 SDK 主动降回 Python 运行时的版本
+# （当前 12.1），导致打包版沿用旧式窗口控件；这里在签名前用 vtool 改写为 26.0
+# 并重新 ad-hoc 签名。源码模式（run.sh）不经过本步骤，仍是旧式外观。
+LIQUID_GLASS_SDK="26.0"
+
+patch_macos_sdk() {
+  local exe="$APP_PATH/Contents/MacOS/${APP_NAME}"
+  if [[ ! -f "$exe" ]]; then
+    warn "未找到主可执行文件，跳过 SDK 改写: $exe"
+    return 0
+  fi
+  if ! command -v vtool >/dev/null 2>&1; then
+    warn "未找到 vtool（需 Xcode Command Line Tools），跳过 SDK 改写，窗口保持旧式外观"
+    return 0
+  fi
+
+  local current_sdk minos major tmp
+  current_sdk="$(vtool -show-build "$exe" 2>/dev/null | awk '/^ *sdk /{print $2; exit}')"
+  if [[ -z "$current_sdk" ]]; then
+    warn "无法读取主可执行文件 SDK 版本，跳过改写"
+    return 0
+  fi
+  # 已是 26 及以上（未来 PyInstaller/Python 自带新 SDK）则无需改写。
+  major="${current_sdk%%.*}"
+  if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 26 )); then
+    ok "主可执行文件 SDK 已是 ${current_sdk}，无需改写"
+    return 0
+  fi
+
+  minos="$(vtool -show-build "$exe" 2>/dev/null | awk '/^ *minos /{print $2; exit}')"
+  minos="${minos:-11.0}"
+  tmp="${exe}.sdk.tmp"
+  info "改写主可执行文件 SDK ($current_sdk -> $LIQUID_GLASS_SDK) 以启用 Liquid Glass ..."
+  if ! vtool -set-build-version macos "$minos" "$LIQUID_GLASS_SDK" \
+      -output "$tmp" "$exe" >/dev/null 2>&1; then
+    rm -f "$tmp"
+    warn "vtool 改写失败，窗口保持旧式外观"
+    return 0
+  fi
+  chmod 755 "$tmp"
+  mv "$tmp" "$exe"
+  if ! codesign --force --deep --sign - "$APP_PATH" >/dev/null 2>&1 \
+      || ! codesign --verify "$APP_PATH" >/dev/null 2>&1; then
+    err "SDK 改写后重签名失败"
+    return 1
+  fi
+  ok "已启用 Liquid Glass 窗口外观（SDK ${LIQUID_GLASS_SDK}）"
+}
+
 # ── 构建 ─────────────────────────────────────────────────────────────────
 do_build() {
   check_env
@@ -132,6 +183,8 @@ do_build() {
   local size
   size="$(du -sh "$APP_PATH" | awk '{print $1}')"
   ok "打包成功: $APP_PATH ($size)"
+
+  patch_macos_sdk || exit 1
 }
 
 # ── 分发 ─────────────────────────────────────────────────────────────────
