@@ -510,6 +510,21 @@
   /* 聊天区滚动条已由文件顶部的全局 8px 细条规则统一提供，此处不再单独定义 */
   .msg { display: flex; margin-bottom: 30px; position: relative; }
   .msg-user { justify-content: flex-end; }
+  /* 用户消息列：顶部配置图标 + 气泡。图标行始终占位，仅 hover 消息时淡入，避免显示时抖动。 */
+  .msg-user .msg-col { display: flex; flex-direction: column; align-items: flex-start; max-width: 78%; }
+  .msg-user .msg-col .msg-bubble { max-width: 100%; }
+  .msg-config-icons { display: flex; align-items: center; gap: 6px; height: 16px; margin: 0 0 4px 3px;
+    opacity: 0; transition: opacity .15s; }
+  .msg-user:hover .msg-config-icons { opacity: 1; }
+  /* 配置图标比气泡下方操作按钮（17px）略小，便于区分 */
+  .msg-config-icon { position: relative; display: inline-flex; width: 13px; height: 13px; color: #9aa1ad; }
+  .msg-config-icon svg { width: 100%; height: 100%; display: block; }
+  /* tooltip：与操作按钮一致的深色气泡，显示在图标上方 */
+  .msg-config-icon::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%;
+    transform: translateX(-50%) translateY(2px); background: #1f2430; color: #fff; font-size: 12px; font-weight: 500;
+    line-height: 1; padding: 7px 11px; border-radius: 8px; white-space: nowrap; pointer-events: none;
+    opacity: 0; transition: opacity .12s, transform .12s; box-shadow: 0 2px 8px rgba(15,23,42,.25); z-index: 5; }
+  .msg-config-icon:hover::after { opacity: 1; transform: translateX(-50%) translateY(0); }
   /* AI 回复为非气泡样式：整条纵向铺满，内容左对齐、全宽展示 */
   .msg-ai { display: block; }
   /* 气泡底部操作栏：纯图标按钮（复制 / 重发 / 编辑 / 删除），hover 气泡或操作栏时显示。
@@ -788,6 +803,8 @@
   .msg-notice { margin: 4px 0 8px; padding: 6px 10px; border-radius: 6px;
                 background: #fff9ec; border: 1px solid #ffe7bd; color: #a4700b;
                 font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+  /* 手动停止提示：已获取的部分输出之后单独一行灰色小字 */
+  .msg-stopped-note { margin: 2px 0 8px; color: #9aa3b2; font-size: 12.5px; line-height: 1.6; }
   .msg-answer { color: #1a1a1a; font-size: 15px; line-height: 1.75; white-space: normal; word-break: break-word; font-weight: 450; }
   .msg-answer.cursor::after { content: '▍'; color: #1a1a1a; animation: blink 1s steps(2) infinite; }
   /* 回答区 Markdown 元素排版 */

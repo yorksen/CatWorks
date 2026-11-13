@@ -299,6 +299,50 @@ function _msgActIcon(kind) {
   return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" '
     + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (icons[kind] || '') + '</svg>';
 }
+// 历史消息配置图标：联网搜索 / 深度思考档位 / 知识库检索方式。
+// 图标比气泡下方操作按钮（17px）略小，hover 消息时整行淡入；行高始终占位避免显示时抖动。
+function _configIcon(kind) {
+  const base = 'viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+  const icons = {
+    web: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/>'
+      + '<path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+    auto: '<path d="M12 3l1.9 5.1 5.1 1.9-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>'
+      + '<path d="M19 15l.75 2.25L22 18l-2.25.75L19 21l-.75-2.25L16 18l2.25-.75z"/>',
+    vector: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>'
+      + '<polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+    hybrid: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>'
+      + '<path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+    entity: '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>'
+      + '<line x1="7" y1="7" x2="7.01" y2="7"/>',
+    // 深度思考：与输入框胶囊按钮共用同一个灯泡图标，档位靠 tooltip 文字区分
+    think: '<path d="M12 2a7 7 0 0 0-4 12.7V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-2.3A7 7 0 0 0 12 2z"/>'
+      + '<line x1="9" y1="22" x2="15" y2="22"/>',
+  };
+  return `<svg ${base} fill="none">${icons[kind] || ''}</svg>`;
+}
+
+// 根据消息配置快照生成图标行：未开启的配置不占图标（行本身仍占位，避免抖动）
+function configIconsHtml(options) {
+  if (!options || typeof options !== 'object') return '';
+  const items = [];
+  if (options.web_search === true) items.push(['联网搜索', 'web']);
+  const dt = options.deep_think;
+  if (['low', 'high', 'max'].includes(dt)) {
+    items.push(['深度思考：' + (DEEP_THINK_LABELS[dt] || dt), 'think']);
+  }
+  const mode = options.mode;
+  if (['auto', 'vector', 'hybrid', 'entity'].includes(mode)) {
+    items.push([MODE_LABELS[mode] || mode, mode]);
+  }
+  if (!items.length) return '';
+  return '<div class="msg-config-icons">'
+    + items.map(([tip, kind]) =>
+      `<span class="msg-config-icon" data-tip="${tip}">${_configIcon(kind)}</span>`
+    ).join('')
+    + '</div>';
+}
+
 function actionsHtml(opts = {}) {
   const { withResend = false, withEdit = false } = opts;
   let html = '<div class="msg-actions">';
@@ -350,72 +394,116 @@ async function copyMsg(el) {
   }, 1200);
 }
 
+// 解析气泡上记录的本轮配置快照（检索模式/联网搜索/深度思考）；旧消息无快照时返回 null
+function parseMsgOptions(wrap) {
+  try {
+    const raw = wrap && wrap.dataset ? wrap.dataset.options : '';
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    if (!o || typeof o !== 'object') return null;
+    return {
+      mode: o.mode || 'auto',
+      web_search: o.web_search === true,
+      deep_think: o.deep_think || 'off',
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+// 把气泡内的附件胶囊转成引用列表；seen 用于去重，重发与入队共用
+function collectChipRefs(attachs, seen) {
+  const out = [];
+  if (!attachs) return out;
+  const used = seen || new Set();
+  attachs.querySelectorAll('.attach-chip').forEach(c => {
+    const name = c.dataset.name;
+    if (!name) return;
+    const isRefChip = c.classList.contains('ref');
+    // chip 上 data-orig 只在「原本就是 ref 类型」时有值；普通 ext/asset/in 的 orig 要从 class 反推
+    let orig;
+    if (isRefChip) {
+      orig = c.dataset.orig || 'ext';
+    } else if (c.classList.contains('asset')) {
+      orig = 'asset';
+    } else if (c.classList.contains('ext')) {
+      orig = 'ext';
+    } else {
+      orig = 'in';
+    }
+    const key = c.dataset.key || '';
+    const ident = orig + '|' + (key || name);
+    if (used.has(ident)) return;
+    used.add(ident);
+    // kind 固定为 ref：重发/入队都按引用回读，不重复传正文；orig 决定后端去哪里找文件
+    out.push({name, kind: 'ref', orig, key: key || undefined});
+  });
+  return out;
+}
+
 // 重发：用户消息重发该问题；AI 消息重发其上一条用户问题。
 // 附件一律转成 ref 引用类型重新挂到输入区：
 //   - ext 外部临时附件：后端按 data-key 从 SessionFiles/<sid>/ 回读（重发不重复传全文）
 //   - asset 资产文件：后端按资产目录真实路径读
 //   - in 知识库文件：按名引用
 // 这样重发不会丢失附件内容，也不会让大体积文本重复占用带宽。
+// 当前会话正在回答时重发不入输入框，而是连同原文/附件/配置快照一起加入排队队列。
 function resendMsg(el) {
-  if (curInflight()) return;  // 当前会话正在回答时不允许重发
   const wrap = el.closest('.msg');
   if (!wrap) return;
-  let query = '';
-  let attachs = null;  // .msg-bubble 内的附件胶囊容器
-  if (wrap.classList.contains('msg-user')) {
-    const bubble = wrap.querySelector('.msg-bubble');
-    query = bubbleText(bubble);
-    attachs = bubble.querySelector('.msg-attachs');
-  } else {
-    // AI 消息：向上找最近的用户消息（带 query + 附件）
-    let prev = wrap.previousElementSibling;
-    while (prev && !prev.classList.contains('msg-user')) prev = prev.previousElementSibling;
-    if (prev) {
-      const bubble = prev.querySelector('.msg-bubble');
-      query = bubbleText(bubble);
-      attachs = bubble.querySelector('.msg-attachs');
+  // AI 消息：向上找最近的用户消息（带 query + 附件 + 配置快照）
+  let userWrap = wrap;
+  if (!wrap.classList.contains('msg-user')) {
+    userWrap = wrap.previousElementSibling;
+    while (userWrap && !userWrap.classList.contains('msg-user')) {
+      userWrap = userWrap.previousElementSibling;
     }
   }
-  // 附件转 refDocs：所有类型都按名/key 引用，不重复传全文
-  if (attachs) {
-    const existing = new Set(refDocs.map(r => (r.orig || 'ext') + '|' + (r.key || r.name)));
-    attachs.querySelectorAll('.attach-chip').forEach(c => {
-      const name = c.dataset.name;
-      if (!name) return;
-      const isRefChip = c.classList.contains('ref');
-      // chip 上 data-orig 只在「原本就是 ref 类型」时有值；普通 ext/asset/in 的 orig 要从 class 反推
-      let orig;
-      if (isRefChip) {
-        orig = c.dataset.orig || 'ext';
-      } else if (c.classList.contains('asset')) {
-        orig = 'asset';
-      } else if (c.classList.contains('ext')) {
-        orig = 'ext';
-      } else {
-        orig = 'in';
-      }
-      const key = c.dataset.key || '';
-      const ident = orig + '|' + (key || name);
-      if (existing.has(ident)) return;
-      existing.add(ident);
-      refDocs.push({name, orig, key: key || undefined});
-    });
-    renderAttachedChips();
+  if (!userWrap) return;
+  const bubble = userWrap.querySelector('.msg-bubble');
+  if (!bubble) return;
+  const query = bubbleText(bubble);
+  const attachs = bubble.querySelector('.msg-attachs');
+  const options = parseMsgOptions(userWrap);
+  // 进行中：改为入队，保留当时的附件引用与配置快照
+  if (curInflight()) {
+    const refs = collectChipRefs(attachs);
+    if (!query && !refs.length) return;
+    if (typeof window.msgQueueEnqueuePayload === 'function') {
+      window.msgQueueEnqueuePayload({text: query, attachments: refs, options});
+    }
+    return;
   }
+  // 空闲：附件转 refDocs 挂到输入区后按原配置立即发送
+  const existing = new Set(refDocs.map(r => (r.orig || 'ext') + '|' + (r.key || r.name)));
+  const refs = collectChipRefs(attachs, existing);
+  refs.forEach(r => refDocs.push(r));
+  if (refs.length) renderAttachedChips();
   if (!query && refDocs.length === 0) return;  // 既没文本也没附件，不允许重发
   document.getElementById('query').value = query;
-  ask();
+  ask(options ? {options} : undefined);
+}
+
+// 手动停止提示：保留已获取的部分输出，在末尾下一行补灰色小字。
+// 实时停止与历史重放共用，保证两处渲染与后端持久化的文案一致。
+function appendStoppedNote(rec) {
+  if (!rec || !rec.bubble) return;
+  if (rec.bubble.querySelector('.msg-stopped-note')) return;
+  const note = document.createElement('div');
+  note.className = 'msg-stopped-note';
+  note.textContent = '输出被手动终止';
+  rec.bubble.appendChild(note);
 }
 
 // 判断最后一个 AI 气泡是否还在生成中（回答未完整显示在界面上）：
-// 规则：有 .cursor（正在流式输出）/ 有"（已停止）"标记 / 没有 .msg-answer（finalize_answer 还没到，回答尚未渲染）
+// 规则：有 .cursor（正在流式输出）/ 有手动停止提示 / 没有 .msg-answer（finalize_answer 还没到，回答尚未渲染）
 // 注意：旧的 .msg-reasoning（无 cursor）可能是历史残留（tool_result 创建的），不算未完成
 function isLastAiIncomplete() {
   const list = document.getElementById('chatList');
   const lastAi = list.querySelector('.msg:last-of-type.msg-ai .msg-bubble');
   if (!lastAi) return false;
   if (lastAi.querySelector('.cursor')) return true;       // 还在流式生成
-  if (lastAi.textContent.includes('（已停止）')) return true; // 被标记已停止
+  if (lastAi.querySelector('.msg-stopped-note')) return true; // 被手动终止
   // 有 .msg-answer 说明 finalize_answer 已到，最终回答已在界面上完整渲染
   // 没有 .msg-answer 说明还在灰色推理阶段，回答尚未显示完毕
   return !lastAi.querySelector('.msg-answer');
@@ -465,11 +553,13 @@ function editMsg(el) {
 }
 
 // 向聊天列表追加一条消息
-function appendMsg(role, text, tools, msgId, attachments, extAttachments, reasoningContent) {
+function appendMsg(role, text, tools, msgId, attachments, extAttachments, reasoningContent, options) {
   const list = document.getElementById('chatList');
   const wrap = document.createElement('div');
   wrap.className = 'msg msg-' + role;
   if (msgId !== undefined && msgId !== null) wrap.dataset.msgId = msgId;
+  // 用户消息记录本轮生效的配置快照（检索模式/联网/深度思考），供「重发」原样复用
+  if (role === 'user' && options) wrap.dataset.options = JSON.stringify(options);
   // attachments 支持两种格式：字符串数组（旧，kind=in）或 {name,kind} 对象数组
   const norm = arr => (arr || []).map(a =>
     typeof a === 'string' ? {name: a, kind: 'in'} : a
@@ -483,7 +573,9 @@ function appendMsg(role, text, tools, msgId, attachments, extAttachments, reason
   const textHtml = text ? escapeHtml(text) : '';
   let html;
   if (role === 'user') {
-    html = `<div class="msg-bubble">${attachHtml}${textHtml}${actionsHtml({withResend: true})}</div>`;
+    // 顶部配置图标（联网/深度思考档位/检索方式）+ 气泡；图标行始终占位，hover 时才淡入
+    html = `<div class="msg-col">${configIconsHtml(options)}`
+      + `<div class="msg-bubble">${attachHtml}${textHtml}${actionsHtml({withResend: true})}</div></div>`;
   } else {
     // AI 回复为非气泡全宽样式；工具记录也放入容器内，操作栏凭 order 始终沉底左对齐
     const toolsHtml = (tools && tools.length)
@@ -757,7 +849,7 @@ function stopAsk() {
   rec.stopping = true;   // 等待后端真正结束（收到 stopped 事件后才解除）
   updateAskBtn();
   // 用户点了停止后，异步等一个 tick 让 DOM 更新，然后看 AI 气泡是否已完整显示。
-  // 如果还在生成中（有光标 / reasoning / 已停止文字），给上一条用户气泡加「编辑」按钮。
+  // 如果还在生成中（有光标 / reasoning / 手动终止提示），给上一条用户气泡加「编辑」按钮。
   setTimeout(() => { if (isLastAiIncomplete()) markLastUserEditable(); }, 0);
   cancelTurn(rec);
 }
@@ -770,7 +862,10 @@ function cancelTurn(rec) {
   fetch('/api/ask/stream/cancel', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({turn_id: rec.turnId}),
+    body: JSON.stringify({
+        turn_id: rec.turnId,
+        reason: rec.pendingInsertId ? 'insert' : 'manual'
+      }),
     signal: ctrl.signal
   }).then(r => {
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1178,6 +1273,7 @@ function applyStreamEvent(rec, ev) {
       scroll();
       break;
     case 'thinking_token':
+      rec.streamedText = (rec.streamedText || '') + ev.text;
       rec.curBlock.textContent += ev.text;
       scroll();
       break;
@@ -1273,6 +1369,10 @@ function applyStreamEvent(rec, ev) {
       rec.finalAnswer = true;
       scroll();
       break;
+    case 'stopped':
+      // 历史重放：被手动终止的轮次在末尾补灰色提示（实时流由收尾逻辑渲染）
+      if (ev.manual) appendStoppedNote(rec);
+      break;
     case 'notice': {
       // 系统提示（如对话轮数超过设置上限）：灰色提示行，插在回答块之前，不中断回答
       const notice = document.createElement('div');
@@ -1321,9 +1421,12 @@ async function ask(opts) {
     files = attachedFiles.slice();
     docs = externalDocs.slice();  // [{name,text}]，仅本次请求随上下文发送
     refs = refDocs.slice();       // [{name,orig}]，按名引用此前发送过的文件（不重复传内容）
-    mode = currentMode;
-    webSearch = document.getElementById('webSearchInput')?.checked === true;
-    deepThink = currentDeepThink;
+    // 重发等场景可显式传入当时的配置快照，不读取当前开关，避免被后续改动覆盖
+    const ov = opts && opts.options ? opts.options : null;
+    mode = ov && ov.mode ? ov.mode : currentMode;
+    webSearch = ov ? ov.web_search === true
+      : (document.getElementById('webSearchInput')?.checked === true);
+    deepThink = ov && ov.deep_think ? ov.deep_think : currentDeepThink;
   }
   // 允许只附文件不输入文字（后端会让模型概括文档内容）
   if (!query && !files.length && !docs.length && !refs.length) return;
@@ -1338,7 +1441,8 @@ async function ask(opts) {
     .concat(refs.filter(r => r.orig !== 'in').map(r => ({name: r.name, kind: 'ref', orig: r.orig, key: r.key})));
 
   const input = document.getElementById('query');
-  appendMsg('user', query, null, thisMid, fileAtts, docAtts);
+  appendMsg('user', query, null, thisMid, fileAtts, docAtts, undefined,
+            {mode, web_search: webSearch, deep_think: deepThink});
   if (!fromQueue) {
     input.value = '';
     attachedFiles = [];
@@ -1383,6 +1487,7 @@ async function ask(opts) {
     pendingInsertId: null,         // 强行插入等待当前轮结束时待发送的队列条目
     turnId: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
     ansRaw: '', finalAnswer: false,
+    streamedText: '',               // 本轮已流出的全部正文 token，手动停止时作为部分输出入库
     bubble: null, curBlock: null,
     imgProg: [],                   // 图像工具进度圈元素，结束/出错/中断时统一清理
     videoProg: [],                 // 视频工具进度行（含轮询定时器），清理规则同图像
@@ -1507,12 +1612,10 @@ async function ask(opts) {
   } finally {
     const stopped = rec.wasStopped || rec.stopped;
     if (stopped) {
-      // 被中断时添加视觉提示，让灰色推理块变为红色「已停止」标记；
-      // 但「强行插入」打断是为了让新消息顶上，不显示「已停止」，避免误以为用户手动中止。
       rec.curBlock.classList.remove('cursor');
-      if (!rec.finalAnswer && !rec.pendingInsertId) {
-        rec.curBlock.innerHTML = '<span style="color:#e74c3c">（已停止）</span>';
-      }
+      // 手动停止：保留已获取的部分输出（不覆盖原文），末尾补一行灰色提示；
+      // 「强行插入」顶替属于主动替换，不显示该提示以免误以为用户手动中止。
+      if (!rec.pendingInsertId) appendStoppedNote(rec);
       // 给上一条用户气泡加上「编辑」按钮（仅当该会话正在显示）
       if (rec.sid === currentSessionId) markLastUserEditable();
     }
@@ -1526,9 +1629,15 @@ async function ask(opts) {
         content: rec.ansRaw.trim() + toolTraceSummary(rec.events)});
       if (rec.hist.length > 40) rec.hist.splice(0, rec.hist.length - 40);
     } else if (stopped) {
-      // 被停止的问答：未完成的 assistant 条目本就不入历史；用户消息必须保留，
-      // 下一轮（含强行插入/队列续发）依赖历史里的这一问题，否则模型会丢失上下文。
-      // 后端同样会把该用户消息写入会话，重启后从磁盘恢复时上下文依然连续。
+      // 手动停止：已获取的部分输出与末尾终止提示一并写入历史，用户随后说「继续」
+      // 时模型才知道已经输出到哪里；被强行插入顶替的轮次维持原语义，只保留用户消息。
+      if (!rec.pendingInsertId) {
+        const partial = (rec.ansRaw || '').trim() || (rec.streamedText || '').trim();
+        const content = (partial ? partial + '\n\n' : '') + '输出被手动终止';
+        rec.hist.push({mid: rec.mid, role: 'assistant',
+          content: content + toolTraceSummary(rec.events)});
+        if (rec.hist.length > 40) rec.hist.splice(0, rec.hist.length - 40);
+      }
     }
 
     inflight.delete(rec.sid);

@@ -1,7 +1,7 @@
 """消息排队与强行插入前端静态用例。
 
 覆盖 specs/done/消息排队与强行插入.md 的验收标准：
-- 队列面板位于输入卡片上方、默认隐藏（队列为空不显示）、非空时默认展开；
+- 队列面板位于输入卡片上方、默认隐藏（队列为空不显示），折叠态沿用服务端偏好；
 - 悬浮卡片样式与 hover 才显示的操作图标（编辑/强行插入/删除）；
 - 入队入口只有 Enter，发送按钮在有进行中问答时已被停止按钮取代；
 - 停止中按钮禁用置灰并显示进度圈，收到 stopped 后才恢复；
@@ -48,9 +48,12 @@ def test_panel_between_input_column_and_input_card():
     assert 'id="msgQueueList"' in html
     assert 'id="msgQueueToggle"' in html
     assert '等待发送...' in html
-    # 非空队列默认展开：会话状态初始化与新建状态均为 collapsed: false
+    # 折叠态是全局偏好：初始默认展开，启动时从 /api/layout 恢复，切换后写回
     queue = _queue_js()
-    assert queue.count("collapsed: false") >= 2
+    assert "let collapsed = false" in queue
+    assert "msg_queue_collapsed" in queue
+    assert queue.count("fetch('/api/layout')") >= 2
+    assert "persistCollapsed();" in queue
 
 
 def test_queue_script_loaded_after_core_and_attach():
@@ -158,12 +161,13 @@ def test_attachment_snapshot_and_take_before_send():
 
 
 def test_turn_scoped_cancel_and_stopped_event():
-    """请求带 turn_id；取消接口按 turn_id 停止；收到 stopped 后结束流。"""
+    """请求带 turn_id；取消接口按 turn_id 停止并区分手动/强行插入。"""
     core = _core_js()
     assert "turn_id: rec.turnId" in core
     assert "/api/ask/stream/cancel" in core
     cancel = core.split("function cancelTurn", 1)[1].split("function ", 1)[0]
     assert "rec.turnId" in cancel
+    assert "reason: rec.pendingInsertId ? 'insert' : 'manual'" in cancel
     assert "rec.abortCtrl.abort()" in cancel
     assert "ev.type === 'stopped'" in core
 
@@ -174,15 +178,84 @@ def test_queue_reload_on_session_open():
     assert sessions.count("window.msgQueueOnSessionOpen") >= 2
 
 
-def test_stopped_turn_keeps_user_message_in_history():
-    """停止的轮次保留用户消息：强行插入/下一轮发送时必须带上被打断的问题。"""
+def test_stopped_turn_saves_partial_output_and_note():
+    """手动停止：部分输出+末尾终止提示一并入历史，用户说「继续」时模型知道进度。"""
     core = _core_js()
-    branch = core.split("} else if (stopped) {", 1)[1].split("}", 1)[0]
-    assert "用户消息必须保留" in branch
-    assert "splice" not in branch
+    branch = core.split("} else if (stopped) {", 1)[1]
+    assert "rec.streamedText" in branch[:400]
+    assert "输出被手动终止" in branch[:400]
+    assert "toolTraceSummary(rec.events)" in branch[:400]
+    assert "rec.pendingInsertId" in branch[:400]
+
+
+def test_stopped_note_rendered_live_and_on_replay():
+    """手动停止提示：实时收尾与历史重放共用 appendStoppedNote，灰色小字单独一行。"""
+    core = _core_js()
+    assert "function appendStoppedNote(rec)" in core
+    assert "if (!rec.pendingInsertId) appendStoppedNote(rec);" in core
+    assert "if (ev.manual) appendStoppedNote(rec);" in core
+    rule = _rule(_css(), ".msg-stopped-note")
+    assert "color:" in rule and "font-size:" in rule
 
 
 def test_insert_caused_interruption_hides_stopped_marker():
-    """被强行插入顶替的轮次不显示「已停止」，手动停止才显示。"""
+    """被强行插入顶替的轮次不显示终止提示，手动停止才显示。"""
     core = _core_js()
-    assert "!rec.finalAnswer && !rec.pendingInsertId" in core
+    assert "if (!rec.pendingInsertId) appendStoppedNote(rec);" in core
+
+
+def test_user_msg_renders_config_icons_from_options():
+    """用户气泡顶部按配置快照渲染图标：联网/深度思考/检索方式，未启用则不渲染。"""
+    core = _core_js()
+    assert 'class="msg-col"' in core
+    assert "configIconsHtml(options)" in core
+    fn = core.split("function configIconsHtml", 1)[1].split("\nfunction ", 1)[0]
+    assert "options.web_search === true" in fn
+    # 深度思考三档共用同一灯泡图标，档位只体现在 tooltip 文案
+    assert "if (['low', 'high', 'max'].includes(dt))" in fn
+    assert "items.push(['深度思考：' + (DEEP_THINK_LABELS[dt] || dt), 'think'])" in fn
+    # 无知识库（none）不显示检索图标，其余检索方式各自显示
+    assert "['auto', 'vector', 'hybrid', 'entity'].includes(mode)" in fn
+    assert "msg-config-icons" in fn
+
+
+def test_deep_think_icon_matches_input_capsule():
+    """深度思考配置图标复用输入框胶囊按钮的灯泡图标，三档形态完全一致。"""
+    core = _core_js()
+    capsule = _html().split('id="deepThinkBtn"', 1)[1].split("</button>", 1)[0]
+    bulb = '<path d="M12 2a7 7 0 0 0-4 12.7V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-2.3A7 7 0 0 0 12 2z"/>'
+    assert bulb in capsule
+    fn = core.split("function _configIcon", 1)[1].split("\nfunction ", 1)[0]
+    assert bulb in fn
+    # 档位不再区分图标形态：不存在旧的三套灯泡
+    assert "think_low" not in core and "think_high" not in core and "think_max" not in core
+
+
+def test_config_icons_smaller_than_actions_and_hover_reserved():
+    """配置图标略小于操作按钮（17px），行高先占位，hover 消息时才淡入。"""
+    css = _css()
+    row = _rule(css, ".msg-config-icons")
+    assert "height: 16px" in row and "opacity: 0" in row
+    assert ".msg-user:hover .msg-config-icons { opacity: 1; }" in css
+    icon = _rule(css, ".msg-config-icon {")
+    assert "width: 13px" in icon and "height: 13px" in icon
+    assert ".msg-config-icon.dt-low" not in css
+
+
+def test_resend_while_inflight_enqueues_with_options():
+    """进行中重发改为入队，并携带原文、附件引用与当时的配置快照。"""
+    core = _core_js()
+    queue = _queue_js()
+    # 用户气泡记录本轮配置快照，历史恢复与实时提问都要写入
+    assert "wrap.dataset.options = JSON.stringify(options)" in core
+    assert "appendMsg('user', m.content, null, m.mid, m.attachments || [], [], undefined, m.options)" \
+        in _sessions_js()
+    # 重发不再直接 return，改为入队并透传配置
+    resend = core[core.index("function resendMsg"):]
+    resend = resend[:resend.index("\n}")]
+    assert "curInflight()" in resend
+    assert "msgQueueEnqueuePayload" in resend
+    assert "parseMsgOptions(userWrap)" in resend
+    # 组件侧提供通用入队入口，并保留配置快照
+    assert "window.msgQueueEnqueuePayload = enqueuePayload" in queue
+    assert "const options = (data && data.options) || {" in queue

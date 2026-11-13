@@ -198,3 +198,37 @@ def test_order_persisted_on_disk(env):
     # 新的 Handler（模拟重启后再次读取）仍返回同一顺序
     h2 = Handler()
     assert [i["id"] for i in listing(h2)] == [a, b]
+
+
+def test_resend_ref_attachments_round_trip(env):
+    """气泡「重发」入队的 ref 附件：知识库/资产只存引用，外部文件复制并换 key。"""
+    h = Handler()
+    (env["src"] / "知识库文档.md").write_text("kb", encoding="utf-8")
+    (env["assets"] / "s1" / "报告.md").write_text("asset", encoding="utf-8")
+    ext_dir = _ensure(env["root"] / "s1")
+    (ext_dir / "外部.md").write_text("正文", encoding="utf-8")
+    item = add(h, "重发问题", attachments=[
+        {"name": "知识库文档.md", "kind": "ref", "orig": "in"},
+        {"name": "报告.md", "kind": "ref", "orig": "asset"},
+        {"name": "外部.md", "kind": "ref", "orig": "ext", "key": "外部.md"},
+    ])
+    obj, status = h.call(f"/api/msg_queue/items/{item}/take", {"sid": "s1"})
+    assert status == 200 and obj["ok"], obj
+    got = {(a["name"], a["kind"], a.get("orig")): a for a in obj["attachments"]}
+    assert got[("知识库文档.md", "ref", "in")]
+    assert got[("报告.md", "ref", "asset")]
+    ext_att = got[("外部.md", "ref", "ext")]
+    # 外部文件被复制到队列后又移回会话目录，key 换成新名，正文不变
+    assert ext_att["key"] != "外部.md"
+    assert (ext_dir / ext_att["key"]).read_text(encoding="utf-8") == "正文"
+
+
+def test_resend_ref_attachment_missing_keeps_item(env):
+    """重发的引用附件已失效时返回 409，条目保留在队列中。"""
+    h = Handler()
+    item = add(h, "重发问题", attachments=[
+        {"name": "已删除文档.md", "kind": "ref", "orig": "in"},
+    ])
+    obj, status = h.call(f"/api/msg_queue/items/{item}/take", {"sid": "s1"})
+    assert status == 409 and not obj["ok"]
+    assert [i["id"] for i in listing(h)] == [item]

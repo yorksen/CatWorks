@@ -4,14 +4,29 @@
  * 规则：
  *  - 仅在会话有进行中问答时按 Enter 入队（此时发送按钮已被停止按钮取代）；
  *  - 当前轮正常完成后，按序自动发送队首；出错/停止/恢复条目一律暂停；
- *  - 队列只存内存态（collapsed 等），消息本体由后端持久化在
- *    SessionFiles/<sid>/msg_queue/，重启后恢复且不自动发送。
+ *  - 队列消息由后端持久化在 SessionFiles/<sid>/msg_queue/，重启后恢复且不自动发送；
+ *  - 队列折叠态是全局偏好，存服务端 /api/layout（msg_queue_collapsed），沿用用户上次选择。
  */
 (function () {
   'use strict';
 
   const API = '/api/msg_queue';
-  const states = new Map();   // sid -> {items: [], collapsed: false, loaded: false}
+  const states = new Map();   // sid -> {items: [], loaded: false}
+  // 折叠态：全局偏好，服务端持久化，默认展开
+  let collapsed = false;
+
+  function persistCollapsed() {
+    // 读取现有布局后合并写回，避免覆盖其他布局字段
+    fetch('/api/layout').then(r => r.json()).then(data => {
+      data.msg_queue_collapsed = collapsed;
+      if (typeof _layoutData !== 'undefined') _layoutData.msg_queue_collapsed = collapsed;
+      return fetch('/api/layout', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(data),
+      });
+    }).catch(() => {});
+  }
 
   // 纯线条灰色图标，与全局图标风格保持一致
   const ICONS = {
@@ -25,7 +40,7 @@
   };
 
   function state(sid) {
-    if (!states.has(sid)) states.set(sid, {items: [], collapsed: false, loaded: false});
+    if (!states.has(sid)) states.set(sid, {items: [], loaded: false});
     return states.get(sid);
   }
 
@@ -65,8 +80,8 @@
       return;
     }
     panel.hidden = false;
-    panel.classList.toggle('expanded', !st.collapsed);
-    list.style.display = st.collapsed ? 'none' : '';
+    panel.classList.toggle('expanded', !collapsed);
+    list.style.display = collapsed ? 'none' : '';
     list.innerHTML = '';
     items.forEach(item => list.appendChild(buildRow(item, st)));
   }
@@ -240,34 +255,43 @@
     return out;
   }
 
-  // 仅 Enter 触发入队；发送按钮在有进行中问答时已变为停止按钮
-  async function enqueueCurrent() {
+  // 通用入队：data = {text, attachments, options}；输入框 Enter 与气泡「重发」共用
+  // options 缺省时取当前界面开关，显式传入时按快照原样入队
+  async function enqueuePayload(data) {
     const sid = currentSid();
-    if (!sid) { toast('请先创建会话', true); return; }
-    if (typeof hasParsingAttach === 'function' && hasParsingAttach()) {
-      toast('附件正在上传解析中，请等待完成或先移除解析中的附件', true);
-      return;
-    }
-    const input = document.getElementById('query');
-    const query = input ? input.value.trim() : '';
-    const atts = collectAttachments();
-    if (!query && !atts.length) return;
-    const options = {
+    if (!sid) { toast('请先创建会话', true); return false; }
+    const text = (data && data.text) || '';
+    const atts = (data && data.attachments) || [];
+    if (!text.trim() && !atts.length) return false;
+    const options = (data && data.options) || {
       mode: typeof currentMode !== 'undefined' ? currentMode : 'auto',
       web_search: document.getElementById('webSearchInput')?.checked === true,
       deep_think: typeof currentDeepThink !== 'undefined' ? currentDeepThink : 'off',
     };
-    const j = await postJson(`${API}/items`, {sid, text: query, options, attachments: atts});
-    if (!j.ok) { toast(j.error || '加入队列失败', true); return; }
-    const st = state(sid);
-    st.items.push(Object.assign({}, j.item, {restored: false, inserting: false}));
-    // 不改折叠态：首次入队按默认折叠仅显示「等待发送...」，用户展开后保持展开
+    const j = await postJson(`${API}/items`, {sid, text, options, attachments: atts});
+    if (!j.ok) { toast(j.error || '加入队列失败', true); return false; }
+    state(sid).items.push(Object.assign({}, j.item, {restored: false, inserting: false}));
+    render();
+    return true;
+  }
+
+  // 仅 Enter 触发入队；发送按钮在有进行中问答时已变为停止按钮
+  async function enqueueCurrent() {
+    const input = document.getElementById('query');
+    if (typeof hasParsingAttach === 'function' && hasParsingAttach()) {
+      toast('附件正在上传解析中，请等待完成或先移除解析中的附件', true);
+      return;
+    }
+    const ok = await enqueuePayload({
+      text: input ? input.value.trim() : '',
+      attachments: collectAttachments(),
+    });
+    if (!ok) return;
     if (input) input.value = '';
     attachedFiles = [];
     externalDocs = [];
     refDocs = [];
     if (typeof renderAttachedChips === 'function') renderAttachedChips();
-    render();
     if (input) input.focus();
   }
 
@@ -488,7 +512,8 @@
       toggle.addEventListener('click', () => {
         const st = states.get(currentSid());
         if (!st) return;
-        st.collapsed = !st.collapsed;
+        collapsed = !collapsed;
+        persistCollapsed();
         render();
       });
     }
@@ -506,9 +531,15 @@
       });
     }
     if (panel) panel.hidden = true;
+    // 恢复上次用户选择的折叠态（服务端持久化），再做首帧渲染
+    fetch('/api/layout').then(r => r.json()).then(data => {
+      if (typeof data.msg_queue_collapsed === 'boolean') collapsed = data.msg_queue_collapsed;
+      render();
+    }).catch(() => {});
   });
 
   window.msgQueueEnqueueCurrent = enqueueCurrent;
+  window.msgQueueEnqueuePayload = enqueuePayload;
   window.msgQueueOnSessionOpen = onSessionOpen;
   window.msgQueueOnTurnEnd = onTurnEnd;
   window.msgQueueRender = render;
