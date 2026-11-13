@@ -166,6 +166,44 @@ def test_kb_missing_on_take(env):
     assert status == 409 and obj["missing"][0]["kind"] == "in"
 
 
+def test_kb_reference_no_copy_and_rename_fails_take(env):
+    """ST-MQ-15：知识库附件只存引用不复制；删除/改名后再取出返回 409 且条目保留。"""
+    sid = "s1"
+    kb = env["src"] / "b.md"
+    kb.write_text("知识库正文", encoding="utf-8")
+    h = Handler()
+    item_id = add(h, "看知识库", [{"name": "b.md", "kind": "in"}])
+
+    meta = json.loads((mq._queue_root(sid) / item_id / "meta.json").read_text(encoding="utf-8"))
+    assert meta["attachments"][0]["kind"] == "in"
+    assert not (mq._queue_root(sid) / item_id / "files").exists(), "知识库附件不得复制副本"
+
+    kb.rename(env["src"] / "b-renamed.md")   # 删除或改名等价于引用失效
+    obj, status = h.call(f"/api/msg_queue/items/{item_id}/take", {"sid": sid})
+    assert status == 409 and not obj["ok"]
+    assert obj["missing"] == [{"name": "b.md", "kind": "in", "orig": "ext"}]
+    assert [i["id"] for i in listing(h)] == [item_id], "失效附件不得静默丢弃条目"
+
+
+def test_asset_reference_no_copy_and_delete_fails_take(env):
+    """ST-MQ-16：资产附件只存名称引用不复制；源文件删除后再取出返回 409 且条目保留。"""
+    sid = "s1"
+    asset = env["assets"] / sid / "报告.md"
+    asset.write_text("资产正文", encoding="utf-8")
+    h = Handler()
+    item_id = add(h, "看资产", [{"name": "报告.md", "kind": "asset"}])
+
+    meta = json.loads((mq._queue_root(sid) / item_id / "meta.json").read_text(encoding="utf-8"))
+    assert meta["attachments"][0]["kind"] == "asset"
+    assert not (mq._queue_root(sid) / item_id / "files").exists(), "资产附件不得复制副本"
+
+    asset.unlink()
+    obj, status = h.call(f"/api/msg_queue/items/{item_id}/take", {"sid": sid})
+    assert status == 409 and not obj["ok"]
+    assert obj["missing"] == [{"name": "报告.md", "kind": "asset", "orig": "ext"}]
+    assert [i["id"] for i in listing(h)] == [item_id], "失效附件不得静默丢弃条目"
+
+
 def test_asset_folder_roundtrip(env):
     h = Handler()
     _ensure(env["assets"] / "s1" / "folder")

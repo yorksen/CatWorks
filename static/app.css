@@ -695,12 +695,14 @@
   #askBtn.stop:hover { background: #c0392b; }
   #askBtn.stop .ic-send { display: none; }
   #askBtn.stop .ic-stop { display: block; }
-  /* 停止中：按钮禁用并显示进度圈，直到后端真正结束才恢复为发送 */
-  #askBtn.stopping { background: #b9bfd0; cursor: default; }
-  #askBtn.stopping:hover { background: #b9bfd0; }
-  #askBtn.stopping:active { transform: none; }
+  /* 停止中 / 附件解析中：按钮禁用并显示进度圈，直到后端真正结束或解析完成才恢复为发送 */
+  #askBtn.stopping, #askBtn.parsing { background: #b9bfd0; cursor: default; }
+  #askBtn.stopping:hover, #askBtn.parsing:hover { background: #b9bfd0; }
+  #askBtn.stopping:active, #askBtn.parsing:active { transform: none; }
   #askBtn.stopping .ic-stop { display: none; }
-  #askBtn.stopping::after { content: ''; width: 13px; height: 13px; border: 2px solid rgba(255,255,255,.45); border-top-color: #fff; border-radius: 50%; animation: mq-spin .8s linear infinite; }
+  #askBtn.parsing .ic-send { display: none; }
+  #askBtn.stopping::after,
+  #askBtn.parsing::after { content: ''; width: 13px; height: 13px; border: 2px solid rgba(255,255,255,.45); border-top-color: #fff; border-radius: 50%; animation: mq-spin .8s linear infinite; }
   @keyframes mq-spin { to { transform: rotate(360deg); } }
 
   /* 等待发送队列：容器透明悬浮于输入卡片上方，卡片淡灰底；

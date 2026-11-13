@@ -122,11 +122,12 @@ let _msgSeq = 0;       // 消息自增 ID，用于气泡删除时同步移除 ch
 function curInflight() { return currentSessionId ? inflight.get(currentSessionId) : null; }
 
 // 依据当前会话的回答状态刷新发送/停止按钮（圆形图标按钮：三角=发送，红色方块=停止）
-// 存在解析中的附件占位 chip 时禁用发送（停止态不受影响，停止按钮始终可用）
+// 存在解析中的附件占位 chip 时禁用发送并显示进度圈（停止态不受影响，停止按钮始终可用）
 function updateAskBtn() {
   const btn = document.getElementById('askBtn');
   if (!btn) return;
   const rec = curInflight();
+  btn.classList.remove('parsing');   // 解析中样式只在无进行中问答时生效
   if (rec && rec.stopping) {
     // 停止中：按钮禁用以待后端真正结束，界面显示进度圈（不回退为发送）
     btn.classList.add('stop', 'stopping');
@@ -146,6 +147,7 @@ function updateAskBtn() {
   btn.classList.remove('stop');
   // hasParsingAttach 由 app-attach.js 定义（加载在本文件之后，需做存在性保护）
   const parsing = typeof window.hasParsingAttach === 'function' && window.hasParsingAttach();
+  btn.classList.toggle('parsing', parsing);
   btn.title = parsing ? '附件解析中…' : '发送';
   btn.onclick = ask;
   btn.disabled = parsing;
@@ -246,7 +248,9 @@ document.querySelectorAll('.plus-menu-item[data-mode]').forEach(btn => {
   wrap.classList.toggle('active', input.checked);
 })();
 
-// 深度思考按钮：循环切换 关闭→低→高→最高→关闭，宽度固定，进行中时禁止切换
+// 深度思考按钮：循环切换 关闭→低→高→最高→关闭，宽度固定。
+// 档位在发送瞬间随消息快照（options.deep_think）写入该轮请求，进行中切换只影响
+// 之后发送/入队的消息，不回改已发出的这一轮，因此进行中同样允许切换。
 function updateDeepThinkBtn() {
   const btn = document.getElementById('deepThinkBtn');
   if (!btn) return;
@@ -259,11 +263,6 @@ function updateDeepThinkBtn() {
   if (!btn) return;
   updateDeepThinkBtn();
   btn.addEventListener('click', () => {
-    // 问答进行中时禁止切换
-    if (curInflight()) {
-      if (typeof showToast === 'function') showToast('问答进行中，无法切换深度思考');
-      return;
-    }
     const idx = DEEP_THINK_LEVELS.indexOf(currentDeepThink);
     currentDeepThink = DEEP_THINK_LEVELS[(idx + 1) % DEEP_THINK_LEVELS.length];
     updateDeepThinkBtn();
