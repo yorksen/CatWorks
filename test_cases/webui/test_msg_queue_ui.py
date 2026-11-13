@@ -273,6 +273,8 @@ def test_config_icons_smaller_than_actions_and_hover_reserved():
     icon = _rule(css, ".msg-config-icon {")
     assert "width: 13px" in icon and "height: 13px" in icon
     assert ".msg-config-icon.dt-low" not in css
+    # 首条消息为上方 tooltip 预留空间，贴滚动容器顶部时不被裁切
+    assert ".chat-list > .msg:first-child { margin-top: 12px; }" in css
 
 
 def test_resend_while_inflight_enqueues_with_options():

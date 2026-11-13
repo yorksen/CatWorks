@@ -99,6 +99,15 @@ def test_none_prompt_append_web(monkeypatch):
 
 # ---- 图片引用复用（specs/done/真实图片搜索与百科配图.md） ----
 
+def test_self_intro_lists_drawing_and_video_capabilities():
+    """自我介绍需覆盖绘画与生成视频能力，并与 Mermaid 画图表区分。"""
+    p = prompts.SYSTEM_PROMPT_BASE
+    assert "画图表" in p and "Mermaid" in p
+    assert "绘画：AI 文生图与改图" in p
+    assert "生成视频" in p
+    assert "不是 Mermaid 图表" in p
+
+
 def test_image_search_prompt_allows_reusing_history_refs():
     """同一会话的上轮图片引用可直接复用，避免落盘时重复搜索。"""
     p = prompts.SYSTEM_PROMPT_IMAGE_SEARCH
