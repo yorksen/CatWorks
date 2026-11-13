@@ -512,12 +512,13 @@
   /* 首条消息紧贴滚动容器顶部时，为配置图标上方的 tooltip 预留空间，避免被 overflow 裁切 */
   .chat-list > .msg:first-child { margin-top: 12px; }
   .msg-user { justify-content: flex-end; }
-  /* 用户消息列：顶部配置图标 + 气泡。图标行始终占位，仅 hover 消息时淡入，避免显示时抖动。 */
+  /* 用户消息列：顶部配置图标 + 气泡。图标行始终占位，仅 hover 气泡列时淡入，避免抖动；
+     悬停范围限定在气泡列本身（而非整条消息行），鼠标落在行内空白处不显示。 */
   .msg-user .msg-col { display: flex; flex-direction: column; align-items: flex-start; max-width: 78%; }
   .msg-user .msg-col .msg-bubble { max-width: 100%; }
   .msg-config-icons { display: flex; align-items: center; gap: 6px; height: 16px; margin: 0 0 4px 3px;
     opacity: 0; transition: opacity .15s; }
-  .msg-user:hover .msg-config-icons { opacity: 1; }
+  .msg-user .msg-col:hover .msg-config-icons { opacity: 1; }
   /* 配置图标比气泡下方操作按钮（17px）略小，便于区分 */
   .msg-config-icon { position: relative; display: inline-flex; width: 13px; height: 13px; color: #9aa1ad; }
   .msg-config-icon svg { width: 100%; height: 100%; display: block; }

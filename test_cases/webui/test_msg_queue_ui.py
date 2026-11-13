@@ -265,11 +265,13 @@ def test_deep_think_icon_matches_input_capsule():
 
 
 def test_config_icons_smaller_than_actions_and_hover_reserved():
-    """配置图标略小于操作按钮（17px），行高先占位，hover 消息时才淡入。"""
+    """配置图标略小于操作按钮（17px），行高先占位，hover 气泡列时才淡入；
+    悬停整条消息行的空白处不触发（与气泡下方操作按钮的触发范围一致）。"""
     css = _css()
     row = _rule(css, ".msg-config-icons")
     assert "height: 16px" in row and "opacity: 0" in row
-    assert ".msg-user:hover .msg-config-icons { opacity: 1; }" in css
+    assert ".msg-user .msg-col:hover .msg-config-icons { opacity: 1; }" in css
+    assert ".msg-user:hover .msg-config-icons" not in css
     icon = _rule(css, ".msg-config-icon {")
     assert "width: 13px" in icon and "height: 13px" in icon
     assert ".msg-config-icon.dt-low" not in css
