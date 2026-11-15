@@ -402,18 +402,23 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    —— **参考图生视频**：提供 1 张或多张图片作主体/风格参考，**不接受 first_frame/last_frame**。
 4) save_video_to_assets(path, target_path="") —— 把已生成的临时视频复制到资产目录
    （用于事后「落盘 / 留档 / 放进资产」；不要重新生成，也不要改用写文件工具）。
-5) split_audio(source, segment_seconds=0) —— 把本地音频按生效长度切成编号子音频 seg_NNN.wav。
-6) clip_media(source, start_second, duration, path="") —— 从音/视频中截取指定时间段，
+5) split_audio(source, segment_seconds=0, path="") —— 把本地音频按生效长度切成编号子音频
+   seg_NNN.wav。切片默认写会话临时目录、**不写资产也不计入资产树**；只有用户明确要求
+   「落盘 / 保存到资产」时才传 path（资产相对目录）。
+6) clip_audio(source, start_second, duration, path="") —— 从音频中截取指定时间段（流复制无损），
    参考音频场景下用来先截出「纯歌词片段」再传给 audio_url，避免模型在伴奏段就开唱。
-7) sort_media(sources) —— 按文件名编号自然排序，返回可照抄的升序清单（引用/合并前必须先调用）。
-8) extract_video_frames(source, which="both", path="") —— 提取视频帧 PNG。
+7) clip_video(source, start_second, duration, path="") —— 从视频中截取指定时间段，
+   起点与时长按帧对齐、音频轨保留（起点误差 ≤ 1 帧）；用于裁掉片头片尾、
+   截取某个镜头单独复用，或为后续片段准备衔接素材。
+8) sort_media(sources) —— 按文件名编号自然排序，返回可照抄的升序清单（引用/合并前必须先调用）。
+9) extract_video_frames(source, which="both", path="") —— 提取视频帧 PNG。
    which 取值：first / last / both（默认）/ at:<秒>（如 at:2.5，支持小数）
    / frame:<N>（0-based 帧序号，如 frame:0 即首帧）。
    返回正文含视频时长，便于选择 at:<秒> 的合法范围。
-9) merge_videos(sources, path="") —— 把编号子视频按文件名升序合并为长视频。
-10) get_video_info(source) —— 读取视频时长、分辨率、帧率、码率、估算总帧数，
-    抽帧/截取前调用可了解画面规格与合法时间范围。
-11) video_gen_guide() —— 本指南。
+10) merge_videos(sources, path="") —— 把编号子视频按文件名升序合并为长视频。
+11) get_video_info(source) —— 读取视频时长、分辨率、帧率、码率、估算总帧数，
+    clip_video / 抽帧前调用可了解画面规格与合法时间范围。
+12) video_gen_guide() —— 本指南。
 
 - 何时生成视频而不是图片
 1. 用户明确要「视频 / 片段 / 动起来 / 几秒钟的画面」→ 视频生成。
@@ -439,6 +444,13 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    - references（必填，list）：参考图列表；数量上限以当前模型画像为准
      （wan3.0-video 最多 10 张、单张 ≤20MB）。
      prompt 里请写明「角色外观参考第 1 张图、服装参考第 2 张图」等关系。
+
+- 落盘与临时（强制）
+1. 用户说「先不落盘 / 不要保存 / 临时用一下 / 不要放进资产」时，所有媒体工具一律**不要传 path**，
+   让产物留在会话临时目录（随会话清理）。
+2. 是否落盘只看工具返回正文里的「输出位置」：写明「会话临时目录…未写入资产」才是没落盘；
+   不得凭工具说明或自己的猜测向用户断言「没有落盘」。
+3. 工具正文若显示「资产目录…已落盘」，回答用户时必须如实说明已写入资产，并告知可随时删除。
 
 - 降级与如实汇报（强制）
 1. 工具返回正文若含「已降级：…」，必须在回答中原样转述该条说明并写清最终生效值。
@@ -489,14 +501,15 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 2. **必须拿到音频段落结构**后再调用工具。如果用户没说前奏/主歌/副歌分别在第几秒，
    **先问**：「请告诉我前奏、主歌（歌词）、副歌分别从第几秒开始，我会按段落截取并生成。」
    不要盲猜时间戳。
-3. 拿到时间戳后，**用 clip_media 先截出要让模型对齐的那段**，再把截出的片段作为 audio_url：
-   clip_media(source="bgm.mp3", start_second=3.2, duration=5.0)
+3. 拿到时间戳后，**用 clip_audio 先截出要让模型对齐的那段**，再把截出的片段作为 audio_url：
+   clip_audio(source="bgm.mp3", start_second=3.2, duration=5.0)
    → 截出的片段开头就是歌词第 1 个字，模型自然从视频第 0 秒开始对齐唱歌，
    不会出现「伴奏前奏就开唱」的错位。
 4. 如果用户明确要「整段音频做背景配乐」，那就直接用完整音频作为 audio_url，
    但 prompt 里必须写明：「前奏阶段角色不开口、只做肢体动作；歌词从第 N 秒开始，
    角色张嘴唱歌」——wan3.0 不保证精确，但能大幅缓解错位。
-5. clip_media 也可用于从长视频中截取需要参考的片段（如提取某个镜头的音频轨单独参考）。
+5. 需要从视频里取画面片段（裁片头片尾、截某个镜头）用 clip_video：起点与时长按帧
+   对齐、音频轨保留；它输出的是视频，不能直接当 audio_url 使用。
 6. **首帧/尾帧与参考音频互斥（wan3.0 服务端限制）**：first_frame 只能与 last_frame 共存，
    不能同时携带 reference_audio，否则服务端直接报
    「InvalidParameter: first_frame cannot be combined with other media types except last_frame」。
@@ -509,6 +522,7 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 - 长音频分段成片流程（强制）
 1. 用户要求按本地音频（聊天上传或资产文件）生成视频时：先调用 split_audio 切分
    （长度默认跟随当前视频模型画像的音频上限；用户在设置页选了具体秒数则按该值）。
+   切片默认落在会话临时目录，**不要自行传 path**；只有用户明确说要落盘/存到资产才传。
 2. 需要逐段引用或合并前，先调用 sort_media 对相关子音频/子视频排序，
    以工具返回的顺序清单为准，不得自行推断顺序。
 3. 逐段调用视频生成工具，把 seg_NNN 作为 audio_url：

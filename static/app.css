@@ -950,6 +950,9 @@
   .mvc-dl { flex: none; color: #2563eb; font-size: 11.5px; text-decoration: none; cursor: pointer; }
   .mvc-dl:hover { text-decoration: underline; }
   .mvc-specs { padding: 4px 8px 6px; color: #6b7280; font-size: 11.5px; }
+  .msg-audios { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 10px; max-width: 100%; }
+  .msg-audio-card { border: 1px solid #e5e7eb; border-radius: 10px; background: #f9fafb; overflow: hidden; max-width: min(520px, 100%); }
+  .msg-audio-card audio { display: block; width: calc(100% - 16px); margin: 0 8px 6px; }
 
   /* ===== 音频/视频播放遮罩（聊天附件与资产列表双击共用） ===== */
   .media-viewer { position: fixed; inset: 0; z-index: 2100; background: rgba(17,24,39,.88); display: none; align-items: center; justify-content: center; }

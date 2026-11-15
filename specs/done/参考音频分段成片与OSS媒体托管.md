@@ -65,7 +65,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 
 新建模块 `sources/mediaops/`（ffmpeg 封装 + 切分/提帧工具）与 `sources/osshost/`（OSS 上传、删除、连接测试）。
 
-**3.1 `split_audio(source, segment_seconds=0)`**
+**3.1 `split_audio(source, segment_seconds=0, path="")`**
 
 - `source` 支持两种输入（与现有视频工具参考图的解析规则一致）：
   - 会话临时音频 key（聊天上传，`SessionFiles/<sid>/<stem>.<hash8>.<ext>`）；
@@ -74,11 +74,13 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - 最终切分长度必须 ≤ 当前模型画像 `audio_max_seconds`（画像不支持音频时直接报错「当前视频模型不支持参考音频」）；超限报错并提示改用更短长度或更换模型。
 - 支持输入后缀：`.wav/.mp3/.m4a/.aac`（与聊天上传白名单一致）。
 - 输出统一转码为 **wav**（保留源声道与采样率），按 `seg_001.wav, seg_002.wav…` 编号：
-  - 源为会话临时音频 → 输出到 `SessionFiles/<sid>/audio_split/<源key去掉后缀>/seg_NNN.wav`；
-  - 源为资产音频 → 输出到资产目录源文件旁 `<源stem>_splits/seg_NNN.wav`，并触发 `file_ops` 刷新资产树。
+  - 默认（`path` 留空）**一律写会话临时目录**，与源是临时音频还是资产音频无关：
+    `SessionFiles/<sid>/audio_split/<源引用去后缀>/seg_NNN.wav`（资产音频用其相对路径去后缀做子目录，
+    如 `music/theme.mp3` → `audio_split/music/theme/`），**不写资产目录、不触发 `file_ops`**；
+  - 仅当 `path` 非空（用户直接或间接要求「落盘 / 保存到资产」）时写入该资产相对目录并触发 `file_ops` 刷新资产树，路径需通过越界校验。
 - 时长 ≤ 切分长度时产出 1 段（仍按 seg_001 命名，不报错）；空文件/无法解码/时长读取失败 → 「错误：」开头中文说明。
-- 已存在的同名切片会被覆盖重切（同一源重复切分先清空目标目录再写），保证编号连续无残留。
-- 返回正文列出：源、切分长度、总时长、各切片 key/相对路径与时长。
+- 已存在的同名切片会被覆盖重切（只清理目标目录里的旧 `seg_*.wav`，不动目录中其它文件），保证编号连续无残留。
+- 返回正文列出：源、切分长度、总时长、**输出位置（明确写「会话临时目录…未写入资产」或「资产目录…已落盘」）**、各切片相对路径与时长；LLM 必须按该行如实告知用户产物是否落盘。
 
 **3.2 `extract_video_frames(source, which="both", path="")`**
 
@@ -128,7 +130,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - **子音频编号**：`split_audio` 输出统一命名为 `seg_NNN.wav`：
   - 编号**三位补零**起步（`seg_001`、`seg_002`、…）；段数超过 999 时位数自然扩展（`seg_1000`），不截断、不报错；
   - 编号与源音频时间轴严格一一对应：`seg_001` = [0, L)、`seg_002` = [L, 2L)、…（L 为切分长度），跳段/乱序即视为 bug；
-  - 目录隔离源：临时侧 `SessionFiles/<sid>/audio_split/<源key无后缀>/seg_NNN.wav`，资产侧 `<源stem>_splits/seg_NNN.wav`——多音频并存时靠目录区分，文件名编号不会因来源不同而冲突；
+  - 目录隔离源：默认全部落在会话临时侧 `SessionFiles/<sid>/audio_split/<源引用去后缀>/seg_NNN.wav`（资产音频用相对路径去后缀做子目录）；仅显式传 `path` 时才落到资产目录 `SessionFiles` 之外的目标目录——多音频并存时靠目录区分，文件名编号不会因来源不同而冲突；
   - 重切同一源先清空目录再写，保证编号连续无残留；
   - `split_audio` 返回正文必须按编号**升序**列出「seg_NNN → 起止时间 → key/相对路径」清单，作为 LLM 逐段引用的唯一依据。
 - **逐段引用顺序**：LLM 参考子音频生成视频时，必须按 seg 编号**从小到大依次**作为 `generate_video` 的音频引用（先 seg_001、再 seg_002、…），不得乱序、不得跳段；每段对应的提示词应与该时间段在剧本/动作设计中的分镜对应。
@@ -153,19 +155,45 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - 输出位置：默认写会话临时目录 `SessionFiles/<sid>/videos/合并-<YYYYMMDD-HHmmss>.mp4`，storage=temp；`path` 非空（用户直接或间接要求落盘）写资产目录，规则与 `generate_video` 落盘一致（目录自动命名、同名避让、`file_ops` 刷新）。已生成的临时合并结果事后要求落盘时复用 `save_video_to_assets`。
 - 源文件不因合并被删除；合并失败不留半成品。
 
-**3.8 `clip_media(source, start_second, duration, path="")`（@tool，音频时序对齐专用）**
+**3.8 `clip_audio(source, start_second, duration, path="")` / `clip_video(...)`（@tool，截取片段）**
 
-- 用途：从音频或视频中截取指定时间段。wan3.0-video 等模型的参考音频是**整体对齐**——它能提取音色、跟上节拍，但**没有**精确指定时序的 API，不知道伴奏从哪秒结束、歌词从哪秒开始。直接把带前奏的完整 BGM 作为 `audio_url`，大概率出现「伴奏刚响角色就跟着瞎唱」。`clip_media` 就是为解决这个时序错位问题新增的工具。
-- `source`：媒体引用（会话临时 key 或资产相对路径），音视频都支持；通过后缀白名单（`AUDIO_SUFFIXES + VIDEO_SUFFIXES`）校验。
-- `start_second`：起始秒数（含），支持小数秒（如 3.2），≥ 0。
-- `duration`：截取时长（秒），必须 > 0。建议不要超过 15 秒（参考音频模型上限）。
-- `path`：可选。留空（默认）→ 输出到会话临时目录 `SessionFiles/<sid>/clips/`，不污染资产目录；传资产相对路径 → 落盘到资产目录（`file_ops` 刷新资产树）。
-- 底层实现：直接调 `sources/mediaops/ffmpeg.py` 的唯一截取原语 `clip_media(src, out_path, start, dur, audio_codec="")`，默认 `-c copy` 无损复制原流（输出后缀跟随源文件）。`split_audio`（§3.1 的等长切分）现在也循环调这个原语，`ffmpeg.py` 层只保留 `clip_media` 一个截取函数，避免两套独立实现漂移。
-- 典型使用流程：
+- 用途拆分：`clip_audio` 截取音频、`clip_video` 截取视频，两者参数一致、职责互斥，
+  不再用单一 `clip_media` 同时承担（视频精度要求与音频不同，混在一起会互相拖累）。
+- 参考音频场景由 `clip_audio` 承担。wan3.0-video 等模型的参考音频是**整体对齐**——它能提取音色、
+  跟上节拍，但**没有**精确指定时序的 API，不知道伴奏从哪秒结束、歌词从哪秒开始。直接把带前奏的
+  完整 BGM 作为 `audio_url`，大概率出现「伴奏刚响角色就跟着瞎唱」。`clip_audio` 就是为解决这个
+  时序错位问题新增的工具。
+- 公共参数：
+  - `source`：媒体引用（会话临时 key 或资产相对路径）。`clip_audio` 只接受
+    `AUDIO_SUFFIXES`（.wav/.mp3/.m4a/.aac），`clip_video` 只接受 `VIDEO_SUFFIXES`（.mp4/.m4v）；
+    传错类型返回「错误：」开头说明，不调用 ffmpeg。
+  - `start_second`：起始秒数（含），支持小数秒（如 3.2 / 2.5），≥ 0。
+  - `duration`：截取时长（秒），必须 > 0。参考音频建议不超过 15 秒（模型上限）。
+  - `path`：可选。留空（默认）→ 输出到会话临时目录 `SessionFiles/<sid>/clips/`，不污染资产目录；
+    传资产相对路径 → 落盘到资产目录（`file_ops` 刷新资产树）。输出后缀跟随源文件。
+  - `metadata.tool` 记录实际工具名（`clip_audio` / `clip_video`），`metadata.clip` 结构不变。
+- `clip_audio` 底层：调 `ffmpeg.clip_media`，`-c copy` 无损复制原音频流，速度快、不损音质；
+  音频帧粒度约 20ms，截取误差可忽略。`split_audio`（§3.1）的等长切分同样复用该原语。
+- `metadata` 在 `clip` 之外同时写入卡片数组：`clip_video` 写 `videos`、`clip_audio` 写 `audios`
+  （`path/storage/duration/size_bytes`），并把这两个工具纳入 `react_agent._MEDIA_TOOL_NAMES`，
+  使结果随 `tool_result` 下发：聊天窗口直接渲染视频/音频卡片（播放器、下载、「临时」标记），
+  临时目录的产出无需用户去文件夹里找。
+- `clip_video` 底层：调 `ffmpeg.clip_video`，**视频轨重编码**（libx264 veryfast crf20 yuv420p），
+  因此可以从任意时间点精确起切，不被关键帧吸附：
+  - 起点误差 ≤ 1 帧（帧率越高越精确），时长按帧对齐；
+  - 起始时间加 1e-6 秒，避免请求恰好落在帧边界时因浮点取整退到前一帧；
+  - 音频轨优先 `-c:a copy` 无损保留，与容器/编码不兼容时自动降级 `-c:a aac -b:a 192k`，
+    音画同步与原片一致（实测 2 秒片段音频时长偏差 < 5ms）；
+  - 返回正文附「精度：起始按帧对齐（误差 ≤ 1 帧），音频轨已保留」。
+  - 与流复制的取舍：`-c copy` 只能按关键帧切（实测关键帧间隔 4 秒时，请求 2 秒实际产出 4.16 秒），
+    视频必须重编码才能满足精确截取。
+- 典型使用流程（参考音频）：
   1. LLM 先从用户处拿到音频段落结构（前奏从 0s、主歌/歌词从 N 秒、副歌从 M 秒…）；未告知时**先问**，不得自行猜测。
-  2. 对要让模型对齐的那段调 `clip_media(source="bgm.mp3", start_second=N, duration=D)` 截出纯目标片段。
+  2. 对要让模型对齐的那段调 `clip_audio(source="bgm.mp3", start_second=N, duration=D)` 截出纯目标片段。
   3. 把截出的片段作为 `generate_video` 的 `audio_url`；片段开头即歌词第一字，模型自然从视频第 0 秒开始对齐唱歌，不会在伴奏段就开唱。
   4. 如果用户明确要「整段音频做背景配乐」，直接用完整音频 + 在 prompt 里写清楚时序（wan3.0 不保证精确，但能大幅缓解错位）。
+- 典型使用流程（视频片段）：裁掉片头片尾、截取某个镜头单独复用、为后续片段准备衔接素材时调 `clip_video`；
+  它输出的是视频，不能直接当 `audio_url` 使用（需要音频参考时用 `clip_audio`）。
 - 失败返回「错误：」开头中文说明，不留半成品。临时产出随会话清理，资产产出触发 `file_ops`。
 
 **3.9 提示词引导**
@@ -173,8 +201,9 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - `video_gen_guide` / `_VIDEO_OPS_GUIDE` 新增「参考音频时序对齐（关键）」章节：
   1. wan3.0-video 的参考音频是**整体对齐**，没有精确指定时序的 API——直接把带前奏的完整 BGM 作为 `audio_url`，大概率出现「伴奏刚响角色就跟着瞎唱」。
   2. **必须先拿到音频段落结构**再调用工具：如果用户没说前奏/主歌/副歌分别从第几秒开始，**先问**，不得自行猜测。
-  3. 拿到时间戳后，**用 `clip_media`（§3.8）先截出要让模型对齐的那段**，再把截出的片段作为 `audio_url`；片段开头即歌词第一字，模型自然从视频第 0 秒开始对齐唱歌，不会错位。
+  3. 拿到时间戳后，**用 `clip_audio`（§3.8）先截出要让模型对齐的那段**，再把截出的片段作为 `audio_url`；片段开头即歌词第一字，模型自然从视频第 0 秒开始对齐唱歌，不会错位。
   4. 如果用户明确要「整段音频做背景配乐」，直接用完整音频 + 在 prompt 里写清楚时序（如「前奏阶段角色不开口、歌词从第 N 秒开始张嘴唱歌」）。
+  5. 需要从视频取画面片段（裁片头片尾、截某个镜头）时用 `clip_video`（§3.8），起点按帧对齐、音频轨保留；它输出视频，不能直接当 `audio_url`。
 - `video_gen_guide` 新增「长音频分段成片流程」：
   1. 用户要求按本地音频（聊天上传/资产文件）生成视频时，先 `split_audio` 切分（长度默认跟随当前视频模型画像的音频上限，用户在设置页选了具体秒数则按该值）；
   2. **需要逐段引用或合并前，先调用 `sort_media` 对相关子音频/子视频排序**，以工具返回的顺序清单为准，不得自行推断顺序；
@@ -194,9 +223,9 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 
 - 位置：资产列表右键菜单「复制路径」项之后，先加菜单分割线，再加「切分音频」项。
 - 可见性：仅当选中项**全部为音频文件**（`.wav/.mp3/.m4a/.aac`）时显示；支持多选（1..N）。
-- 行为：点击后调 `POST /api/assets/split_audio {sid, paths, segment_seconds}`（长度按生效规则：跟随模型取画像 `audio_max_seconds`，用户选了具体秒数则按该值），后端逐个切分（输出规则同 §3.1 资产分支），全部完成后统一 `file_ops` 刷新资产树；部分失败时返回每个文件的成功/失败明细。
+- 行为：点击后调 `POST /api/assets/split_audio {sid, paths, segment_seconds}`（长度按生效规则：跟随模型取画像 `audio_max_seconds`，用户选了具体秒数则按该值），后端逐个切分（输出规则：菜单作用于资产文件，固定写入源文件旁 `<源stem>_splits/seg_NNN.wav`，与 @tool 默认临时不同），全部完成后统一 `file_ops` 刷新资产树；部分失败时返回每个文件的成功/失败明细。
 - 快捷键：建议 `Ctrl+Shift+A`（实现时如冲突另选并在菜单显示），菜单样式沿用无前置图标 + 尾部快捷键说明的既有规范。
-- 切分结果文件名冲突：目标 `_splits` 目录已存在时先清空重切（与工具行为一致）。
+- 切分结果文件名冲突：目标 `_splits` 目录已存在时先清理旧 `seg_*.wav` 再重切，不动目录中其它文件（与工具共用 `split_local_audio`）。
 
 **4.2 合并视频**
 
@@ -210,7 +239,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 ### 5. 删除联动
 
 - **会话临时音频被删除**（chip unlink、`/api/session_ext_files/delete`、会话整体删除）时：同步删除 `SessionFiles/<sid>/audio_split/<该音频key去掉后缀>/` 整个目录。实现上在 `delete_session_ext_file` 与批量删除接口内按命名约定定位切片目录并删除。
-- **资产音频删除**：不联动删除 `_splits/` 目录，由用户在资产面板自行删除（资产树中可见）。
+- **资产音频删除**：不联动删除右键菜单产出的 `_splits/` 目录，由用户在资产面板自行删除（资产树中可见）；@tool 默认切片在会话临时目录，随会话清理，与资产音频是否存在无关。
 - 临时子视频/帧图片的清理沿用既有 `data-temp-key` 气泡删除逻辑，不新增规则。
 
 ### 6. 依赖与打包
@@ -242,7 +271,8 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 
 - [x] AC-5 对会话临时音频切分：按生效长度（跟随模型取画像 `audio_max_seconds`，否则取配置/显式值）产出 `audio_split/<源key无后缀>/seg_001.wav…`，编号三位补零、连续、与时间轴顺序严格一致、统一 wav、时长正确；返回正文按编号升序列出「seg_NNN → 起止时间 → key」清单。
 - [x] AC-5b 段数 >999 时编号位数自然扩展（`seg_1000`），不截断不报错，自然排序仍正确（`seg_999` < `seg_1000`）。
-- [x] AC-6 对资产音频切分：产出源文件旁 `<stem>_splits/seg_NNN.wav`，资产树自动刷新。
+- [x] AC-6 对任意来源（会话临时 / 资产）音频切分且不传 `path`：切片一律落在 `SessionFiles/<sid>/audio_split/<源引用去后缀>/`，返回正文明确写「会话临时目录…未写入资产」，资产目录无新增、`file_ops` 不触发——用户说「先不落盘」时同样如此。
+- [x] AC-6b 显式传 `path`（用户要求落盘）：切片写入该资产相对目录，返回正文写「资产目录…已落盘」，并触发 `file_ops` 刷新资产树；越界路径报错且不写文件。
 - [x] AC-7 时长不足一段时产出 seg_001 且不报错；显式传 `segment_seconds` 覆盖配置；越界（<1 或 >60）报参数错误。
 - [x] AC-8 重复切分同一源：先清空目标目录再写，无旧编号残留；非音频后缀/损坏文件/越界路径 → 「错误：」开头，不产生输出。
 - [x] AC-9 无会话 ID 或临时目录不可创建 → 错误，不落盘。
@@ -257,6 +287,9 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - [x] AC-12c `at:<秒>` 超出视频时长 → 返回「错误：视频时长仅 X 秒，at:Y 超出范围」，不调用 ffmpeg；`frame:<N>` 超出估算总帧数 → 返回「错误：视频约 N 帧，frame:M 超出范围」。
 - [x] AC-12d `which` 非法值（middle / at:abc / frame:x / 负数）→ 「错误：」开头，不调用 ffmpeg。
 - [x] AC-12e `get_video_info(source)`：返回时长、分辨率、帧率、码率、估算总帧数；非视频/无法解析 → 「错误：」开头。
+- [x] AC-12f `clip_audio`：只接受音频后缀，调 `ffmpeg.clip_media` 流复制截取；临时/资产落点与命名同 §3.8，`metadata.tool == "clip_audio"`，且 `metadata.audios[0]` 带 `path/storage/duration` 并随 `tool_result` 下发，聊天窗口渲染音频卡片（临时结果带「临时」标记）；资产落盘刷新 `file_ops`。
+- [x] AC-12g `clip_video`：只接受视频后缀，调 `ffmpeg.clip_video` 重编码视频轨，起点按帧对齐（误差 ≤ 1 帧）、时长按帧对齐；音频轨优先 copy、失败降级 aac；返回正文含「精度：起始按帧对齐（误差 ≤ 1 帧），音频轨已保留」，`metadata.tool == "clip_video"`，且 `metadata.videos[0]` 带 `path/storage/duration` 并随 `tool_result` 下发，聊天窗口渲染视频卡片（临时结果带「临时」标记）。
+- [x] AC-12h 类型互斥：`clip_audio` 传视频 / `clip_video` 传音频 → 「错误：」开头，不调用 ffmpeg；`start_second < 0`、`duration ≤ 0` → 同样报错且不产生文件。
 
 **OSS 即传即删链路**
 
@@ -306,7 +339,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 
 **新增**
 
-- `sources/mediaops/__init__.py`、`sources/mediaops/ffmpeg.py`（ffprobe 时长探测 + **唯一截取原语 `clip_media`**（替代原 ffmpeg segment filter 切分）+ 首/尾帧提取 + concat demuxer 合并；`probe_video_info` 解析时长/分辨率/帧率/码率/估算总帧数；`extract_frame` 支持 `at_seconds` / `frame_index`）、`sources/mediaops/naming.py`（自然排序）、`sources/mediaops/resolve.py`（媒体引用解析）、`sources/mediaops/tools.py`（`split_audio` 等长切分 → 循环调 `ffmpeg.clip_media`、新增 `clip_media` @tool、`extract_video_frames`（which 支持 `first|last|both|at:<秒>|frame:<N>`，返回正文含视频时长，越界校验）、新增 `get_video_info`、`sort_media`、`merge_videos`；底层 `split_local_audio` 统一走循环路径，确保与 `clip_media` 共用一份截取代码）
+- `sources/mediaops/__init__.py`、`sources/mediaops/ffmpeg.py`（时长/规格探测 `probe_duration` / `probe_video_info` + 两条截取原语：`clip_media` 流复制（音频）与 `clip_video` 视频轨重编码（音频优先 copy、失败降级 aac，帧级精确）+ 首尾帧与 `at_seconds` / `frame_index` 提取 + concat demuxer 合并）、`sources/mediaops/naming.py`（自然排序）、`sources/mediaops/resolve.py`（媒体引用解析）、`sources/mediaops/tools.py`（`split_audio` 等长切分 → 循环调 `ffmpeg.clip_media`、`clip_audio` / `clip_video` 两个截取 @tool、`extract_video_frames`（which 支持 `first|last|both|at:<秒>|frame:<N>`，返回正文含视频时长，越界校验）、`get_video_info`、`sort_media`、`merge_videos`）
 - `sources/osshost/__init__.py`、`sources/osshost/client.py`（连接测试/创建、上传、删除）
 - `test_cases/mediaops/test_mediaops_tools.py`（编号/切分/排序/合并/提帧/配置归一）
 - `test_cases/osshost/test_oss_client.py`（配置归一、缺项、签名 URL）
@@ -330,7 +363,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 1. **ffmpeg 依赖选型**：采用 `imageio-ffmpeg`（pip 自带静态二进制），用户无需安装 ffmpeg；如你有其他偏好（如要求系统 ffmpeg）请指出。
 2. **OSS SDK**：采用官方 `oss2`。
 3. **切片输出统一转码为 wav**：保证参考音频后缀恒合法、避免 mp3 `-c copy` 的帧对齐问题；代价是切片体积略大（15s 立体声约 2.5MB，远低于 15MB 上限）。
-4. **资产音频的切片落在资产目录**（源文件旁 `_splits/`）：对应你「资产源文件删除后子音频用户自己删」的要求——子音频在资产树可见才可手动删；临时音频的切片在临时目录，随源文件级联删除。
+4. **@tool 切片默认不落盘**：`split_audio` 无论源文件在临时目录还是资产目录，`path` 留空时切片一律写会话临时目录、不写资产——分段成片是一次性的中间产物，用户说「先不落盘」时更不该产生资产目录；需要长期保留或想在资产树看到切片时显式传 `path`（或改用资产右键「切分音频」，菜单场景本就作用于资产文件，固定落 `<stem>_splits/`）。
 5. **右键菜单快捷键**建议 `Ctrl+Shift+A`，冲突则实现时另选。
 6. **签名 URL 有效期 2 小时**：覆盖「视频生成最大等待时间」上限 60 分钟 + 冗余；过期自动重新签名（每次生成都新上传新签名）。
 7. **OSS 生命周期 7 天自动删除**：作为即传即删之外的兜底（防异常残留累积费用）。该规则只删除 Bucket 内的文件对象，Bucket 容器本身永久有效、无需重复创建；规则是我们自建策略，非阿里云默认行为。
@@ -339,5 +372,5 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 10. **右键「合并视频」输出落资产**（第一个源文件所在目录），与工具默认临时不同——菜单操作对象本来就是资产文件，结果随源文件可见可管。
 11. **切分长度采用「跟随模型优先」**：能力画像新增 `audio_max_seconds`（wan3.0-video=15s、其余=0 表示不支持音频），下拉默认「跟随模型」，可选 5/10/15 覆盖；生效长度不得超过画像值。画像为静态内置表，新模型必须人工补录，不会随 DashScope 自动更新；未收录模型按保守画像（不支持音频）处理。
 12. **顺序由工具决定、模型只照抄**：新增 `sort_media` @tool，先生成机器可照抄的升序清单；提示词要求逐段引用与合并前必须先调用它。`merge_videos` 内部仍做自然排序兜底，不信任模型传入顺序。这样模型不承担任何排序判断。
-13. **ffmpeg 层只保留 `clip_media` 一个截取原语**：原 `split_audio` 等长切分曾用 ffmpeg segment filter 一次性切完（`ffmpeg -i src -segment_time N -c copy output_%03d.wav`），现在改成 tools.py 层循环调 `ffmpeg.clip_media(src, out, start, dur)` 实现。好处是：① 避免两套独立实现漂移（修 bug / 加参数只需改一处）；② `clip_media` 同时被 LLM @tool 暴露，解决参考音频时序对齐问题（§3.8）。原 `split_audio` 工具名保留不变，内部实现对上游完全透明。
-14. **`clip_media` 的 `audio_codec` 参数**：默认空串用 `-c copy` 无损复制原流，输出后缀跟随源文件；`split_local_audio` 循环调用时传 `"pcm_s16le"` 强制输出 wav（决策 3 要求）。这样同一个原语既能无损截取音视频（LLM 工具场景），也能保证等长切分统一输出 wav（分段成片场景），互不妥协。
+13. **ffmpeg 层按用途保留两个截取原语**：`clip_media` 走流复制（音频用，快且无损），`clip_video` 重编码视频轨（视频用，帧级精确、音频优先 copy 降级 aac）。原 `split_audio` 等长切分曾用 ffmpeg segment filter 一次性切完（`ffmpeg -i src -segment_time N -c copy output_%03d.wav`），现在改成 tools.py 层循环调 `ffmpeg.clip_media(src, out, start, dur)` 实现。好处是：① 避免两套独立实现漂移（修 bug / 加参数只需改一处）；② 音频截取与视频截取互不迁就——音频保持无损快路径，视频得到帧级精度（§3.8）。原 `split_audio` 工具名保留不变，内部实现对上游完全透明。
+14. **`clip_media` 的 `audio_codec` 参数**：默认空串用 `-c copy` 无损复制原流，输出后缀跟随源文件；`split_local_audio` 循环调用时传 `"pcm_s16le"` 强制输出 wav（决策 3 要求）。这样同一个原语既能无损截取音频，也能保证等长切分统一输出 wav（分段成片场景），互不妥协。

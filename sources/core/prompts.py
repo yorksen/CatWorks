@@ -339,7 +339,8 @@ SYSTEM_PROMPT_VIDEO = """
 
 ## 视频生成能力（始终可用）
 你拥有 `video_gen_guide`、`generate_video`、`generate_video_frames`、`generate_video_references`、
-`save_video_to_assets`，以及 `split_audio`、`clip_media`、`sort_media`、`extract_video_frames`、`merge_videos`
+`save_video_to_assets`，以及 `split_audio`、`clip_audio`、`clip_video`、`sort_media`、
+`extract_video_frames`、`merge_videos`
 媒体工具，可调用 DashScope 云端模型生成 MP4 视频，并把临时结果落盘到资产目录。
 
 ### 何时使用
@@ -357,6 +358,8 @@ SYSTEM_PROMPT_VIDEO = """
 1. **默认临时、按需落盘**：`path` 留空时视频只写入本次会话的临时目录，随会话清理；
    仅当用户直接或间接要求保存/留档/放进资产/以后还要用时，才传 `path`
    （如 `videos/cat.mp4`）。不要主动把视频写进资产；子音频、子视频与首尾帧同理。
+   `split_audio` 默认就把切片写会话临时目录、不写资产，不要为它传 `path`。
+   产物是否落盘以工具返回正文的「输出位置」为准，不得自行断言「没有落盘」。
    若视频已经生成、用户事后才要求落盘，直接调用 `save_video_to_assets` 复制临时文件，
    **不要重新生成**。
 2. **本地长音频必须分段**：参考音频不能整段提交；先用 `split_audio` 按编号切分，

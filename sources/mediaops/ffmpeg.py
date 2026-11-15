@@ -175,8 +175,25 @@ def _write_concat_list(paths, list_file):
     Path(list_file).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _clip_time_range(start_second, duration):
+    """校验并归一截取时间参数，返回 (start, dur)；非法抛 FFmpegError。"""
+    try:
+        start = float(start_second)
+        dur = float(duration)
+    except (TypeError, ValueError) as e:
+        raise FFmpegError(f"起始时间或时长必须是数字秒：{e}")
+    if start < 0:
+        raise FFmpegError(f"起始时间不能为负数：{start_second}")
+    if dur <= 0:
+        raise FFmpegError(f"截取时长必须大于 0：{duration}")
+    return start, dur
+
+
 def clip_media(src, out_path, start_second, duration, audio_codec=""):
-    """从媒体中截取指定时间段（音视频均支持）。
+    """用流复制（-c copy）从媒体中截取指定时间段，速度快且无损。
+
+    适合音频截取（音频帧粒度小，吸附误差约 20ms 可忽略）。视频请改用
+    clip_video：流复制只能吸附到关键帧，视频起点与时长会明显偏离请求值。
 
     Args:
         src: 输入音视频路径
@@ -192,15 +209,7 @@ def clip_media(src, out_path, start_second, duration, audio_codec=""):
     Raises:
         FFmpegError: 参数非法或 ffmpeg 执行失败；失败时清理半成品
     """
-    try:
-        start = float(start_second)
-        dur = float(duration)
-    except (TypeError, ValueError) as e:
-        raise FFmpegError(f"起始时间或时长必须是数字秒：{e}")
-    if start < 0:
-        raise FFmpegError(f"起始时间不能为负数：{start_second}")
-    if dur <= 0:
-        raise FFmpegError(f"截取时长必须大于 0：{duration}")
+    start, dur = _clip_time_range(start_second, duration)
 
     src = Path(src)
     out_path = Path(out_path)
@@ -225,6 +234,54 @@ def clip_media(src, out_path, start_second, duration, audio_codec=""):
             pass
         raise FFmpegError(f"媒体截取失败：{_last_error_line(out)}")
     return out_path
+
+
+def clip_video(src, out_path, start_second, duration):
+    """精确截取视频片段：起点与时长按帧对齐，保留音频轨。
+
+    视频轨重编码（libx264 veryfast crf20 yuv420p），因此可以从任意时间点起切，
+    不会被关键帧吸附；音频轨优先无损复制，容器/编码不兼容时自动降级 aac。
+
+    Args:
+        src: 输入视频路径
+        out_path: 输出路径（mp4 / m4v）
+        start_second: 起始秒数（含）；支持小数
+        duration: 截取时长（秒）；必须 > 0
+
+    Returns:
+        输出文件 Path
+
+    Raises:
+        FFmpegError: 参数非法或 ffmpeg 执行失败；失败时清理半成品
+    """
+    start, dur = _clip_time_range(start_second, duration)
+
+    src = Path(src)
+    out_path = Path(out_path)
+    if not src.is_file():
+        raise FFmpegError(f"源文件不存在：{src}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # -ss 放在 -i 之前仍能精确起切：重编码时 accurate_seek 默认开启，
+    # 会从关键帧解码并丢弃到目标位置。加 1e-6 秒避免请求恰好落在帧边界
+    # 时因浮点取整退到前一帧。
+    base = ["-y", "-ss", f"{start + 1e-6:.6f}", "-i", str(src), "-t", f"{dur:.3f}",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+    # 音频先尝试无损复制（源常为 aac）；与容器不兼容时降级重编码
+    attempts = (("copy",), ("aac", "-b:a", "192k"))
+    last_error = ""
+    for attempt in attempts:
+        args = base + ["-c:a", *attempt, str(out_path)]
+        code, out = _run(args, timeout=1800)
+        if code == 0 and out_path.is_file():
+            return out_path
+        last_error = _last_error_line(out)
+        try:
+            out_path.unlink()
+        except OSError:
+            pass
+    raise FFmpegError(f"视频截取失败：{last_error}")
 
 
 def merge_videos(paths, out_path):

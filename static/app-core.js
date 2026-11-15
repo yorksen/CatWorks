@@ -699,7 +699,8 @@ const TOOL_LABELS = {
   save_video_to_assets: '视频落盘',
   // 媒体操作
   split_audio: '切分音频',
-  clip_media: '截取媒体片段',
+  clip_audio: '截取音频片段',
+  clip_video: '截取视频片段',
   sort_media: '媒体排序',
   extract_video_frames: '提取视频帧',
   get_video_info: '视频信息',
@@ -975,8 +976,8 @@ function renderImageCards(meta, sid) {
 const VIDEO_TOOL_NAMES = new Set(['generate_video', 'generate_video_frames', 'generate_video_references']);
 const VIDEO_PROGRESS_MS = 500;
 
-// 视频播放地址：落盘结果走资产静态直出，临时结果走会话临时媒体接口（均支持 Range）
-function videoUrlOf(it, sid) {
+// 媒体播放地址（音频/视频通用）：落盘结果走资产静态直出，临时结果走会话临时媒体接口（均支持 Range）
+function mediaUrlOf(it, sid) {
   const s = (sid && sid !== '__nosession__') ? sid : currentSessionId;
   const rel = (it && it.path) || '';
   if (!s || !rel) return '';
@@ -1025,7 +1026,7 @@ function renderVideoCards(meta, sid) {
     wrap.className = 'msg-videos';
     vids.forEach(it => {
       const rel = (it && it.path) || '';
-      const src = videoUrlOf(it, sid);
+      const src = mediaUrlOf(it, sid);
       if (!src) return;
       const isTemp = it.storage === 'temp';
       const name = rel.split('/').pop() || 'video.mp4';
@@ -1056,6 +1057,45 @@ function renderVideoCards(meta, sid) {
       }
       wrap.appendChild(card);
     });
+  return wrap.childElementCount ? wrap : null;
+}
+
+// 音频卡片：媒体工具（如 clip_audio）metadata.audios → 原生播放器 + 下载 + 规格摘要
+function renderAudioCards(meta, sid) {
+  const auds = (meta && Array.isArray(meta.audios)) ? meta.audios : [];
+  const wrap = document.createElement('div');
+  wrap.className = 'msg-audios';
+  auds.forEach(it => {
+    const rel = (it && it.path) || '';
+    const src = mediaUrlOf(it, sid);
+    if (!src) return;
+    const isTemp = it.storage === 'temp';
+    const name = rel.split('/').pop() || 'audio.mp3';
+    const specs = [];
+    if (it.duration) specs.push('时长 ' + it.duration + ' 秒');
+    if (typeof it.size_bytes === 'number' && it.size_bytes > 0 && typeof fmtSize === 'function') {
+      specs.push(fmtSize(it.size_bytes));
+    }
+    const card = document.createElement('div');
+    card.className = 'msg-audio-card';
+    card.title = it.prompt ? String(it.prompt) : name;
+    if (isTemp) card.dataset.tempKey = rel;
+    card.innerHTML = '<div class="mvc-head">' +
+        '<span class="mvc-name">' + escapeHtml(name) + '</span>' +
+        (isTemp ? '<span class="media-temp-badge" title="临时结果，随会话清理；需要长期保存请要求保存到资产">临时</span>' : '') +
+        '<span class="mvc-dl" role="button" tabindex="0" title="下载音频">下载</span>' +
+      '</div>' +
+      '<audio controls preload="metadata" src="' + escapeHtml(src) + '"></audio>' +
+      (specs.length ? '<div class="mvc-specs">' + escapeHtml(specs.join(' · ')) + '</div>' : '');
+    const dlBtn = card.querySelector('.mvc-dl');
+    if (dlBtn) {
+      dlBtn.addEventListener('click', () => window.downloadMediaUrl(src, name));
+      dlBtn.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); window.downloadMediaUrl(src, name); }
+      });
+    }
+    wrap.appendChild(card);
+  });
   return wrap.childElementCount ? wrap : null;
 }
 
@@ -1331,6 +1371,16 @@ function applyStreamEvent(rec, ev) {
       if (vids) {
         // 视频工具 metadata 同样只有生成结果：原生播放器卡片 + 下载 + 规格摘要
         rec.bubble.appendChild(vids);
+        rec.curBlock = document.createElement('div');
+        rec.curBlock.className = 'msg-reasoning cursor';
+        rec.bubble.appendChild(rec.curBlock);
+        scroll();
+        break;
+      }
+      const auds = renderAudioCards(ev.metadata, rec.sid);
+      if (auds) {
+        // 音频工具（如截取音频）metadata.audios：播放器卡片 + 下载 + 时长/体积
+        rec.bubble.appendChild(auds);
         rec.curBlock = document.createElement('div');
         rec.curBlock.className = 'msg-reasoning cursor';
         rec.bubble.appendChild(rec.curBlock);
