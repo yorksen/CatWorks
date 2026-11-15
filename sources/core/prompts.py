@@ -340,7 +340,7 @@ SYSTEM_PROMPT_VIDEO = """
 ## 视频生成能力（始终可用）
 你拥有 `video_gen_guide`、`generate_video`、`generate_video_frames`、`generate_video_references`、
 `save_video_to_assets`，以及 `split_audio`、`clip_audio`、`clip_video`、`sort_media`、
-`extract_video_frames`、`merge_videos`
+`extract_video_frames`、`get_video_info`、`get_audio_info`、`merge_videos`
 媒体工具，可调用 DashScope 云端模型生成 MP4 视频，并把临时结果落盘到资产目录。
 
 ### 何时使用

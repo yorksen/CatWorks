@@ -426,6 +426,92 @@ def test_get_video_info_rejects_non_video(env):
     assert out.startswith("错误")
 
 
+# ---- get_audio_info ----
+
+def test_probe_audio_info_parses_stream_line(monkeypatch):
+    """音频元信息复用 ffmpeg -i 的 stderr 解析，不依赖 ffprobe。"""
+    from sources.mediaops import ffmpeg
+
+    out = ("  Duration: 00:01:02.50, start: 0.000000, bitrate: 320 kb/s\n"
+           "  Stream #0:0: Audio: mp3, 44100 Hz, stereo, fltp, 320 kb/s\n")
+    monkeypatch.setattr(ffmpeg, "_run", lambda args, timeout=60: (1, out))
+    info = ffmpeg.probe_audio_info("x.mp3")
+    assert info["duration"] == 62.5
+    assert info["codec"] == "mp3"
+    assert info["sample_rate"] == 44100
+    assert info["channel_layout"] == "stereo"
+    assert info["channels"] == 2
+    assert info["bitrate_kbps"] == 320
+
+
+def test_get_audio_info_returns_fields(env, monkeypatch):
+    tools, _, assets, _ = env
+    audio = assets / "music" / "theme.mp3"
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"ID3" + b"\x00" * 2048)
+    monkeypatch.setattr(tools.ffmpeg, "probe_audio_info",
+                        lambda p: {"duration": 62.5, "codec": "mp3",
+                                   "sample_rate": 44100, "channel_layout": "stereo",
+                                   "channels": 2, "bitrate_kbps": 320})
+    out = tools.get_audio_info.invoke({"source": "music/theme.mp3"})
+    assert out.startswith("音频信息")
+    assert "时长：62.5 秒" in out
+    assert "编码：mp3" in out
+    assert "采样率：44100 Hz" in out
+    assert "声道：stereo（2 声道）" in out
+    assert "码率：320 kbps" in out
+    assert "文件大小：" in out
+
+
+def test_get_audio_info_rejects_non_audio(env):
+    tools, _, assets, _ = env
+    f = assets / "a.txt"
+    f.write_text("x", encoding="utf-8")
+    out = tools.get_audio_info.invoke({"source": "a.txt"})
+    assert out.startswith("错误")
+
+
+def test_get_audio_info_resolves_uploaded_attachment_by_name(env, monkeypatch):
+    """聊天上传的音频只显示原名，实际落盘为 <stem>.<hash8><ext>，按显示名也能查到。"""
+    tools, _, _, session_files = env
+    audio = session_files / "s1" / "03_芝华华_Chi_Hua_Hua.1a2b3c4d.mp3"
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"ID3")
+    monkeypatch.setattr(tools.ffmpeg, "probe_audio_info",
+                        lambda p: {"duration": 120.0, "codec": "mp3",
+                                   "sample_rate": 44100, "channel_layout": "stereo",
+                                   "channels": 2, "bitrate_kbps": 320})
+    out = tools.get_audio_info.invoke({"source": "03 芝华华 Chi Hua Hua.mp3"})
+    assert out.startswith("音频信息")
+    assert "时长：120.0 秒" in out
+
+
+def test_get_video_info_resolves_temp_subdir_by_basename(env, monkeypatch):
+    """会话临时视频在 videos/ 子目录，LLM 只传文件名时也要能解析。"""
+    tools, _, _, session_files = env
+    video = session_files / "s1" / "videos" / "合并-20261115-140732.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+    monkeypatch.setattr(tools.ffmpeg, "probe_video_info",
+                        lambda p: {"duration": 8.0, "width": 1280, "height": 720,
+                                   "fps": 30.0, "bitrate_kbps": 2000,
+                                   "total_frames_estimated": 240})
+    out = tools.get_video_info.invoke({"source": "合并-20261115-140732.mp4"})
+    assert out.startswith("视频信息")
+    assert "分辨率：1280x720" in out
+
+
+def test_media_info_ambiguous_name_asks_for_full_path(env):
+    tools, _, _, session_files = env
+    for rel in ("videos/同名.mp4", "clips/同名.mp4"):
+        p = session_files / "s1" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(MP4_BYTES)
+    out = tools.get_video_info.invoke({"source": "同名.mp4"})
+    assert out.startswith("错误") and "匹配到多个文件" in out
+    assert "videos/同名.mp4" in out and "clips/同名.mp4" in out
+
+
 # ---- clip_audio / clip_video ----
 
 def _patch_clip(monkeypatch, tools):

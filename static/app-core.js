@@ -689,6 +689,7 @@ const TOOL_LABELS = {
   // 图像生成与编辑
   image_gen_guide: '图像生成指南',
   describe_image: '识图',
+  get_image_info: '图片信息',
   generate_image: '文生图', edit_image: '图生图',
   save_image_to_assets: '图片落盘',
   // 视频生成
@@ -704,6 +705,7 @@ const TOOL_LABELS = {
   sort_media: '媒体排序',
   extract_video_frames: '提取视频帧',
   get_video_info: '视频信息',
+  get_audio_info: '音频信息',
   merge_videos: '合并视频'
 };
 

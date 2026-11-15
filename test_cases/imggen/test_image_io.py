@@ -42,6 +42,51 @@ def test_image_mime_and_kind_suffix():
     assert image_io.kind_suffix("unknown") == ""
 
 
+# ---- probe_image_info：格式 / 尺寸 / 色彩（仅标准库解析文件头） ----
+
+def test_probe_png_info(tmp_path):
+    p = tmp_path / "a.png"
+    p.write_bytes(build_png_bytes(320, 180))
+    info, err = image_io.probe_image_info(p)
+    assert err is None
+    assert (info["format"], info["width"], info["height"]) == ("PNG", 320, 180)
+    assert info["color"] == "真彩 RGB" and info["bit_depth"] == 8
+    assert info["size_bytes"] == p.stat().st_size
+
+
+def test_probe_jpeg_info(tmp_path):
+    p = tmp_path / "a.jpg"
+    p.write_bytes(build_jpeg_bytes(800, 600))
+    info, err = image_io.probe_image_info(p)
+    assert err is None
+    assert (info["format"], info["width"], info["height"]) == ("JPEG", 800, 600)
+
+
+def test_probe_webp_vp8x_info(tmp_path):
+    payload = (b"\x00" + b"\x00" * 3 + (640 - 1).to_bytes(3, "little")
+               + (480 - 1).to_bytes(3, "little"))
+    data = (b"RIFF" + b"\x00" * 4 + b"WEBP" + b"VP8X"
+            + b"\x00" * 4 + payload)
+    p = tmp_path / "a.webp"
+    p.write_bytes(data)
+    info, err = image_io.probe_image_info(p)
+    assert err is None
+    assert (info["format"], info["width"], info["height"]) == ("WebP", 640, 480)
+    assert info["color"] == "扩展（VP8X）"
+
+
+def test_probe_image_info_rejects_non_image(tmp_path):
+    p = tmp_path / "a.png"
+    p.write_bytes(b"not an image")
+    info, err = image_io.probe_image_info(p)
+    assert info is None and "不是有效图片" in err
+
+
+def test_probe_image_info_missing_file(tmp_path):
+    info, err = image_io.probe_image_info(tmp_path / "missing.png")
+    assert info is None and "读取失败" in err
+
+
 # ---- validate_image：上传 / ZIP / 拖入统一入口 ----
 
 def test_validate_image_ok(png_bytes):

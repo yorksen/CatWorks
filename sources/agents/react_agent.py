@@ -944,6 +944,9 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
             "【用户本条消息还附带了以下音频/视频文件（系统无法解析其内容）：\n"
             f"{lines}\n"
             "  规则：这些文件仅用于让用户播放/下载/引用，不要声称已理解其画面或声音；\n"
+            "  需要查询时长/编码等规格或切分/截取时，调用媒体工具（get_video_info / "
+            "get_audio_info / split_audio / clip_audio / clip_video），source 直接传附件名"
+            "（或落盘 key / 完整相对路径）；\n"
             "  作为视频生成的参考音频时，只有公网 https:// 或 oss:// 的 wav/mp3 可直接使用，"
             "本地附件不能直接作为参考。\n】\n"
         )

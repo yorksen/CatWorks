@@ -96,9 +96,18 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 
 **3.2b `get_video_info(source)`**
 
-- `source` 支持会话临时视频 key 与资产视频相对路径；返回视频时长、分辨率、帧率、码率、估算总帧数。
+- `source` 支持会话临时视频 key（`videos/….mp4`）、聊天附件显示名与资产视频相对路径；返回视频时长、分辨率、帧率、码率、估算总帧数。
+- 引用解析兜底：精确相对路径找不到时，按「同文件名」或「同净化 stem + 8 位哈希后缀」在资产根与会话临时目录递归唯一匹配（聊天上传的媒体落盘为 `<stem>.<hash8><ext>`，文件可能位于 `videos/` 等子目录）；匹配到多个时返回「匹配到多个文件」并列出候选，要求传完整相对路径。
 - 基于 `ffmpeg -i` 的 stderr 解析（imageio-ffmpeg 不带 ffprobe）；估算总帧数 = round(时长 × 帧率)，部分容器无法解析帧率时该项不显示。
 - 用于抽帧/截取前了解视频规格与合法时间范围；解析失败返回「错误：」开头说明。
+
+**3.2c `get_audio_info(source)`**
+
+- `source` 支持会话临时音频 key、聊天附件显示名与资产音频相对路径；返回音频时长、编码格式、采样率、声道布局与声道数、码率、文件大小。
+- 引用解析规则与 §3.2b 完全一致（共用 `resolve_media_source`），聊天附件直接传显示名即可。
+- 与 `get_video_info` 同源：基于 `ffmpeg -i` 的 stderr 解析音频流行；未知声道布局只显示名称、不猜数量，文件大小取本地文件实际字节数。
+- 用于 `split_audio` / `clip_audio` 前确认总时长与编码规格；时长无法读取时返回「错误：」开头说明。
+- 聊天上下文媒体说明必须给出可用引用方式（附件显示名与落盘 key），提示 LLM 把该值作为 `source` 传给媒体工具，避免其猜测路径后误判「文件不存在」。
 
 **3.3 OSS 上传/删除（内部函数，非 @tool）**
 
@@ -289,6 +298,8 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - [x] AC-12e `get_video_info(source)`：返回时长、分辨率、帧率、码率、估算总帧数；非视频/无法解析 → 「错误：」开头。
 - [x] AC-12f `clip_audio`：只接受音频后缀，调 `ffmpeg.clip_media` 流复制截取；临时/资产落点与命名同 §3.8，`metadata.tool == "clip_audio"`，且 `metadata.audios[0]` 带 `path/storage/duration` 并随 `tool_result` 下发，聊天窗口渲染音频卡片（临时结果带「临时」标记）；资产落盘刷新 `file_ops`。
 - [x] AC-12g `clip_video`：只接受视频后缀，调 `ffmpeg.clip_video` 重编码视频轨，起点按帧对齐（误差 ≤ 1 帧）、时长按帧对齐；音频轨优先 copy、失败降级 aac；返回正文含「精度：起始按帧对齐（误差 ≤ 1 帧），音频轨已保留」，`metadata.tool == "clip_video"`，且 `metadata.videos[0]` 带 `path/storage/duration` 并随 `tool_result` 下发，聊天窗口渲染视频卡片（临时结果带「临时」标记）。
+- [x] AC-12i `get_audio_info(source)`：返回时长、编码、采样率、声道（含声道数）、码率、文件大小；非音频/时长无法解析 → 「错误：」开头。
+- [x] AC-12j 媒体引用按显示名兜底（所有媒体工具共用 `resolve_media_source`：`split_audio`、`clip_audio`、`clip_video`、`extract_video_frames`、`get_video_info`、`get_audio_info`、`sort_media`、`merge_videos`、视频生成的参考音频）：聊天附件（落盘为 `<stem>.<hash8><ext>`）与 `videos/` 等子目录下的临时文件，传显示文件名即可解析；同名文件多处存在时报「匹配到多个文件」并列出候选，要求传完整相对路径。
 - [x] AC-12h 类型互斥：`clip_audio` 传视频 / `clip_video` 传音频 → 「错误：」开头，不调用 ffmpeg；`start_second < 0`、`duration ≤ 0` → 同样报错且不产生文件。
 
 **OSS 即传即删链路**

@@ -204,6 +204,8 @@ def test_resolve_ref_media_ext(session_env):
     assert out[0]["kind"] == "media-ext" and out[0]["media"] == "video"
     assert out[0]["media_path"].endswith(".mp4")
     assert "无法解析其内容" in out[0]["text"]
+    # 说明里必须给出可用的引用方式，避免 LLM 猜路径后误报「找不到文件」
+    assert "source" in out[0]["text"] and key in out[0]["text"]
 
 
 def test_resolve_ref_media_asset(session_env, tmp_path):
@@ -216,6 +218,7 @@ def test_resolve_ref_media_asset(session_env, tmp_path):
         assets_root=str(root))
     assert out[0]["kind"] == "media-asset" and out[0]["media"] == "audio"
     assert "无法解析其内容" in out[0]["text"]
+    assert "source" in out[0]["text"] and "clips/a.mp3" in out[0]["text"]
 
 
 def test_resolve_ref_media_asset_missing(session_env, tmp_path):

@@ -490,6 +490,19 @@ def test_describe_image_resolves_external_name_and_key(tool_env, monkeypatch):
     assert ctx._file_ops_list() == [] and ctx._metadata_list() == []
 
 
+def test_describe_image_resolves_bare_basename(tool_env, monkeypatch):
+    """抽帧产物等临时图片只传文件名也能识图（同名唯一匹配兜底）。"""
+    tools, ctx, root = tool_env
+    frame = root / "SessionFiles" / "s1" / "images" / "frames" / "主题_first.png"
+    frame.parent.mkdir(parents=True)
+    frame.write_bytes(build_png_bytes(64, 64))
+    calls = _install_describer(monkeypatch)
+    out = tools.describe_image.func("主题_first.png")
+    assert out == "一只橘猫趴在窗台，窗外在下雨。"
+    assert calls[0]["blob"] == frame.read_bytes()
+    assert ctx._file_ops_list() == []
+
+
 def test_describe_image_asset_path_and_question(tool_env, monkeypatch):
     """AC-48：资产图片相对路径可用；question 作为视觉模型提示词。"""
     tools, ctx, root = tool_env
@@ -522,6 +535,32 @@ def test_describe_image_errors(tool_env, monkeypatch):
                     + b"\x00" * (image_io.MAX_REFERENCE_IMAGE_BYTES + 1))
     assert "参考图片超过 10MB" in tools.describe_image.func("images/big.png")
     assert ctx._file_ops_list() == [] and ctx._metadata_list() == []
+
+
+def test_get_image_info_reports_specs(tool_env):
+    """AC-52：查询图片规格（格式/尺寸/色彩/大小），不调用视觉模型、不产生文件。"""
+    tools, ctx, root = tool_env
+    p = _asset_image(root, "images/cat.png")
+    out = tools.get_image_info.func("images/cat.png")
+    assert out.startswith("图片信息")
+    assert "格式：PNG" in out
+    assert "尺寸：64 x 64" in out
+    assert "色彩：" in out
+    assert f"文件大小：{max(1, p.stat().st_size // 1024)} KB" in out
+    assert ctx._file_ops_list() == [] and ctx._metadata_list() == []
+
+
+def test_get_image_info_errors(tool_env):
+    """AC-52：空引用、找不到、非图片内容均返回「错误：」。"""
+    tools, _, root = tool_env
+    assert tools.get_image_info.func("").startswith("错误：")
+    missing = tools.get_image_info.func("images/missing.png")
+    assert missing.startswith("错误：") and "找不到参考图" in missing
+    fake = root / "images" / "fake.png"
+    fake.parent.mkdir(parents=True, exist_ok=True)
+    fake.write_bytes(b"not an image")
+    out = tools.get_image_info.func("images/fake.png")
+    assert out.startswith("错误：") and "不是有效图片" in out
 
 
 def test_image_gen_guide_content():

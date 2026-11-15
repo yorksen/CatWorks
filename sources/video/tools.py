@@ -478,17 +478,19 @@ def save_video_to_assets(path: str, target_path: str = "") -> str:
         return "错误：请提供要保存的临时视频路径（如 videos/视频-….mp4）。"
     parts, err = asset_paths.normalize_rel(key)
     if err or not parts:
-        return "错误：" + (err or "临时视频路径不合法。")
+        return err or "错误：临时视频路径不合法。"
     if Path(parts[-1]).suffix.lower() not in _MP4_SUFFIXES:
         return ("错误：仅支持保存 MP4 视频（.mp4 / .m4v）；"
                 "音频或其它文件不能通过本工具落盘。")
-    temp_root, err = _session_temp_root()
+    media, err = resolve_media_source(key, _MP4_SUFFIXES, "视频")
     if err:
-        return err
-    src = temp_root.joinpath(*parts)
-    if not src.is_file():
         return (f"错误：临时视频不存在：{key}。请确认路径来自 generate_video 的返回结果，"
                 "且会话未被清理。")
+    if media["storage"] != "temp":
+        return f"错误：视频已在资产目录「{media['ref']}」，无需再次保存。"
+    # 统一用解析后的临时相对路径，兼容 LLM 只传文件名（如 合并-….mp4）
+    key = media["ref"]
+    src = media["path"]
     asset_root, err = _asset_root_or_error()
     if err:
         return err
