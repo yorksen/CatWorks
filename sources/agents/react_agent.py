@@ -334,7 +334,8 @@ _VIDEO_TOOL_NAMES = {
     "generate_video", "generate_video_frames", "generate_video_references",
 }
 # 媒体操作工具：提帧返回图片卡片，合并/截取返回视频或音频卡片，均按新增 metadata 下发
-_MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos", "clip_video", "clip_audio"}
+_MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos", "clip_video",
+                     "clip_audio", "extract_video_audio"}
 
 # 媒体类工具的关键入参：工具气泡只显示提示词摘要，会话日志另存这些字段，
 # 便于事后核对本次到底走了首帧模式还是参考图模式、引用了哪些素材、产物如何命名。
@@ -945,7 +946,8 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
             f"{lines}\n"
             "  规则：这些文件仅用于让用户播放/下载/引用，不要声称已理解其画面或声音；\n"
             "  需要查询时长/编码等规格或切分/截取时，调用媒体工具（get_video_info / "
-            "get_audio_info / split_audio / clip_audio / clip_video），source 直接传附件名"
+            "get_audio_info / split_audio / clip_audio / clip_video / "
+            "extract_video_audio），source 直接传附件名"
             "（或落盘 key / 完整相对路径）；\n"
             "  作为视频生成的参考音频时，只有公网 https:// 或 oss:// 的 wav/mp3 可直接使用，"
             "本地附件不能直接作为参考。\n】\n"

@@ -7,7 +7,8 @@ AC-11、AC-12、AC-15~AC-19：
 - 临时/资产两种来源的切片目录与 file_ops；
 - 排序工具返回可照抄清单、失败项不返回顺序；
 - 合并工具不信任传入顺序、默认临时、按需资产、metadata.storage；
-- 首尾帧提取默认临时、落盘资产。
+- 首尾帧提取默认临时、落盘资产；
+- 从视频提取音频：默认 mp3 临时产出、按 path 后缀落盘、metadata.audios 下发。
 
 ffmpeg 一律用替身，测试不依赖本机真实音视频文件。
 """
@@ -657,6 +658,188 @@ def test_clip_invalid_time_args(env, monkeypatch):
             "source": "videos/clip.mp4", "start_second": start, "duration": dur})
         assert out.startswith("错误"), (start, dur)
     assert calls["video"] == []
+
+
+# ---- extract_video_audio（从视频提取音频）----
+
+def _patch_extract(monkeypatch, tools, payload=b"ID3" + b"\x00" * 20):
+    """替身：记录视频音频提取的入参，避免依赖真实 ffmpeg。"""
+    from pathlib import Path
+
+    calls = []
+
+    def fake(src, out_path, start_second, duration):
+        calls.append((Path(src).name, float(start_second), float(duration)))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(payload)
+        return out_path, None
+
+    monkeypatch.setattr(tools, "extract_local_video_audio", fake)
+    monkeypatch.setattr(tools.ffmpeg, "probe_duration", lambda p: 2.5)
+    return calls
+
+
+def test_extract_video_audio_temp_defaults_mp3(env, monkeypatch):
+    tools, ctx, assets, session_files = env
+    video = assets / "videos" / "clip.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+    calls = _patch_extract(monkeypatch, tools)
+    out = tools.extract_video_audio.invoke({
+        "source": "videos/clip.mp4", "start_second": 2.5, "duration": 3})
+    assert "已提取音频片段（临时）" in out
+    assert "已丢弃视频轨" in out
+    assert calls == [("clip.mp4", 2.5, 3.0)]
+    clip_file = next((session_files / "s1" / "clips").glob("clip_*.mp3"))
+    assert clip_file.is_file()
+    meta = ctx._metadata_list()[0]
+    assert meta["tool"] == "extract_video_audio"
+    assert meta["clip"]["storage"] == "temp"
+    assert meta["clip"]["start_second"] == 2.5
+    assert "videos" not in meta
+    auds = meta["audios"]
+    assert len(auds) == 1 and auds[0]["path"].endswith(".mp3")
+    assert auds[0]["storage"] == "temp" and auds[0]["duration"] == 2.5
+    assert ctx._file_ops_list() == []
+
+
+def test_extract_video_audio_asset_wav_keeps_suffix(env, monkeypatch):
+    tools, ctx, assets, _ = env
+    video = assets / "videos" / "clip.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+    _patch_extract(monkeypatch, tools, b"RIFF" + b"\x00" * 20)
+    out = tools.extract_video_audio.invoke({
+        "source": "videos/clip.mp4", "start_second": 1, "duration": 2,
+        "path": "audio/提取.wav"})
+    assert "已保存到资产" in out
+    assert (assets / "audio" / "提取.wav").is_file()
+    meta = ctx._metadata_list()[0]
+    assert meta["clip"]["storage"] == "asset"
+    assert meta["clip"]["path"] == "audio/提取.wav"
+    ops = ctx._file_ops_list()
+    assert ops and ops[0]["tool"] == "extract_video_audio"
+
+
+def test_extract_video_audio_non_audio_suffix_falls_back_to_mp3(env, monkeypatch):
+    tools, ctx, assets, _ = env
+    video = assets / "videos" / "clip.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+    _patch_extract(monkeypatch, tools)
+    out = tools.extract_video_audio.invoke({
+        "source": "videos/clip.mp4", "start_second": 0, "duration": 1,
+        "path": "audio/提取.mp4"})
+    assert "已保存到资产" in out
+    assert (assets / "audio" / "提取.mp3").is_file()
+    assert ctx._metadata_list()[0]["clip"]["path"] == "audio/提取.mp3"
+
+
+def test_extract_video_audio_rejects_audio_source(env):
+    tools, _, assets, _ = env
+    a = assets / "audio" / "bgm.mp3"
+    a.parent.mkdir(parents=True)
+    a.write_bytes(b"ID3" + b"\x00" * 16)
+    out = tools.extract_video_audio.invoke({
+        "source": "audio/bgm.mp3", "start_second": 0, "duration": 1})
+    assert out.startswith("错误")
+
+
+def test_extract_video_audio_invalid_time_args(env, monkeypatch):
+    tools, _, assets, _ = env
+    v = assets / "videos" / "clip.mp4"
+    v.parent.mkdir(parents=True)
+    v.write_bytes(MP4_BYTES)
+    calls = _patch_extract(monkeypatch, tools)
+    for start, dur in ((-1, 1), (0, 0), (0, -2)):
+        out = tools.extract_video_audio.invoke({
+            "source": "videos/clip.mp4", "start_second": start, "duration": dur})
+        assert out.startswith("错误"), (start, dur)
+    assert calls == []
+
+
+def test_extract_video_audio_metadata_forwarded():
+    """extract_video_audio 必须在 _MEDIA_TOOL_NAMES 中，音频卡片才会下发前端。"""
+    from sources.agents import react_agent
+    assert "extract_video_audio" in react_agent._MEDIA_TOOL_NAMES
+
+
+# ---- ffmpeg.extract_audio 参数与降级 ----
+
+def test_extract_audio_mp3_transcodes(monkeypatch, tmp_path):
+    from sources.mediaops import ffmpeg
+
+    src = tmp_path / "v.mp4"
+    src.write_bytes(MP4_BYTES)
+    out = tmp_path / "a.mp3"
+    calls = []
+
+    def fake_run(args, timeout=600):
+        calls.append(list(args))
+        out.write_bytes(b"ID3" + b"\x00" * 8)
+        return 0, ""
+
+    monkeypatch.setattr(ffmpeg, "_run", fake_run)
+    assert ffmpeg.extract_audio(src, out, 1.5, 2.0) == out
+    joined = " ".join(calls[0])
+    assert "-map 0:a:0" in joined and "-vn" in joined
+    assert "1.500" in joined and "2.000" in joined
+    assert "libmp3lame" in joined
+
+
+def test_extract_audio_m4a_copy_then_aac_fallback(monkeypatch, tmp_path):
+    from sources.mediaops import ffmpeg
+
+    src = tmp_path / "v.mp4"
+    src.write_bytes(MP4_BYTES)
+    out = tmp_path / "a.m4a"
+    calls = []
+
+    def fake_run(args, timeout=600):
+        calls.append(list(args))
+        if len(calls) == 1:
+            return 1, "Could not write header for output file"
+        out.write_bytes(b"\x00" * 8)
+        return 0, ""
+
+    monkeypatch.setattr(ffmpeg, "_run", fake_run)
+    assert ffmpeg.extract_audio(src, out, 0, 2.0) == out
+    first, second = calls
+    assert first[first.index("-c:a") + 1] == "copy"
+    assert second[second.index("-c:a") + 1] == "aac"
+
+
+def test_extract_audio_aac_always_transcodes(monkeypatch, tmp_path):
+    """ADTS 裸流复制后时长会被错误估算，必须走转码而不是 copy。"""
+    from sources.mediaops import ffmpeg
+
+    src = tmp_path / "v.mp4"
+    src.write_bytes(MP4_BYTES)
+    out = tmp_path / "a.aac"
+    calls = []
+
+    def fake_run(args, timeout=600):
+        calls.append(list(args))
+        out.write_bytes(b"\x00" * 8)
+        return 0, ""
+
+    monkeypatch.setattr(ffmpeg, "_run", fake_run)
+    assert ffmpeg.extract_audio(src, out, 0, 2.0) == out
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("-c:a") + 1] == "aac"
+
+
+def test_extract_audio_without_audio_track(monkeypatch, tmp_path):
+    from sources.mediaops import ffmpeg
+
+    src = tmp_path / "v.mp4"
+    src.write_bytes(MP4_BYTES)
+    monkeypatch.setattr(
+        ffmpeg, "_run",
+        lambda args, timeout=600: (1, "Stream map '0:a:0' matches no streams."))
+    with pytest.raises(ffmpeg.FFmpegError) as ei:
+        ffmpeg.extract_audio(src, tmp_path / "a.mp3", 0, 1.0)
+    assert "没有音频轨" in str(ei.value)
 
 
 # ---- 配置归一 ----
