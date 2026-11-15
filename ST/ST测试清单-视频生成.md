@@ -92,6 +92,10 @@
 - [ ] ST-43 对一个临时视频输入「提取首尾帧」→ AI 调用 `extract_video_frames`，PNG 落在 `SessionFiles/<sid>/images/frames/<stem>_first.png` 与 `_last.png`，返回正文含临时引用 URL，聊天可正常显示。
 - [ ] ST-44 传 `which="last"` 仅提取尾帧；传 `path` 落盘资产 → 帧写入资产并刷新资产树。
 - [ ] ST-45 对非 mp4/损坏视频提帧 → 返回「错误：」开头说明，不留半成品。
+- [ ] ST-45a 输入「提取 2.5 秒处的帧」→ AI 调用 `extract_video_frames(which="at:2.5")`，PNG 命名为 `<stem>_at_2.5s.png`，返回正文标注「2.5 秒处帧」并写明视频时长。
+- [ ] ST-45b 输入「提取第 10 帧」→ AI 调用 `extract_video_frames(which="frame:10")`，PNG 命名为 `<stem>_frame_10.png`，返回正文标注「第 10 帧」。
+- [ ] ST-45c 要求提取超出视频时长的 `at`（如 30 秒视频传 at:60）→ 返回「错误：视频时长仅 X 秒，at:60 超出范围」，不产生帧文件。
+- [ ] ST-45d 输入「查看这个视频的信息/参数」→ AI 调用 `get_video_info`，返回时长、分辨率、帧率、码率、估算总帧数。
 
 ## 10. 本地音频参考与 OSS 即传即删
 

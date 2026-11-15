@@ -12,6 +12,11 @@ import tempfile
 from pathlib import Path
 
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+_BITRATE_RE = re.compile(r"bitrate:\s*(\d+)\s*kb/s")
+# 分辨率：紧跟像素格式之后，前面必有逗号（如「…, yuv420p, 320x240 [SAR…」）；
+# 用前置逗号排除流索引 [0x1]、fourcc 0x31637661 等含 x 的伪匹配。
+_RESOLUTION_RE = re.compile(r",\s*(\d+)x(\d+)")
+_FPS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*fps")
 
 
 class FFmpegError(RuntimeError):
@@ -58,35 +63,106 @@ def _last_error_line(text):
     return lines[-1] if lines else "未知错误"
 
 
+def probe_video_info(path):
+    """读取视频元信息：时长、分辨率、帧率、码率、估算总帧数。
+
+    基于 ffmpeg -i 的 stderr 解析（imageio-ffmpeg 不带 ffprobe）。
+    解析失败的字段返回 None；总帧数 = round(时长 × 帧率)，无法计算时为 None。
+    时长缺失时抛 FFmpegError（其余字段缺失不抛错，逐项返回 None）。
+    """
+    code, out = _run(["-i", str(path)], timeout=60)
+    info = {"duration": None, "width": None, "height": None,
+            "fps": None, "bitrate_kbps": None, "total_frames_estimated": None}
+
+    match = _DURATION_RE.search(out)
+    if match:
+        hours, minutes, seconds = match.groups()
+        info["duration"] = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+    bm = _BITRATE_RE.search(out)
+    if bm:
+        info["bitrate_kbps"] = int(bm.group(1))
+
+    # 找到视频流行再在其中解析分辨率与帧率，避免误匹配音频流或其他 x 分隔符
+    video_line = None
+    for line in out.splitlines():
+        if "Video:" in line:
+            video_line = line
+            break
+    if video_line:
+        rm = _RESOLUTION_RE.search(video_line)
+        if rm:
+            info["width"] = int(rm.group(1))
+            info["height"] = int(rm.group(2))
+        fm = _FPS_RE.search(video_line)
+        if fm:
+            info["fps"] = float(fm.group(1))
+
+    if info["duration"] is not None and info["fps"] is not None:
+        info["total_frames_estimated"] = round(info["duration"] * info["fps"])
+
+    if info["duration"] is None:
+        raise FFmpegError(f"无法读取视频信息：{_last_error_line(out)}")
+    return info
+
+
 def probe_duration(path):
     """读取媒体时长（秒）；读取失败抛 FFmpegError。"""
-    code, out = _run(["-i", str(path)], timeout=60)
-    match = _DURATION_RE.search(out)
-    if not match:
-        raise FFmpegError(f"无法读取媒体时长：{_last_error_line(out)}")
-    hours, minutes, seconds = match.groups()
-    total = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    info = probe_video_info(path)
+    total = info["duration"]
     if total <= 0:
         raise FFmpegError("媒体时长为 0 或无法解码。")
     return total
 
 
-def extract_frame(src, out_png, which="first"):
-    """提取视频首帧或尾帧为 PNG；失败时删除半成品并抛 FFmpegError。"""
+def extract_frame(src, out_png, which="first", at_seconds=None, frame_index=None):
+    """提取视频帧为 PNG；失败时删除半成品并抛 FFmpegError。
+
+    优先级：at_seconds > frame_index > which(last/first)。
+    - at_seconds：提取指定秒数的帧，先用 -ss 前置快速定位，失败回退 -ss 后置精确模式；
+    - frame_index：提取指定序号（0-based）的帧，走 select=eq(n\\,N)；
+    - which="last"：从末尾前 0.2 秒取最后一帧（兼容绝大多数容器）；
+    - which="first"（默认）：取第一帧。
+    """
     out_png = Path(out_png)
     out_png.parent.mkdir(parents=True, exist_ok=True)
-    if which == "last":
+
+    if at_seconds is not None:
+        t = float(at_seconds)
+        # 快速模式：-ss 放 -i 前，索引层定位快但起点可能有误差
+        args = ["-y", "-ss", f"{t:.3f}", "-i", str(src), "-frames:v", "1", str(out_png)]
+        code, out = _run(args, timeout=300)
+        if code != 0 or not out_png.is_file():
+            try:
+                out_png.unlink()
+            except OSError:
+                pass
+            # 回退精确模式：-ss 放 -i 后，逐帧解码到指定时间
+            args = ["-y", "-i", str(src), "-ss", f"{t:.3f}", "-frames:v", "1", str(out_png)]
+            code, out = _run(args, timeout=300)
+        label = f"at:{t}s 帧"
+    elif frame_index is not None:
+        n = int(frame_index)
+        args = ["-y", "-i", str(src), "-vf", f"select=eq(n\\,{n})",
+                "-frames:v", "1", str(out_png)]
+        code, out = _run(args, timeout=300)
+        label = f"frame:{n} 帧"
+    elif which == "last":
         # 从末尾前 0.2 秒开始取最后一帧，兼容绝大多数容器
         args = ["-y", "-sseof", "-0.2", "-i", str(src), "-frames:v", "1", str(out_png)]
+        code, out = _run(args, timeout=300)
+        label = "尾帧"
     else:
         args = ["-y", "-i", str(src), "-frames:v", "1", str(out_png)]
-    code, out = _run(args, timeout=300)
+        code, out = _run(args, timeout=300)
+        label = "首帧"
+
     if code != 0 or not out_png.is_file():
         try:
             out_png.unlink()
         except OSError:
             pass
-        raise FFmpegError(f"视频{'尾' if which == 'last' else '首'}帧提取失败：{_last_error_line(out)}")
+        raise FFmpegError(f"视频{label}提取失败：{_last_error_line(out)}")
     return out_png
 
 

@@ -110,21 +110,31 @@ function treeIconSvg(kind, secondColor) {
   const VIDEO =
     '<rect x="3" y="5" width="18" height="14" rx="2"/>' +
     '<path d="M3 9h18M3 15h18M8 5v14M16 5v14"/>';
+  // 无扩展名文件：带问号的折角文件，表示类型未知、不可预览
+  const UNKNOWN =
+    '<path d="M14 2.5H6.5a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/>' +
+    '<path d="M14 2.5V8h5.5"/>' +
+    '<path d="M9.5 11.5a2.5 2.5 0 1 1 3.5 2.3c-.8.4-1 .9-1 1.7"/>' +
+    '<circle cx="12" cy="17.8" r="0.6" fill="currentColor" stroke="none"/>';
   const body = {
     folder: FOLDER, 'folder-open': FOLDER_OPEN, image: IMAGE,
-    file: FILE, link: LINK, audio: AUDIO, video: VIDEO,
+    file: FILE, link: LINK, audio: AUDIO, video: VIDEO, unknown: UNKNOWN,
   }[kind] || FILE;
   const color = secondColor || ({
     folder: '#d9a33a', 'folder-open': '#d9a33a', image: '#22c55e',
     file: '#94a3b8', link: '#94a3b8', audio: '#94a3b8', video: '#94a3b8',
+    unknown: '#94a3b8',
   }[kind] || '#94a3b8');
   return '<svg class="tree-icon-svg" viewBox="0 0 24 24" fill="none" stroke="' + color +
     '" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>';
 }
 
-// 资产树节点图标类型：目录按展开态区分；文件按扩展名区分图片 / 通用
+// 资产树节点图标类型：目录按展开态区分；文件按扩展名区分图片 / 媒体 / 未知 / 通用
 function treeIconKind(name, isDir, expanded) {
   if (isDir) return expanded ? 'folder-open' : 'folder';
+  // 无扩展名文件：类型未知，使用带问号的特殊图标，且不可预览
+  const dot = (name || '').lastIndexOf('.');
+  if (dot <= 0 || dot === name.length - 1) return 'unknown';
   if (typeof isVideoName === 'function' && isVideoName(name)) return 'video';
   if (typeof isAudioName === 'function' && isAudioName(name)) return 'audio';
   if (typeof isImageName === 'function' && isImageName(name)) return 'image';
@@ -308,10 +318,17 @@ function _renderTreeNodes(nodes, parentPath, dirtyDirs) {
       renderAssetsTree();
     });
 
-    // 双击文件 → 图片走图片预览面板，音频/视频走播放遮罩，其余打开内容查看页
+    // 双击文件 → 图片走图片预览面板，音频/视频走播放遮罩，其余打开内容查看页；
+    // 无扩展名文件类型未知，不允许预览/打开，给出提示。
     if (!isDir) {
       row.addEventListener('dblclick', () => {
         if (!currentSessionId) return;
+        if (treeIconKind(node.name, false, false) === 'unknown') {
+          if (typeof showToast === 'function') {
+            showToast('无扩展名文件类型未知，无法预览', true);
+          }
+          return;
+        }
         const src = '/assets/' + encodeURIComponent(currentSessionId) + '/'
           + path.split('/').map(encodeURIComponent).join('/');
         if (isImgFile && typeof window.openImageViewer === 'function') {

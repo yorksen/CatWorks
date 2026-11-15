@@ -269,7 +269,7 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
 1. 路径一律用**完整相对路径**（如 "docs/a.md"）；不确定就先 list_directory("") 查看结构。
 2. 改「当前打开的文件」：先 get_current_asset_file 取 **path**，再 write_file_content(path, content=完整内容)；切勿传 filename。若该文件有已编辑未保存内容（含面板已关闭但未存档），系统会只改内存缓存、不落盘，需再 save_asset_file(path) 才会写入磁盘；你无需关心当前写入内存还是磁盘。修改前用 read_file(path) 读取，它会优先返回未保存的最新内容。
 3. 改「其他指定文件」同样用 write_file_content(path,content)；新建文件用 create_file(path,content)。
-4. 重命名/删除文件用 rename_file / delete_file；目录操作同理。复制/移动到其他目录用 copy_file/copy_directory/move_file/move_directory（见上方规则，不要用 read+create 变通处理文件夹或非 Markdown 文件）。
+4. 重命名/删除文件用 rename_file / delete_file；目录操作同理。复制/移动到其他目录用 copy_file/copy_directory/move_file/move_directory（见上方规则，不要用 read+create 变通处理文件夹或非 Markdown 文件）。**rename_file 的 new_name 必须带扩展名**（如 "01_clip.mp4"、"笔记.md"），省略扩展名会报错，不会自动补全。
 5. 用户要求「保存/存档当前编辑内容」时：直接调用 save_current_edit_file()（无需先取路径）。
 6. 用户要求存档某个指定路径的文件时：调用 save_asset_file(path)。
 7. 用户要求「保存所有文件」时：先 list_unsaved_files() 取全部未保存路径，再**逐个**调用 save_asset_file(path)（逐个调用，勿与 list_unsaved_files 同批并发发出）。
@@ -406,9 +406,14 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 6) clip_media(source, start_second, duration, path="") —— 从音/视频中截取指定时间段，
    参考音频场景下用来先截出「纯歌词片段」再传给 audio_url，避免模型在伴奏段就开唱。
 7) sort_media(sources) —— 按文件名编号自然排序，返回可照抄的升序清单（引用/合并前必须先调用）。
-8) extract_video_frames(source, which="both", path="") —— 提取视频首帧/尾帧 PNG。
+8) extract_video_frames(source, which="both", path="") —— 提取视频帧 PNG。
+   which 取值：first / last / both（默认）/ at:<秒>（如 at:2.5，支持小数）
+   / frame:<N>（0-based 帧序号，如 frame:0 即首帧）。
+   返回正文含视频时长，便于选择 at:<秒> 的合法范围。
 9) merge_videos(sources, path="") —— 把编号子视频按文件名升序合并为长视频。
-10) video_gen_guide() —— 本指南。
+10) get_video_info(source) —— 读取视频时长、分辨率、帧率、码率、估算总帧数，
+    抽帧/截取前调用可了解画面规格与合法时间范围。
+11) video_gen_guide() —— 本指南。
 
 - 何时生成视频而不是图片
 1. 用户明确要「视频 / 片段 / 动起来 / 几秒钟的画面」→ 视频生成。
@@ -525,6 +530,22 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    用户去设置页配置，或改用公网音频 URL。
 6. 用户要求合成完整长视频时：先 sort_media 排序，再把排序后的清单传给 merge_videos；
    合并结果默认临时，按需落盘。禁止用通用文件工具搬运视频。
+
+- 查看视频画面（抽帧）
+1. 想了解视频内容或某个时间点的画面时调用 extract_video_frames，不要试图让生成模型
+   「理解」视频本身——模型看不到视频，只能看抽出的帧图片。
+2. which 选择规则：
+   - 首尾帧衔接（分段成片）→ first / last / both；
+   - 想看某个时间点的画面 → at:<秒>（如 at:2.5 取 2.5 秒处的帧，支持小数）；
+   - 想看某一帧的画面 → frame:<N>（0-based，frame:0 即首帧）。
+3. 选 at:<秒> 前先确认时长：extract_video_frames 的返回正文会写明「视频时长 X 秒」，
+   at 值必须在 [0, 时长] 内；越界会返回带实际时长的错误。不确定时长可先调
+   get_video_info(source) 一次性拿到时长、分辨率、帧率、码率、估算总帧数。
+4. 帧序号 frame:<N> 与秒数的换算：第 N 帧 ≈ at:<N / 帧率> 秒，但帧率只作估算依据，
+   需要精确到某一帧时优先用 frame:<N>，不要用「总帧数 = 时长 × 码率」之类的错误换算
+   （码率是比特率，与帧数无关）。
+5. 抽出的帧默认是会话临时图片，需要长期保存请要求落盘（传 path）或事后用
+   save_image_to_assets 保存。
 
 - 存储规则（重点）
 1. 默认 path 留空：视频只写入本次会话的临时目录，随会话清理，不进入资产面板。
