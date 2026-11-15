@@ -450,6 +450,50 @@ def describe_image(reference: str, question: str = "") -> str:
 
 
 @tool
+def get_image_info(reference: str) -> str:
+    """查询图片规格信息：格式、像素尺寸、位深、色彩模式、文件大小。
+
+    当用户询问「这张图多大 / 分辨率是多少 / 什么格式 / 多大体积」等规格问题时调用；
+    只解析图片头，不调用视觉模型，也不修改图片。要了解画面内容请用 describe_image。
+
+    参数：
+      reference  图片引用，取值与 describe_image 一致：
+                    - 资产目录中的图片相对路径（如 "images/cat.png"）
+                    - 生成图片的临时路径（如 "images/图片-….png"）
+                    - 用户拖入的外部图片原名或落盘 key（如 "cat.png" / "cat.1a2b3c4d.png"）
+
+    支持 PNG / JPEG / WebP / GIF / BMP；内容不是有效图片时返回「错误：」开头说明。"""
+    ref = (reference or "").strip()
+    if not ref:
+        return "错误：请提供要查询的图片引用（如 images/cat.png）。"
+    roots = _ref_roots()
+    registry = _get_reference_images() or {}
+    path, why = _resolve_reference(ref, roots, registry)
+    if path is None:
+        return f"错误：{why}。\n" + _available_refs(roots, registry)
+    _kind, reason = image_io.validate_reference(path, max_bytes=image_io.MAX_IMAGE_BYTES)
+    if reason:
+        return f"错误：{reason}（{reference}）"
+    info, err = image_io.probe_image_info(path)
+    if err:
+        return f"错误：{err}（{reference}）"
+
+    size = info["size_bytes"]
+    size_text = (f"{size / 1048576:.2f} MB" if size >= 1048576
+                 else f"{max(1, size // 1024)} KB")
+    pixels = info["width"] * info["height"] / 10000
+    lines = [f"图片信息：{reference}",
+             f"  格式：{info['format']}",
+             f"  尺寸：{info['width']} x {info['height']}（约 {pixels:.0f} 万像素）"]
+    if info["bit_depth"]:
+        lines.append(f"  位深：{info['bit_depth']} 位")
+    if info["color"]:
+        lines.append(f"  色彩：{info['color']}")
+    lines.append(f"  文件大小：{size_text}")
+    return "\n".join(lines)
+
+
+@tool
 def image_gen_guide() -> str:
     """查询图像生成与识图工具的完整使用指南。**在首次生成或编辑图片前应先调用本工具**，
     返回：各工具的适用场景与参数格式、参考图来源与引用方式、临时/资产存储规则、
@@ -458,8 +502,8 @@ def image_gen_guide() -> str:
     return prompt_enhancers.get_image_ops_guide()
 
 
-IMAGE_TOOLS = [image_gen_guide, describe_image, generate_image, edit_image,
-               save_image_to_assets]
+IMAGE_TOOLS = [image_gen_guide, describe_image, get_image_info, generate_image,
+               edit_image, save_image_to_assets]
 
 # 兼容导出：供外部按模块调用（与 client.generate_images 同一实现）
 generate_images = client.generate_images

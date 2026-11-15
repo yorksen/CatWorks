@@ -17,6 +17,13 @@ _BITRATE_RE = re.compile(r"bitrate:\s*(\d+)\s*kb/s")
 # 用前置逗号排除流索引 [0x1]、fourcc 0x31637661 等含 x 的伪匹配。
 _RESOLUTION_RE = re.compile(r",\s*(\d+)x(\d+)")
 _FPS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*fps")
+# 音频流：编码名（去掉括号里的 fourcc 说明）、采样率、声道布局（紧跟 Hz 之后）
+_AUDIO_CODEC_RE = re.compile(r"Audio:\s*([^,]+)")
+_SAMPLE_RATE_RE = re.compile(r"(\d+)\s*Hz")
+_CHANNEL_LAYOUT_RE = re.compile(r"\d+\s*Hz,\s*([^,]+)")
+
+# 常见声道布局 → 声道数；未知布局只显示名称，不猜数量
+_CHANNEL_COUNTS = {"mono": 1, "stereo": 2, "quad": 4, "5.1": 6, "7.1": 8}
 
 
 class FFmpegError(RuntimeError):
@@ -103,6 +110,49 @@ def probe_video_info(path):
 
     if info["duration"] is None:
         raise FFmpegError(f"无法读取视频信息：{_last_error_line(out)}")
+    return info
+
+
+def probe_audio_info(path):
+    """读取音频元信息：时长、编码、采样率、声道布局与声道数、码率。
+
+    与 probe_video_info 同源（解析 ffmpeg -i 的 stderr，imageio-ffmpeg 不带 ffprobe）。
+    解析失败的字段返回 None；时长缺失时抛 FFmpegError。
+    """
+    code, out = _run(["-i", str(path)], timeout=60)
+    info = {"duration": None, "codec": None, "sample_rate": None,
+            "channel_layout": None, "channels": None, "bitrate_kbps": None}
+
+    match = _DURATION_RE.search(out)
+    if match:
+        hours, minutes, seconds = match.groups()
+        info["duration"] = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+    bm = _BITRATE_RE.search(out)
+    if bm:
+        info["bitrate_kbps"] = int(bm.group(1))
+
+    # 定位音频流行再解析，避免误匹配视频流的帧率/分辨率
+    audio_line = None
+    for line in out.splitlines():
+        if "Audio:" in line:
+            audio_line = line
+            break
+    if audio_line:
+        cm = _AUDIO_CODEC_RE.search(audio_line)
+        if cm:
+            info["codec"] = re.sub(r"\s*\(.*", "", cm.group(1)).strip()
+        sm = _SAMPLE_RATE_RE.search(audio_line)
+        if sm:
+            info["sample_rate"] = int(sm.group(1))
+        lm = _CHANNEL_LAYOUT_RE.search(audio_line)
+        if lm:
+            layout = lm.group(1).strip()
+            info["channel_layout"] = layout
+            info["channels"] = _CHANNEL_COUNTS.get(layout.split("(")[0])
+
+    if info["duration"] is None:
+        raise FFmpegError(f"无法读取音频信息：{_last_error_line(out)}")
     return info
 
 

@@ -6,6 +6,7 @@
 资产根优先 → 会话临时目录 → 参考素材注册表。
 """
 
+import re
 from pathlib import Path
 
 from sources.agents.agent_context import (
@@ -17,6 +18,41 @@ from sources.core import asset_paths
 
 AUDIO_SUFFIXES = (".wav", ".mp3", ".m4a", ".aac")
 VIDEO_SUFFIXES = (".mp4", ".m4v")
+
+# 聊天上传的媒体落盘为「<净化 stem>.<内容哈希8位><后缀>」；LLM 通常只知道附件显示名，
+# 故按「同名」或「同 stem + 同后缀 + 8 位哈希」兜底匹配（与 webui.uploads 命名规则一致）。
+_HASHED_NAME_RE = re.compile(r"^(?P<stem>.+)\.[0-9a-f]{8}(?P<ext>\.[^.]+)$", re.IGNORECASE)
+_BAD_STEM_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f\s]')
+
+
+def _sanitize_stem(name):
+    """与 webui.uploads._session_ext_stem 保持同一净化规则。"""
+    return (_BAD_STEM_CHARS.sub("_", Path(name).stem).replace("..", "_").strip("._ ")
+            or "file")
+
+
+def _find_by_name(root, token, suffixes):
+    """在 root 下按同名或「同 stem + 哈希后缀」查找媒体文件候选。"""
+    name = Path(token).name
+    ext = Path(name).suffix.lower()
+    stem = _sanitize_stem(name)
+    found = []
+    try:
+        for p in Path(root).rglob("*"):
+            try:
+                if not p.is_file() or p.suffix.lower() not in suffixes:
+                    continue
+            except OSError:
+                continue
+            if p.name == name:
+                found.append(p)
+                continue
+            m = _HASHED_NAME_RE.match(p.name)
+            if m and m.group("ext").lower() == ext and m.group("stem") == stem:
+                found.append(p)
+    except OSError:
+        return []
+    return found
 
 
 def is_under(path, root):
@@ -63,6 +99,23 @@ def resolve_media_source(ref, suffixes, label):
                         "root": temp_root}, None
         except (ValueError, OSError):
             pass
+    # 兜底一：只给了附件显示名 / 文件名（如「合并-….mp4」「03 芝华华.mp3」），
+    # 实际文件在资产子目录或会话临时子目录（videos/…）里——按文件名唯一匹配。
+    for root, storage in ((Path(asset_root).resolve() if asset_root is not None else None, "asset"),
+                          (temp_root if temp_err is None else None, "temp")):
+        if root is None:
+            continue
+        found = _find_by_name(root, token, suffixes)
+        if not found:
+            continue
+        if len(found) > 1:
+            shown = "、".join(asset_paths.rel_posix(root, p) for p in found[:3])
+            return None, (f"错误：{label}「{ref}」匹配到多个文件（{shown}…），"
+                          "请传入完整相对路径以明确指向。")
+        fp = found[0].resolve()
+        return {"path": fp, "storage": storage,
+                "ref": asset_paths.rel_posix(root, fp), "root": root}, None
+
     registry = _get_reference_images() or {}
     for bucket in ("assets", "keys", "names"):
         p = (registry.get(bucket) or {}).get(token)
@@ -77,4 +130,5 @@ def resolve_media_source(ref, suffixes, label):
                 root = fp.parent
             rel = asset_paths.rel_posix(root, fp) if root else fp.name
             return {"path": fp, "storage": storage, "ref": rel, "root": root}, None
-    return None, f"错误：找不到{label}「{ref}」。请确认文件在会话临时目录或资产目录中。"
+    return None, (f"错误：找不到{label}「{ref}」。聊天上传的附件可直接传显示文件名"
+                  "（如 音乐.mp3）；会话临时视频传 videos/… 这类 key；资产文件请传完整相对路径。")

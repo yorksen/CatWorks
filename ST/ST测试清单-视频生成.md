@@ -98,6 +98,8 @@
 - [ ] ST-45b 输入「提取第 10 帧」→ AI 调用 `extract_video_frames(which="frame:10")`，PNG 命名为 `<stem>_frame_10.png`，返回正文标注「第 10 帧」。
 - [ ] ST-45c 要求提取超出视频时长的 `at`（如 30 秒视频传 at:60）→ 返回「错误：视频时长仅 X 秒，at:60 超出范围」，不产生帧文件。
 - [ ] ST-45d 输入「查看这个视频的信息/参数」→ AI 调用 `get_video_info`，返回时长、分辨率、帧率、码率、估算总帧数。
+- [ ] ST-45d2 拖入一段音频附件（或沿用合并/生成出的临时视频）→ 输入「查看这段音频/视频的信息」→ AI 直接传附件显示名或 `videos/…` key 给 `get_audio_info` / `get_video_info`，成功返回元信息，不再误报「找不到文件」；对非音频/视频文件 → 返回「错误：」提示。
+- [ ] ST-45d3 用聊天附件显示名（不带哈希后缀）分别调用 `clip_audio` / `clip_video` / `extract_video_frames` / `sort_media` / `merge_videos` / `save_video_to_assets` → 均能解析到实际临时文件并完成操作；同名多份时报「匹配到多个文件」。
 - [ ] ST-45e 输入「把这段背景音乐从第 3 秒开始截 5 秒做参考音频」→ AI 调用 `clip_audio(start_second=3, duration=5)`，产物落在会话临时 `clips/`，返回正文含时间段与实际时长，音质无损。
 - [ ] ST-45f 输入「把这个视频从第 2.5 秒开始截 2 秒」→ AI 调用 `clip_video(start_second=2.5, duration=2)`，产物时长为 2 秒（误差 ≤1 帧）、画面与声音都在，返回正文含「精度：起始按帧对齐…音频轨已保留」。
 - [ ] ST-45g 对音频调用 `clip_video` / 对视频调用 `clip_audio` → 返回「错误：」提示类型不匹配，不产生文件。

@@ -151,6 +151,31 @@ def resolve_reference(ref, root, registry):
         p = (reg.get(bucket) or {}).get(token)
         if p:
             return Path(p), None
+
+    # 兜底：只给了文件名（聊天附件显示名、抽帧产物名等）时，在资产根与会话临时目录
+    # 内按同名唯一匹配；多个同名必须要求完整相对路径，避免猜错文件。
+    name = Path(token).name
+    found = []
+    for r in (root, _session_temp_root_safe()):
+        if r is None:
+            continue
+        try:
+            for p in Path(r).rglob("*"):
+                try:
+                    if p.is_file() and p.name == name:
+                        found.append(p)
+                except OSError:
+                    continue
+        except (OSError, ValueError):
+            continue
+    # 同一文件可能被多个根覆盖，按绝对路径去重后判断唯一性
+    unique = list(dict.fromkeys(str(p.resolve()) for p in found))
+    if len(unique) == 1:
+        return Path(unique[0]), None
+    if len(unique) > 1:
+        shown = "、".join(unique[:3])
+        return None, f"「{ref}」匹配到多个文件（{shown}…），请传入完整相对路径"
+
     hint = f"（已在 {tried[0]} 尝试）" if tried else ""
     return None, f"找不到「{ref}」{hint}"
 

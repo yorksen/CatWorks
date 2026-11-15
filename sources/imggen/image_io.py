@@ -74,6 +74,116 @@ def kind_suffix(kind) -> str:
     return _KIND_SUFFIX.get(kind or "", "")
 
 
+# ---------------------------------------------------------------------------
+# 图片头解析（仅标准库，供 get_image_info 查询格式 / 尺寸 / 色彩）
+# ---------------------------------------------------------------------------
+
+def _png_info(data):
+    if len(data) < 33 or data[12:16] != b"IHDR":
+        raise ValueError("PNG 文件头不完整")
+    width, height = struct.unpack(">II", data[16:24])
+    colors = {0: "灰度", 2: "真彩 RGB", 3: "索引色", 4: "灰度 + Alpha", 6: "真彩 + Alpha"}
+    return {"format": "PNG", "width": width, "height": height,
+            "bit_depth": data[24], "color": colors.get(data[25], "未知")}
+
+
+def _jpeg_info(data):
+    """扫描 JPEG 段，读取 SOF 段里的精度 / 高宽 / 通道数。"""
+    i, n = 2, len(data)
+    while i + 4 <= n:
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            i += 2
+            continue
+        if marker == 0xD9:
+            break
+        seg_len = struct.unpack(">H", data[i + 2:i + 4])[0]
+        # SOF0~SOF15（排除 DHT/JPG/DAC）携带尺寸
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            if i + 10 > n:
+                break
+            height, width = struct.unpack(">HH", data[i + 5:i + 9])
+            comps = data[i + 9]
+            colors = {1: "灰度", 3: "YCbCr（彩色）", 4: "CMYK"}
+            return {"format": "JPEG", "width": width, "height": height,
+                    "bit_depth": data[i + 4],
+                    "color": colors.get(comps, "未知")}
+        i += 2 + seg_len
+    raise ValueError("JPEG 中未找到尺寸信息")
+
+
+def _gif_info(data):
+    if len(data) < 10:
+        raise ValueError("GIF 文件头不完整")
+    width, height = struct.unpack("<HH", data[6:10])
+    return {"format": "GIF", "width": width, "height": height,
+            "bit_depth": None, "color": "索引色"}
+
+
+def _bmp_info(data):
+    if len(data) < 30:
+        raise ValueError("BMP 文件头不完整")
+    width, height = struct.unpack("<ii", data[18:26])
+    bits = struct.unpack("<H", data[28:30])[0]
+    colors = {1: "单色", 4: "索引色", 8: "索引色", 16: "RGB", 24: "RGB", 32: "RGBA"}
+    return {"format": "BMP", "width": abs(width), "height": abs(height),
+            "bit_depth": bits, "color": colors.get(bits, f"{bits} 位")}
+
+
+def _webp_info(data):
+    if len(data) < 30:
+        raise ValueError("WebP 文件头不完整")
+    chunk = data[12:16]
+    if chunk == b"VP8 ":
+        if data[23:26] != b"\x9d\x01\x2a":
+            raise ValueError("WebP(VP8) 帧头无效")
+        width = struct.unpack("<H", data[26:28])[0] & 0x3FFF
+        height = struct.unpack("<H", data[28:30])[0] & 0x3FFF
+        return {"format": "WebP", "width": width, "height": height,
+                "bit_depth": None, "color": "有损（VP8）"}
+    if chunk == b"VP8L":
+        if data[20] != 0x2F:
+            raise ValueError("WebP(VP8L) 帧头无效")
+        bits = int.from_bytes(data[21:25], "little")
+        return {"format": "WebP", "width": (bits & 0x3FFF) + 1,
+                "height": ((bits >> 14) & 0x3FFF) + 1,
+                "bit_depth": None, "color": "无损（VP8L）"}
+    if chunk == b"VP8X":
+        return {"format": "WebP",
+                "width": int.from_bytes(data[24:27], "little") + 1,
+                "height": int.from_bytes(data[27:30], "little") + 1,
+                "bit_depth": None, "color": "扩展（VP8X）"}
+    raise ValueError("未知的 WebP 编码")
+
+
+_IMAGE_PROBES = {"png": _png_info, "jpeg": _jpeg_info, "gif": _gif_info,
+                 "bmp": _bmp_info, "webp": _webp_info}
+
+
+def probe_image_info(path):
+    """仅解析图片头，返回 (信息字典, 错误文案)。
+
+    字典字段：format / width / height / bit_depth / color / size_bytes；
+    不依赖 Pillow，也不解码整张图片，因此大图也很快。
+    """
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None, "图片读取失败"
+    kind = sniff_image(data)
+    if kind is None:
+        return None, "文件内容不是有效图片"
+    try:
+        info = _IMAGE_PROBES[kind](data)
+    except (ValueError, struct.error):
+        return None, "图片头部损坏，无法解析尺寸"
+    info["size_bytes"] = len(data)
+    return info, None
+
+
 def validate_image(data, filename):
     """上传 / ZIP / 外部拖入的统一图片校验入口。
 

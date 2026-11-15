@@ -744,8 +744,10 @@ def resolve_ref_docs(sid, docs, assets_root=None):
             path = load_session_ext_media(sid, key) if (sid and key) else None
             entry = {"name": name, "ref": True, "kind": f"media-{kind}",
                      "media": media,
-                     "text": f"（附件《{name}》为{'音频' if media == 'audio' else '视频'}文件，"
-                             "无法解析其内容）"}
+                     "text": (f"（附件《{name}》为{'音频' if media == 'audio' else '视频'}文件，"
+                             "无法解析其内容；查询规格或切分/截取时，把附件名"
+                             + (f"或落盘 key「{key}」" if isinstance(key, str) and key else "")
+                             + "作为 source 传给媒体工具）")}
             if isinstance(key, str) and key:
                 entry["key"] = key
             if path is not None:
@@ -764,7 +766,8 @@ def resolve_ref_docs(sid, docs, assets_root=None):
                     available = False
             out.append({"name": name, "ref": True, "kind": "media-asset",
                         "media": media,
-                        "text": (f"（资产{'音频' if media == 'audio' else '视频'}「{name}」，无法解析其内容）"
+                        "text": (f"（资产{'音频' if media == 'audio' else '视频'}「{name}」，无法解析其内容；"
+                                 "查询规格或切分/截取时，把该相对路径作为 source 传给媒体工具）"
                                  if available else
                                  f"（资产文件「{name}」不存在或已删除，请提示用户重新选择）")})
             continue

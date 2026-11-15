@@ -381,6 +381,25 @@ def test_save_video_default_target_is_assets_videos(env):
     assert names == ["视频-1.mp4"]
 
 
+def test_save_video_accepts_bare_filename(env):
+    """只传文件名（如合并产物的显示名）也能保存临时视频。"""
+    tools, ctx, assets, session_files = env
+    _make_temp_video(session_files, "合并-20261115-140732.mp4")
+    out = tools.save_video_to_assets.invoke({"path": "合并-20261115-140732.mp4"})
+    assert out.startswith("已保存到资产：")
+    assert (assets / "videos" / "合并-20261115-140732.mp4").exists()
+
+
+def test_save_video_rejects_already_in_assets(env):
+    """已在资产目录的视频不再重复落盘。"""
+    tools, ctx, assets, _ = env
+    p = assets / "videos" / "已有.mp4"
+    p.parent.mkdir(parents=True)
+    p.write_bytes(MP4_BYTES)
+    out = tools.save_video_to_assets.invoke({"path": "videos/已有.mp4"})
+    assert out.startswith("错误") and "已在资产目录" in out
+
+
 @pytest.mark.parametrize("path,needle", [
     ("", "请提供"),
     ("../escape.mp4", "越界"),

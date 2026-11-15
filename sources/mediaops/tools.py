@@ -604,7 +604,8 @@ def get_video_info(source: str) -> str:
     """读取视频元信息：时长、分辨率、帧率、码率、估算总帧数。
 
     参数：
-      source  视频引用：会话临时视频 key（videos/….mp4）或资产相对路径
+      source  视频引用：会话临时视频 key（videos/….mp4）、聊天附件显示名（如 合并-….mp4）
+              或资产相对路径
 
     在抽帧（at:/frame:）或截取视频（clip_video）前调用，可了解视频时长以选择
     合法时间点、分辨率与帧率以判断画面规格。估算总帧数 = round(时长 × 帧率)，
@@ -629,6 +630,48 @@ def get_video_info(source: str) -> str:
     if info["total_frames_estimated"]:
         lines.append(f"  估算总帧数：{info['total_frames_estimated']}"
                      f"（= 时长 × 帧率，仅供参考）")
+    return "\n".join(lines)
+
+
+@tool
+def get_audio_info(source: str) -> str:
+    """读取音频元信息：时长、编码格式、采样率、声道、码率、文件大小。
+
+    参数：
+      source  音频引用：会话临时音频 key（如 music.mp3）、聊天附件显示名
+              （如 03 芝华华.mp3）或资产相对路径
+
+    在切分（split_audio）或截取（clip_audio）前调用，可了解总时长以决定切分长度、
+    编码与采样率以判断是否需要转码。时长无法读取时返回「错误：」。
+    """
+    media, err = resolve_media_source(source, AUDIO_SUFFIXES, "音频")
+    if err:
+        return err
+    try:
+        info = ffmpeg.probe_audio_info(media["path"])
+    except ffmpeg.FFmpegError as e:
+        return f"错误：{e}"
+
+    lines = [f"音频信息：{source}"]
+    lines.append(f"  时长：{round(info['duration'], 2)} 秒")
+    if info["codec"]:
+        lines.append(f"  编码：{info['codec']}")
+    if info["sample_rate"]:
+        lines.append(f"  采样率：{info['sample_rate']} Hz")
+    if info["channel_layout"]:
+        layout = info["channel_layout"]
+        if info["channels"]:
+            layout += f"（{info['channels']} 声道）"
+        lines.append(f"  声道：{layout}")
+    if info["bitrate_kbps"]:
+        lines.append(f"  码率：{info['bitrate_kbps']} kbps")
+    try:
+        size = Path(media["path"]).stat().st_size
+        size_text = (f"{size / 1048576:.2f} MB" if size >= 1048576
+                     else f"{max(1, size // 1024)} KB")
+        lines.append(f"  文件大小：{size_text}")
+    except OSError:
+        pass
     return "\n".join(lines)
 
 
@@ -777,4 +820,4 @@ def merge_videos(sources: list[str], path: str = "") -> str:
 
 
 MEDIA_TOOLS = [split_audio, clip_audio, clip_video, extract_video_frames,
-               get_video_info, sort_media, merge_videos]
+               get_video_info, get_audio_info, sort_media, merge_videos]
