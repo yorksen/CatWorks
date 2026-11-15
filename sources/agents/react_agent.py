@@ -333,13 +333,13 @@ _IMAGE_TOOL_NAMES = {"generate_image", "edit_image"}
 _VIDEO_TOOL_NAMES = {
     "generate_video", "generate_video_frames", "generate_video_references",
 }
-# 媒体操作工具：提帧返回图片卡片、合并返回视频卡片，均按新增 metadata 下发
-_MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos"}
+# 媒体操作工具：提帧返回图片卡片，合并/截取返回视频或音频卡片，均按新增 metadata 下发
+_MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos", "clip_video", "clip_audio"}
 
 # 媒体类工具的关键入参：工具气泡只显示提示词摘要，会话日志另存这些字段，
 # 便于事后核对本次到底走了首帧模式还是参考图模式、引用了哪些素材、产物如何命名。
 _MEDIA_LOG_FIELDS = (
-    "source", "sources", "duration", "resolution", "ratio",
+    "source", "sources", "start_second", "duration", "resolution", "ratio",
     "first_frame", "last_frame", "references", "audio_url", "name",
     "segment_seconds", "which", "target_path", "path",
 )

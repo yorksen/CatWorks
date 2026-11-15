@@ -1,15 +1,14 @@
 #!/usr/bin/env python
-"""tools.py — 媒体操作 @tool：切分音频、提取首尾帧、排序、合并视频
+"""tools.py — 媒体操作 @tool：切分音频、截取音频/视频、提取视频帧、取视频信息、排序、合并视频
 
-职责单一：把「本地音频 → 编号切片 → 逐段参考生成 → 按编号合并」链路中
-与 LLM 交互的四个工具集中一处；实际编解码与路径规则分别复用
+职责单一：把「本地音频 → 编号切片 → 逐段参考生成 → 按编号合并」链路以及与
+视频片段处理相关的工具集中一处；实际编解码与路径规则分别复用
 sources/mediaops/ffmpeg.py 与 naming.py，避免与 Web 端右键菜单重复实现。
 
 所有路径都由 asset_paths.session_temp_root 与当前会话资产根实时解析，
 不保存任何模块级「当前会话」状态。
 """
 
-import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -86,20 +85,35 @@ def resolve_split_seconds(segment_seconds=0):
 
 # ===== 切分（工具与右键菜单共用底层实现）=====
 
+def _cleanup_segments(segments, out_dir):
+    """删除本次产出的切片；目录空了才移除，避免误删同目录的其它文件。"""
+    for p in segments:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    try:
+        Path(out_dir).rmdir()
+    except OSError:
+        pass
+
+
 def split_local_audio(src, out_dir, segment_seconds):
-    """把本地音频等长切到 out_dir（先清空重切），返回 (切片列表, 错误文案)。
+    """把本地音频等长切到 out_dir（先清空旧 seg_*.wav 再重切），返回 (切片列表, 错误文案)。
 
     实现为循环调用 ffmpeg.clip_media（audio_codec="pcm_s16le" 统一输出 wav），
-    是 ffmpeg 层唯一截取原语 clip_media 的批量包装。
+    是 ffmpeg 层音频截取原语 clip_media 的批量包装。
     """
     src = Path(src)
     out_dir = Path(out_dir)
     try:
-        if out_dir.exists():
-            shutil.rmtree(out_dir)
+        # 只清理旧的编号切片，不删除目录里的其它文件（path 可能指向已有资产目录）
+        if out_dir.is_dir():
+            for stale in out_dir.glob("seg_*.wav"):
+                stale.unlink()
         out_dir.mkdir(parents=True, exist_ok=True)
     except Exception as e:
-        return None, f"错误：清理旧切片目录失败：{type(e).__name__}: {e}"
+        return None, f"错误：清理旧切片失败：{type(e).__name__}: {e}"
 
     try:
         total = ffmpeg.probe_duration(src)
@@ -107,10 +121,7 @@ def split_local_audio(src, out_dir, segment_seconds):
         return None, f"错误：{e}"
 
     if total <= 0:
-        try:
-            shutil.rmtree(out_dir)
-        except OSError:
-            pass
+        _cleanup_segments([], out_dir)
         return None, "错误：音频时长为 0，无法切分。"
 
     segments = []
@@ -125,46 +136,45 @@ def split_local_audio(src, out_dir, segment_seconds):
             start += dur
             idx += 1
     except ffmpeg.FFmpegError as e:
-        for p in segments:
-            try:
-                p.unlink()
-            except OSError:
-                pass
-        try:
-            shutil.rmtree(out_dir)
-        except OSError:
-            pass
+        _cleanup_segments(segments, out_dir)
         return None, f"错误：{e}"
     except Exception as e:
-        for p in segments:
-            try:
-                p.unlink()
-            except OSError:
-                pass
-        try:
-            shutil.rmtree(out_dir)
-        except OSError:
-            pass
+        _cleanup_segments(segments, out_dir)
         return None, f"错误：音频切分失败：{type(e).__name__}: {e}"
 
     if not segments:
-        try:
-            shutil.rmtree(out_dir)
-        except OSError:
-            pass
+        _cleanup_segments([], out_dir)
         return None, "错误：音频切分后没有产出任何切片。"
     return segments, None
 
 
-def _split_out_dir(media):
-    """按来源解析切片目录：临时侧 audio_split/<源key无后缀>/，资产侧 <源stem>_splits/。"""
-    suffix = media["path"].suffix
-    if media["storage"] == "temp":
-        parts, _ = asset_paths.normalize_rel(media["ref"])
-        parts = parts or [media["path"].name]
-        last = Path(parts[-1])
-        return media["root"] / "audio_split" / Path(*parts[:-1]) / last.stem
-    return media["path"].parent / f"{media['path'].stem}_splits"
+def _split_out_dir(media, path):
+    """解析切片目录，返回 (目录, 归属根, storage, 错误文案)。
+
+    - `path` 留空 → 会话临时目录 `audio_split/<源引用去后缀>/`，随会话清理，不写资产；
+    - `path` 非空 → 视为资产相对目录，切片落到该目录并触发 file_ops。
+    """
+    if path:
+        asset_root, err = _asset_root_or_error()
+        if err:
+            return None, None, None, err
+        parts, err = asset_paths.normalize_rel(path)
+        if err or not parts:
+            return None, None, None, f"错误：切片目录不合法（{path}）。"
+        out_dir = Path(asset_root).joinpath(*parts)
+        try:
+            out_dir.resolve().relative_to(Path(asset_root).resolve())
+        except (ValueError, OSError):
+            return None, None, None, f"错误：切片目录越界（{path}）。"
+        return out_dir, Path(asset_root), "asset", None
+
+    temp_root, err = _session_root_or_error()
+    if err:
+        return None, None, None, err
+    parts, _ = asset_paths.normalize_rel(media["ref"])
+    parts = list(parts or [media["path"].name])
+    parts[-1] = Path(parts[-1]).stem
+    return Path(temp_root) / "audio_split" / Path(*parts), Path(temp_root), "temp", None
 
 
 def _segment_durations(segments):
@@ -179,7 +189,7 @@ def _segment_durations(segments):
 
 
 @tool
-def split_audio(source: str, segment_seconds: int = 0) -> str:
+def split_audio(source: str, segment_seconds: int = 0, path: str = "") -> str:
     """把本地音频按固定秒数切成编号子音频（seg_001.wav、seg_002.wav…）。
 
     参数：
@@ -187,13 +197,14 @@ def split_audio(source: str, segment_seconds: int = 0) -> str:
                       （如 "music/theme.mp3"）；支持 wav / mp3 / m4a / aac
       segment_seconds 切分长度（秒）；0/留空 = 按生效规则自动解析
                       （设置页「跟随模型」取当前视频模型音频上限，手动档位按设置值）
+      path            可选，资产相对目录。留空（默认）= 切片写进会话临时目录
+                      audio_split/<源引用去后缀>/，随会话清理、不写资产；
+                      只有用户明确要求「落盘 / 保存到资产」时才传。
 
-    输出统一转码为 wav，编号与源音频时间轴严格一一对应；同一源重复切分
-    会先清空旧切片目录再重切。返回正文按编号升序列出每个切片的 key/相对
-    路径与时长，作为后续逐段参考生成的唯一顺序依据。
-
-    切片默认写入会话临时目录（资产音频写在其文件旁的 <源stem>_splits/）；
-    均随会话/用户清理，不会自动落盘到资产。
+    输出统一转码为 wav，编号与源音频时间轴严格一一对应；同一目录重复切分
+    只清理旧的 seg_*.wav，不动目录里的其它文件。返回正文按编号升序列出每个
+    切片的 key/相对路径与时长，并明确标注存储位置（临时 / 资产），作为后续
+    逐段参考生成的唯一顺序依据。
     """
     media, err = resolve_media_source(source, AUDIO_SUFFIXES, "音频")
     if err:
@@ -201,7 +212,9 @@ def split_audio(source: str, segment_seconds: int = 0) -> str:
     seconds, err = resolve_split_seconds(segment_seconds)
     if err:
         return err
-    out_dir = _split_out_dir(media)
+    out_dir, root, storage, err = _split_out_dir(media, path)
+    if err:
+        return err
     segments, err = split_local_audio(media["path"], out_dir, seconds)
     if err:
         return err
@@ -211,11 +224,18 @@ def split_audio(source: str, segment_seconds: int = 0) -> str:
     except Exception:
         pass
     durations = _segment_durations(segments)
-    if media["storage"] == "asset":
-        _flag_file_ops({"tool": "split_audio", "path": asset_paths.rel_posix(media["root"], out_dir)})
-    rels = [asset_paths.rel_posix(media["root"], p) for p in segments]
+    dir_rel = asset_paths.rel_posix(root, out_dir)
+    rels = [asset_paths.rel_posix(root, p) for p in segments]
+    if storage == "asset":
+        _flag_file_ops({"tool": "split_audio", "path": dir_rel})
+    if storage == "asset":
+        where = f"输出位置：资产目录 {dir_rel}（已落盘，计入资产）"
+    else:
+        where = (f"输出位置：会话临时目录 {dir_rel}（未写入资产，随会话清理；"
+                 "需要长期保留请明确要求保存到资产）")
     lines = [
         f"已切分音频：{source}（共 {len(segments)} 段，切分长度 {seconds} 秒，源时长 {total} 秒）",
+        where,
         "切片清单（按编号升序，逐段参考请严格按此顺序）：",
     ]
     start = 0.0
@@ -228,39 +248,34 @@ def split_audio(source: str, segment_seconds: int = 0) -> str:
     return "\n".join(lines)
 
 
-# ===== 音频截取 =====
+# ===== 音频 / 视频截取 =====
 
 def clip_local_media(src, out_path, start_second, duration):
-    """截取本地媒体片段，返回 (输出 Path, 错误文案)。"""
+    """用流复制截取本地音频片段，返回 (输出 Path, 错误文案)。"""
     try:
         out = ffmpeg.clip_media(src, out_path, start_second, duration)
         return out, None
     except ffmpeg.FFmpegError as e:
         return None, f"错误：{e}"
     except Exception as e:
-        return None, f"错误：媒体截取失败：{type(e).__name__}: {e}"
+        return None, f"错误：音频截取失败：{type(e).__name__}: {e}"
 
 
-@tool
-def clip_media(source: str, start_second: float, duration: float, path: str = "") -> str:
-    """从音频或视频中截取指定时间段。
+def clip_local_video(src, out_path, start_second, duration):
+    """精确截取本地视频片段，返回 (输出 Path, 错误文案)。"""
+    try:
+        out = ffmpeg.clip_video(src, out_path, start_second, duration)
+        return out, None
+    except ffmpeg.FFmpegError as e:
+        return None, f"错误：{e}"
+    except Exception as e:
+        return None, f"错误：视频截取失败：{type(e).__name__}: {e}"
 
-    参数：
-      source       媒体引用：会话临时 key（音频如 "audio/my_bgm.mp3"、
-                   视频如 "videos/xxx.mp4"）或资产相对路径；音视频都支持
-      start_second 起始秒数（含）；支持小数秒（如 3.2），≥ 0
-      duration     截取时长（秒）；必须 > 0，建议不要超过 15 秒（参考音频上限）
-      path         可选。留空（默认）= 输出到会话临时目录 clips/；
-                   用户明确要求落盘时传资产相对路径
 
-    典型用途：参考音频场景中，用户告知「歌词从 3 秒开始」，用本工具先截出
-    纯歌词片段，再把截出的片段作为 generate_video 的 audio_url，可避免 wan3.0
-    在开头就跟着伴奏瞎唱。
-
-    失败返回「错误：」开头的中文说明，不留半成品。
-    """
-    media, err = resolve_media_source(
-        source, AUDIO_SUFFIXES + VIDEO_SUFFIXES, "媒体")
+def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
+                     tool_name, clip_fn, extra_note=""):
+    """音频/视频截取共用流程：解析引用、校验参数、决定落点、截取、记元数据。"""
+    media, err = resolve_media_source(source, suffixes, kind)
     if err:
         return err
     try:
@@ -273,16 +288,17 @@ def clip_media(source: str, start_second: float, duration: float, path: str = ""
     if dur <= 0:
         return f"错误：duration 必须大于 0，收到 {duration}。"
 
+    fallback_suffix = ".mp3" if kind == "音频" else ".mp4"
     want_asset = bool((path or "").strip())
     if want_asset:
         asset_root, err = _asset_root_or_error()
         if err:
             return err
         # 后缀跟随源文件（避免改封装格式引发额外转码）
-        suffix = media["path"].suffix or ".mp3"
+        suffix = media["path"].suffix or fallback_suffix
         target, err = asset_paths.resolve_output_target(
             asset_root, path, default_dir="clips", default_prefix="片段",
-            suffix=suffix, allowed_suffixes=AUDIO_SUFFIXES + VIDEO_SUFFIXES)
+            suffix=suffix, allowed_suffixes=suffixes)
         if err:
             return err
         target = _unique_path(target)
@@ -290,13 +306,13 @@ def clip_media(source: str, start_second: float, duration: float, path: str = ""
         temp_root, err = _session_root_or_error()
         if err:
             return err
-        suffix = media["path"].suffix or ".mp3"
+        suffix = media["path"].suffix or fallback_suffix
         stem = media["path"].stem
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         target = _unique_path(
             temp_root / "clips" / f"{stem}_{stamp}{suffix}")
 
-    clipped, err = clip_local_media(media["path"], target, start_s, dur)
+    clipped, err = clip_fn(media["path"], target, start_s, dur)
     if err:
         return err
 
@@ -308,14 +324,14 @@ def clip_media(source: str, start_second: float, duration: float, path: str = ""
     root = asset_root if want_asset else temp_root
     rel = asset_paths.rel_posix(root, clipped)
     if want_asset:
-        _flag_file_ops({"tool": "clip_media", "path": rel})
+        _flag_file_ops({"tool": tool_name, "path": rel})
     try:
         real_dur = round(ffmpeg.probe_duration(clipped), 2)
     except Exception:
         real_dur = round(dur, 2)
 
-    _append_metadata({
-        "tool": "clip_media",
+    meta = {
+        "tool": tool_name,
         "clip": {
             "path": rel,
             "storage": "asset" if want_asset else "temp",
@@ -324,17 +340,85 @@ def clip_media(source: str, start_second: float, duration: float, path: str = ""
             "duration": real_dur,
             "size_bytes": size_bytes,
         },
-    })
+    }
+    card = {
+        "path": rel,
+        "storage": "asset" if want_asset else "temp",
+        "duration": real_dur,
+        "size_bytes": size_bytes,
+    }
+    if kind == "视频":
+        # 前端按 metadata.videos 渲染视频卡片
+        meta["videos"] = [{**card, "prompt": "视频截取"}]
+    else:
+        # 前端按 metadata.audios 渲染音频卡片
+        meta["audios"] = [dict(card)]
+    _append_metadata(meta)
 
     lines = [
-        f"已截取媒体片段（{'已保存到资产' if want_asset else '临时'}）：",
+        f"已截取{kind}片段（{'已保存到资产' if want_asset else '临时'}）：",
         f"  源：{source}",
         f"  时间段：{round(start_s, 2)}s–{round(start_s + dur, 2)}s（请求时长 {round(dur, 2)}s，实际 {real_dur}s）",
         f"  输出：{rel}",
     ]
+    if extra_note:
+        lines.append(f"  {extra_note}")
     if not want_asset:
         lines.append("提示：这是本次会话的临时结果，随会话清理；如需长期保存，请要求保存到资产目录。")
     return "\n".join(lines)
+
+
+@tool
+def clip_audio(source: str, start_second: float, duration: float, path: str = "") -> str:
+    """从音频中截取指定时间段（流复制，无损）。
+
+    参数：
+      source       音频引用：会话临时 key（如 "audio/my_bgm.mp3"）或资产相对路径；
+                   支持 .wav / .mp3 / .m4a / .aac
+      start_second 起始秒数（含）；支持小数秒（如 3.2），≥ 0
+      duration     截取时长（秒）；必须 > 0，建议不要超过 15 秒（参考音频上限）
+      path         可选。留空（默认）= 输出到会话临时目录 clips/；
+                   用户明确要求落盘时传资产相对路径
+
+    典型用途：参考音频场景中，用户告知「歌词从 3 秒开始」，用本工具先截出
+    纯歌词片段，再把截出的片段作为 generate_video 的 audio_url，可避免 wan3.0
+    在开头就跟着伴奏瞎唱。
+
+    实现为 -c copy 无损复制原音频流，速度快且不损失音质；音频帧粒度小，
+    截取误差约 20ms，可忽略。截取视频片段请用 clip_video。
+
+    失败返回「错误：」开头的中文说明，不留半成品。
+    """
+    return _clip_media_impl(
+        source, start_second, duration, path,
+        suffixes=AUDIO_SUFFIXES, kind="音频", tool_name="clip_audio",
+        clip_fn=clip_local_media)
+
+
+@tool
+def clip_video(source: str, start_second: float, duration: float, path: str = "") -> str:
+    """从视频中截取指定时间段，起点与时长按帧对齐，保留音频轨。
+
+    参数：
+      source       视频引用：会话临时 key（如 "videos/xxx.mp4"）或资产相对路径；
+                   支持 .mp4 / .m4v
+      start_second 起始秒数（含）；支持小数秒（如 2.5），≥ 0
+      duration     截取时长（秒）；必须 > 0
+      path         可选。留空（默认）= 输出到会话临时目录 clips/；
+                   用户明确要求落盘时传资产相对路径
+
+    视频轨会重编码（libx264 veryfast），因此能从任意时间点精确起切：起点误差
+    不超过 1 帧（帧率越高越精确），时长按帧对齐；音频轨优先无损复制，格式
+    不兼容时自动降级重编码，音画同步与原片一致。
+
+    适用：为相邻片段准备衔接素材、截取某个镜头单独复用、裁掉片头片尾。
+    失败返回「错误：」开头的中文说明，不留半成品。
+    """
+    return _clip_media_impl(
+        source, start_second, duration, path,
+        suffixes=VIDEO_SUFFIXES, kind="视频", tool_name="clip_video",
+        clip_fn=clip_local_video,
+        extra_note="精度：起始按帧对齐（误差 ≤ 1 帧），音频轨已保留。")
 
 
 # ===== 首尾帧提取 =====
@@ -522,7 +606,7 @@ def get_video_info(source: str) -> str:
     参数：
       source  视频引用：会话临时视频 key（videos/….mp4）或资产相对路径
 
-    在抽帧（at:/frame:）或截取（clip_media）前调用，可了解视频时长以选择
+    在抽帧（at:/frame:）或截取视频（clip_video）前调用，可了解视频时长以选择
     合法时间点、分辨率与帧率以判断画面规格。估算总帧数 = round(时长 × 帧率)，
     部分容器/编码无法解析帧率时该项不显示。
     """
@@ -692,4 +776,5 @@ def merge_videos(sources: list[str], path: str = "") -> str:
     return "\n".join(lines)
 
 
-MEDIA_TOOLS = [split_audio, clip_media, extract_video_frames, get_video_info, sort_media, merge_videos]
+MEDIA_TOOLS = [split_audio, clip_audio, clip_video, extract_video_frames,
+               get_video_info, sort_media, merge_videos]

@@ -131,6 +131,7 @@ def test_split_temp_audio_outputs_numbered_segments(env, monkeypatch):
     _fake_split(monkeypatch, tools, 3)
     out = tools.split_audio.invoke({"source": "music.mp3"})
     assert out.startswith("已切分音频")
+    assert "会话临时目录" in out and "未写入资产" in out
     assert "seg_001.wav" in out and "seg_003.wav" in out
     assert "1. " in out and "3. " in out
     d = session_files / "s1" / "audio_split" / "music"
@@ -139,17 +140,33 @@ def test_split_temp_audio_outputs_numbered_segments(env, monkeypatch):
     assert ctx._file_ops_list() == []
 
 
-def test_split_asset_audio_writes_splits_dir_and_flags(env, monkeypatch):
-    tools, ctx, assets, _ = env
+def test_split_asset_audio_defaults_to_temp_without_landing(env, monkeypatch):
+    """资产音频默认也切到会话临时目录，不得静默写入资产（用户说「不落盘」时尤其如此）。"""
+    tools, ctx, assets, session_files = env
     src = assets / "music" / "theme.mp3"
     src.parent.mkdir(parents=True)
     src.write_bytes(b"ID3")
     _fake_split(monkeypatch, tools, 2)
     out = tools.split_audio.invoke({"source": "music/theme.mp3"})
-    assert "music/theme_splits/seg_001.wav" in out
+    assert "会话临时目录" in out and "未写入资产" in out
+    assert "audio_split/music/theme/seg_001.wav" in out
+    assert (session_files / "s1" / "audio_split" / "music" / "theme" / "seg_002.wav").is_file()
+    assert not (assets / "music" / "theme_splits").exists()
+    assert ctx._file_ops_list() == []
+
+
+def test_split_asset_audio_path_writes_asset_and_flags(env, monkeypatch):
+    tools, ctx, assets, _ = env
+    src = assets / "music" / "theme.mp3"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"ID3")
+    _fake_split(monkeypatch, tools, 2)
+    out = tools.split_audio.invoke({"source": "music/theme.mp3",
+                                    "path": "music/theme_splits"})
+    assert "资产目录 music/theme_splits" in out and "已落盘" in out
     assert (assets / "music" / "theme_splits" / "seg_002.wav").is_file()
     ops = ctx._file_ops_list()
-    assert ops and ops[0]["path"].startswith("music/theme_splits")
+    assert ops and ops[0]["path"] == "music/theme_splits"
 
 
 def test_split_rejects_non_audio(env):
@@ -407,6 +424,153 @@ def test_get_video_info_rejects_non_video(env):
     f.write_text("x", encoding="utf-8")
     out = tools.get_video_info.invoke({"source": "a.txt"})
     assert out.startswith("错误")
+
+
+# ---- clip_audio / clip_video ----
+
+def _patch_clip(monkeypatch, tools):
+    """替身：分别记录音频/视频截取的入参，避免依赖真实 ffmpeg。"""
+    from pathlib import Path
+
+    calls = {"audio": [], "video": []}
+
+    def _make(kind, payload):
+        def fake(src, out_path, start_second, duration):
+            calls[kind].append((Path(src).name, float(start_second), float(duration)))
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(payload)
+            return out_path, None
+        return fake
+
+    monkeypatch.setattr(tools, "clip_local_media", _make("audio", b"RIFF" + b"\x00" * 20))
+    monkeypatch.setattr(tools, "clip_local_video", _make("video", MP4_BYTES))
+    monkeypatch.setattr(tools.ffmpeg, "probe_duration", lambda p: 2.0)
+    return calls
+
+
+def test_clip_audio_temp_passes_params_and_metadata(env, monkeypatch):
+    tools, ctx, assets, session_files = env
+    audio = assets / "audio" / "bgm.mp3"
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"ID3" + b"\x00" * 16)
+    calls = _patch_clip(monkeypatch, tools)
+    out = tools.clip_audio.invoke({
+        "source": "audio/bgm.mp3", "start_second": 3.2, "duration": 5.0})
+    assert "已截取音频片段（临时）" in out
+    assert calls["audio"] == [("bgm.mp3", 3.2, 5.0)]
+    assert calls["video"] == []
+    clip_file = next((session_files / "s1" / "clips").glob("bgm_*.mp3"))
+    assert clip_file.is_file()
+    meta = ctx._metadata_list()[0]
+    assert meta["tool"] == "clip_audio"
+    assert meta["clip"]["storage"] == "temp"
+    assert meta["clip"]["start_second"] == 3.2
+    assert "videos" not in meta
+    # 音频截取结果下发音频卡片，聊天窗口才能直接播放
+    auds = meta["audios"]
+    assert len(auds) == 1
+    assert auds[0]["storage"] == "temp"
+    assert auds[0]["path"].endswith(".mp3")
+    assert auds[0]["duration"] == 2.0
+    assert ctx._file_ops_list() == []
+
+
+def test_clip_audio_asset_path_flags_file_ops(env, monkeypatch):
+    tools, ctx, assets, _ = env
+    audio = assets / "audio" / "bgm.mp3"
+    audio.parent.mkdir(parents=True)
+    audio.write_bytes(b"ID3" + b"\x00" * 16)
+    _patch_clip(monkeypatch, tools)
+    out = tools.clip_audio.invoke({
+        "source": "audio/bgm.mp3", "start_second": 0, "duration": 4,
+        "path": "clips/"})
+    assert "已保存到资产" in out
+    meta = ctx._metadata_list()[0]
+    assert meta["clip"]["storage"] == "asset"
+    assert meta["clip"]["path"].startswith("clips/")
+    ops = ctx._file_ops_list()
+    assert ops and ops[0]["tool"] == "clip_audio"
+
+
+def test_clip_audio_rejects_video_source(env):
+    tools, _, assets, _ = env
+    v = assets / "videos" / "clip.mp4"
+    v.parent.mkdir(parents=True)
+    v.write_bytes(MP4_BYTES)
+    out = tools.clip_audio.invoke({
+        "source": "videos/clip.mp4", "start_second": 0, "duration": 1})
+    assert out.startswith("错误")
+
+
+def test_clip_video_temp_passes_params_and_note(env, monkeypatch):
+    tools, ctx, assets, session_files = env
+    video = assets / "videos" / "clip.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+    calls = _patch_clip(monkeypatch, tools)
+    out = tools.clip_video.invoke({
+        "source": "videos/clip.mp4", "start_second": 1.5, "duration": 2.0})
+    assert "已截取视频片段（临时）" in out
+    assert "精度：起始按帧对齐" in out and "音频轨已保留" in out
+    assert calls["video"] == [("clip.mp4", 1.5, 2.0)]
+    assert calls["audio"] == []
+    clip_file = next((session_files / "s1" / "clips").glob("clip_*.mp4"))
+    assert clip_file.is_file()
+    meta = ctx._metadata_list()[0]
+    assert meta["tool"] == "clip_video"
+    assert meta["clip"]["storage"] == "temp"
+    # 视频截取结果下发视频卡片，聊天窗口才能直接播放
+    vids = meta["videos"]
+    assert len(vids) == 1
+    assert vids[0]["storage"] == "temp"
+    assert vids[0]["path"].endswith(".mp4")
+    assert vids[0]["duration"] == 2.0
+
+
+def test_clip_metadata_forwarded_to_frontend():
+    """clip_video / clip_audio 必须在 _MEDIA_TOOL_NAMES 中，metadata 才会随 tool_result 下发。"""
+    from sources.agents import react_agent
+    assert "clip_video" in react_agent._MEDIA_TOOL_NAMES
+    assert "clip_audio" in react_agent._MEDIA_TOOL_NAMES
+
+
+def test_clip_video_asset_path_flags_file_ops(env, monkeypatch):
+    tools, ctx, assets, _ = env
+    video = assets / "videos" / "clip.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+    _patch_clip(monkeypatch, tools)
+    out = tools.clip_video.invoke({
+        "source": "videos/clip.mp4", "start_second": 0.5, "duration": 1.5,
+        "path": "clips/裁切/"})
+    assert "已保存到资产" in out
+    meta = ctx._metadata_list()[0]
+    assert meta["clip"]["path"].endswith(".mp4")
+    ops = ctx._file_ops_list()
+    assert ops and ops[0]["tool"] == "clip_video"
+
+
+def test_clip_video_rejects_audio_source(env):
+    tools, _, assets, _ = env
+    a = assets / "audio" / "bgm.mp3"
+    a.parent.mkdir(parents=True)
+    a.write_bytes(b"ID3" + b"\x00" * 16)
+    out = tools.clip_video.invoke({
+        "source": "audio/bgm.mp3", "start_second": 0, "duration": 1})
+    assert out.startswith("错误")
+
+
+def test_clip_invalid_time_args(env, monkeypatch):
+    tools, _, assets, _ = env
+    v = assets / "videos" / "clip.mp4"
+    v.parent.mkdir(parents=True)
+    v.write_bytes(MP4_BYTES)
+    calls = _patch_clip(monkeypatch, tools)
+    for start, dur in ((-1, 1), (0, 0), (0, -2)):
+        out = tools.clip_video.invoke({
+            "source": "videos/clip.mp4", "start_second": start, "duration": dur})
+        assert out.startswith("错误"), (start, dur)
+    assert calls["video"] == []
 
 
 # ---- 配置归一 ----
