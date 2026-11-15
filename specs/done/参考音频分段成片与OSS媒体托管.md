@@ -205,6 +205,32 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
   它输出的是视频，不能直接当 `audio_url` 使用（需要音频参考时用 `clip_audio`）。
 - 失败返回「错误：」开头中文说明，不留半成品。临时产出随会话清理，资产产出触发 `file_ops`。
 
+**3.8b `extract_video_audio(source, start_second, duration, path="")`（@tool，从视频提取音频）**
+
+- 用途：从指定视频的指定位置截取指定长度的音频，丢弃画面，输出独立音频文件；
+  用于把成片里的 BGM、台词、歌声单独取出复用（可直接作为 `generate_video` 的 `audio_url`）。
+  只需要画面片段时用 `clip_video`（§3.8），不要拿视频文件当音频引用。
+- 参数与 §3.8 一致（`source` / `start_second` / `duration` / `path`），差异在于：
+  - `source` 只接受 `VIDEO_SUFFIXES`（.mp4/.m4v），传音频返回「错误：」且不调用 ffmpeg；
+  - 输出后缀由 `path` 决定：`.mp3`（默认）/ `.wav` / `.m4a` / `.aac`；`path` 后缀不是音频后缀
+    （如 `a.mp4`）或没有后缀时，按默认 `.mp3` 归一；
+  - `path` 留空 → 输出到会话临时目录 `SessionFiles/<sid>/clips/<源文件名>_<时间戳>.<后缀>`；
+    传资产相对路径 → 落盘到资产目录（`file_ops` 刷新资产树），同名自动避让。
+- 底层：调 `ffmpeg.extract_audio`，`-ss` 前置定位 + `-map 0:a:0 -vn`，丢弃视频轨：
+  - `.m4a` 优先 `-c:a copy` 无损复制，容器/编码不兼容时自动降级 `-c:a aac -b:a 192k`；
+  - `.wav` 转 `pcm_s16le`；`.mp3` 转 `libmp3lame 192k`；`.aac`（ADTS 裸流）统一转码
+    （复制后 ffmpeg 会把时长估错，实测 1.5 秒读成 2.51 秒）；
+  - 不加 `-avoid_negative_ts make_zero`：与「`-ss` 前置 + 流复制」同用会把输出时长撑长；
+  - 视频没有音频轨时返回「错误：该视频没有音频轨，无法提取音频。」，不留半成品。
+- 返回正文以「已提取音频片段（临时/已保存到资产）」开头，含源、时间段、请求时长与实际时长、
+  输出相对路径，并附「已丢弃视频轨，仅保留音频；输出格式按路径后缀（.mp3 默认 / .wav / .m4a / .aac）」。
+- `metadata.tool == "extract_video_audio"`，`metadata.clip` 结构不变，并写入 `metadata.audios`
+  卡片（`path/storage/duration/size_bytes`）；已纳入 `react_agent._MEDIA_TOOL_NAMES`，
+  聊天窗口直接渲染可播放的音频卡片（临时结果带「临时」标记）。
+- 典型使用流程（视频取音频）：用户要求「把这个视频第 3 秒开始的 5 秒音乐取出来做参考音频」→
+  调 `extract_video_audio(source="videos/xxx.mp4", start_second=3, duration=5)`，
+  需要落盘时再传 `path="audio/xxx.mp3"`；不确定视频时长时先调 `get_video_info`。
+
 **3.9 提示词引导**
 
 - `video_gen_guide` / `_VIDEO_OPS_GUIDE` 新增「参考音频时序对齐（关键）」章节：
@@ -213,6 +239,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
   3. 拿到时间戳后，**用 `clip_audio`（§3.8）先截出要让模型对齐的那段**，再把截出的片段作为 `audio_url`；片段开头即歌词第一字，模型自然从视频第 0 秒开始对齐唱歌，不会错位。
   4. 如果用户明确要「整段音频做背景配乐」，直接用完整音频 + 在 prompt 里写清楚时序（如「前奏阶段角色不开口、歌词从第 N 秒开始张嘴唱歌」）。
   5. 需要从视频取画面片段（裁片头片尾、截某个镜头）时用 `clip_video`（§3.8），起点按帧对齐、音频轨保留；它输出视频，不能直接当 `audio_url`。
+  6. 只想从视频里取声音（BGM / 台词 / 歌声）时用 `extract_video_audio`（§3.8b），输出 mp3（默认）或按 `path` 后缀输出 wav/m4a/aac，取出的音频可直接作为 `audio_url`。
 - `video_gen_guide` 新增「长音频分段成片流程」：
   1. 用户要求按本地音频（聊天上传/资产文件）生成视频时，先 `split_audio` 切分（长度默认跟随当前视频模型画像的音频上限，用户在设置页选了具体秒数则按该值）；
   2. **需要逐段引用或合并前，先调用 `sort_media` 对相关子音频/子视频排序**，以工具返回的顺序清单为准，不得自行推断顺序；
@@ -301,6 +328,8 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - [x] AC-12i `get_audio_info(source)`：返回时长、编码、采样率、声道（含声道数）、码率、文件大小；非音频/时长无法解析 → 「错误：」开头。
 - [x] AC-12j 媒体引用按显示名兜底（所有媒体工具共用 `resolve_media_source`：`split_audio`、`clip_audio`、`clip_video`、`extract_video_frames`、`get_video_info`、`get_audio_info`、`sort_media`、`merge_videos`、视频生成的参考音频）：聊天附件（落盘为 `<stem>.<hash8><ext>`）与 `videos/` 等子目录下的临时文件，传显示文件名即可解析；同名文件多处存在时报「匹配到多个文件」并列出候选，要求传完整相对路径。
 - [x] AC-12h 类型互斥：`clip_audio` 传视频 / `clip_video` 传音频 → 「错误：」开头，不调用 ffmpeg；`start_second < 0`、`duration ≤ 0` → 同样报错且不产生文件。
+- [x] AC-12j `extract_video_audio`：只接受视频后缀（.mp4/.m4v），调 `ffmpeg.extract_audio` 丢弃视频轨提取音频；`path` 留空时产出 `SessionFiles/<sid>/clips/<源文件名>_<时间戳>.mp3`，`path` 后缀为 .wav/.m4a/.aac 时按该格式输出、非音频后缀或无名后缀归一为 .mp3；返回正文以「已提取音频片段（临时/已保存到资产）」开头并含「已丢弃视频轨」，`metadata.tool == "extract_video_audio"`，`metadata.audios[0]` 带 `path/storage/duration` 并随 `tool_result` 下发；资产落盘刷新 `file_ops`，传音频源/非法时间参数 → 「错误：」且不调用 ffmpeg。
+- [x] AC-12k `ffmpeg.extract_audio` 编码策略：`.m4a` 先 `-c:a copy`、失败降级 `aac 192k`；`.wav` 转 `pcm_s16le`；`.mp3` 转 `libmp3lame 192k`；`.aac` 统一转码（复制会把时长估错）；视频无音频轨 → 「错误：该视频没有音频轨，无法提取音频。」且不留半成品。
 
 **OSS 即传即删链路**
 
@@ -350,7 +379,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 
 **新增**
 
-- `sources/mediaops/__init__.py`、`sources/mediaops/ffmpeg.py`（时长/规格探测 `probe_duration` / `probe_video_info` + 两条截取原语：`clip_media` 流复制（音频）与 `clip_video` 视频轨重编码（音频优先 copy、失败降级 aac，帧级精确）+ 首尾帧与 `at_seconds` / `frame_index` 提取 + concat demuxer 合并）、`sources/mediaops/naming.py`（自然排序）、`sources/mediaops/resolve.py`（媒体引用解析）、`sources/mediaops/tools.py`（`split_audio` 等长切分 → 循环调 `ffmpeg.clip_media`、`clip_audio` / `clip_video` 两个截取 @tool、`extract_video_frames`（which 支持 `first|last|both|at:<秒>|frame:<N>`，返回正文含视频时长，越界校验）、`get_video_info`、`sort_media`、`merge_videos`）
+- `sources/mediaops/__init__.py`、`sources/mediaops/ffmpeg.py`（时长/规格探测 `probe_duration` / `probe_video_info` + 两条截取原语：`clip_media` 流复制（音频）与 `clip_video` 视频轨重编码（音频优先 copy、失败降级 aac，帧级精确）+ `extract_audio` 视频转音频（丢视频轨，按输出后缀选编码）+ 首尾帧与 `at_seconds` / `frame_index` 提取 + concat demuxer 合并）、`sources/mediaops/naming.py`（自然排序）、`sources/mediaops/resolve.py`（媒体引用解析）、`sources/mediaops/tools.py`（`split_audio` 等长切分 → 循环调 `ffmpeg.clip_media`、`clip_audio` / `clip_video` 两个截取 @tool、`extract_video_audio`（从视频提取音频）、`extract_video_frames`（which 支持 `first|last|both|at:<秒>|frame:<N>`，返回正文含视频时长，越界校验）、`get_video_info`、`sort_media`、`merge_videos`）
 - `sources/osshost/__init__.py`、`sources/osshost/client.py`（连接测试/创建、上传、删除）
 - `test_cases/mediaops/test_mediaops_tools.py`（编号/切分/排序/合并/提帧/配置归一）
 - `test_cases/osshost/test_oss_client.py`（配置归一、缺项、签名 URL）

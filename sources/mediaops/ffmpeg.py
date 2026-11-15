@@ -334,6 +334,68 @@ def clip_video(src, out_path, start_second, duration):
     raise FFmpegError(f"视频截取失败：{last_error}")
 
 
+# 输出后缀 → 音频编码参数（仅 -c:a 之后的参数；仅在无法无损复制或必须转码时使用）
+_AUDIO_ENCODE_ARGS = {
+    ".wav": ["pcm_s16le"],
+    ".mp3": ["libmp3lame", "-b:a", "192k"],
+}
+
+
+def extract_audio(src, out_path, start_second, duration):
+    """从视频中提取指定时间段的音频（丢弃视频轨），输出为独立音频文件。
+
+    m4a 容器与源音频编码兼容时优先 `-c:a copy` 无损复制，不兼容自动降级 AAC 192k；
+    wav 统一转 PCM，mp3 / aac 统一转 AAC 192k。`-ss` 放在 `-i` 之前由索引层定位，
+    音频帧粒度小，起点误差可忽略。
+
+    Args:
+        src: 输入视频路径
+        out_path: 输出音频路径（后缀决定编码：.wav / .mp3 / .m4a / .aac）
+        start_second: 起始秒数（含）；支持小数
+        duration: 截取时长（秒）；必须 > 0
+
+    Returns:
+        输出文件 Path
+
+    Raises:
+        FFmpegError: 参数非法、视频无音频轨或 ffmpeg 执行失败；失败时清理半成品
+    """
+    start, dur = _clip_time_range(start_second, duration)
+
+    src = Path(src)
+    out_path = Path(out_path)
+    if not src.is_file():
+        raise FFmpegError(f"源文件不存在：{src}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    suffix = out_path.suffix.lower()
+    # 不加 -avoid_negative_ts make_zero：与「-ss 前置 + 流复制」同时使用时会把
+    # 输出时长撑长（实测请求 1.5s 产出 2.51s），前置定位本身已重置时间戳
+    base = ["-y", "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
+            "-map", "0:a:0", "-vn"]
+    # 只有 m4a 容器能从流复制中读出正确时长；.aac（ADTS 裸流）复制后时长会被
+    # 错误估算（实测 1.5s 读成 2.51s），统一转码
+    if suffix == ".m4a":
+        attempts = [["copy"], ["aac", "-b:a", "192k"]]
+    else:
+        attempts = [_AUDIO_ENCODE_ARGS.get(suffix, ["aac", "-b:a", "192k"])]
+
+    last_error = ""
+    for attempt in attempts:
+        args = base + ["-c:a", *attempt, str(out_path)]
+        code, out = _run(args, timeout=1800)
+        if code == 0 and out_path.is_file():
+            return out_path
+        last_error = _last_error_line(out)
+        try:
+            out_path.unlink()
+        except OSError:
+            pass
+        if "matches no streams" in out or "does not contain any stream" in out:
+            raise FFmpegError("该视频没有音频轨，无法提取音频。")
+    raise FFmpegError(f"音频提取失败：{last_error}")
+
+
 def merge_videos(paths, out_path):
     """按给定顺序合并视频；优先无损 copy，失败自动降级重编码。
 

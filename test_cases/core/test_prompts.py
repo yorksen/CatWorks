@@ -78,6 +78,7 @@ def test_video_prompt_always_appended():
     assert "已有材料必须优先复用" in p and "read_file" in p
     # AC-33b：分段时长规则必须进入系统提示词，避免把总时长塞给单段
     assert "clip_audio" in p and "clip_video" in p
+    assert "extract_video_audio" in p
     assert "单次时长不得超过本次传入的音频片段长度" in p
     assert "18 秒" in p and "merge_videos" in p
 

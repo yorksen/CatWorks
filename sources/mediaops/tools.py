@@ -272,9 +272,26 @@ def clip_local_video(src, out_path, start_second, duration):
         return None, f"错误：视频截取失败：{type(e).__name__}: {e}"
 
 
+def extract_local_video_audio(src, out_path, start_second, duration):
+    """从本地视频中提取音频片段，返回 (输出 Path, 错误文案)。"""
+    try:
+        out = ffmpeg.extract_audio(src, out_path, start_second, duration)
+        return out, None
+    except ffmpeg.FFmpegError as e:
+        return None, f"错误：{e}"
+    except Exception as e:
+        return None, f"错误：视频音频提取失败：{type(e).__name__}: {e}"
+
+
 def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
-                     tool_name, clip_fn, extra_note=""):
-    """音频/视频截取共用流程：解析引用、校验参数、决定落点、截取、记元数据。"""
+                     tool_name, clip_fn, extra_note="", action="截取",
+                     output_suffixes=None, default_output_suffix=""):
+    """音频/视频截取共用流程：解析引用、校验参数、决定落点、截取、记元数据。
+
+    output_suffixes 非空时表示「源类型与输出类型不同」（如从视频提取音频）：
+    用户 path 的后缀命中该白名单就按此后缀输出，否则用 default_output_suffix；
+    留空则沿用源文件后缀（截取音频仍是音频、截取视频仍是视频）。
+    """
     media, err = resolve_media_source(source, suffixes, kind)
     if err:
         return err
@@ -290,15 +307,22 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
 
     fallback_suffix = ".mp3" if kind == "音频" else ".mp4"
     want_asset = bool((path or "").strip())
+
+    def _output_suffix():
+        if not output_suffixes:
+            return media["path"].suffix or fallback_suffix
+        given = Path((path or "").strip()).suffix.lower()
+        return given if given in output_suffixes else default_output_suffix
+
     if want_asset:
         asset_root, err = _asset_root_or_error()
         if err:
             return err
-        # 后缀跟随源文件（避免改封装格式引发额外转码）
-        suffix = media["path"].suffix or fallback_suffix
+        # 后缀跟随源文件（避免改封装格式引发额外转码）；提取音频时按输出格式白名单
+        suffix = _output_suffix()
         target, err = asset_paths.resolve_output_target(
             asset_root, path, default_dir="clips", default_prefix="片段",
-            suffix=suffix, allowed_suffixes=suffixes)
+            suffix=suffix, allowed_suffixes=output_suffixes or suffixes)
         if err:
             return err
         target = _unique_path(target)
@@ -306,7 +330,7 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
         temp_root, err = _session_root_or_error()
         if err:
             return err
-        suffix = media["path"].suffix or fallback_suffix
+        suffix = _output_suffix()
         stem = media["path"].stem
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         target = _unique_path(
@@ -356,7 +380,7 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
     _append_metadata(meta)
 
     lines = [
-        f"已截取{kind}片段（{'已保存到资产' if want_asset else '临时'}）：",
+        f"已{action}{kind}片段（{'已保存到资产' if want_asset else '临时'}）：",
         f"  源：{source}",
         f"  时间段：{round(start_s, 2)}s–{round(start_s + dur, 2)}s（请求时长 {round(dur, 2)}s，实际 {real_dur}s）",
         f"  输出：{rel}",
@@ -419,6 +443,33 @@ def clip_video(source: str, start_second: float, duration: float, path: str = ""
         suffixes=VIDEO_SUFFIXES, kind="视频", tool_name="clip_video",
         clip_fn=clip_local_video,
         extra_note="精度：起始按帧对齐（误差 ≤ 1 帧），音频轨已保留。")
+
+
+@tool
+def extract_video_audio(source: str, start_second: float, duration: float,
+                        path: str = "") -> str:
+    """从视频中提取指定时间段的音频（丢弃画面），输出为独立音频文件。
+
+    参数：
+      source       视频引用：会话临时 key（如 "videos/xxx.mp4"）、聊天附件显示名
+                   或资产相对路径；支持 .mp4 / .m4v
+      start_second 起始秒数（含）；支持小数秒（如 2.5），≥ 0
+      duration     截取时长（秒）；必须 > 0
+      path         可选。留空（默认）= 输出到会话临时目录 clips/；
+                   用户明确要求保存时传资产相对路径，后缀决定格式：
+                   .mp3（默认，192k）/ .wav（PCM 无损）/ .m4a / .aac
+                   （m4a 与源编码兼容时优先无损复制）
+
+    适用：从成片里取 BGM、台词或歌声片段，作为 generate_video 的参考音频，
+    或单独留档；只需要画面片段请用 clip_video。
+    失败返回「错误：」开头的中文说明，不留半成品。
+    """
+    return _clip_media_impl(
+        source, start_second, duration, path,
+        suffixes=VIDEO_SUFFIXES, kind="音频", tool_name="extract_video_audio",
+        clip_fn=extract_local_video_audio, action="提取",
+        output_suffixes=AUDIO_SUFFIXES, default_output_suffix=".mp3",
+        extra_note="说明：已丢弃视频轨，仅保留音频；输出格式按路径后缀（.mp3 默认 / .wav / .m4a / .aac）。")
 
 
 # ===== 首尾帧提取 =====
@@ -819,5 +870,6 @@ def merge_videos(sources: list[str], path: str = "") -> str:
     return "\n".join(lines)
 
 
-MEDIA_TOOLS = [split_audio, clip_audio, clip_video, extract_video_frames,
-               get_video_info, get_audio_info, sort_media, merge_videos]
+MEDIA_TOOLS = [split_audio, clip_audio, clip_video, extract_video_audio,
+               extract_video_frames, get_video_info, get_audio_info,
+               sort_media, merge_videos]

@@ -335,6 +335,7 @@ def test_guide_mentions_storage_and_audio_rules(env):
     assert "单次生成时长绝对不得超过本次传入的 audio_url 片段长度" in text
     assert "15 秒和 3 秒" in text and "merge_videos" in text
     assert "clip_audio" in text and "clip_video" in text
+    assert "extract_video_audio" in text
 
 
 # ---- 事后落盘（save_video_to_assets） ----

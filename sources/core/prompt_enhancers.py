@@ -413,17 +413,20 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 7) clip_video(source, start_second, duration, path="") —— 从视频中截取指定时间段，
    起点与时长按帧对齐、音频轨保留（起点误差 ≤ 1 帧）；用于裁掉片头片尾、
    截取某个镜头单独复用，或为后续片段准备衔接素材。
-8) sort_media(sources) —— 按文件名编号自然排序，返回可照抄的升序清单（引用/合并前必须先调用）。
-9) extract_video_frames(source, which="both", path="") —— 提取视频帧 PNG。
+8) extract_video_audio(source, start_second, duration, path="") —— 从视频中提取指定
+   时间段的音频、丢弃画面，输出独立音频文件（.mp3 默认 / .wav / .m4a / .aac）；
+   用于把成片里的 BGM、台词或歌声单独取出复用。
+9) sort_media(sources) —— 按文件名编号自然排序，返回可照抄的升序清单（引用/合并前必须先调用）。
+10) extract_video_frames(source, which="both", path="") —— 提取视频帧 PNG。
    which 取值：first / last / both（默认）/ at:<秒>（如 at:2.5，支持小数）
    / frame:<N>（0-based 帧序号，如 frame:0 即首帧）。
    返回正文含视频时长，便于选择 at:<秒> 的合法范围。
-10) merge_videos(sources, path="") —— 把编号子视频按文件名升序合并为长视频。
-11) get_video_info(source) —— 读取视频时长、分辨率、帧率、码率、估算总帧数，
-    clip_video / 抽帧前调用可了解画面规格与合法时间范围。
-12) get_audio_info(source) —— 读取音频时长、编码、采样率、声道、码率、文件大小，
+11) merge_videos(sources, path="") —— 把编号子视频按文件名升序合并为长视频。
+12) get_video_info(source) —— 读取视频时长、分辨率、帧率、码率、估算总帧数，
+    clip_video / extract_video_audio / 抽帧前调用可了解画面规格与合法时间范围。
+13) get_audio_info(source) —— 读取音频时长、编码、采样率、声道、码率、文件大小，
     split_audio / clip_audio 前调用可确认总时长与编码规格。
-13) video_gen_guide() —— 本指南。
+14) video_gen_guide() —— 本指南。
 
 - 何时生成视频而不是图片
 1. 用户明确要「视频 / 片段 / 动起来 / 几秒钟的画面」→ 视频生成。
@@ -515,6 +518,8 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    角色张嘴唱歌」——wan3.0 不保证精确，但能大幅缓解错位。
 5. 需要从视频里取画面片段（裁片头片尾、截某个镜头）用 clip_video：起点与时长按帧
    对齐、音频轨保留；它输出的是视频，不能直接当 audio_url 使用。
+   只想从视频里取声音（BGM / 台词 / 歌声）用 extract_video_audio：指定起点与时长，
+   输出 mp3（默认）或按 path 后缀输出 wav/m4a/aac；取出的音频可直接作为 audio_url。
 6. **首帧/尾帧与参考音频互斥（wan3.0 服务端限制）**：first_frame 只能与 last_frame 共存，
    不能同时携带 reference_audio，否则服务端直接报
    「InvalidParameter: first_frame cannot be combined with other media types except last_frame」。
