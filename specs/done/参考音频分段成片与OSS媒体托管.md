@@ -82,10 +82,21 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 
 **3.2 `extract_video_frames(source, which="both", path="")`**
 
-- `source` 同样支持会话临时视频 key 与资产视频相对路径；`which` ∈ `first|last|both`。
-- 输出 PNG（分辨率同视频），默认写会话临时目录 `SessionFiles/<sid>/images/frames/<视频stem>_first.png` / `_last.png`，storage=temp，聊天中以 `/api/session_ext_image` 引用。
+- `source` 支持会话临时视频 key 与资产视频相对路径；`which` 取值：
+  - `first` / `last` / `both`（默认）：首帧 / 尾帧 / 首尾帧；
+  - `at:<秒>`：指定秒数处的帧（支持小数，如 `at:2.5`）；
+  - `frame:<N>`：指定序号的帧（0-based，如 `frame:0` 即首帧）。
+- 输出 PNG（分辨率同视频），默认写会话临时目录 `SessionFiles/<sid>/images/frames/<视频stem>_<位置>.png`，storage=temp，聊天中以 `/api/session_ext_image` 引用。`at` 位置文件名为 `<stem>_at_<秒>s.png`，`frame` 位置为 `<stem>_frame_<N>.png`。
 - `path` 非空（用户直接或间接要求落盘）时写入资产目录（规则与图片落盘一致：传目录自动命名、同名避让、触发 `file_ops`）；已提取的临时帧事后要求落盘时，LLM 复用现有 `save_image_to_assets`，不在本工具内重复实现。
+- 返回正文含视频时长（`视频时长 X 秒`），便于 LLM 后续选择 `at:<秒>` 的合法范围。
+- 越界校验：`at:<秒>` 大于视频时长 → 返回 `错误：视频时长仅 X 秒，at:Y 超出范围`；`frame:<N>` 大于等于估算总帧数（时长 × 帧率）→ 返回 `错误：视频约 N 帧，frame:M 超出范围`。越界不调用 ffmpeg、不留半成品。
 - 提取失败（非 mp4、无法解码）→ 「错误：」开头说明，不留半成品。
+
+**3.2b `get_video_info(source)`**
+
+- `source` 支持会话临时视频 key 与资产视频相对路径；返回视频时长、分辨率、帧率、码率、估算总帧数。
+- 基于 `ffmpeg -i` 的 stderr 解析（imageio-ffmpeg 不带 ffprobe）；估算总帧数 = round(时长 × 帧率)，部分容器无法解析帧率时该项不显示。
+- 用于抽帧/截取前了解视频规格与合法时间范围；解析失败返回「错误：」开头说明。
 
 **3.3 OSS 上传/删除（内部函数，非 @tool）**
 
@@ -241,6 +252,11 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - [x] AC-10 对临时/资产视频提取 first/last/both：PNG 写入 `SessionFiles/<sid>/images/frames/`，返回正文含临时引用 URL，聊天可正常显示。
 - [x] AC-11 传 `path` 落盘：帧写入资产并刷新资产树；事后落盘可复用 `save_image_to_assets`。
 - [x] AC-12 非 mp4/损坏视频 → 「错误：」开头，无半成品。
+- [x] AC-12a `which=at:<秒>`：调用 `ffmpeg.extract_frame(at_seconds=...)`，文件名为 `<stem>_at_<秒>s.png`，返回正文标注「X 秒处帧」并含视频时长。
+- [x] AC-12b `which=frame:<N>`：调用 `ffmpeg.extract_frame(frame_index=N)`，文件名为 `<stem>_frame_<N>.png`，返回正文标注「第 N 帧」。
+- [x] AC-12c `at:<秒>` 超出视频时长 → 返回「错误：视频时长仅 X 秒，at:Y 超出范围」，不调用 ffmpeg；`frame:<N>` 超出估算总帧数 → 返回「错误：视频约 N 帧，frame:M 超出范围」。
+- [x] AC-12d `which` 非法值（middle / at:abc / frame:x / 负数）→ 「错误：」开头，不调用 ffmpeg。
+- [x] AC-12e `get_video_info(source)`：返回时长、分辨率、帧率、码率、估算总帧数；非视频/无法解析 → 「错误：」开头。
 
 **OSS 即传即删链路**
 
@@ -290,7 +306,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 
 **新增**
 
-- `sources/mediaops/__init__.py`、`sources/mediaops/ffmpeg.py`（ffprobe 时长探测 + **唯一截取原语 `clip_media`**（替代原 ffmpeg segment filter 切分）+ 首/尾帧提取 + concat demuxer 合并）、`sources/mediaops/naming.py`（自然排序）、`sources/mediaops/resolve.py`（媒体引用解析）、`sources/mediaops/tools.py`（`split_audio` 等长切分 → 循环调 `ffmpeg.clip_media`、新增 `clip_media` @tool、`extract_video_frames`、`sort_media`、`merge_videos`；底层 `split_local_audio` 统一走循环路径，确保与 `clip_media` 共用一份截取代码）
+- `sources/mediaops/__init__.py`、`sources/mediaops/ffmpeg.py`（ffprobe 时长探测 + **唯一截取原语 `clip_media`**（替代原 ffmpeg segment filter 切分）+ 首/尾帧提取 + concat demuxer 合并；`probe_video_info` 解析时长/分辨率/帧率/码率/估算总帧数；`extract_frame` 支持 `at_seconds` / `frame_index`）、`sources/mediaops/naming.py`（自然排序）、`sources/mediaops/resolve.py`（媒体引用解析）、`sources/mediaops/tools.py`（`split_audio` 等长切分 → 循环调 `ffmpeg.clip_media`、新增 `clip_media` @tool、`extract_video_frames`（which 支持 `first|last|both|at:<秒>|frame:<N>`，返回正文含视频时长，越界校验）、新增 `get_video_info`、`sort_media`、`merge_videos`；底层 `split_local_audio` 统一走循环路径，确保与 `clip_media` 共用一份截取代码）
 - `sources/osshost/__init__.py`、`sources/osshost/client.py`（连接测试/创建、上传、删除）
 - `test_cases/mediaops/test_mediaops_tools.py`（编号/切分/排序/合并/提帧/配置归一）
 - `test_cases/osshost/test_oss_client.py`（配置归一、缺项、签名 URL）

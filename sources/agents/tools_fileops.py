@@ -437,7 +437,8 @@ def rename_file(path: str, new_name: str) -> str:
     """重命名当前会话资产目录下的文件。
     path：文件的**完整相对路径**（如 "docs/持久层详细设计.md"），必须来自
       get_current_asset_file 返回的 path 字段，不要只传文件名。
-    new_name：新文件名（仅名称，不含路径），不以 .md 结尾会自动补全。
+    new_name：新文件名（仅名称，不含路径），**必须带扩展名**（如 "01_clip.mp4"、
+      "笔记.md"）。若省略扩展名会报错，不会自动补全或继承。
     若该文件有未保存内容或正处于编辑状态，重命名后未保存内容与编辑状态会
     自动迁移到新路径，不会丢失。"""
     if _get_assets_root() is None:
@@ -451,8 +452,10 @@ def rename_file(path: str, new_name: str) -> str:
     if not new_name or '/' in new_name:
         return "错误：new_name 不能为空且不能含路径分隔符。"
     new_name_path = Path(new_name)
-    if new_name_path.suffix.lower() != '.md':
-        new_name = new_name_path.with_suffix('.md').name
+    if not new_name_path.suffix:
+        return (f"错误：new_name「{new_name}」缺少扩展名，请带上原文件扩展名"
+                f"（如「{new_name}{target.suffix}」）后重试。")
+    new_name = new_name_path.name
     dest = target.parent / new_name
     if dest.exists():
         return f"错误：目标名称「{new_name}」已存在。"

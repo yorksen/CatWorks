@@ -254,14 +254,19 @@ def test_extract_frames_temp_metadata(env, monkeypatch):
     video.parent.mkdir(parents=True)
     video.write_bytes(MP4_BYTES)
 
-    def fake_frame(src, out_png, which="first"):
+    def fake_frame(src, out_png, which="first", at_seconds=None, frame_index=None):
         out_png.parent.mkdir(parents=True, exist_ok=True)
         out_png.write_bytes(build_png_bytes(8, 8))
         return out_png
 
     monkeypatch.setattr(tools.ffmpeg, "extract_frame", fake_frame)
+    monkeypatch.setattr(tools.ffmpeg, "probe_video_info",
+                        lambda p: {"duration": 10.0, "width": 1920, "height": 1080,
+                                   "fps": 30.0, "bitrate_kbps": 2000,
+                                   "total_frames_estimated": 300})
     out = tools.extract_video_frames.invoke({"source": "videos/主题_seg_001.mp4"})
     assert out.startswith("已提取视频帧")
+    assert "视频时长 10.0 秒" in out
     frames = session_files / "s1" / "images" / "frames"
     assert (frames / "主题_seg_001_first.png").is_file()
     assert (frames / "主题_seg_001_last.png").is_file()
@@ -275,12 +280,16 @@ def test_extract_frames_asset_flags(env, monkeypatch):
     video.parent.mkdir(parents=True)
     video.write_bytes(MP4_BYTES)
 
-    def fake_frame(src, out_png, which="first"):
+    def fake_frame(src, out_png, which="first", at_seconds=None, frame_index=None):
         out_png.parent.mkdir(parents=True, exist_ok=True)
         out_png.write_bytes(build_png_bytes(8, 8))
         return out_png
 
     monkeypatch.setattr(tools.ffmpeg, "extract_frame", fake_frame)
+    monkeypatch.setattr(tools.ffmpeg, "probe_video_info",
+                        lambda p: {"duration": 10.0, "width": 1920, "height": 1080,
+                                   "fps": 30.0, "bitrate_kbps": 2000,
+                                   "total_frames_estimated": 300})
     out = tools.extract_video_frames.invoke({
         "source": "videos/主题_seg_001.mp4", "which": "first", "path": "frames/"})
     assert "已保存" not in out  # 落盘提示不出现，但输出在资产
@@ -288,6 +297,116 @@ def test_extract_frames_asset_flags(env, monkeypatch):
     assert meta["images"][0]["storage"] == "asset"
     # 传目录时按规则自动命名（含时间戳），以工具返回的相对路径为准
     assert (assets / meta["images"][0]["path"]).is_file()
+
+
+# ---- at:/frame: 抽帧与越界 ----
+
+def _patch_frame_and_info(monkeypatch, tools, info=None):
+    info = info or {"duration": 10.0, "width": 1920, "height": 1080,
+                    "fps": 30.0, "bitrate_kbps": 2000, "total_frames_estimated": 300}
+    calls = []
+
+    def fake_frame(src, out_png, which="first", at_seconds=None, frame_index=None):
+        calls.append({"at_seconds": at_seconds, "frame_index": frame_index, "which": which})
+        out_png.parent.mkdir(parents=True, exist_ok=True)
+        out_png.write_bytes(build_png_bytes(8, 8))
+        return out_png
+
+    monkeypatch.setattr(tools.ffmpeg, "extract_frame", fake_frame)
+    monkeypatch.setattr(tools.ffmpeg, "probe_video_info", lambda p: dict(info))
+    return calls
+
+
+def test_extract_at_seconds_passes_param_and_naming(env, monkeypatch):
+    tools, ctx, assets, session_files = env
+    video = assets / "videos" / "clip.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+    calls = _patch_frame_and_info(monkeypatch, tools)
+    out = tools.extract_video_frames.invoke({
+        "source": "videos/clip.mp4", "which": "at:2.5"})
+    assert out.startswith("已提取视频帧")
+    assert "2.5 秒处帧" in out
+    assert calls and calls[0]["at_seconds"] == 2.5 and calls[0]["frame_index"] is None
+    assert (session_files / "s1" / "images" / "frames" / "clip_at_2.5s.png").is_file()
+
+
+def test_extract_frame_index_passes_param(env, monkeypatch):
+    tools, ctx, assets, session_files = env
+    video = assets / "videos" / "clip.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+    calls = _patch_frame_and_info(monkeypatch, tools)
+    out = tools.extract_video_frames.invoke({
+        "source": "videos/clip.mp4", "which": "frame:10"})
+    assert "第 10 帧" in out
+    assert calls and calls[0]["frame_index"] == 10 and calls[0]["at_seconds"] is None
+    assert (session_files / "s1" / "images" / "frames" / "clip_frame_10.png").is_file()
+
+
+def test_extract_at_out_of_range(env, monkeypatch):
+    tools, _, assets, _ = env
+    video = assets / "videos" / "clip.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+    calls = _patch_frame_and_info(monkeypatch, tools)
+    out = tools.extract_video_frames.invoke({
+        "source": "videos/clip.mp4", "which": "at:30"})
+    assert out.startswith("错误") and "视频时长仅 10.0 秒" in out
+    assert calls == []  # 越界不调用 extract_frame
+
+
+def test_extract_frame_out_of_range(env, monkeypatch):
+    tools, _, assets, _ = env
+    video = assets / "videos" / "clip.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+    calls = _patch_frame_and_info(monkeypatch, tools)
+    out = tools.extract_video_frames.invoke({
+        "source": "videos/clip.mp4", "which": "frame:999"})
+    assert out.startswith("错误") and "约 300 帧" in out
+    assert calls == []
+
+
+def test_extract_invalid_which(env, monkeypatch):
+    tools, _, assets, _ = env
+    video = assets / "videos" / "clip.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+    calls = _patch_frame_and_info(monkeypatch, tools)
+    for bad in ("middle", "at:abc", "frame:x", "at:-1", "frame:-2"):
+        out = tools.extract_video_frames.invoke({
+            "source": "videos/clip.mp4", "which": bad})
+        assert out.startswith("错误"), bad
+    assert calls == []
+
+
+# ---- get_video_info ----
+
+def test_get_video_info_returns_fields(env, monkeypatch):
+    tools, _, assets, _ = env
+    video = assets / "videos" / "clip.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(MP4_BYTES)
+    monkeypatch.setattr(tools.ffmpeg, "probe_video_info",
+                        lambda p: {"duration": 12.34, "width": 1920, "height": 1080,
+                                   "fps": 29.97, "bitrate_kbps": 4500,
+                                   "total_frames_estimated": 370})
+    out = tools.get_video_info.invoke({"source": "videos/clip.mp4"})
+    assert out.startswith("视频信息")
+    assert "时长：12.34 秒" in out
+    assert "分辨率：1920x1080" in out
+    assert "帧率：29.97 fps" in out
+    assert "码率：4500 kbps" in out
+    assert "估算总帧数：370" in out
+
+
+def test_get_video_info_rejects_non_video(env):
+    tools, _, assets, _ = env
+    f = assets / "a.txt"
+    f.write_text("x", encoding="utf-8")
+    out = tools.get_video_info.invoke({"source": "a.txt"})
+    assert out.startswith("错误")
 
 
 # ---- 配置归一 ----

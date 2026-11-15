@@ -701,7 +701,8 @@ const TOOL_LABELS = {
   split_audio: '切分音频',
   clip_media: '截取媒体片段',
   sort_media: '媒体排序',
-  extract_video_frames: '提取首尾帧',
+  extract_video_frames: '提取视频帧',
+  get_video_info: '视频信息',
   merge_videos: '合并视频'
 };
 

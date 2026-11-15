@@ -1422,6 +1422,14 @@ async function openAssetDocView(relPath, opts = {}) {
       _renderAssetContent(ctx, md);
       return;
     }
+    // 无扩展名文件：类型未知，不允许预览/编辑，给出提示后关闭查看页
+    const fname = data.name || relPath.split('/').pop() || '';
+    const dot = fname.lastIndexOf('.');
+    if (dot <= 0 || dot === fname.length - 1) {
+      content.innerHTML = '<div class="doc-error">无扩展名文件类型未知，无法预览或编辑。'
+        + '<br>请在资产面板右键「重命名」为带扩展名的文件名后再打开。</div>';
+      return;
+    }
     // 注册为后端“当前打开文件”（按会话隔离），并取回内存中的未保存内容
     let dirty = null;
     try {

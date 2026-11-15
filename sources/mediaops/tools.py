@@ -352,8 +352,8 @@ def _unique_path(target):
     return target
 
 
-def _asset_frame_target(root, path, stem, which):
-    default_prefix = f"{stem}_{'last' if which == 'last' else 'first'}"
+def _asset_frame_target(root, path, stem, suffix):
+    default_prefix = f"{stem}_{suffix}"
     target, err = asset_paths.resolve_output_target(
         root, path, default_dir="images/frames", default_prefix=default_prefix,
         suffix=".png", allowed_suffixes=(".png",))
@@ -362,23 +362,66 @@ def _asset_frame_target(root, path, stem, which):
 
 @tool
 def extract_video_frames(source: str, which: str = "both", path: str = "") -> str:
-    """提取视频首帧/尾帧为 PNG，用于相邻子视频衔接（上一段尾帧 = 下一段首帧）。
+    """提取视频帧为 PNG，用于相邻子视频衔接或按需查看画面。
 
     参数：
       source  视频引用：会话临时视频 key（videos/….mp4）或资产相对路径
-      which   first | last | both（默认 both）
+      which   提取位置，取值：
+                first             首帧
+                last              尾帧
+                both              首帧 + 尾帧（默认）
+                at:<秒>           指定秒数处的帧（支持小数，如 at:2.5）
+                frame:<N>         指定序号的帧（0-based，如 frame:0 即首帧）
       path    可选。留空 = 写入会话临时目录 images/frames/（随会话清理）；
               用户明确或可合理推断要求保存/留档时，传资产相对路径
-              （传目录则目录内按 <视频stem>_first/_last.png 自动命名，同名避让）
+              （传目录则目录内按 <视频stem>_<位置>.png 自动命名，同名避让）
 
-    提取失败返回「错误：」开头的中文说明，不留半成品。
+    返回正文含视频时长，便于后续选择 at:<秒> 的合法范围；at/frame 越界会返回
+    带实际时长/估算总帧数的错误，不留半成品。
     """
     media, err = resolve_media_source(source, VIDEO_SUFFIXES, "视频")
     if err:
         return err
     mode = (which or "both").strip().lower()
-    if mode not in ("first", "last", "both"):
-        return "错误：which 只能是 first / last / both。"
+    at_seconds = None
+    frame_index = None
+    if mode in ("first", "last", "both"):
+        pass
+    elif mode.startswith("at:"):
+        raw = mode[3:].strip()
+        try:
+            at_seconds = float(raw)
+        except ValueError:
+            return "错误：at: 后面必须是数字秒，如 at:2.5。"
+        if at_seconds < 0:
+            return f"错误：at: 秒数不能为负数，收到 {at_seconds}。"
+    elif mode.startswith("frame:"):
+        raw = mode[6:].strip()
+        try:
+            frame_index = int(raw)
+        except ValueError:
+            return "错误：frame: 后面必须是整数序号（0-based），如 frame:0。"
+        if frame_index < 0:
+            return f"错误：frame: 序号不能为负数，收到 {frame_index}。"
+    else:
+        return "错误：which 只能是 first / last / both / at:<秒> / frame:<N>。"
+
+    # 读取时长（at/frame 越界校验也用）；解析失败直接报错
+    try:
+        info = ffmpeg.probe_video_info(media["path"])
+    except ffmpeg.FFmpegError as e:
+        return f"错误：{e}"
+    duration = info["duration"]
+    total_frames = info.get("total_frames_estimated")
+
+    if at_seconds is not None and at_seconds > duration:
+        return (f"错误：视频时长仅 {round(duration, 2)} 秒，"
+                f"at:{at_seconds} 超出范围。")
+    if frame_index is not None and total_frames is not None \
+            and frame_index >= total_frames:
+        return (f"错误：视频约 {total_frames} 帧，"
+                f"frame:{frame_index} 超出范围（0-based）。")
+
     want_asset = bool((path or "").strip())
     asset_root = None
     if want_asset:
@@ -391,20 +434,37 @@ def extract_video_frames(source: str, which: str = "both", path: str = "") -> st
             return err
 
     stem = media["path"].stem
+
+    # 构造待提取项：(which, 文件名后缀, 中文标签, at_seconds, frame_index)
+    if at_seconds is not None:
+        suffix = f"at_{at_seconds:g}s"
+        label = f"{at_seconds:g} 秒处帧"
+        items = [(None, suffix, label, at_seconds, None)]
+    elif frame_index is not None:
+        suffix = f"frame_{frame_index}"
+        label = f"第 {frame_index} 帧"
+        items = [(None, suffix, label, None, frame_index)]
+    elif mode == "both":
+        items = [("first", "first", "首帧", None, None),
+                 ("last", "last", "尾帧", None, None)]
+    else:
+        label = "首帧" if mode == "first" else "尾帧"
+        items = [(mode, mode, label, None, None)]
+
     targets = []
-    for item in (("first", "last") if mode == "both" else (mode,)):
+    for which_val, suffix, _lbl, at_s, fi in items:
         if want_asset:
-            target, err = _asset_frame_target(asset_root, path, stem, item)
+            target, err = _asset_frame_target(asset_root, path, stem, suffix)
             if err:
                 return err
             target = _unique_path(target)
         else:
-            target = temp_root / "images" / "frames" / f"{stem}_{item}.png"
-        targets.append((item, target))
+            target = temp_root / "images" / "frames" / f"{stem}_{suffix}.png"
+        targets.append((which_val, target, at_s, fi))
 
     done = []
     try:
-        for item, target in targets:
+        for which_val, target, at_s, fi in targets:
             if not want_asset:
                 try:
                     target.parent.mkdir(parents=True, exist_ok=True)
@@ -412,17 +472,18 @@ def extract_video_frames(source: str, which: str = "both", path: str = "") -> st
                         target.unlink()
                 except OSError:
                     pass
-            ffmpeg.extract_frame(media["path"], target, which=item)
-            done.append((item, target))
+            ffmpeg.extract_frame(media["path"], target, which=which_val or "first",
+                                 at_seconds=at_s, frame_index=fi)
+            done.append((target,))
     except ffmpeg.FFmpegError as e:
-        for _, p in done:
+        for (p,) in done:
             try:
                 p.unlink()
             except OSError:
                 pass
         return f"错误：{e}"
     except Exception as e:
-        for _, p in done:
+        for (p,) in done:
             try:
                 p.unlink()
             except OSError:
@@ -430,8 +491,8 @@ def extract_video_frames(source: str, which: str = "both", path: str = "") -> st
         return f"错误：视频帧提取失败：{type(e).__name__}: {e}"
 
     images = []
-    lines = [f"已提取视频帧：{source}"]
-    for item, target in done:
+    lines = [f"已提取视频帧：{source}（视频时长 {round(duration, 2)} 秒）"]
+    for (target,), (_, _, label, _, _) in zip(done, items):
         if want_asset:
             rel = asset_paths.rel_posix(asset_root, target)
             storage = "asset"
@@ -443,7 +504,6 @@ def extract_video_frames(source: str, which: str = "both", path: str = "") -> st
             size_bytes = target.stat().st_size
         except OSError:
             size_bytes = 0
-        label = "尾帧" if item == "last" else "首帧"
         images.append({"path": rel, "storage": storage,
                        "prompt": f"{label}（{stem}）", "size_bytes": size_bytes})
         where = "资产" if want_asset else "会话临时"
@@ -452,6 +512,39 @@ def extract_video_frames(source: str, which: str = "both", path: str = "") -> st
         _append_metadata({"tool": "extract_video_frames", "images": images})
     if not want_asset:
         lines.append("提示：帧图片是本次会话的临时结果，需要长期保存请要求保存到资产目录。")
+    return "\n".join(lines)
+
+
+@tool
+def get_video_info(source: str) -> str:
+    """读取视频元信息：时长、分辨率、帧率、码率、估算总帧数。
+
+    参数：
+      source  视频引用：会话临时视频 key（videos/….mp4）或资产相对路径
+
+    在抽帧（at:/frame:）或截取（clip_media）前调用，可了解视频时长以选择
+    合法时间点、分辨率与帧率以判断画面规格。估算总帧数 = round(时长 × 帧率)，
+    部分容器/编码无法解析帧率时该项不显示。
+    """
+    media, err = resolve_media_source(source, VIDEO_SUFFIXES, "视频")
+    if err:
+        return err
+    try:
+        info = ffmpeg.probe_video_info(media["path"])
+    except ffmpeg.FFmpegError as e:
+        return f"错误：{e}"
+
+    lines = [f"视频信息：{source}"]
+    lines.append(f"  时长：{round(info['duration'], 2)} 秒")
+    if info["width"] and info["height"]:
+        lines.append(f"  分辨率：{info['width']}x{info['height']}")
+    if info["fps"]:
+        lines.append(f"  帧率：{info['fps']} fps")
+    if info["bitrate_kbps"]:
+        lines.append(f"  码率：{info['bitrate_kbps']} kbps")
+    if info["total_frames_estimated"]:
+        lines.append(f"  估算总帧数：{info['total_frames_estimated']}"
+                     f"（= 时长 × 帧率，仅供参考）")
     return "\n".join(lines)
 
 
@@ -599,4 +692,4 @@ def merge_videos(sources: list[str], path: str = "") -> str:
     return "\n".join(lines)
 
 
-MEDIA_TOOLS = [split_audio, clip_media, extract_video_frames, sort_media, merge_videos]
+MEDIA_TOOLS = [split_audio, clip_media, extract_video_frames, get_video_info, sort_media, merge_videos]

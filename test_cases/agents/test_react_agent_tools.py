@@ -568,14 +568,28 @@ def test_rename_file_rejects_nonexistent(agent):
     assert ra._file_ops_flagged() is False
 
 
-def test_rename_file_auto_appends_md_suffix(agent):
-    """rename_file：新名称不带 .md 时自动补全。"""
+def test_rename_file_requires_extension(agent):
+    """rename_file：新名称不带扩展名时报错，不会自动补全或继承。"""
     ra, tf, tmp_path = agent
     _make_file(tmp_path, "a.md", "x")
     ra._set_session_id("s1")
     msg = tf.rename_file.func("a.md", "b")
-    assert "b.md" in msg
-    assert (tmp_path / "b.md").exists()
+    assert msg.startswith("错误")
+    assert "缺少扩展名" in msg
+    # 原文件保留，未生成 b.md
+    assert (tmp_path / "a.md").exists()
+    assert not (tmp_path / "b.md").exists()
+
+
+def test_rename_file_non_md_with_extension(agent):
+    """rename_file：非 md 文件重命名时必须带扩展名，带扩展名正常重命名。"""
+    ra, tf, tmp_path = agent
+    _make_file(tmp_path, "clip.mp4", "x")
+    ra._set_session_id("s1")
+    msg = tf.rename_file.func("clip.mp4", "01_clip.mp4")
+    assert "01_clip.mp4" in msg
+    assert (tmp_path / "01_clip.mp4").exists()
+    assert not (tmp_path / "clip.mp4").exists()
 
 
 def test_rename_file_in_subdir_preserves_dir(agent):

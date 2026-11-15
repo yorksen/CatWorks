@@ -96,3 +96,20 @@ def test_tree_icon_is_svg_shape_not_font():
     assert "font-size" not in body, ".tree-icon 不应再依赖字体渲染 emoji"
     assert "inline-flex" in body
     assert re.search(r"\.tree-icon svg \{[^}]*width:\s*16px", css, re.DOTALL)
+
+
+def test_unknown_extension_icon_and_block():
+    """无扩展名文件使用带问号的未知图标，且双击/打开被拦截。"""
+    js = _js()
+    # treeIconKind 对无扩展名文件返回 unknown
+    kind_body = js.split("function treeIconKind")[1].split("function")[0]
+    assert "'unknown'" in kind_body, "无扩展名文件应分派到 unknown 图标类型"
+    # 存在 UNKNOWN 图标定义（带问号）
+    assert "const UNKNOWN =" in js, "缺少无扩展名文件的 UNKNOWN 图标定义"
+    # 双击处理器拦截 unknown 类型
+    assert "treeIconKind(node.name, false, false) === 'unknown'" in js, \
+        "双击处理器应拦截无扩展名文件"
+    assert "无法预览" in js, "应提示无扩展名文件无法预览"
+    # openAssetDocView 内部也拦截无扩展名文件
+    doc_js = (STATIC_DIR / "doc-editor.js").read_text(encoding="utf-8")
+    assert "无扩展名文件类型未知" in doc_js, "openAssetDocView 应拦截无扩展名文件"
