@@ -222,6 +222,11 @@ function baseStatus() {
   const input = document.getElementById('sbSearchInput');
   const box = document.getElementById('sbSearch');
   const clearBtn = document.getElementById('sbSearchClear');
+  // 搜索条件不跨刷新持久化：WKWebView/浏览器可能恢复上次输入的表单值，
+  // 启动时显式清空，避免出现「框里有字但列表未筛选」的错位状态
+  input.value = '';
+  box.classList.remove('has-text');
+  fileFilter = '';
   input.addEventListener('input', () => {
     fileFilter = input.value.trim().toLowerCase();
     box.classList.toggle('has-text', input.value.length > 0);

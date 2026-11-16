@@ -36,3 +36,14 @@ def test_kb_search_uses_wildcard():
     # 列表渲染与全选/反选的可见项判定都需使用同一匹配规则
     assert js.count("rawFiles.filter(n => matchWildcard(n, fileFilter))") == 2
     assert ".includes(fileFilter)" not in js
+
+
+def test_kb_search_input_reset_on_startup():
+    """启动即清空知识库搜索框，避免 WebKit 恢复的表单值与未筛选列表错位。"""
+    js = _js("app-history.js")
+    marker = "搜索条件不跨刷新持久化"
+    assert marker in js
+    tail = js[js.index(marker):]
+    assert "input.value = '';" in tail
+    assert "fileFilter = '';" in tail
+    assert js.index(marker) < js.index("input.addEventListener('input'")
