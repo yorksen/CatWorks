@@ -36,6 +36,9 @@ MAX_PROMPT_CHARS = 5000
 # 视频参考图/首尾帧单张上限（wan3.0-video 官方 20MB，与图像编辑的 10MB 不同）
 VIDEO_IMAGE_MAX_BYTES = 20 * 1024 * 1024
 _MP4_SUFFIXES = (".mp4",)
+# 视频编辑 / 延长的输入视频格式（官方 mp4 / mov）
+_EDIT_VIDEO_SUFFIXES = (".mp4", ".m4v", ".mov")
+_EDIT_REF_IMAGES_MAX = 10
 _AUDIO_SCHEMES = ("https", "oss")
 # 参考音频单段上限（wan3.0-video 官方：1~15 秒、≤15MB）
 AUDIO_REF_MAX_BYTES = 15 * 1024 * 1024
@@ -463,6 +466,350 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
         progress.finish(job)
 
 
+def _is_https(text):
+    try:
+        return (urlsplit(text).scheme or "").lower() == "https"
+    except Exception:
+        return False
+
+
+def _url_suffix(text):
+    try:
+        return Path(urlsplit(text).path).suffix.lower()
+    except Exception:
+        return ""
+
+
+def _resolve_edit_source(source):
+    """解析编辑 / 延长的源视频，返回 (dict, 错误)。
+
+    dict 字段：url（公网地址）、local（本地 Path 或 None）、ref（展示用引用）、
+    seconds（本地时长）、size（本地字节数）、info（probe_video_info 结果）。
+    公网 https URL 直接使用，不做本地探测与 OSS 上传。
+    """
+    text = str(source or "").strip()
+    if not text:
+        return None, ("错误：请提供要编辑的源视频（会话临时视频 key、资产相对路径、"
+                      "聊天附件显示名或公网 https URL）。")
+    if _is_https(text):
+        if _url_suffix(text) not in _EDIT_VIDEO_SUFFIXES:
+            return None, "错误：源视频仅支持 mp4 / mov 格式（.mp4 / .m4v / .mov）。"
+        return {"url": text, "local": None, "ref": text,
+                "seconds": 0.0, "size": 0, "info": None}, None
+    raw_suffix = Path(text).suffix.lower()
+    if raw_suffix and raw_suffix not in _EDIT_VIDEO_SUFFIXES:
+        return None, "错误：源视频仅支持 mp4 / mov 格式（.mp4 / .m4v / .mov）。"
+    media, err = resolve_media_source(text, _EDIT_VIDEO_SUFFIXES, "源视频")
+    if err:
+        return None, err
+    path = media["path"]
+    if path.suffix.lower() not in _EDIT_VIDEO_SUFFIXES:
+        return None, "错误：源视频仅支持 mp4 / mov 格式（.mp4 / .m4v / .mov）。"
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None, "错误：无法读取源视频文件。"
+    try:
+        info = media_ffmpeg.probe_video_info(path)
+    except media_ffmpeg.FFmpegError as e:
+        return None, f"错误：{e}"
+    return {"url": "", "local": path, "ref": media["ref"],
+            "seconds": float(info.get("duration") or 0), "size": size, "info": info}, None
+
+
+def _check_edit_video_spec(profile, src, tool_name):
+    """按模型画像校验输入视频规格，返回错误文案或 None。"""
+    seconds = src.get("seconds") or 0
+    limit_seconds = int(profile.video_max_seconds or 0)
+    if limit_seconds and seconds > limit_seconds + 0.05:
+        return (f"错误：源视频 {round(seconds, 2)} 秒超过模型上限 {limit_seconds} 秒。"
+                f"请先调用 get_video_info 确认规格，再用 clip_video 按 {limit_seconds} 秒一段"
+                f"分段截取，逐段调用 {tool_name} 处理，用 merge_videos 合并为完整成片。")
+    limit_bytes = int(profile.video_max_bytes or 0)
+    if limit_bytes and src.get("size", 0) > limit_bytes:
+        limit_mb = limit_bytes // (1024 * 1024)
+        return (f"错误：源视频 {video_io.human_size(src['size'])} 超过模型上限 {limit_mb}MB。"
+                f"请先调用 get_video_info 确认规格，再用 clip_video（建议 max_duration=15、"
+                f"max_size_mb={limit_mb}）把源视频分段截取，逐段调用 {tool_name} 处理，"
+                "用 merge_videos 合并为完整成片。")
+    info = src.get("info") or {}
+    fps = info.get("fps")
+    min_fps = int(profile.video_min_fps or 0)
+    if min_fps and fps and fps < min_fps:
+        return (f"错误：源视频帧率 {fps} fps 低于模型要求的最低 {min_fps} fps，"
+                "请先转码为更高帧率的素材后再试。")
+    width, height = info.get("width"), info.get("height")
+    max_edge = int(profile.video_max_edge or 0)
+    max_aspect = int(profile.video_max_aspect or 0)
+    if width and height:
+        if max_edge and max(width, height) > max_edge:
+            return (f"错误：源视频分辨率 {width}x{height} 单边超过模型上限 {max_edge} 像素，"
+                    "请更换素材（本地裁剪不会改变分辨率）。")
+        if max_aspect and max(width, height) > min(width, height) * max_aspect:
+            return (f"错误：源视频画幅 {width}x{height} 超过模型允许的最大长宽比 "
+                    f"{max_aspect}:1，请更换素材（本地裁剪不处理画幅）。")
+    return None
+
+
+def _resolve_edit_images(refs, root, registry):
+    """解析编辑 / 延长的参考图，返回 (地址列表, 错误文案)。
+
+    本地图片复用视频参考图的读取与 Base64 编码；公网 https 图片直接使用原地址。
+    """
+    uris = []
+    for ref in refs:
+        text = str(ref or "").strip()
+        if not text:
+            continue
+        if _is_https(text):
+            if _url_suffix(text) not in image_io.IMAGE_INPUT_SUFFIXES:
+                return None, f"错误：参考图格式不受支持（{text}）。"
+            uris.append(text)
+            continue
+        p, why = asset_paths.resolve_reference(text, root, registry)
+        if p is None:
+            return None, (f"错误：{why}。\n"
+                          + asset_paths.available_refs(root, registry,
+                                                       image_io.IMAGE_INPUT_SUFFIXES, label="参考图"))
+        try:
+            size = p.stat().st_size
+        except OSError:
+            return None, f"错误：无法读取参考图（{text}）。"
+        if size > VIDEO_IMAGE_MAX_BYTES:
+            return None, (f"错误：参考图 {text} 大小 {video_io.human_size(size)} "
+                          "超过单张上限 20MB。")
+        kind, reason = image_io.validate_reference(p, max_bytes=VIDEO_IMAGE_MAX_BYTES)
+        if reason:
+            return None, f"错误：{reason}（{text}）"
+        try:
+            uris.append(image_io.to_data_uri(p))
+        except ValueError as e:
+            return None, f"错误：{e}"
+    return uris, None
+
+
+def _upload_source_video(src):
+    """把已校验的本地源视频上传 OSS，返回 (签名 URL, 对象键, 错误文案)。"""
+    cfg = oss_client.load_oss_config()
+    missing = oss_client.missing_fields(cfg)
+    if missing:
+        return "", None, (f"错误：本地源视频需先配置 OSS 媒体托管"
+                          f"（设置页 → 外部服务，缺少：{'、'.join(missing)}），"
+                          "或改传公网 https:// 视频 URL。")
+    sid = _get_session_id()
+    url, key, err = oss_client.upload_local(src, sid=sid, key_prefix=f"video/{sid}")
+    if err:
+        return "", None, f"错误：源视频上传 OSS 失败：{err}"
+    return url, key, None
+
+
+@tool
+def edit_video(prompt: str, source_video: str, reference_images: list = None,
+               path: str = "", duration: int = -1, resolution: str = "",
+               name: str = "") -> str:
+    """视频编辑：用自然语言指令修改已有视频，未被点名的部分保持不变。
+
+    参数：
+      prompt           编辑指令，必填；需明确改成什么（增 / 删 / 改元素、换风格 / 光线、改台词）
+      source_video     必填，待编辑视频；支持会话临时视频 key、资产相对路径、
+                       聊天附件显示名、公网 https URL；格式 mp4 / mov
+      reference_images 可选参考图（0~10 张，单张 ≤20MB），用于替换主体、延续角色 / 服装 / 风格；
+                       本地图片传会话临时 key / 资产路径 / 附件名，公网图片传 https URL。
+                       提示词中源视频统一称「源视频」，参考图按顺序称「图1、图2…」，
+                       例如「把源视频中的人物换成图1的角色」
+      path             留空（默认）= 输出到会话临时目录；非空按资产相对路径落盘
+      duration         输出时长秒数；-1 / 0 表示跟随源视频；显式值限制在
+                       [2, min(30, 30-源视频时长)]，超出自动降级并告知
+      resolution       输出分辨率；留空表示不指定，非空按支持档位就近归一
+      name             产物文件主名
+
+    画幅固定为 adaptive（保持原视频宽高比）。编辑结果默认临时，用户要求留档时用
+    save_video_to_assets；不得用 generate_video* 重新生成冒充编辑。
+
+    调用前必读：先调用 get_video_info(source_video) 预检时长、大小、帧率、分辨率；
+    仅当满足模型限制（单段 ≤15 秒、≤100MB、≥16fps、单边 ≤4096、长宽比 ≤8:1）时才直接调用本工具。
+    超限必须先分段：clip_video(source_video, start_second=k×15, duration=15,
+    max_duration=15, max_size_mb=100) 逐段截取，再逐段调用本工具
+    （同一 prompt、resolution 一致、name="<主题>_seg_NNN"），最后用 sort_media 排序、
+    merge_videos 合并；分段之间可能存在人物外观、光线、动作衔接不一致，必须在回答中如实说明。
+    不得在已知超限时直接硬调本工具等报错，也不得用 generate_video* 冒充编辑结果。
+    """
+    return _run_video_edit(
+        mode="edit", prompt=prompt, source_video=source_video,
+        reference_images=reference_images, path=path, duration=duration,
+        resolution=resolution, name=name)
+
+
+@tool
+def extend_video(prompt: str, source_video: str, reference_images: list = None,
+                 path: str = "", duration: int = -1, resolution: str = "",
+                 name: str = "") -> str:
+    """视频延长：在已有视频基础上向前 / 向后 / 双向延长。
+
+    参数与校验规则与 edit_video 完全一致（reference_images 规则、默认临时与落盘规则相同），
+    差异仅在于：
+      - prompt 需表达延长意图（延长 / 延续 / 续写 / 向前 / 向后）；
+      - 当前模型必须支持视频延长（wan3.0-video 系列）；
+      - 返回正文以「已延长视频」开头。
+
+    向后延长只需取原片尾段（≤15 秒）作为 source_video，成功后把「原片主体 + 延长结果」
+    按顺序合并；向前延长取首段，合并顺序为「延长结果 + 原片主体」；双向延长分别处理首尾，
+    再按「前置延长 + 原片主体 + 后置延长」合并。不得把整片逐段延长后拼接。
+    分段时长、reference_images 与 resolution 必须逐段保持一致，否则跨段角色 / 风格会漂移。
+
+    调用前必读：先调用 get_video_info(source_video) 预检时长、大小、帧率、分辨率；
+    仅当满足模型限制（单段 ≤15 秒、≤100MB、≥16fps、单边 ≤4096、长宽比 ≤8:1）时才直接调用本工具。
+    超限必须先分段：clip_video(source_video, start_second=k×15, duration=15,
+    max_duration=15, max_size_mb=100) 逐段截取，再逐段调用本工具
+    （同一 prompt、resolution 一致、name="<主题>_seg_NNN"），最后用 sort_media 排序、
+    merge_videos 合并；分段之间可能存在人物外观、光线、动作衔接不一致，必须在回答中如实说明。
+    不得在已知超限时直接硬调本工具等报错，也不得用 generate_video* 冒充延长结果。
+    """
+    return _run_video_edit(
+        mode="extend", prompt=prompt, source_video=source_video,
+        reference_images=reference_images, path=path, duration=duration,
+        resolution=resolution, name=name)
+
+
+def _run_video_edit(mode, prompt, source_video, reference_images, path,
+                    duration, resolution, name):
+    """edit_video / extend_video 共用的内部实现。mode: edit | extend。"""
+    tool_name = "edit_video" if mode == "edit" else "extend_video"
+    action = "编辑" if mode == "edit" else "延长"
+    cfg, err = _config_or_error()
+    if err:
+        return err
+    model = cfg["model"]
+    temp_root, err = _session_temp_root()
+    if err:
+        return err
+    want_asset = bool((path or "").strip())
+    if want_asset:
+        asset_root, err = _asset_root_or_error()
+        if err:
+            return err
+        target, err = _resolve_asset_target(asset_root, path)
+        if err:
+            return err
+    else:
+        asset_root = None
+        target, err = _resolve_temp_target(temp_root)
+        if err:
+            return err
+    target = _apply_output_name(target, name)
+    text, err = _check_prompt(prompt)
+    if err:
+        return err
+
+    profile = capabilities.profile_for(model)
+    if f"video_{mode}" not in profile.tasks:
+        return (f"错误：当前模型 {model} 不支持视频{action}，"
+                "请改用 wan3.0-video 系列模型。")
+
+    src, err = _resolve_edit_source(source_video)
+    if err:
+        return err
+    err = _check_edit_video_spec(profile, src, tool_name)
+    if err:
+        return err
+
+    refs = [str(r).strip() for r in (reference_images or []) if str(r).strip()]
+    if len(refs) > _EDIT_REF_IMAGES_MAX:
+        return f"错误：参考图最多 {_EDIT_REF_IMAGES_MAX} 张（当前 {len(refs)} 张）。"
+    registry = _get_reference_images() or {}
+    ref_root = asset_root if asset_root is not None else (_get_assets_root() or temp_root)
+    ref_uris, err = _resolve_edit_images(refs, ref_root, registry)
+    if err:
+        return err
+
+    try:
+        req_duration = int(duration if duration is not None else -1)
+    except (TypeError, ValueError):
+        return "错误：duration 必须为整数秒。"
+    degradations = []
+    if req_duration > 0:
+        final_duration, degrade = capabilities.nearest_edit_duration(
+            req_duration, src.get("seconds") or 0)
+        if degrade:
+            degradations.append(degrade)
+    else:
+        final_duration = -1
+    final_resolution, degrade_resolution = capabilities.nearest_resolution(profile, resolution)
+    if degrade_resolution:
+        degradations.append(degrade_resolution)
+
+    job = progress.begin(_get_session_id(), tool_name, model)
+
+    def on_progress(stage=None, task_status=None, elapsed=None):
+        progress.update(job, stage=stage, task_status=task_status, elapsed=elapsed)
+
+    video_url = src["url"]
+    oss_key = None
+    try:
+        if src["local"] is not None:
+            video_url, oss_key, err = _upload_source_video(src["local"])
+            if err:
+                return err
+        try:
+            result = client.generate_video(
+                text, model=model, profile=profile, api_key=cfg["api_key"],
+                duration=final_duration, resolution=final_resolution, ratio="adaptive",
+                references=ref_uris, source_video=video_url,
+                timeout=cfg.get("timeout") or 1800,
+                submit_timeout=cfg.get("submit_timeout") or 600,
+                on_progress=on_progress)
+        except client.VideoGenError as e:
+            return f"错误：{e}"
+        progress.update(job, stage="downloading", download_received=0, download_total=0)
+        final, size_bytes, err = video_io.download_to_target(
+            result["video_url"], asset_root or temp_root, target,
+            on_chunk=lambda received, total: progress.update(
+                job, download_received=received, download_total=total))
+        if err:
+            return err
+        try:
+            actual_seconds = round(media_ffmpeg.probe_duration(final), 2)
+        except Exception:
+            actual_seconds = 0
+        root = asset_root if want_asset else temp_root
+        rel = asset_paths.rel_posix(root, final)
+        if want_asset:
+            _flag_file_ops({"tool": tool_name, "path": rel})
+        _append_metadata({
+            "tool": tool_name,
+            "videos": [{
+                "path": rel,
+                "storage": "asset" if want_asset else "temp",
+                "prompt": text,
+                "duration": actual_seconds,
+                "resolution": final_resolution,
+                "size_bytes": size_bytes,
+                "model": model,
+                "elapsed": int(result.get("elapsed") or 0),
+            }],
+        })
+        elapsed = int(result.get("elapsed") or 0)
+        duration_text = f"{actual_seconds:g} 秒" if actual_seconds else "未知"
+        res_text = final_resolution or "默认"
+        ref_text = f"，参考图 {len(ref_uris)} 张" if ref_uris else ""
+        where = "已保存到资产" if want_asset else "临时"
+        head = (f"已{action}视频（{where}）：{rel}"
+                f"（源视频 {src['ref']}，时长 {duration_text}，分辨率 {res_text}，"
+                f"画幅 自适应，大小 {video_io.human_size(size_bytes)}，"
+                f"模型 {model}，耗时 {elapsed} 秒{ref_text}）")
+        if degradations:
+            head += "\n已降级：" + "；".join(degradations) + "。"
+        if not want_asset:
+            head += "\n提示：这是本次会话的临时结果，随会话清理；如需长期保存，请要求保存到资产目录。"
+        return head
+    finally:
+        if oss_key:
+            ok, why = oss_client.delete_object(oss_key)
+            if not ok:
+                print(f"[oss] 临时源视频删除失败（{oss_key}）：{why}")
+        progress.finish(job)
+
+
 @tool
 def save_video_to_assets(path: str, target_path: str = "") -> str:
     """把本次会话临时目录里的视频保存（复制）到资产目录，用于「落盘 / 留档 / 放进资产」。
@@ -528,4 +875,5 @@ def video_gen_guide() -> str:
 
 
 VIDEO_TOOLS = [video_gen_guide, generate_video, generate_video_frames,
-               generate_video_references, save_video_to_assets]
+               generate_video_references, edit_video, extend_video,
+               save_video_to_assets]

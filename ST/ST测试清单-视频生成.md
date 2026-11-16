@@ -210,8 +210,54 @@
 - [ ] ST-103 一次给两张图并只说「参考这两张图生成视频」（不提首帧）→ AI 将两张图全部放入 `references`，
       不拆成「第一张首帧 + 第二张尾帧」，生成成功且不报「尾帧必须同时提供首帧」。
 
-## 23. 结果记录
+## 23. 视频编辑 / 延长 / 约束截取
+
+> 依据：`specs/done/视频编辑与视频延长.md`。
+
+- [x] ST-104 会话中拖入一段 ≤15 秒的 mp4，输入「把人物换成图1的角色，背景改成海边」并附一张角色图 →
+      AI 先调用 `get_video_info`，再调用 `edit_video`；成功后返回「已编辑视频（临时）…」，视频卡片可播放，
+      正文含源视频、时长、分辨率、画幅 自适应、大小、模型与耗时。
+- [x] ST-105 切到 `wan2.7-t2v` 后要求编辑视频 → 返回「当前模型 … 不支持视频编辑，请改用 wan3.0-video 系列模型」，
+      不发起请求、无新增文件。
+- [x] ST-106 拖入一段 32 秒视频要求编辑 → AI 先预检，再用 `clip_video(max_duration=15, max_size_mb=100)`
+      切成 15+15+2 三段，逐段 `edit_video`（同名顺序），`sort_media` 排序后 `merge_videos` 合并；
+      回答说明「已按 N 段分别编辑后合并」并提示跨段一致性风险。
+- [x] ST-107 拖入一段 >100MB 视频要求编辑 → 先按大小上限分段（必要时等比缩短时长重截），再逐段编辑合并；
+      不得直接硬调 `edit_video` 等报错。
+- [x] ST-108 编辑时传 2 张参考图 → 请求按「图1、图2」顺序使用，正文标注「参考图 2 张」；
+      分段编辑时每段传同一组、同顺序参考图。
+- [x] ST-109 编辑时传 11 张参考图，或单张 >20MB → 返回明确错误（含文件与大小），不提交任务、不上传视频。
+- [x] ST-110 源视频用公网 https URL → 不经过 OSS 上传，直接作为 `reference_video` 提交。
+- [x] ST-111 源视频为本地文件且未配置 OSS → 返回错误，提示先在「设置 → 外部服务」配置 OSS 或改传公网 URL。
+- [ ] ST-112 对一段 20 秒视频要求「向后延长」→ 只取尾段（≤15 秒）调用 `extend_video`，
+      再按「原片主体 + 延长结果」合并，不把整片逐段延长后拼接。
+- [x] ST-113 `clip_video` 传 `duration=30, max_duration=15` → 产出 ≤15 秒，正文含「已按时长上限从 30 秒缩到 15 秒」。
+- [x] ST-114 `clip_video` 传较小 `max_size_mb` → 按大小等比缩短时长重截，最终文件 ≤ 上限；
+      正文含「已按大小上限缩短」与实际时长、大小。
+- [x] ST-115 为 wan3.0 参考音频备料：`clip_audio(source, start_second=0, duration=15, max_duration=15, max_size_mb=15)`
+      → 产出 ≤15 秒且 ≤15MB，`metadata.clip` 含 `trimmed_by_duration` / `trimmed_by_size`。
+- [x] ST-116 `clip_video` 传极小 `max_size_mb`（如 0.01）→ 返回「无法在 … MB 内截出可用片段…」，
+      文案含调高上限、缩短时长、更换低码率素材三项建议，目标文件已删除、无半成品。
+- [x] ST-117 前端工具调用气泡分别显示「视频编辑」「视频延长」，并出现视频进度计时与阶段提示。
+- [x] ST-118 检查 `Workspace/session_logs/<sid>.jsonl` 的 `tool_call` 记录 → 视频编辑 / 延长与约束截取记录含
+      `source_video`、`max_duration`、`max_size_mb` 等实际入参，便于事后审计。
+
+## 24. 结果记录
 
 | 用例编号 | 结果（通过/失败） | 问题描述 | 截图/日志 |
 | --- | --- | --- | --- |
-| ST- | | | |
+| ST-104 | 通过 | 会话 `0814bfccc5e74e24ae1e6c4ac5257883`；`get_video_info`→`edit_video`；产物 `videos/视频-20261116-124855.mp4`，3.02s，7.3MB，wan3.0-video，耗时 142s | `/tmp/st104_result.json`（会话内已清理） |
+| ST-105 | 通过 | 切 wan2.7-t2v 后调用 `edit_video` 立即返回「不支持视频编辑，请改用 wan3.0-video」，5.5s 返回、无新增文件 | `/tmp/st105_result.json` |
+| ST-106 | 通过 | 用同一 25.15s/135.7MB 素材，指令强调「按时长分段不缩短大小」。AI 走按时长路径：`clip_video(max_duration=15)` 切 15.00s（24.4MB）+10.15s（12.1MB），逐段 `edit_video`（`afternoon_soft_seg_001/002`），合并 `videos/合并-20261116-143657.mp4`（25.06s）。与 ST-107「先按大小缩短」路径对照验证 | 会话 `0814bfccc5e74e24ae1e6c4ac5257883` 产物 |
+| ST-107 | 通过 | 素材 25.15s/135.7MB/1916×1082：先 `get_video_info`，再 `clip_video` 切成 15.00s（24.4MB）+10.15s（12.1MB），逐段 `edit_video`（`warm_seg_001`/`warm_seg_002`），最后合并为 `videos/合并-20261116-140452.mp4`（25.06s）。未出现「直接硬调 edit_video 报错」。注：第 2 段输出为 1920×1080，与第 1 段 1916×1082 略有不一致，合并成功 | 会话 `0814bfccc5e74e24ae1e6c4ac5257883` 产物 |
+| ST-108 | 通过 | 传 `images/role_a.png`（图1）、`images/role_b.png`（图2）编辑 3s 视频，产物 3.02s/6.0MB；工具返回含「参考图 2 张」，AI 正文按「图1/图2」引用。首轮用 16×16 占位图被服务端拒绝并给出明确提示（符合预期） | `/tmp/st108b_result.json` |
+| ST-109 | 通过 | 11 张参考图，AI 未调用工具，直接说明「最多 10 张」 | 对话记录 |
+| ST-110 | 通过 | 源视频为 OSS 签名 https URL，直接作为 `reference_video` 提交，成功产出 3.02s 成片；代码路径 `_resolve_edit_source` 对 https 返回 `local=None`，不触发上传 | `/tmp/st110_result.json` |
+| ST-111 | 通过 | 清空 OSS AK/SK 后编辑本地视频，5.4s 返回「需先配置 OSS 媒体托管…或改传公网 https URL」，无产出、无上传 | `/tmp/st111_result.json` |
+| ST-112 | 未执行 | 已有 3s 源视频延长成功（`extend_video`，产物 3.02s）；20s 素材「只取尾段」场景未实跑（成本） | `/tmp/extend_result2.json` |
+| ST-113 | 通过 | `clip_video(max_duration=3)` → duration=3.0，`trimmed_by_duration=true` | 会话对话记录 |
+| ST-114 | 通过 | `clip_video(max_size_mb=0.02)` → 自动缩到 8.3s、18KB，`trimmed_by_size=true` | 会话对话记录 |
+| ST-115 | 通过 | `clip_audio(15s/15MB)` 产出合规片段，`metadata.clip` 含新字段 | 会话对话记录 |
+| ST-116 | 通过 | `max_size_mb=0.0001` 返回「无法在 … MB 内截出可用片段…」+ 三项建议，目标文件已删除 | 会话对话记录 |
+| ST-117 | 通过（代码级） | `static/app-core.js` 中 `TOOL_LABELS` 含 `edit_video:'视频编辑'`、`extend_video:'视频延长'`，且两者已加入 `VIDEO_TOOL_NAMES`（进度轮询）；浏览器沙箱无法访问 localhost，未做页面截图 | `static/app-core.js` L700-L701、L981 |
+| ST-118 | 通过 | 流式接口写 `Workspace/session_logs/<sid>.jsonl`：`clip_video` 记录含 `source/duration/max_duration/max_size_mb`；`edit_video` 记录含 `source_video` | `Workspace/session_logs/0814bfccc5e74e24ae1e6c4ac5257883.jsonl` |

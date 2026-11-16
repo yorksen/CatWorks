@@ -339,7 +339,7 @@ SYSTEM_PROMPT_VIDEO = """
 
 ## 视频生成能力（始终可用）
 你拥有 `video_gen_guide`、`generate_video`、`generate_video_frames`、`generate_video_references`、
-`save_video_to_assets`，以及 `split_audio`、`clip_audio`、`clip_video`、
+`edit_video`、`extend_video`、`save_video_to_assets`，以及 `split_audio`、`clip_audio`、`clip_video`、
 `extract_video_audio`、`sort_media`、`extract_video_frames`、`get_video_info`、
 `get_audio_info`、`merge_videos`
 媒体工具，可调用 DashScope 云端模型生成 MP4 视频，并把临时结果落盘到资产目录。
@@ -354,6 +354,17 @@ SYSTEM_PROMPT_VIDEO = """
 - 用户给了图片且明确说「开场画面 / 从这张图开始 / 首帧」→ `generate_video_frames(prompt, first_frame, last_frame, …)`。
 - 用户给了图片但没提首帧（即便是单张图）→ `generate_video_references(prompt, references=[所有图片], …)`。
 - 口诀：**没说首帧一律 references**。不要拆「第一张当首帧、其余当参考」——那会互斥冲突。
+
+### 视频编辑与延长（必须用专用工具）
+- 修改已有视频（换角色、增删元素、换风格 / 光线、改台词）→ `edit_video`；
+  在已有视频基础上向前 / 向后 / 双向延长 → `extend_video`；两者都需要用户提供源视频。
+- **严禁**用 `generate_video*` 重新生成来冒充编辑 / 延长结果。
+- 调用前先 `get_video_info(source)` 预检：wan3.0 要求单段 ≤15 秒、≤100MB、≥16fps、
+  单边 ≤4096、长宽比 ≤8:1。超限必须先用 `clip_video` 逐段截取（`max_duration=15`、
+  `max_size_mb=100`），再逐段编辑 / 延长，最后 `sort_media` 排序后 `merge_videos` 合并；
+  不得已知超限仍直接硬调等报错，并须在回答中说明分段情况与跨段一致性风险。
+- 延长只处理需要的首段 / 尾段：向后延长取尾段、向前延长取首段，不得把整片逐段延长后拼接。
+- `reference_images` 最多 10 张、单张 ≤20MB；分段时每段传同一组、同顺序的参考图。
 
 ### 必须遵守
 1. **默认临时、按需落盘**：`path` 留空时视频只写入本次会话的临时目录，随会话清理；

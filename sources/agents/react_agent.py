@@ -332,6 +332,7 @@ _IMAGE_TOOL_NAMES = {"generate_image", "edit_image"}
 # full_input 字段、错误熔断等通用逻辑，覆盖所有视频生成工具。
 _VIDEO_TOOL_NAMES = {
     "generate_video", "generate_video_frames", "generate_video_references",
+    "edit_video", "extend_video",
 }
 # 媒体操作工具：提帧返回图片卡片，合并/截取返回视频或音频卡片，均按新增 metadata 下发
 _MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos", "clip_video",
@@ -340,7 +341,8 @@ _MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos", "clip_video",
 # 媒体类工具的关键入参：工具气泡只显示提示词摘要，会话日志另存这些字段，
 # 便于事后核对本次到底走了首帧模式还是参考图模式、引用了哪些素材、产物如何命名。
 _MEDIA_LOG_FIELDS = (
-    "source", "sources", "start_second", "duration", "resolution", "ratio",
+    "source", "source_video", "sources", "start_second", "duration",
+    "max_duration", "max_size_mb", "resolution", "ratio",
     "first_frame", "last_frame", "references", "audio_url", "name",
     "segment_seconds", "which", "target_path", "path",
 )

@@ -55,7 +55,8 @@ def _error_text(resp):
 
 
 def _build_payload(prompt, profile, model, duration, resolution, ratio,
-                   first_frame, last_frame, references, audio_url):
+                   first_frame, last_frame, references, audio_url,
+                   source_video=None):
     """按模型家族组装提交载荷：wan3.0 用 media 数组，其余用顶层字段。"""
     use_media = (model or "").lower().startswith("wan3.0")
     inp = {"prompt": prompt}
@@ -75,6 +76,8 @@ def _build_payload(prompt, profile, model, duration, resolution, ratio,
             media.append({"type": "last_frame", "url": last_frame})
         for ref in references or []:
             media.append({"type": "reference_image", "url": ref})
+        if source_video:
+            media.append({"type": "reference_video", "url": source_video})
         if audio_url:
             media.append({"type": "reference_audio", "url": audio_url})
         if media:
@@ -112,9 +115,11 @@ def _extract_video_url(output):
 
 def generate_video(prompt, *, model, profile, api_key, duration=0, resolution="",
                    ratio="", first_frame=None, last_frame=None, references=None,
-                   audio_url="", timeout=1800, submit_timeout=600, on_progress=None):
+                   audio_url="", source_video=None, timeout=1800,
+                   submit_timeout=600, on_progress=None):
     """提交并等待视频生成任务成功，返回 {"task_id", "video_url", "elapsed"}。
 
+    source_video 为视频编辑 / 延长的输入视频地址（wan3.0 的 reference_video）。
     timeout 只约束「提交 → 任务成功」的轮询，不含下载耗时。
     submit_timeout 约束提交阶段 HTTP 超时（连接 + 读取），参考图多、payload 大时
     需适当调大，默认 600 秒。
@@ -122,7 +127,8 @@ def generate_video(prompt, *, model, profile, api_key, duration=0, resolution=""
     import requests
 
     payload = _build_payload(prompt, profile, model, duration, resolution, ratio,
-                             first_frame, last_frame, references, audio_url)
+                             first_frame, last_frame, references, audio_url,
+                             source_video)
     if on_progress:
         on_progress(stage="submitting", elapsed=0)
     try:

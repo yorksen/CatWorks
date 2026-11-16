@@ -367,7 +367,8 @@ class AskApiMixin:
             try:
                 result = react_agent.run_query(query, mode=mode, history=history,
                                                files=pinned_files, external_docs=external_docs,
-                                               web_search=web_search, deep_think=deep_think)
+                                               web_search=web_search, deep_think=deep_think,
+                                               session_id=session_id)
             except Exception as e:
                 result = {"answer": f"问答失败：{type(e).__name__}: {e}", "tool_calls": []}
             if notice:

@@ -26,6 +26,12 @@ class VideoProfile:
     # 首帧/尾帧与参考音频是否互斥（wan3.0 服务端限制：media 中
     # first_frame 只能与 last_frame 共存，不能再带 reference_audio）
     keyframe_audio_exclusive: bool = False
+    # 视频编辑 / 延长的输入视频限制；0 一律表示「不支持该能力 / 不限制」
+    video_max_seconds: int = 0    # 输入视频单段最大时长（秒）
+    video_max_bytes: int = 0      # 输入视频单文件最大字节数
+    video_min_fps: int = 0        # 输入视频最低帧率
+    video_max_edge: int = 0       # 输入视频单边最大像素
+    video_max_aspect: int = 0     # 输入视频最大长宽比（整数分母，8 表示 ≤8:1）
 
 
 _BASE_TASKS = frozenset({"t2v", "first_frame"})
@@ -33,7 +39,8 @@ _BASE_TASKS = frozenset({"t2v", "first_frame"})
 _PROFILES = (
     # 模型名前缀 → 画像（首版内置，数值待实测校准）
     ("wan3.0-video", VideoProfile(
-        tasks=frozenset({"t2v", "first_frame", "last_frame", "reference", "audio"}),
+        tasks=frozenset({"t2v", "first_frame", "last_frame", "reference", "audio",
+                         "video_edit", "video_extend"}),
         ref_images_max=10, audio_input=True,
         duration_min=2, duration_max=15, duration_step=1,
         resolutions=("720P", "1080P"),
@@ -41,6 +48,11 @@ _PROFILES = (
         image_input="url_data",
         audio_max_seconds=15,
         keyframe_audio_exclusive=True,
+        video_max_seconds=15,
+        video_max_bytes=100 * 1024 * 1024,
+        video_min_fps=16,
+        video_max_edge=4096,
+        video_max_aspect=8,
     )),
     ("wan2.7-", VideoProfile(
         tasks=_BASE_TASKS, ref_images_max=0, audio_input=False,
@@ -122,6 +134,31 @@ def nearest_duration(profile, duration):
     if snapped != int(duration):
         return snapped, f"时长 {duration} 秒不受支持，已改为 {snapped} 秒"
     return snapped, None
+
+
+# 编辑 / 延长专用时长范围：下限固定 2 秒，上限受「输入时长 + 输出 ≤ 30 秒」约束
+EDIT_DURATION_MIN = 2
+EDIT_DURATION_MAX = 30
+
+
+def max_edit_duration(source_seconds=0):
+    """编辑 / 延长单次输出上限：min(30, 30 - 源视频时长)，且不低于 2 秒。"""
+    rest = EDIT_DURATION_MAX - int(float(source_seconds or 0))
+    return max(EDIT_DURATION_MIN, min(EDIT_DURATION_MAX, rest))
+
+
+def nearest_edit_duration(duration, source_seconds=0):
+    """把编辑 / 延长的输出时长限制在 [2, min(30, 30-源视频时长)]，返回 (秒数, 降级说明)。"""
+    value = int(duration)
+    low = EDIT_DURATION_MIN
+    high = max_edit_duration(source_seconds)
+    if value < low:
+        return low, f"时长 {duration} 秒不受支持，已改为 {low} 秒"
+    if value > high:
+        source = round(float(source_seconds or 0), 2)
+        return high, (f"时长 {duration} 秒超过编辑/延长上限（输入 {source} 秒 + "
+                      f"输出不超过 {EDIT_DURATION_MAX} 秒），已改为 {high} 秒")
+    return value, None
 
 
 def nearest_resolution(profile, resolution):
