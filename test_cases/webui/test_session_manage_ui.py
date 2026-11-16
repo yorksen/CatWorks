@@ -68,6 +68,19 @@ def test_search_filters_by_name_and_clears():
     assert "if (e.key === 'Escape' && input.value)" in js
 
 
+def test_search_input_reset_on_startup():
+    """启动即清空搜索框：WKWebView/浏览器会恢复上次表单值，残留关键词却不参与筛选。"""
+    js = _js()
+    marker = "搜索条件不跨刷新持久化"
+    assert marker in js
+    tail = js[js.index(marker):]
+    assert "input.value = '';" in tail
+    assert "box.classList.remove('has-text');" in tail
+    assert "_sessFilter = '';" in tail
+    # 重置发生在绑定输入事件之前，保证首帧渲染就是「空框 + 全量列表」
+    assert js.index(marker) < js.index("input.addEventListener('input', apply)")
+
+
 def test_edit_mode_toggles_and_shows_checkbox():
     js = _js()
     assert "editBtn.textContent = _sessSelectMode ? '完成' : '编辑';" in js
