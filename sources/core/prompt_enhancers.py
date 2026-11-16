@@ -408,11 +408,13 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 5) split_audio(source, segment_seconds=0, path="") —— 把本地音频按生效长度切成编号子音频
    seg_NNN.wav。切片默认写会话临时目录、**不写资产也不计入资产树**；只有用户明确要求
    「落盘 / 保存到资产」时才传 path（资产相对目录）。
-6) clip_audio(source, start_second, duration, path="") —— 从音频中截取指定时间段（流复制无损），
-   参考音频场景下用来先截出「纯歌词片段」再传给 audio_url，避免模型在伴奏段就开唱。
-7) clip_video(source, start_second, duration, path="") —— 从视频中截取指定时间段，
-   起点与时长按帧对齐、音频轨保留（起点误差 ≤ 1 帧）；用于裁掉片头片尾、
-   截取某个镜头单独复用，或为后续片段准备衔接素材。
+6) clip_audio(source, start_second, duration, path="", max_duration=0, max_size_mb=0)
+   —— 从音频中截取指定时间段（流复制无损），参考音频场景下用来先截出「纯歌词片段」
+   再传给 audio_url，避免模型在伴奏段就开唱；max_duration / max_size_mb 为可选的
+   时长上限与大小上限（0 = 不限）。
+7) clip_video(source, start_second, duration, path="", max_duration=0, max_size_mb=0)
+   —— 从视频中截取指定时间段，起点与时长按帧对齐、音频轨保留（起点误差 ≤ 1 帧）；
+   用于裁掉片头片尾、截取某个镜头单独复用，或为视频编辑 / 延长准备合规素材。
 8) extract_video_audio(source, start_second, duration, path="") —— 从视频中提取指定
    时间段的音频、丢弃画面，输出独立音频文件（.mp3 默认 / .wav / .m4a / .aac）；
    用于把成片里的 BGM、台词或歌声单独取出复用。
@@ -427,6 +429,11 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 13) get_audio_info(source) —— 读取音频时长、编码、采样率、声道、码率、文件大小，
     split_audio / clip_audio 前调用可确认总时长与编码规格。
 14) video_gen_guide() —— 本指南。
+15) edit_video(prompt, source_video, reference_images=None, path="", duration=-1,
+    resolution="", name="") —— **视频编辑**：用自然语言指令修改已有视频，
+    未被点名的部分保持不变；可增删改元素、换风格 / 光线、改台词。
+16) extend_video(prompt, source_video, reference_images=None, path="", duration=-1,
+    resolution="", name="") —— **视频延长**：在已有视频基础上向前 / 向后 / 双向延长。
 
 - 何时生成视频而不是图片
 1. 用户明确要「视频 / 片段 / 动起来 / 几秒钟的画面」→ 视频生成。
@@ -483,6 +490,42 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    不要拆成「第一张当首帧、其余当参考图」——那会触发工具的互斥校验而报错。
 6. 既想固定首帧又想用多张角色参考 → 先用 edit_image 以参考图合成首帧，
    再把合成图作为 first_frame 调用 generate_video_frames；不要混用两种工具。
+
+- 视频编辑与延长（专用工具）
+1. 适用：用户要对已有视频做修改（换角色、增删元素、换风格 / 光线、改台词）→ edit_video；
+   要在原片基础上向前 / 向后 / 双向延长 → extend_video。
+   两者都需要用户提供源视频；用户只有文字描述、没有素材时必须先追问，不得凭空生成。
+2. 严禁用 generate_video / generate_video_frames / generate_video_references 冒充编辑或延长结果。
+3. source_video 支持：会话临时视频 key、资产相对路径、聊天附件显示名、公网 https URL；
+   格式仅 mp4 / mov。提示词中统一称「源视频」，不要编号成「视频1」。
+4. reference_images（可选，0~10 张、单张 ≤20MB）用于替换主体、延续角色 / 服装 / 风格；
+   按传入顺序称「图1、图2…」，例如「把源视频中的人物换成图1的角色」。
+   超过 10 张或单张 >20MB 会直接报错，不会静默截断。
+5. 画幅固定 adaptive（保持原视频宽高比）；duration=-1（默认）表示跟随源视频，
+   显式值限制在 [2, min(30, 30-源视频时长)]，超出自动降级并如实告知。
+6. 编辑 / 延长结果默认临时；用户要求留档时用 save_video_to_assets，不要重新生成。
+
+- 视频编辑 / 延长调用前预检（强制）
+1. 拿到源视频先调用 get_video_info(source) 读取时长、大小、分辨率、帧率，与当前模型
+   限制比较（wan3.0 系列：单段 ≤15 秒、单文件 ≤100MB、≥16fps、单边 ≤4096、长宽比 ≤8:1）。
+   仅当明确满足时才直接调用 edit_video / extend_video。
+2. 超限必须先分段（不得已知超限仍硬调等报错）：
+   clip_video(source, start_second=k×15, duration=15, max_duration=15, max_size_mb=100)
+   逐段截取，起点按累计时长推进；段数与每段起止时间要在回答中告知用户。
+3. 逐段编辑：每段调用 edit_video / extend_video，prompt 使用同一条指令；
+   duration 保持默认 -1；各段 resolution 保持一致；name="<主题>_seg_NNN"，编号与裁剪顺序一致；
+   使用参考图时每一段都传同一组、同顺序的 reference_images，否则跨段角色 / 风格会漂移。
+4. 合并：全部子视频生成后先调用 sort_media 排序，再把排序结果传给 merge_videos；
+   不得跳过 sort_media 自行推断子视频顺序，也不得声称分段结果「与直接编辑整片完全一致」。
+5. 回答中必须说明「源视频已按 N 段分别编辑后合并」，并提示分段之间可能存在人物外观、
+   光线、运动衔接上的不一致（模型不保证跨段一致性），由用户决定是否接受。
+6. 延长场景的分段规则：
+   - 向后延长：只取尾段（最后 ≤15 秒）作为 extend_video 的源，成功后按
+     「原片主体 + 延长结果」合并，不得把整片逐段延长后拼接；
+   - 向前延长：只取首段（开头 ≤15 秒）作为源，合并顺序为「延长结果 + 原片主体」；
+   - 双向延长：分别对首段、尾段执行向前 / 向后延长，再按
+     「前置延长 + 原片主体 + 后置延长」合并；
+   - 原片 ≤15 秒且只要整片延长时，直接单次调用 extend_video，不分段。
 
 - 已有材料优先（强制）
 1. 生成视频前，先检查当前会话资产里是否已有本次要用的材料：

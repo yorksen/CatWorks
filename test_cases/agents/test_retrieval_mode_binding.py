@@ -36,7 +36,8 @@ _FILEOPS_TOOL_NAMES = {
 _IMAGE_TOOL_NAMES = {"image_gen_guide", "describe_image", "get_image_info", "generate_image",
                      "edit_image", "save_image_to_assets"}
 _VIDEO_TOOL_NAMES = {"video_gen_guide", "generate_video", "generate_video_frames",
-                     "generate_video_references", "save_video_to_assets"}
+                     "generate_video_references", "edit_video", "extend_video",
+                     "save_video_to_assets"}
 _MEDIA_TOOL_NAMES = {"split_audio", "clip_audio", "clip_video", "extract_video_audio",
                      "sort_media", "extract_video_frames", "get_video_info",
                      "get_audio_info", "merge_videos"}

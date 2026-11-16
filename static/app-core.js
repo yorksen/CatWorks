@@ -697,6 +697,8 @@ const TOOL_LABELS = {
   generate_video: '文生视频',
   generate_video_frames: '首尾帧生视频',
   generate_video_references: '参考图生视频',
+  edit_video: '视频编辑',
+  extend_video: '视频延长',
   save_video_to_assets: '视频落盘',
   // 媒体操作
   split_audio: '切分音频',
@@ -976,7 +978,7 @@ function renderImageCards(meta, sid) {
 // ===== 视频生成：进度行、耗时行与视频卡片 =====
 // 视频任务执行时间常达数分钟到数十分钟，进度由后端进程内注册表提供，
 // 前端每 500ms 轮询 /api/video/progress；tool_result 的 metadata.videos 用于渲染播放卡片。
-const VIDEO_TOOL_NAMES = new Set(['generate_video', 'generate_video_frames', 'generate_video_references']);
+const VIDEO_TOOL_NAMES = new Set(['generate_video', 'generate_video_frames', 'generate_video_references', 'edit_video', 'extend_video']);
 const VIDEO_PROGRESS_MS = 500;
 
 // 媒体播放地址（音频/视频通用）：落盘结果走资产静态直出，临时结果走会话临时媒体接口（均支持 Range）

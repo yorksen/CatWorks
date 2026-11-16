@@ -10,6 +10,7 @@ sources/mediaops/ffmpeg.py 与 naming.py，避免与 Web 端右键菜单重复�
 """
 
 from datetime import datetime
+import math
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -283,14 +284,27 @@ def extract_local_video_audio(src, out_path, start_second, duration):
         return None, f"错误：视频音频提取失败：{type(e).__name__}: {e}"
 
 
+def _clip_size_error(max_size_mb):
+    """大小上限无法满足时的统一错误文案。"""
+    return (f"错误：无法在 {max_size_mb:g} MB 内截出可用片段（最短 0.5 秒仍超限）。"
+            "可把 max_size_mb 调高后重试，或缩短 duration；"
+            "本地裁剪只缩短时长、不降低码率与分辨率（音频为不降码率与采样率），"
+            "若两项调整后仍不满足，请向用户说明需要提供更低码率 / 更低分辨率的源素材。")
+
+
 def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
                      tool_name, clip_fn, extra_note="", action="截取",
-                     output_suffixes=None, default_output_suffix=""):
+                     output_suffixes=None, default_output_suffix="",
+                     max_duration=0, max_size_mb=0, constraints=False):
     """音频/视频截取共用流程：解析引用、校验参数、决定落点、截取、记元数据。
 
     output_suffixes 非空时表示「源类型与输出类型不同」（如从视频提取音频）：
     用户 path 的后缀命中该白名单就按此后缀输出，否则用 default_output_suffix；
     留空则沿用源文件后缀（截取音频仍是音频、截取视频仍是视频）。
+
+    constraints=True 时启用 max_duration / max_size_mb 约束截取：
+    先按时长上限截断，再按大小上限等比缩短时长重截（最多 3 次），
+    并在正文与 metadata.clip 中标注实际缩短情况。
     """
     media, err = resolve_media_source(source, suffixes, kind)
     if err:
@@ -304,6 +318,21 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
         return f"错误：start_second 不能为负数，收到 {start_second}。"
     if dur <= 0:
         return f"错误：duration 必须大于 0，收到 {duration}。"
+    try:
+        max_dur = float(max_duration or 0)
+        max_mb = float(max_size_mb or 0)
+    except (TypeError, ValueError):
+        return "错误：max_duration 与 max_size_mb 必须是数字。"
+    if max_dur < 0:
+        return f"错误：max_duration 不能为负数，收到 {max_duration}。"
+    if max_mb < 0:
+        return f"错误：max_size_mb 不能为负数，收到 {max_size_mb}。"
+    requested_dur = dur
+    trimmed_by_duration = False
+    trimmed_by_size = False
+    if constraints and max_dur > 0 and dur > max_dur:
+        dur = max_dur
+        trimmed_by_duration = True
 
     fallback_suffix = ".mp3" if kind == "音频" else ".mp4"
     want_asset = bool((path or "").strip())
@@ -345,6 +374,28 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
     except OSError:
         size_bytes = 0
 
+    # 大小上限：按「上限字节 / 当前大小」等比缩短时长后重截，最多 3 次
+    size_limit = int(max_mb * 1024 * 1024) if (constraints and max_mb > 0) else 0
+    retries = 0
+    while size_limit and size_bytes > size_limit:
+        if retries >= 3:
+            _unlink_quietly(clipped)
+            return _clip_size_error(max_mb)
+        new_dur = math.floor(dur * (size_limit / size_bytes) * 0.92 * 1000) / 1000
+        if new_dur < 0.5:
+            _unlink_quietly(clipped)
+            return _clip_size_error(max_mb)
+        dur = new_dur
+        clipped, err = clip_fn(media["path"], target, start_s, dur)
+        if err:
+            return err
+        try:
+            size_bytes = clipped.stat().st_size
+        except OSError:
+            size_bytes = 0
+        trimmed_by_size = True
+        retries += 1
+
     root = asset_root if want_asset else temp_root
     rel = asset_paths.rel_posix(root, clipped)
     if want_asset:
@@ -354,17 +405,23 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
     except Exception:
         real_dur = round(dur, 2)
 
-    meta = {
-        "tool": tool_name,
-        "clip": {
-            "path": rel,
-            "storage": "asset" if want_asset else "temp",
-            "source": source,
-            "start_second": round(start_s, 2),
-            "duration": real_dur,
-            "size_bytes": size_bytes,
-        },
+    clip_meta = {
+        "path": rel,
+        "storage": "asset" if want_asset else "temp",
+        "source": source,
+        "start_second": round(start_s, 2),
+        "duration": real_dur,
+        "size_bytes": size_bytes,
     }
+    if constraints:
+        clip_meta.update({
+            "requested_duration": round(requested_dur, 2),
+            "max_duration": max_dur,
+            "max_size_mb": max_mb,
+            "trimmed_by_duration": trimmed_by_duration,
+            "trimmed_by_size": trimmed_by_size,
+        })
+    meta = {"tool": tool_name, "clip": clip_meta}
     card = {
         "path": rel,
         "storage": "asset" if want_asset else "temp",
@@ -385,6 +442,12 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
         f"  时间段：{round(start_s, 2)}s–{round(start_s + dur, 2)}s（请求时长 {round(dur, 2)}s，实际 {real_dur}s）",
         f"  输出：{rel}",
     ]
+    if trimmed_by_duration:
+        lines.append(f"  已按时长上限从 {requested_dur:g} 秒缩到 {dur:g} 秒")
+    if trimmed_by_size:
+        lines.append(
+            f"  已按大小上限缩短：请求 {requested_dur:g} 秒 → 实际 {real_dur:g} 秒"
+            f"（上限 {max_mb:g} MB，实际 {size_bytes / 1048576:.2f} MB）")
     if extra_note:
         lines.append(f"  {extra_note}")
     if not want_asset:
@@ -392,35 +455,50 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
     return "\n".join(lines)
 
 
+def _unlink_quietly(path):
+    try:
+        Path(path).unlink()
+    except OSError:
+        pass
+
+
 @tool
-def clip_audio(source: str, start_second: float, duration: float, path: str = "") -> str:
+def clip_audio(source: str, start_second: float, duration: float, path: str = "",
+               max_duration: float = 0, max_size_mb: float = 0) -> str:
     """从音频中截取指定时间段（流复制，无损）。
 
     参数：
       source       音频引用：会话临时 key（如 "audio/my_bgm.mp3"）或资产相对路径；
                    支持 .wav / .mp3 / .m4a / .aac
       start_second 起始秒数（含）；支持小数秒（如 3.2），≥ 0
-      duration     截取时长（秒）；必须 > 0，建议不要超过 15 秒（参考音频上限）
+      duration     截取时长（秒）；必须 > 0
       path         可选。留空（默认）= 输出到会话临时目录 clips/；
                    用户明确要求落盘时传资产相对路径
+      max_duration 可选时长上限（秒），0 = 不限制；实际截取时长 = min(duration, max_duration)
+      max_size_mb  可选大小上限（MB），0 = 不限制；超出时等比缩短时长重截（最多 3 次）
 
-    典型用途：参考音频场景中，用户告知「歌词从 3 秒开始」，用本工具先截出
-    纯歌词片段，再把截出的片段作为 generate_video 的 audio_url，可避免 wan3.0
-    在开头就跟着伴奏瞎唱。
+    典型用途：
+      - 参考音频场景中，用户告知「歌词从 3 秒开始」，用本工具先截出纯歌词片段，
+        再把片段作为 generate_video 的 audio_url，可避免 wan3.0 在开头就跟着伴奏瞎唱。
+      - 为 wan3.0 参考音频备料时，调用
+        clip_audio(source, start_second=0, duration=15, max_duration=15, max_size_mb=15)。
 
     实现为 -c copy 无损复制原音频流，速度快且不损失音质；音频帧粒度小，
-    截取误差约 20ms，可忽略。截取视频片段请用 clip_video。
+    截取误差约 20ms。大小上限只通过缩短时长实现，不降码率、不改采样率与声道。
+    截取视频片段请用 clip_video。
 
     失败返回「错误：」开头的中文说明，不留半成品。
     """
     return _clip_media_impl(
         source, start_second, duration, path,
         suffixes=AUDIO_SUFFIXES, kind="音频", tool_name="clip_audio",
-        clip_fn=clip_local_media)
+        clip_fn=clip_local_media,
+        max_duration=max_duration, max_size_mb=max_size_mb, constraints=True)
 
 
 @tool
-def clip_video(source: str, start_second: float, duration: float, path: str = "") -> str:
+def clip_video(source: str, start_second: float, duration: float, path: str = "",
+               max_duration: float = 0, max_size_mb: float = 0) -> str:
     """从视频中截取指定时间段，起点与时长按帧对齐，保留音频轨。
 
     参数：
@@ -430,19 +508,26 @@ def clip_video(source: str, start_second: float, duration: float, path: str = ""
       duration     截取时长（秒）；必须 > 0
       path         可选。留空（默认）= 输出到会话临时目录 clips/；
                    用户明确要求落盘时传资产相对路径
+      max_duration 可选时长上限（秒），0 = 不限制；实际截取时长 = min(duration, max_duration)
+      max_size_mb  可选大小上限（MB），0 = 不限制；超出时按大小等比缩短时长重截（最多 3 次）
 
     视频轨会重编码（libx264 veryfast），因此能从任意时间点精确起切：起点误差
     不超过 1 帧（帧率越高越精确），时长按帧对齐；音频轨优先无损复制，格式
     不兼容时自动降级重编码，音画同步与原片一致。
 
     适用：为相邻片段准备衔接素材、截取某个镜头单独复用、裁掉片头片尾。
+    为 wan3.0 视频编辑 / 延长准备素材（单段 ≤15 秒、≤100MB）时调用：
+      clip_video(source, start_second=15, duration=15, max_duration=15, max_size_mb=100)
+    大小上限只通过缩短时长实现，不降低码率与分辨率。
+
     失败返回「错误：」开头的中文说明，不留半成品。
     """
     return _clip_media_impl(
         source, start_second, duration, path,
         suffixes=VIDEO_SUFFIXES, kind="视频", tool_name="clip_video",
         clip_fn=clip_local_video,
-        extra_note="精度：起始按帧对齐（误差 ≤ 1 帧），音频轨已保留。")
+        extra_note="精度：起始按帧对齐（误差 ≤ 1 帧），音频轨已保留。",
+        max_duration=max_duration, max_size_mb=max_size_mb, constraints=True)
 
 
 @tool
