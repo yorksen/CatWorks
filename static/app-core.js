@@ -164,7 +164,7 @@ const DEEP_THINK_LEVELS = ['off', 'low', 'high', 'max'];
 const DEEP_THINK_LABELS = {off: '关闭', low: '低', high: '高', max: '最高'};
 let currentDeepThink = 'off';
 
-// UI 偏好持久化：检索模式 + 联网搜索开关 + 上传解析开关 + 当前会话，由后端存 JSON，重启 app 后注入还原
+// UI 偏好持久化：检索模式 + 联网搜索 + 上传解析 + 语音回复开关 + 当前会话，由后端存 JSON，重启 app 后注入还原
 function saveUiPrefs() {
   try {
     fetch('/api/ui_prefs', {
@@ -174,6 +174,7 @@ function saveUiPrefs() {
         mode: currentMode,
         webSearch: document.getElementById('webSearchInput')?.checked === true,
         docParse: document.getElementById('docParseInput')?.checked === true,
+        ttsReply: document.getElementById('ttsReplyInput')?.checked === true,
         sessionId: currentSessionId,
         deepThink: currentDeepThink
       })
@@ -202,6 +203,13 @@ function restoreUiPrefs() {
       if (input) {
         input.checked = true;
         document.getElementById('docParseToggle')?.classList.add('active');
+      }
+    }
+    if (prefs.ttsReply) {
+      const input = document.getElementById('ttsReplyInput');
+      if (input) {
+        input.checked = true;
+        document.getElementById('ttsReplyToggle')?.classList.add('active');
       }
     }
     if (prefs.deepThink && DEEP_THINK_LEVELS.includes(prefs.deepThink)) {
@@ -286,6 +294,27 @@ function updateDeepThinkBtn() {
   wrap.classList.toggle('active', input.checked);
 })();
 
+// 语音回复开关：回答完成时自动朗读正文；状态持久化到 ui_prefs，不进入消息配置快照。
+// qwen 引擎未配置专用 Key 时拒绝开启；关闭时立即停止当前朗读。
+(function setupTtsReplyToggle() {
+  const wrap = document.getElementById('ttsReplyToggle');
+  const input = document.getElementById('ttsReplyInput');
+  if (!wrap || !input) return;
+  input.addEventListener('change', async () => {
+    if (input.checked) {
+      if (window.ttsCanStart && !(await window.ttsCanStart())) {
+        input.checked = false;
+        wrap.classList.remove('active');
+        return;
+      }
+    } else if (window.ttsStopAll) {
+      window.ttsStopAll();
+    }
+    wrap.classList.toggle('active', input.checked);
+    saveUiPrefs();
+  });
+  wrap.classList.toggle('active', input.checked);
+})();
 // 气泡底部操作栏 HTML：复制 / 删除；用户消息额外有重发，被停止的用户消息有编辑。
 // 纯图标按钮（无文字），功能名通过 hover tooltip 展示。
 function _msgActIcon(kind) {
@@ -448,6 +477,7 @@ function collectChipRefs(attachs, seen) {
 // 这样重发不会丢失附件内容，也不会让大体积文本重复占用带宽。
 // 当前会话正在回答时重发不入输入框，而是连同原文/附件/配置快照一起加入排队队列。
 function resendMsg(el) {
+  if (window.ttsStopAll) window.ttsStopAll();
   const wrap = el.closest('.msg');
   if (!wrap) return;
   // AI 消息：向上找最近的用户消息（带 query + 附件 + 配置快照）
@@ -634,6 +664,7 @@ function pruneTempMedia(nodes) {
 
 // 删除一条消息气泡，同时从对话历史中移除对应记录
 function delMsg(el) {
+  if (window.ttsStopAll) window.ttsStopAll();
   const wrap = el.closest('.msg');
   if (!wrap) return;
   const mid = wrap.dataset.msgId;
@@ -850,6 +881,7 @@ function drawGraph(canvas, graph) {
 }
 
 function stopAsk() {
+  if (window.ttsStopAll) window.ttsStopAll();
   const rec = curInflight();
   if (!rec || rec.stopping) return;
   rec.stopped = true;
@@ -1486,6 +1518,9 @@ async function ask(opts) {
   }
   // 允许只附文件不输入文字（后端会让模型概括文档内容）
   if (!query && !files.length && !docs.length && !refs.length) return;
+  // 发送新消息立即停止当前朗读；同时借这次用户交互解锁自动播放
+  if (window.ttsStopAll) window.ttsStopAll();
+  if (window.ttsUnlockAudio) window.ttsUnlockAudio();
   const thisMid = ++_msgSeq;
 
   // 外部文件文本入页面级缓存（key 优先，同名多份互不覆盖）：发送后仍可双击气泡卡片查看
@@ -1678,6 +1713,12 @@ async function ask(opts) {
     // 去掉所有光标与残留进度圈，清理 UI（中断/异常时 tool_result 可能不会到达）
     _stopImageProgress(rec);
     rec.bubble.querySelectorAll('.cursor').forEach(el => el.classList.remove('cursor'));
+
+    // 语音回复：仅正常完成、无错误、仍是当前会话且开关开启时自动朗读本次回答
+    if (!stopped && !rec.hadError && rec.finalAnswer && rec.sid === currentSessionId &&
+        document.getElementById('ttsReplyInput')?.checked === true && window.ttsSpeakChat) {
+      window.ttsSpeakChat(rec.bubble, rec.ansRaw);
+    }
 
     // 只有非「停止」且回答已完整（收到了 finalize_answer）时才保存到该会话的对话历史
     if (!stopped && rec.finalAnswer && rec.ansRaw.trim()) {

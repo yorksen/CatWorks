@@ -5,10 +5,12 @@
 const DOC_VIEWS = {
   main:   { view: 'docView',      content: 'docContent',     title: 'docTitle',
             editBtn: 'btnDocEdit',    cancelBtn: 'btnDocCancel',    previewBtn: 'btnDocPreview',
-            zoomOut: 'btnDocZoomOut', zoomReset: 'btnDocZoomReset', zoomIn: 'btnDocZoomIn' },
+            zoomOut: 'btnDocZoomOut', zoomReset: 'btnDocZoomReset', zoomIn: 'btnDocZoomIn',
+            ttsBtn: 'btnDocTts' },
   editor: { view: 'editorView',   content: 'editorContent',  title: 'editorTitle',
             editBtn: 'btnEditorEdit', cancelBtn: 'btnEditorCancel', previewBtn: 'btnEditorPreview',
-            zoomOut: 'btnEditorZoomOut', zoomReset: 'btnEditorZoomReset', zoomIn: 'btnEditorZoomIn' },
+            zoomOut: 'btnEditorZoomOut', zoomReset: 'btnEditorZoomReset', zoomIn: 'btnEditorZoomIn',
+            ttsBtn: 'btnEditorTts' },
 };
 function _dvEl(ctx, key) { const v = DOC_VIEWS[ctx]; return v ? document.getElementById(v[key]) : null; }
 
@@ -71,6 +73,7 @@ function _flushDirtyReport() {
 
 // 清空某面板的内容与编辑态（不触碰另一个面板）
 function _clearDocViewCtx(ctx) {
+  _stopDocTts();
   const btn = _dvEl(ctx, 'editBtn');
   if (btn) {
     btn.style.display = 'none';
@@ -88,6 +91,7 @@ function _clearDocViewCtx(ctx) {
   if (view) view.classList.remove('doc-editing');
   const dc = _dvEl(ctx, 'content');
   if (dc) { dc.className = 'doc-content'; dc.innerHTML = ''; }
+  _syncDocTtsButton(ctx);
 }
 
 // 关闭主面板中的资产文档（回到聊天页；知识库文件由各自流程处理）
@@ -857,6 +861,7 @@ function _docEditorKeydown(e) {
 // 外部改写时不得沿用旧历史），因此模式切换时撤销按钮不会因重建编辑框变灰。
 function _enterDocEdit(preserveHist) {
   if (!_docEdit) return;
+  _stopDocTts();
   const ctx = _docEdit.ctx;
   const content = _dvEl(ctx, 'content');
   if (!content) return;
@@ -936,6 +941,7 @@ function _docBaseDir(ctx) {
 
 // 用指定 md 源码渲染某面板的内容区（退出编辑态 / 外部变更刷新共用）
 function _renderAssetContent(ctx, md) {
+  _stopDocTts();
   const content = _dvEl(ctx, 'content');
   if (!content) return;
   content.className = 'doc-content';
@@ -1219,7 +1225,65 @@ function _syncDocZoomVisibility(ctx) {
     const btn = _dvEl(ctx, key);
     if (btn) btn.style.display = show ? '' : 'none';
   });
+  _syncDocTtsButton(ctx);
 }
+
+// 朗读入口容器：浏览态为正文区，编辑预览态为预览面板；源码编辑态返回 null
+function _docTtsTarget(ctx) {
+  const content = _dvEl(ctx, 'content');
+  if (!content) return null;
+  if (_docEdit && _docEdit.ctx === ctx && _docEdit.editing) {
+    if (!content.classList.contains('previewing')) return null;
+    return document.getElementById('docPreviewPane');
+  }
+  return content;
+}
+
+// 「阅读」按钮：显隐与缩放按钮一致，图片/音视频等无可读文字的文档不显示
+function _syncDocTtsButton(ctx) {
+  const btn = _dvEl(ctx, 'ttsBtn');
+  if (!btn) return;
+  const content = _dvEl(ctx, 'content');
+  const editing = _docZoomEditing(ctx);
+  const previewing = editing && content && content.classList.contains('previewing');
+  const show = !editing || !!previewing;
+  const target = _docTtsTarget(ctx);
+  const hasText = !!(target && (target.textContent || '').trim());
+  if (!show || !hasText) {
+    if (window.ttsIsDocumentSpeaking && window.ttsIsDocumentSpeaking(btn) &&
+        window.ttsStopAll) {
+      window.ttsStopAll();
+    }
+    btn.style.display = 'none';
+    btn.classList.remove('pressed');
+    btn.setAttribute('aria-pressed', 'false');
+    btn.title = '阅读';
+    return;
+  }
+  btn.style.display = '';
+  if (!(window.ttsIsDocumentSpeaking && window.ttsIsDocumentSpeaking(btn))) {
+    btn.classList.remove('pressed');
+    btn.setAttribute('aria-pressed', 'false');
+    btn.title = '阅读';
+  }
+}
+
+// 关闭/切换文档、进入源码编辑、文档重新渲染时统一停止朗读
+function _stopDocTts() {
+  if (window.ttsStopAll) window.ttsStopAll();
+}
+
+function _bindDocTtsButton(ctx) {
+  const btn = _dvEl(ctx, 'ttsBtn');
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    const target = _docTtsTarget(ctx);
+    if (!target || !window.ttsToggleDocument) return;
+    window.ttsToggleDocument(btn, target);
+  });
+}
+_bindDocTtsButton('main');
+_bindDocTtsButton('editor');
 
 // 刷新按钮可用态与 title（title 兼作当前比例回显）
 function _updateDocZoomButtons(ctx) {
@@ -1263,6 +1327,7 @@ _bindDocZoomButtons('editor');
 // 打开文档查看页：.md 显示原文；.doc/.docx/.pdf 显示转换后的分页内容（知识库文件，固定在主面板）
 async function openDocView(name, fromSource) {
   if (!name) return;
+  _stopDocTts();
   // 主面板正显示资产文件时，知识库文件将其替换：通知后端清除「当前打开文件」
   // （未保存内容保留），避免 LLM 工具仍拿到已被知识库页替换掉的资产文件。
   const replacedSid = (_assetView && _assetView.ctx === 'main') ? _assetView.sid : null;
@@ -1318,6 +1383,7 @@ async function openDocView(name, fromSource) {
 // 与 openDocView 的差别：内容来自前端内存（无后端接口），也不做左侧列表高亮。
 function openTextDocView(name, md) {
   if (!name) return;
+  _stopDocTts();
   const replacedSid = (_assetView && _assetView.ctx === 'main') ? _assetView.sid : null;
   _resetMainDocView();   // 主面板正显示资产文件时直接替换（未保存内容保留）
   if (replacedSid) {

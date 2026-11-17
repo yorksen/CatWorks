@@ -17,6 +17,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 <script defer src="/static/mermaid.min.js?v=__ASSET_VER__"></script>
 <script defer src="/static/highlight.min.js?v=__ASSET_VER__"></script>
 <script src="/static/boot.js?v=__ASSET_VER__"></script>
+<script defer src="/static/tts.js?v=__ASSET_VER__"></script>
 </head>
 <body>
 <aside class="sidebar" id="sidebar">
@@ -98,6 +99,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   <button data-action="delete" class="danger"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg><span class="ctx-mi-label">删除</span><span class="ctx-mi-accel">Delete</span></button>
 </div>
 <div class="ctx-menu" id="textCtxMenu">
+  <button data-action="ttsRead" style="display:none" title="朗读选中的正文"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg><span class="ctx-mi-label">阅读</span></button>
   <button data-action="cut"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg><span class="ctx-mi-label">剪切</span><span class="ctx-mi-accel">Ctrl+X</span></button>
   <button data-action="copy"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="ctx-mi-label">拷贝</span><span class="ctx-mi-accel">Ctrl+C</span></button>
   <button data-action="paste"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg><span class="ctx-mi-label">粘贴</span><span class="ctx-mi-accel">Ctrl+V</span></button>
@@ -142,6 +144,10 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         <button type="button" class="web-toggle deep-think-btn" id="deepThinkBtn" title="点击循环切换思考强度：关闭→低→高→最高">
           <span class="tool-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 0-4 12.7V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-2.3A7 7 0 0 0 12 2z"/><line x1="9" y1="22" x2="15" y2="22"/></svg></span><span class="tool-label">深度思考：关闭</span>
         </button>
+        <label class="web-toggle" id="ttsReplyToggle" title="开启后，每条回答完成时自动朗读回答正文（不含表格、代码与图表）">
+          <input type="checkbox" id="ttsReplyInput" hidden>
+          <span class="tool-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></span><span class="tool-label">语音回复</span>
+        </label>
         <label class="web-toggle" id="docParseToggle" title="开启后，上传/拖入的文档将解析其中图片并翻译英文内容；解析完成前文件进度不会到 100%">
           <input type="checkbox" id="docParseInput" hidden>
           <span class="tool-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg></span><span class="tool-label">上传解析</span>
@@ -188,6 +194,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
     <button id="btnDocZoomReset" class="btn-back btn-zoom" title="恢复 100%">恢复</button>
     <button id="btnDocZoomIn" class="btn-back btn-zoom" title="放大 10%">放大</button>
     <span id="docTitle" class="doc-title"></span>
+    <button id="btnDocTts" class="btn-back doc-tts-btn" title="阅读" aria-pressed="false" style="display:none">阅读</button>
   </div>
   <div id="docContent" class="doc-content"></div>
 </div>
@@ -208,6 +215,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       <button type="button" class="settings-nav-item active" data-settings-tab="general">通用</button>
       <button type="button" class="settings-nav-item" data-settings-tab="knowledge">知识库</button>
       <button type="button" class="settings-nav-item" data-settings-tab="media">图片视频生成</button>
+      <button type="button" class="settings-nav-item" data-settings-tab="tts">语音阅读</button>
       <button type="button" class="settings-nav-item" data-settings-tab="external">外部服务</button>
       <button type="button" class="settings-nav-item" data-settings-tab="other">其他</button>
     </nav>
@@ -571,6 +579,56 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
           </div>
         </div>
       </div>
+      <div class="settings-pane" data-settings-pane="tts" hidden>
+        <h2 class="settings-pane-title">语音阅读</h2>
+        <div class="settings-card">
+          <h2>朗读设置</h2>
+          <p class="card-sub">用于聊天回答、文档整篇与选中文字的语音朗读；Edge 与 qwen 需要联网，系统内置语音可离线使用。</p>
+          <div class="form-row">
+            <label for="cfgTtsEngine">引擎</label>
+            <select id="cfgTtsEngine">
+              <option value="edge">Edge 在线语音</option>
+              <option value="qwen">阿里云 qwen3-tts-flash</option>
+              <option value="system">系统内置语音</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="cfgTtsVoice">音色</label>
+            <select id="cfgTtsVoice"></select>
+          </div>
+          <div class="form-row" id="cfgTtsRateRow">
+            <label for="cfgTtsRate">语速</label>
+            <div class="range-row">
+              <input type="range" id="cfgTtsRate" min="-50" max="100" step="10" value="0">
+              <span class="range-val" id="cfgTtsRateVal">0%</span>
+            </div>
+          </div>
+          <div class="form-row">
+            <label for="cfgTtsVolume">音量</label>
+            <div class="range-row">
+              <input type="range" id="cfgTtsVolume" min="0" max="100" step="5" value="100">
+              <span class="range-val" id="cfgTtsVolumeVal">100%</span>
+            </div>
+          </div>
+          <div class="form-row" id="ttsDashKeyRow" hidden>
+            <label for="cfgTtsDashKey" class="key-label">DashScope API Key</label>
+            <input type="password" id="cfgTtsDashKey" autocomplete="off" placeholder="sk-...">
+            <div class="form-hint">没有密钥？
+              <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+            </div>
+          </div>
+          <div class="form-row">
+            <label>试听</label>
+            <div class="tts-test-row">
+              <button type="button" class="tts-test-btn" id="btnTtsTest" title="试听当前语音设置" aria-pressed="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                <span>试听</span>
+              </button>
+              <div class="form-hint">按当前选择的引擎、音色与音量朗读一段固定测试文字，无需先点「应用」；qwen 需先应用 API Key。</div>
+            </div>
+          </div>
+        </div>
+      </div>
       <div class="settings-pane" data-settings-pane="external" hidden>
         <h2 class="settings-pane-title">外部服务</h2>
         <div class="settings-card">
@@ -686,6 +744,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       <button id="btnEditorZoomReset" class="btn-back btn-zoom" title="恢复 100%">恢复</button>
       <button id="btnEditorZoomIn" class="btn-back btn-zoom" title="放大 10%">放大</button>
       <span id="editorTitle" class="doc-title"></span>
+      <button id="btnEditorTts" class="btn-back doc-tts-btn" title="阅读" aria-pressed="false" style="display:none">阅读</button>
     </div>
     <div id="editorContent" class="doc-content"></div>
   </div>

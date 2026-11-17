@@ -150,6 +150,8 @@ window.addEventListener('DOMContentLoaded', function () {
   // ===== 文字右键菜单：替换 macOS WKWebView 原生"服务"菜单 =====
   const textMenu = document.getElementById('textCtxMenu');
   let _textCtxTarget = null;
+  // 右键时刻克隆的正文选区 Range：菜单点击时原生选区可能已被清除
+  let _ttsCtxRange = null;
 
   function _isEditable(el) {
     return el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable);
@@ -168,6 +170,14 @@ window.addEventListener('DOMContentLoaded', function () {
     if (!editable && !hasSel) { e.preventDefault(); return; }  // 无文字操作场景：静默阻止原生菜单
     e.preventDefault();
     _textCtxTarget = el;
+    // 仅文档正文区域且有文字选区时提供「阅读」
+    const docBox = !editable && el.closest
+      ? el.closest('#docContent, .doc-content, #docPreviewPane') : null;
+    const sel = window.getSelection();
+    _ttsCtxRange = (docBox && hasSel && sel && sel.rangeCount)
+      ? sel.getRangeAt(0).cloneRange() : null;
+    const ttsItem = textMenu.querySelector('[data-action="ttsRead"]');
+    if (ttsItem) ttsItem.style.display = _ttsCtxRange ? '' : 'none';
     // 可编辑时显示全部菜单项；不可编辑时只显示拷贝+全选
     textMenu.querySelector('[data-action="cut"]').style.display = editable ? '' : 'none';
     textMenu.querySelector('[data-action="paste"]').style.display = editable ? '' : 'none';
@@ -236,6 +246,11 @@ window.addEventListener('DOMContentLoaded', function () {
       } else if (action === 'selectAll') {
         if (isTI) el.select();
         else document.execCommand('selectAll');
+      } else if (action === 'ttsRead') {
+        const box = el.closest ? el.closest('#docContent, .doc-content, #docPreviewPane') : null;
+        if (_ttsCtxRange && box && window.ttsSpeakSelection) {
+          window.ttsSpeakSelection(_ttsCtxRange, box);
+        }
       }
     });
   });

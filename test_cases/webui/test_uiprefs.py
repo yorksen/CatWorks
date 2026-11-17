@@ -29,7 +29,7 @@ def test_load_ui_prefs_returns_defaults_when_missing(prefs_file):
     """文件不存在时返回默认偏好。"""
     prefs = uiprefs.load_ui_prefs()
     assert prefs == {"mode": "none", "webSearch": False, "docParse": False,
-                     "sessionId": None, "deepThink": "off"}
+                     "sessionId": None, "deepThink": "off", "ttsReply": False}
 
 
 def test_load_ui_prefs_returns_saved_values(prefs_file):
@@ -40,7 +40,7 @@ def test_load_ui_prefs_returns_saved_values(prefs_file):
     }), encoding="utf-8")
     prefs = uiprefs.load_ui_prefs()
     assert prefs == {"mode": "hybrid", "webSearch": True, "docParse": True,
-                     "sessionId": "abc123", "deepThink": "max"}
+                     "sessionId": "abc123", "deepThink": "max", "ttsReply": False}
 
 
 def test_load_ui_prefs_invalid_mode_falls_back(prefs_file):
@@ -65,7 +65,7 @@ def test_save_ui_prefs_writes_file(prefs_file):
                           doc_parse=True, deep_think="high")
     data = json.loads(prefs_file.read_text(encoding="utf-8"))
     assert data == {"mode": "vector", "webSearch": True, "docParse": True,
-                    "sessionId": "s1", "deepThink": "high"}
+                    "sessionId": "s1", "deepThink": "high", "ttsReply": False}
 
 
 def test_save_ui_prefs_partial_update(prefs_file):

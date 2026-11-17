@@ -278,6 +278,11 @@
   .btn-zoom:disabled { opacity: .45; cursor: default; }
   .btn-zoom:disabled:hover { background: #fff; }
   .doc-title { font-size: 14px; font-weight: 600; color: #374151; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 文档「阅读」按钮：与缩放按钮同尺寸，靠右对齐；按下态复用预览按钮的凹陷效果 */
+  .doc-tts-btn { margin-left: auto; }
+  .doc-tts-btn.pressed { background: #e0e5fd; border-color: #667eea; color: #4f6bf0; box-shadow: inset 0 2px 4px rgba(102,126,234,.4); }
+  /* 当前朗读分段高亮：只改背景色，不改字号、行高与文字颜色 */
+  ::highlight(tts-active) { background-color: rgba(102,126,234,.22); }
   /* 正文阅读宽度随缩放反比调整（--doc-zoom 为当前比例，默认 1=100%），
      使放大后正文仍在可视区域内铺排，不出现因缩放导致的横向滚动条 */
   .doc-content { max-width: calc(860px / var(--doc-zoom, 1)); margin: 0 auto; padding: 28px 36px 80px; font-size: 15px; line-height: 1.85; color: #1f2937; word-break: break-word; }
@@ -443,6 +448,11 @@
      统一降到 12px，使四组密钥标签与中文标签观感一致 */
   .form-row label.key-label { font-size: 12px; }
   .form-row input[type=text], .form-row input[type=password], .form-row select { width: 100%; box-sizing: border-box; padding: 9px 12px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 13px; color: #1f2937; background: #fff; }
+  /* 下拉框统一使用自绘箭头：原生箭头贴右边框太近，改为距右侧 14px 的浅灰 chevron，
+     右侧留出 36px 内边距避免长选项文字压到箭头 */
+  .form-row select { -webkit-appearance: none; appearance: none; padding-right: 36px; cursor: pointer;
+    background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 14px center; background-size: 12px 12px; }
   .form-row input:focus, .form-row select:focus { outline: none; border-color: #667eea; box-shadow: 0 0 0 3px rgba(102,126,234,.12); }
   /* 必填项标识（名称后红星）与校验失败红框：配合 toast 引导用户定位字段 */
   .form-row label.required::after { content: " *"; color: #e05252; font-weight: 700; }
@@ -451,6 +461,11 @@
   .form-hint { margin-top: 6px; font-size: 12px; color: #9ca3af; line-height: 1.6; }
   .form-hint a { color: #667eea; text-decoration: none; }
   .form-hint a:hover { text-decoration: underline; }
+  /* 语音阅读滑块行：滑块 + 实时数值 */
+  .range-row { display: flex; align-items: center; gap: 12px; }
+  .range-row input[type=range] { flex: 1; min-width: 0; accent-color: #667eea; }
+  .range-row input[type=range]:disabled { opacity: .5; }
+  .range-val { flex: none; min-width: 48px; text-align: right; font-size: 12px; color: #6b7280; font-variant-numeric: tabular-nums; }
   .form-row-selects { display: flex; gap: 16px; margin-bottom: 16px; }
   .form-row-selects .form-row { flex: 1; margin-bottom: 0; }
   .model-custom-input { margin-top: 8px; }
@@ -481,6 +496,12 @@
   .btn-settings-apply:hover { background: #5a6fd6; }
   .btn-settings-reset { background: #fff; color: #6366f1; border-color: #c7d2fe !important; margin-right: auto; }
   .btn-settings-reset:hover { background: #eef2ff; }
+  /* 语音阅读设置页「试听」按钮 */
+  .tts-test-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .tts-test-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 8px; border: 1px solid #c7d2fe; background: #fff; color: #6366f1; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .tts-test-btn:hover { background: #eef2ff; }
+  .tts-test-btn svg { width: 14px; height: 14px; display: block; }
+  .tts-test-btn.pressed { background: #e0e7ff; border-color: #a5b4fc; box-shadow: inset 0 1px 3px rgba(79, 70, 229, 0.25); }
   /* 危险操作卡片（清空知识库） */
   .settings-card.danger { border-color: #fecaca; }
   .settings-card.danger h2 { color: #b91c1c; }

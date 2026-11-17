@@ -18,12 +18,14 @@ from .api_misc import MiscApiMixin
 from .api_msg_queue import MsgQueueApiMixin
 from .api_pages import PageApiMixin
 from .api_sessions import SessionsApiMixin
+from .api_tts import TtsApiMixin
 
 
 class Handler(
     PageApiMixin,
     SessionsApiMixin,
     ConfigApiMixin,
+    TtsApiMixin,
     AssetsApiMixin,
     EditorApiMixin,
     AskApiMixin,
@@ -77,6 +79,8 @@ class Handler(
                 return
             if self._route_get_config(path):
                 return
+            if self._route_get_tts(path):
+                return
             if self._route_get_assets(path):
                 return
             if self._route_get_editor(path):
@@ -104,6 +108,8 @@ class Handler(
             if self._route_post_sessions(path, body):
                 return
             if self._route_post_config(path, body):
+                return
+            if self._route_post_tts(path, body):
                 return
             if self._route_post_assets(path, body):
                 return
