@@ -59,3 +59,9 @@ def test_toggle_not_in_message_snapshot():
     assert total >= 2
     # 快照相关字段（webSearch/docParse/deepThink）存在，但 ttsReply 只出现在 UI 偏好与触发处
     assert "ttsReply: document.getElementById('ttsReplyInput')?.checked === true," in APP_CORE
+
+
+def test_chat_reading_does_not_highlight():
+    """聊天窗口朗读不高亮文字：仅文档与选区朗读调用分段高亮。"""
+    tts_js = (ROOT / "static" / "tts.js").read_text(encoding="utf-8")
+    assert "if (kind !== 'chat') highlight(segments[i].range);" in tts_js
