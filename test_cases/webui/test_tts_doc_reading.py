@@ -1,0 +1,60 @@
+"""文档浏览窗口「阅读」按钮（AC-21 ~ AC-27）。"""
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+HTML = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+DOC_JS = (ROOT / "static" / "doc-editor.js").read_text(encoding="utf-8")
+TTS_JS = (ROOT / "static" / "tts.js").read_text(encoding="utf-8")
+CSS = (ROOT / "static" / "app.css").read_text(encoding="utf-8")
+
+
+def test_buttons_in_both_headers_after_title():
+    for title, btn in (("docTitle", "btnDocTts"), ("editorTitle", "btnEditorTts")):
+        assert HTML.index('id="' + title + '"') < HTML.index('id="' + btn + '"')
+        assert 'class="btn-back doc-tts-btn"' in HTML
+    assert HTML.count('class="btn-back doc-tts-btn"') == 2
+
+
+def test_views_register_tts_button():
+    assert "ttsBtn: 'btnDocTts'" in DOC_JS
+    assert "ttsBtn: 'btnEditorTts'" in DOC_JS
+
+
+def test_visibility_matches_zoom_and_hides_without_text():
+    assert "const show = !editing || !!previewing;" in DOC_JS
+    assert "const hasText = !!(target && (target.textContent || '').trim());" in DOC_JS
+    assert "btn.style.display = show && hasText ? '' : 'none';" not in DOC_JS
+    assert "btn.style.display = 'none';" in DOC_JS
+
+
+def test_pressed_state_and_title_switch():
+    assert "function setDocButton(btn, on)" in TTS_JS
+    assert "btn.classList.toggle('pressed', !!on);" in TTS_JS
+    assert "btn.setAttribute('aria-pressed', on ? 'true' : 'false');" in TTS_JS
+    assert "btn.title = on ? '停止阅读' : '阅读';" in TTS_JS
+    assert ".doc-tts-btn.pressed" in CSS
+
+
+def test_preview_target_and_source_edit_hidden():
+    assert "return document.getElementById('docPreviewPane');" in DOC_JS
+    assert "if (!content.classList.contains('previewing')) return null;" in DOC_JS
+
+
+def test_empty_document_does_not_press_and_toasts():
+    assert "showError('当前文档没有可朗读的文字');" in TTS_JS
+    assert "setDocButton(button, false);" in TTS_JS
+
+
+def test_stop_on_document_switch_edit_and_rerender():
+    assert "function _stopDocTts()" in DOC_JS
+    assert "function _clearDocViewCtx(ctx) {\n  _stopDocTts();" in DOC_JS
+    assert "function _renderAssetContent(ctx, md) {\n  _stopDocTts();" in DOC_JS
+    assert "function _enterDocEdit(preserveHist) {\n  if (!_docEdit) return;\n  _stopDocTts();" in DOC_JS
+    assert "async function openDocView(name, fromSource) {\n  if (!name) return;\n  _stopDocTts();" in DOC_JS
+    assert "function openTextDocView(name, md) {\n  if (!name) return;\n  _stopDocTts();" in DOC_JS
+
+
+def test_click_uses_current_target_container():
+    assert "window.ttsToggleDocument(btn, target);" in DOC_JS
+    assert "window.ttsToggleDocument = function (button, container)" in TTS_JS

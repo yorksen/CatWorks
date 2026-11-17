@@ -21,6 +21,7 @@
   - video_provider / video_model / video_gen_timeout  视频生成模型与最大等待时间，仅 dashscope
   - video_submit_timeout  视频生成任务提交阶段超时（秒），默认 600
   - audio_split_seconds  参考音频切分长度：0=跟随模型画像，5/10/15=手动指定
+  - tts_*                语音阅读：引擎、音色、语速、音量与 qwen 专用 DashScope Key
   - oss_*                阿里云 OSS 媒体托管四项配置（可选，本地媒体转公网 URL 用）
   - *_local_base_url / *_local_api_key 本地部署模型的 OpenAI 兼容接口地址与密钥
   - expose_network      是否暴露到局域网（true 监听 0.0.0.0，false 仅监听 127.0.0.1）
@@ -43,6 +44,13 @@ DEFAULTS = {
     "vision_dashscope_api_key": "",
     "image_dashscope_api_key": "",
     "video_dashscope_api_key": "",
+    # 语音阅读（TTS）专用 DashScope Key：仅 qwen3-tts-flash 引擎使用，不复用大模型 Key
+    "tts_dashscope_api_key": "",
+    # 语音阅读：引擎 edge|qwen|system；音色按引擎清单校验；语速 -50~100；音量 0~100
+    "tts_engine": "edge",
+    "tts_voice": "zh-CN-XiaoxiaoNeural",
+    "tts_rate": 0,
+    "tts_volume": 100,
     "tavily_api_key": "",
     "chunk_size": 500,
     "chunk_overlap_ratio": 0.1,
@@ -209,6 +217,7 @@ def _seed_values() -> dict:
         "vision_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
         "image_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
         "video_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
+        "tts_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
         "tavily_api_key": os.getenv("TAVILY_API_KEY", "").strip(),
     }
 
@@ -220,7 +229,7 @@ def _coerce(values: dict) -> dict:
     old_key = str(values.get("dashscope_api_key", "") or "").strip()
     for k in ("llm_dashscope_api_key", "embedding_dashscope_api_key",
               "vision_dashscope_api_key", "image_dashscope_api_key",
-              "video_dashscope_api_key"):
+              "video_dashscope_api_key", "tts_dashscope_api_key"):
         out[k] = str(values.get(k, "") or "").strip() or old_key
     out["tavily_api_key"] = str(values.get("tavily_api_key", "") or "").strip()
     try:
@@ -298,6 +307,29 @@ def _coerce(values: dict) -> dict:
         )
     except (TypeError, ValueError):
         out["audio_split_seconds"] = DEFAULTS["audio_split_seconds"]
+    # 语音阅读：引擎白名单、语速/音量限幅、音色按当前引擎清单回落
+    from sources.tts.voices import TTS_ENGINES, default_voice, voice_ids
+
+    engine = str(values.get("tts_engine", "") or "").strip()
+    out["tts_engine"] = engine if engine in TTS_ENGINES else DEFAULTS["tts_engine"]
+    try:
+        tts_rate = int(float(values.get("tts_rate", DEFAULTS["tts_rate"])))
+    except (TypeError, ValueError):
+        tts_rate = DEFAULTS["tts_rate"]
+    out["tts_rate"] = max(-50, min(100, tts_rate))
+    try:
+        tts_volume = int(float(values.get("tts_volume", DEFAULTS["tts_volume"])))
+    except (TypeError, ValueError):
+        tts_volume = DEFAULTS["tts_volume"]
+    out["tts_volume"] = max(0, min(100, tts_volume))
+    tts_voice = str(values.get("tts_voice", "") or "").strip()
+    if out["tts_engine"] == "system":
+        # 系统音色由本机安装情况决定，无法静态校验，仅在为空时回落到平台默认音色
+        out["tts_voice"] = tts_voice or default_voice("system", sys.platform)
+    else:
+        valid = voice_ids(out["tts_engine"])
+        out["tts_voice"] = (tts_voice if tts_voice in valid
+                            else default_voice(out["tts_engine"]))
     # 阿里云 OSS 媒体托管：Bucket/Endpoint 允许留空，留空回退默认值（北京节点 +
     # cat-workshop-media）；是否启用由 AK/SK 是否配置决定，不靠这两个字段判断
     out["oss_access_key_id"] = str(values.get("oss_access_key_id", "") or "").strip()[:200]

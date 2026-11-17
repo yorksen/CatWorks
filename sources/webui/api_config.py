@@ -34,6 +34,11 @@ class ConfigApiMixin:
                     "vision_dashscope_api_key": cfg.get("vision_dashscope_api_key", ""),
                     "image_dashscope_api_key": cfg.get("image_dashscope_api_key", ""),
                     "video_dashscope_api_key": cfg.get("video_dashscope_api_key", ""),
+                    "tts_dashscope_api_key": cfg.get("tts_dashscope_api_key", ""),
+                    "tts_engine": cfg.get("tts_engine", "edge"),
+                    "tts_voice": cfg.get("tts_voice", ""),
+                    "tts_rate": cfg.get("tts_rate", 0),
+                    "tts_volume": cfg.get("tts_volume", 100),
                     "tavily_api_key": cfg.get("tavily_api_key", ""),
                     "chunk_size": cfg.get("chunk_size", 500),
                     "chunk_overlap_ratio": cfg.get("chunk_overlap_ratio", 0.1),
@@ -113,6 +118,7 @@ class ConfigApiMixin:
                 "vision_dashscope_api_key": key,
                 "image_dashscope_api_key": key,
                 "video_dashscope_api_key": key,
+                "tts_dashscope_api_key": key,
             })
             try:
                 react_agent.refresh_clients()
@@ -201,12 +207,23 @@ class ConfigApiMixin:
                 _pick("expose_network", old_cfg.get("expose_network", False))
                 if isinstance(payload, dict) else False
             )
+            # 语音阅读：qwen 引擎必须配置 TTS 专用 Key，缺省时拦截保存
+            tts_engine = _pick("tts_engine", old_cfg.get("tts_engine", app_config.DEFAULTS["tts_engine"]))
+            tts_key = str(_pick("tts_dashscope_api_key", "") or "").strip()
+            if tts_engine == "qwen" and not tts_key:
+                self._send_json({"ok": False, "message": "请填写 DashScope API Key"}, 400)
+                return True
             saved = app_config.save_config({
                 "llm_dashscope_api_key": _pick("llm_dashscope_api_key", ""),
                 "embedding_dashscope_api_key": _pick("embedding_dashscope_api_key", ""),
                 "vision_dashscope_api_key": _pick("vision_dashscope_api_key", ""),
                 "image_dashscope_api_key": _pick("image_dashscope_api_key", ""),
                 "video_dashscope_api_key": _pick("video_dashscope_api_key", ""),
+                "tts_dashscope_api_key": _pick("tts_dashscope_api_key", ""),
+                "tts_engine": tts_engine,
+                "tts_voice": _pick("tts_voice", old_cfg.get("tts_voice", app_config.DEFAULTS["tts_voice"])),
+                "tts_rate": _pick("tts_rate", old_cfg.get("tts_rate", app_config.DEFAULTS["tts_rate"])),
+                "tts_volume": _pick("tts_volume", old_cfg.get("tts_volume", app_config.DEFAULTS["tts_volume"])),
                 "tavily_api_key": _pick("tavily_api_key", ""),
                 "chunk_size": _pick("chunk_size", 500),
                 "chunk_overlap_ratio": _pick("chunk_overlap_ratio", 0.1),
@@ -296,6 +313,11 @@ class ConfigApiMixin:
                 "vision_dashscope_api_key": saved["vision_dashscope_api_key"],
                 "image_dashscope_api_key": saved["image_dashscope_api_key"],
                 "video_dashscope_api_key": saved["video_dashscope_api_key"],
+                "tts_dashscope_api_key": saved["tts_dashscope_api_key"],
+                "tts_engine": saved["tts_engine"],
+                "tts_voice": saved["tts_voice"],
+                "tts_rate": saved["tts_rate"],
+                "tts_volume": saved["tts_volume"],
                 "tavily_api_key": saved["tavily_api_key"],
                 "chunk_size": saved["chunk_size"],
                 "chunk_overlap_ratio": saved["chunk_overlap_ratio"],

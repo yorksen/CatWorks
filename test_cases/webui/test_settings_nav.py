@@ -12,6 +12,7 @@ TABS = [
     ("general", "通用"),
     ("knowledge", "知识库"),
     ("media", "图片视频生成"),
+    ("tts", "语音阅读"),
     ("external", "外部服务"),
     ("other", "其他"),
 ]
@@ -130,7 +131,8 @@ def test_no_subgroup_title_divider_left():
 def test_switch_tab_js_wires_nav_and_panes():
     """settings.js：切页函数按 data-settings-tab / data-settings-pane 联动显隐。"""
     js = _js()
-    assert "const SETTINGS_TABS = ['general', 'knowledge', 'media', 'external', 'other'];" in js
+    assert ("const SETTINGS_TABS = ['general', 'knowledge', 'media', 'tts', "
+            "'external', 'other'];" in js)
     assert "function switchSettingsTab(tab)" in js
     assert "pane.hidden = pane.dataset.settingsPane !== tab;" in js
     assert "btn.classList.toggle('active', active);" in js

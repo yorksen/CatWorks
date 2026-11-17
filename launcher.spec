@@ -31,6 +31,8 @@ COLLECT_PACKAGES = [
     "imageio_ffmpeg",
     # 阿里云 OSS SDK（可选媒体托管）
     "oss2",
+    # Edge 在线语音（语音阅读）：含 aiohttp 等传递依赖，必须完整收集
+    "edge_tts",
     "certifi",
     # pypdfium2：PDF 版面栅格化（矢量图形 / 扫描页渲染为图片），必须收集其
     # pypdfium2_raw 内的 pdfium 动态库，否则打包后图形与扫描页无法渲染。
@@ -89,8 +91,12 @@ project_modules = [
     "sources.webui.page",
     "sources.webui.api_pages", "sources.webui.api_sessions",
     "sources.webui.api_config",
+    "sources.webui.api_tts",
     "sources.webui.api_assets", "sources.webui.api_ask", "sources.webui.api_files",
     "sources.webui.api_misc",
+    # 语音阅读（TTS）模块
+    "sources.tts", "sources.tts.voices", "sources.tts.service",
+    "sources.tts.edge_engine", "sources.tts.qwen_engine", "sources.tts.system_engine",
     "sources.mediaops.ffmpeg", "sources.mediaops.naming",
     "sources.mediaops.resolve", "sources.mediaops.tools",
     "sources.osshost.client",

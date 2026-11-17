@@ -1,6 +1,7 @@
 // ===== 设置页面 =====
 // 进入/退出设置页（与 qa/doc 视图互斥）
 function showSettingsView() {
+  if (window.ttsStopAll) window.ttsStopAll();
   document.getElementById('qaView').hidden = true;
   document.getElementById('docView').hidden = true;
   document.getElementById('logView').hidden = true;
@@ -26,15 +27,18 @@ function hideAboutView() {
   document.getElementById('qaView').hidden = false;
 }
 function hideSettingsView() {
+  if (window.ttsStopAll) window.ttsStopAll();
   document.getElementById('settingsView').hidden = true;
   document.getElementById('qaView').hidden = false;
 }
 
 // ===== 设置页侧栏分页：五个分类通过左侧导航切换，同一时刻只显示一个分类 =====
-const SETTINGS_TABS = ['general', 'knowledge', 'media', 'external', 'other'];
+const SETTINGS_TABS = ['general', 'knowledge', 'media', 'tts', 'external', 'other'];
 let _settingsTab = 'general';
 function switchSettingsTab(tab) {
   if (!SETTINGS_TABS.includes(tab)) tab = 'general';
+  // 切换页签时停止正在进行的试听/朗读，避免离屏继续播放
+  if (window.ttsStopAll) window.ttsStopAll();
   _settingsTab = tab;
   document.querySelectorAll('#settingsNav .settings-nav-item').forEach(btn => {
     const active = btn.dataset.settingsTab === tab;
@@ -265,7 +269,8 @@ function syncDashscopeRequired() {
 // 密钥联动：输入框失去焦点时，把非空值同步填入同组其他为空的密钥框（DashScope 四处 / 本地三处）
 // 不用 input 事件：边输入边同步会把打字中间态（前几个字符）固化进其他空框
 const _KEY_SYNC_GROUPS = [
-  ['cfgLlmDashKey', 'cfgEmbDashKey', 'cfgVisionDashKey', 'cfgImgDashKey', 'cfgVideoDashKey'],
+  ['cfgLlmDashKey', 'cfgEmbDashKey', 'cfgVisionDashKey', 'cfgImgDashKey', 'cfgVideoDashKey',
+   'cfgTtsDashKey'],
   ['cfgLlmLocalKey', 'cfgEmbLocalKey', 'cfgVisionLocalKey'],
 ];
 // DashScope Key 失焦即生效：同步空框后自动保存到后端并刷新四类模型列表。
@@ -344,6 +349,90 @@ function pickModelField(selId, customId) {
 // 保存"恢复默认配置"的快照：当前配置值（所有 API Key 置空）
 let _defaultConfigSnapshot = null;
 
+// ===== 语音阅读设置 =====
+// 引擎音色缓存：切换引擎时立即用缓存刷新下拉，首次访问再向后端拉取
+const _ttsVoiceCache = { edge: [], qwen: [], system: [] };
+
+function ttsDefaultVoice(engine) {
+  if (engine === 'qwen') return 'Cherry';
+  if (engine === 'system') {
+    return document.documentElement.classList.contains('is-mac')
+      ? 'Tingting' : 'Microsoft Huihui Desktop';
+  }
+  return 'zh-CN-XiaoxiaoNeural';
+}
+
+function ttsRateText(v) {
+  const n = Number(v) || 0;
+  return (n > 0 ? '+' : '') + n + '%';
+}
+
+// 引擎相关的显隐与控件状态：qwen 显示 Key 行并禁用语速滑块
+function syncTtsEngineUI() {
+  const engine = document.getElementById('cfgTtsEngine').value;
+  const keyRow = document.getElementById('ttsDashKeyRow');
+  if (keyRow) keyRow.hidden = engine !== 'qwen';
+  // qwen3-tts-flash 不支持语速参数，选中该引擎时整行隐藏
+  const rateRow = document.getElementById('cfgTtsRateRow');
+  if (rateRow) rateRow.hidden = engine === 'qwen';
+  const label = document.querySelector('label[for="cfgTtsDashKey"]');
+  if (label) label.classList.toggle('required', engine === 'qwen');
+}
+
+async function fillTtsVoices(engine, current) {
+  const sel = document.getElementById('cfgTtsVoice');
+  if (!sel) return;
+  let voices = _ttsVoiceCache[engine];
+  if (!voices || !voices.length) {
+    try {
+      const r = await fetch('/api/tts/voices?engine=' + encodeURIComponent(engine));
+      const j = await r.json();
+      voices = (j.voices || []).map(v => ({ id: v.id, label: v.label || v.id }));
+    } catch (e) {
+      voices = [];
+    }
+    _ttsVoiceCache[engine] = voices;
+  }
+  sel.innerHTML = '';
+  voices.forEach(v => {
+    const o = document.createElement('option');
+    o.value = v.id; o.textContent = v.label;
+    sel.appendChild(o);
+  });
+  const ids = voices.map(v => v.id);
+  const want = (current && ids.includes(current)) ? current : ttsDefaultVoice(engine);
+  if (want && ids.includes(want)) sel.value = want;
+  else if (ids.length) sel.selectedIndex = 0;
+}
+
+function updateTtsRangeLabels() {
+  const rv = document.getElementById('cfgTtsRateVal');
+  const vv = document.getElementById('cfgTtsVolumeVal');
+  if (rv) rv.textContent = ttsRateText(document.getElementById('cfgTtsRate').value);
+  if (vv) vv.textContent = (document.getElementById('cfgTtsVolume').value || 0) + '%';
+}
+
+document.getElementById('cfgTtsEngine').addEventListener('change', async () => {
+  const engine = document.getElementById('cfgTtsEngine').value;
+  syncTtsEngineUI();
+  await fillTtsVoices(engine, document.getElementById('cfgTtsVoice').value);
+});
+document.getElementById('cfgTtsRate').addEventListener('input', updateTtsRangeLabels);
+document.getElementById('cfgTtsVolume').addEventListener('input', updateTtsRangeLabels);
+
+// 试听：按设置页当前控件值（无需先应用）朗读一段固定测试文字
+const TTS_TEST_TEXT = '你好，我是语音阅读测试。当前选择的引擎、音色、语速和音量都已生效，你可以根据这段朗读效果决定是否应用设置。';
+document.getElementById('btnTtsTest').addEventListener('click', () => {
+  if (!window.ttsTogglePreview) return;
+  const cfg = {
+    tts_engine: document.getElementById('cfgTtsEngine').value,
+    tts_voice: document.getElementById('cfgTtsVoice').value,
+    tts_rate: Number(document.getElementById('cfgTtsRate').value) || 0,
+    tts_volume: Number(document.getElementById('cfgTtsVolume').value),
+  };
+  window.ttsTogglePreview(document.getElementById('btnTtsTest'), cfg, TTS_TEST_TEXT);
+});
+
 // 打开设置：拉取当前配置并填充表单
 async function openSettings() {
   showSettingsView();
@@ -379,6 +468,14 @@ async function openSettings() {
   fillChoiceSelect(document.getElementById('cfgVideoSubmitTimeout'), VIDEO_SUBMIT_TIMEOUT_CHOICES, 600, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgVideoTimeout'), VIDEO_TIMEOUT_CHOICES, 1800, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'), AUDIO_SPLIT_CHOICES, 0, fmtAudioSplitChoice);
+  // 语音阅读：先置默认值，避免加载失败时残留旧输入
+  document.getElementById('cfgTtsEngine').value = 'edge';
+  document.getElementById('cfgTtsRate').value = '0';
+  document.getElementById('cfgTtsVolume').value = '100';
+  document.getElementById('cfgTtsDashKey').value = '';
+  fillTtsVoices('edge', '');
+  syncTtsEngineUI();
+  updateTtsRangeLabels();
   document.getElementById('cfgMaxTurns').innerHTML = '';
   document.getElementById('cfgMaxTokens').innerHTML = '';
   try {
@@ -420,6 +517,15 @@ async function openSettings() {
     fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'),
                      j.audio_split_seconds_choices || AUDIO_SPLIT_CHOICES,
                      c.audio_split_seconds || 0, fmtAudioSplitChoice);
+    // 语音阅读：引擎 / 音色 / 语速 / 音量 / 专用 Key
+    document.getElementById('cfgTtsEngine').value = c.tts_engine || 'edge';
+    document.getElementById('cfgTtsRate').value = String(c.tts_rate != null ? c.tts_rate : 0);
+    document.getElementById('cfgTtsVolume').value = String(c.tts_volume != null ? c.tts_volume : 100);
+    document.getElementById('cfgTtsDashKey').value = c.tts_dashscope_api_key || '';
+    if (window.ttsUpdateConfig) window.ttsUpdateConfig(c);
+    syncTtsEngineUI();
+    updateTtsRangeLabels();
+    await fillTtsVoices(document.getElementById('cfgTtsEngine').value, c.tts_voice || '');
     // 阿里云 OSS 媒体托管（可选）
     document.getElementById('cfgOssAccessKeyId').value = c.oss_access_key_id || '';
     document.getElementById('cfgOssAccessKeySecret').value = c.oss_access_key_secret || '';
@@ -501,6 +607,11 @@ async function openSettings() {
       video_gen_timeout: 1800,
       video_submit_timeout: 600,
       audio_split_seconds: 0,
+      tts_engine: 'edge',
+      tts_voice: 'zh-CN-XiaoxiaoNeural',
+      tts_rate: 0,
+      tts_volume: 100,
+      tts_dashscope_api_key: '',
       oss_access_key_id: '',
       oss_access_key_secret: '',
       oss_bucket: 'cat-workshop-media',
@@ -574,6 +685,13 @@ async function resetToDefaultConfig() {
                    d.video_timeout_choices, d.video_gen_timeout, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'),
                    d.audio_split_seconds_choices, d.audio_split_seconds, fmtAudioSplitChoice);
+  document.getElementById('cfgTtsEngine').value = d.tts_engine;
+  document.getElementById('cfgTtsRate').value = String(d.tts_rate);
+  document.getElementById('cfgTtsVolume').value = String(d.tts_volume);
+  document.getElementById('cfgTtsDashKey').value = d.tts_dashscope_api_key;
+  syncTtsEngineUI();
+  updateTtsRangeLabels();
+  await fillTtsVoices(d.tts_engine, d.tts_voice);
   document.getElementById('cfgOssAccessKeyId').value = d.oss_access_key_id;
   document.getElementById('cfgOssAccessKeySecret').value = d.oss_access_key_secret;
   document.getElementById('cfgOssBucket').value = d.oss_bucket;
@@ -852,6 +970,14 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     showToast('重叠比例必须在 [0, 1) 范围内', true);
     return;
   }
+  // 语音阅读：qwen 引擎必须填写专用 DashScope Key
+  const ttsEngine = document.getElementById('cfgTtsEngine').value;
+  const ttsKey = document.getElementById('cfgTtsDashKey').value.trim();
+  if (ttsEngine === 'qwen' && !ttsKey) {
+    markFieldError(document.getElementById('cfgTtsDashKey'));
+    showToast('请填写 DashScope API Key', true);
+    return;
+  }
   const payload = {
     llm_dashscope_api_key: document.getElementById('cfgLlmDashKey').value.trim(),
     embedding_dashscope_api_key: document.getElementById('cfgEmbDashKey').value.trim(),
@@ -886,6 +1012,11 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     video_gen_timeout: parseInt(document.getElementById('cfgVideoTimeout').value, 10) || 1800,
     video_submit_timeout: parseInt(document.getElementById('cfgVideoSubmitTimeout').value, 10) || 600,
     audio_split_seconds: parseInt(document.getElementById('cfgAudioSplitSeconds').value, 10) || 0,
+    tts_engine: ttsEngine,
+    tts_voice: document.getElementById('cfgTtsVoice').value,
+    tts_rate: Number(document.getElementById('cfgTtsRate').value) || 0,
+    tts_volume: Number(document.getElementById('cfgTtsVolume').value),
+    tts_dashscope_api_key: ttsKey,
     oss_access_key_id: document.getElementById('cfgOssAccessKeyId').value.trim(),
     oss_access_key_secret: document.getElementById('cfgOssAccessKeySecret').value.trim(),
     oss_bucket: document.getElementById('cfgOssBucket').value.trim(),
@@ -906,6 +1037,11 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
       body: JSON.stringify(payload),
     });
     const j = await r.json();
+    // 保存后新配置立即生效：停止当前朗读，并刷新前端缓存的朗读配置
+    if (j.ok) {
+      if (window.ttsStopAll) window.ttsStopAll();
+      if (j.config && window.ttsUpdateConfig) window.ttsUpdateConfig(j.config);
+    }
     // OSS 自动建桶结果：保存时后端发现 Bucket 不存在会自动创建，这里单独提示，
     // 建桶失败用警示样式但不影响「设置已保存」的结论
     if (j.ok && j.oss && j.oss.message) {

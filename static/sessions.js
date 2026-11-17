@@ -179,6 +179,7 @@ function renderSessions() {
 
 // 新建会话
 async function newSession() {
+  if (window.ttsStopAll) window.ttsStopAll();
   try {
     const r = await fetch('/api/sessions', { method: 'POST' });
     const j = await r.json();
@@ -207,6 +208,8 @@ document.getElementById('btnNewSession').addEventListener('click', newSession);
 // 打开（切换）会话：加载历史消息并渲染；切换不中断其他会话正在进行的回答
 async function openSession(sid) {
   if (currentSessionId === sid) return;
+  // 切换会话立即停止朗读（聊天与文档共用同一条播放链路）
+  if (window.ttsStopAll) window.ttsStopAll();
   // 切换会话前关闭旧会话已打开的资产文件（普通主面板 / 可视化编辑面板）：
   // 未保存内容按会话保留在后端，但「当前打开文件」必须清除，否则会残留并
   // 干扰会话内 LLM 的 get_current_asset_file 等工具，编辑面板也会跨会话悬挂。
@@ -279,6 +282,7 @@ async function openSession(sid) {
 // 清空聊天区与历史（切换/新建会话时调用）
 // 注意：_msgSeq 全局单调递增、不随切换清零——进行中的问答已占用了较大的 mid
 function clearChat() {
+  if (window.ttsStopAll) window.ttsStopAll();
   document.getElementById('chatList').innerHTML = '';
   // 切走会话时停止所有进行中记录上的工具进度计时与轮询：
   // 切回时 openSession 会重放已缓冲事件，按服务端 elapsed / 事件时间戳继续展示

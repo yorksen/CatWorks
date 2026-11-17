@@ -52,6 +52,8 @@ COLLECT_PACKAGES = [
     "imageio_ffmpeg",
     # oss2：纯 Python OSS SDK（含 crcmod 扩展），媒体托管上传/删除用。
     "oss2",
+    # edge-tts：语音阅读的 Edge 在线语音合成（含 aiohttp 等传递依赖）。
+    "edge_tts",
     # certifi：HTTPS 请求的根证书包，macOS urllib 默认不自带，必须收集
     "certifi",
     # ── Windows 原生 WebView 后端 ─────────────────────────────────────
@@ -126,8 +128,12 @@ project_modules = [
     "sources.webui.page",
     "sources.webui.api_pages", "sources.webui.api_sessions",
     "sources.webui.api_config",
+    "sources.webui.api_tts",
     "sources.webui.api_assets", "sources.webui.api_ask", "sources.webui.api_files",
     "sources.webui.api_misc",
+    # 语音阅读（TTS）模块
+    "sources.tts", "sources.tts.voices", "sources.tts.service",
+    "sources.tts.edge_engine", "sources.tts.qwen_engine", "sources.tts.system_engine",
     # 媒体操作与 OSS 托管（新增模块）
     "sources.mediaops.ffmpeg", "sources.mediaops.naming",
     "sources.mediaops.resolve", "sources.mediaops.tools",
