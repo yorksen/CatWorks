@@ -28,8 +28,8 @@ def test_read_from_item_shares_visibility_rule():
 
 
 def test_read_from_click_starts_at_selection_end_of_doc():
-    assert "window.ttsSpeakFromSelection(_ttsCtxRange, box);" in BOOT_JS
-    assert "window.ttsSpeakFromSelection = function (range, container) {\n    stopAll();" in TTS_JS
+    assert "window.ttsSpeakFromSelection(_ttsCtxRange, box, _ttsCtxButton(box));" in BOOT_JS
+    assert "window.ttsSpeakFromSelection = function (range, container, button) {\n    stopAll();" in TTS_JS
     assert "from.setStart(range.startContainer, range.startOffset);" in TTS_JS
     assert "from.setEnd(container, container.childNodes.length);" in TTS_JS
     assert "const segments = extractSegments(container, from, MAX_SEGMENT);" in TTS_JS
@@ -43,8 +43,8 @@ def test_item_only_for_doc_body_selection():
 
 
 def test_menu_click_reads_saved_range():
-    assert "window.ttsSpeakSelection(_ttsCtxRange, box);" in BOOT_JS
-    assert "window.ttsSpeakSelection = function (range, container)" in TTS_JS
+    assert "window.ttsSpeakSelection(_ttsCtxRange, box, _ttsCtxButton(box));" in BOOT_JS
+    assert "window.ttsSpeakSelection = function (range, container, button) {" in TTS_JS
     assert "if (!segments.length) {\n      showError('选中的文字没有可朗读的内容');" in TTS_JS
 
 
@@ -55,5 +55,17 @@ def test_selection_extraction_reuses_exclusions():
 
 
 def test_selection_read_stops_other_playback_first():
-    assert "window.ttsSpeakSelection = function (range, container) {\n    stopAll();" in TTS_JS
-    assert "window.ttsToggleDocument = function (button, container) {\n    if (state.session" in TTS_JS
+    assert "window.ttsSpeakSelection = function (range, container, button) {\n    stopAll();" in TTS_JS
+    assert "window.ttsToggleDocument = function (button, container) {" in TTS_JS
+
+
+def test_selection_reading_presses_top_button_and_click_stops():
+    """选区朗读期间顶部「阅读」按钮呈凹陷态，点击即停止当前朗读。"""
+    assert "function _ttsCtxButton(box)" in BOOT_JS
+    assert "return document.getElementById(editor ? 'btnEditorTts' : 'btnDocTts');" in BOOT_JS
+    # 选区朗读传入按钮，run/stopAll 按会话绑定的按钮点亮与复位凹陷态
+    assert "run('selection', segments, { button: button || null });" in TTS_JS
+    assert "if (session.button) setDocButton(session.button, true);" in TTS_JS
+    assert "if (session.button) setDocButton(session.button, false);" in TTS_JS
+    assert "return !!(state.session && state.session.button &&" in TTS_JS
+    assert "if (state.session) {\n      stopAll();\n      return false;\n    }" in TTS_JS

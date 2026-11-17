@@ -173,7 +173,7 @@
       }
     }
     if (session) {
-      if (session.kind === 'doc') setDocButton(session.button, false);
+      if (session.button) setDocButton(session.button, false);
       if (typeof session.onStop === 'function') session.onStop();
       session.urls.forEach(u => {
         try { URL.revokeObjectURL(u); } catch (e) { /* 忽略 */ }
@@ -367,7 +367,7 @@
       onStop: options.onStop || null,
     };
     state.session = session;
-    if (kind === 'doc') setDocButton(session.button, true);
+    if (session.button) setDocButton(session.button, true);
     const total = segments.length;
     const jobs = new Array(total);
     const startJob = (i) => {
@@ -389,7 +389,8 @@
           session.urls.delete(url);
           break;
         }
-        highlight(segments[i].range);
+        // 聊天窗口朗读不做文字高亮；文档与选区朗读高亮当前分段并滚动跟随
+        if (kind !== 'chat') highlight(segments[i].range);
         await playUrl(url, cfg, session);
         session.urls.delete(url);
         try { URL.revokeObjectURL(url); } catch (e) { /* 忽略 */ }
@@ -400,7 +401,7 @@
       if (state.session === session) {
         state.session = null;
         clearHighlight();
-        if (kind === 'doc') setDocButton(session.button, false);
+        if (session.button) setDocButton(session.button, false);
         if (typeof session.onStop === 'function') session.onStop();
       }
       session.urls.forEach(u => {
@@ -421,7 +422,9 @@
   }
 
   window.ttsToggleDocument = function (button, container) {
-    if (state.session && state.session.kind === 'doc' && state.session.button === button) {
+    // 任何朗读（整篇文档、选区、聊天、试听）进行中，点击顶部按钮都只停止，不重新开始；
+    // 选区朗读不点亮按钮凹陷态，因此按钮外观保持不变，仅承担停止作用。
+    if (state.session) {
       stopAll();
       return false;
     }
@@ -437,13 +440,14 @@
   };
 
   window.ttsIsDocumentSpeaking = function (button) {
-    return !!(state.session && state.session.kind === 'doc' &&
+    // 只要当前会话绑定了顶部「阅读」按钮（整篇或选区朗读），都视为该按钮处于朗读中
+    return !!(state.session && state.session.button &&
       (!button || state.session.button === button));
   };
 
   // ---------- 选区右键「阅读」 ----------
 
-  window.ttsSpeakSelection = function (range, container) {
+  window.ttsSpeakSelection = function (range, container, button) {
     stopAll();
     if (!range) return false;
     let root = container;
@@ -456,13 +460,13 @@
       showError('选中的文字没有可朗读的内容');
       return false;
     }
-    run('selection', segments, {});
+    run('selection', segments, { button: button || null });
     return true;
   };
 
   // ---------- 选区右键「从此处阅读」：从选区起点读到文末 ----------
 
-  window.ttsSpeakFromSelection = function (range, container) {
+  window.ttsSpeakFromSelection = function (range, container, button) {
     stopAll();
     if (!range || !container) return false;
     let from = null;
@@ -478,7 +482,7 @@
       showError('从选中位置到文末没有可朗读的内容');
       return false;
     }
-    run('selection', segments, {});
+    run('selection', segments, { button: button || null });
     return true;
   };
 

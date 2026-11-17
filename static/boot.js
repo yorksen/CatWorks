@@ -156,6 +156,12 @@ window.addEventListener('DOMContentLoaded', function () {
   function _isEditable(el) {
     return el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable);
   }
+
+  // 选区朗读要联动的顶部「阅读」按钮：编辑预览用 btnEditorTts，文档浏览用 btnDocTts
+  function _ttsCtxButton(box) {
+    const editor = box && box.closest ? box.closest('#docPreviewPane') : null;
+    return document.getElementById(editor ? 'btnEditorTts' : 'btnDocTts');
+  }
   function _hasSelection(el) {
     if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'))
       return el.selectionStart !== el.selectionEnd;
@@ -251,12 +257,12 @@ window.addEventListener('DOMContentLoaded', function () {
       } else if (action === 'ttsRead') {
         const box = el.closest ? el.closest('#docContent, .doc-content, #docPreviewPane') : null;
         if (_ttsCtxRange && box && window.ttsSpeakSelection) {
-          window.ttsSpeakSelection(_ttsCtxRange, box);
+          window.ttsSpeakSelection(_ttsCtxRange, box, _ttsCtxButton(box));
         }
       } else if (action === 'ttsReadFrom') {
         const box = el.closest ? el.closest('#docContent, .doc-content, #docPreviewPane') : null;
         if (_ttsCtxRange && box && window.ttsSpeakFromSelection) {
-          window.ttsSpeakFromSelection(_ttsCtxRange, box);
+          window.ttsSpeakFromSelection(_ttsCtxRange, box, _ttsCtxButton(box));
         }
       }
     });
