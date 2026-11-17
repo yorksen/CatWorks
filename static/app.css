@@ -570,7 +570,7 @@
   /* 底部输入区：绝对定位悬浮于消息列表之上，四周透明（可穿透点击消息）；
      消息列表底部留白由 JS ResizeObserver 按本区实际高度动态同步，保证最新消息不被卡片遮挡 */
   .chat-input-area { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; flex-shrink: 0; background: transparent; padding: 12px 28px calc(15px / var(--zoom)); pointer-events: none; }  /* 底部留白经 zoom 补偿，小/中/大字号下视觉距离恒为 15px */
-  .chat-input-col { pointer-events: auto; max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; }
+  .chat-input-col { pointer-events: auto; max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; container-type: inline-size; }
   /* 附件卡片行：位于输入框内部顶部；无附件时整行隐藏（:empty），输入框即为聊天窗口首行 */
   .attach-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px 0; }
   .attach-chips:empty { display: none; }
@@ -744,22 +744,45 @@
   .mq-arrow svg { width: 14px; height: 14px; transition: transform .15s; }
   .msg-queue-panel.expanded .mq-arrow svg { transform: rotate(180deg); }
 
-  /* 卡片内底行：＋菜单按钮 / 联网搜索开关 / 发送按钮 */
-  .input-bottom-row { display: flex; align-items: center; gap: 8px; padding: 2px 10px 10px; }
+  /* 卡片内底行：＋菜单按钮 / 联网搜索开关 / 发送按钮。
+     nowrap + min-width:0：窄宽度下由胶囊收缩、文案省略，发送按钮始终留在卡片内 */
+  .input-bottom-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 8px; min-width: 0; padding: 2px 10px 10px; }
   .plus-btn { flex: none; width: 30px; height: 30px; border: none; border-radius: 50%; background: transparent; color: #5b6678; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background .15s, color .15s; }
   .plus-btn:hover, .plus-btn.open { background: #eef1ff; color: #667eea; }
   .plus-btn svg { width: 18px; height: 18px; }
 
-  /* 联网搜索开关（底行中部胶囊，激活时紫色；高度与发送圆钮一致） */
-  .web-toggle { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; box-sizing: border-box; border: 1px solid #dfe3ec; border-radius: 14px; background: #f7f8fc; color: #5b6678; font-size: 12px; cursor: pointer; user-select: none; transition: all .15s; }
+  /* 联网搜索开关（底行中部胶囊，激活时紫色；高度与发送圆钮一致）。
+     允许收缩 + 文案单行省略：聊天栏变窄时先压文案，不换行、不挤出底行 */
+  .web-toggle { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 0;
+                height: 28px; padding: 0 10px; box-sizing: border-box; border: 1px solid #dfe3ec; border-radius: 14px;
+                background: #f7f8fc; color: #5b6678; font-size: 12px; cursor: pointer; user-select: none;
+                white-space: nowrap; overflow: hidden; transition: all .15s; }
   .web-toggle:hover { border-color: #aab4d4; background: #eef1ff; }
   .web-toggle.active { border-color: #667eea; background: #667eea; color: #fff; }
   .web-toggle.active:hover { background: #5568d3; }
+  /* 胶囊内的图标不参与收缩，只压文案 */
+  .web-toggle .tool-icon { flex: none; }
+  .web-toggle .tool-label { flex: 0 1 auto; min-width: 0; max-width: 200px; overflow: hidden;
+                            text-overflow: ellipsis; white-space: nowrap;
+                            transition: max-width .18s ease, opacity .18s ease; }
 
-  /* 深度思考按钮：固定宽度、文案左对齐，复用 .web-toggle 外观 */
-  .deep-think-btn { width: 130px; flex-shrink: 0; justify-content: flex-start;
+  /* 深度思考按钮：固定基准宽度、文案左对齐，复用 .web-toggle 外观（可随容器收缩） */
+  .deep-think-btn { flex: 0 1 130px; min-width: 0; justify-content: flex-start;
                      font-family: inherit; outline: none; }
-  .deep-think-btn .tool-label { flex: 1; text-align: left; }
+  .deep-think-btn .tool-label { flex: 0 1 auto; text-align: left; }
+
+  /* 极端窄（聊天区被拖到很窄）：只保留＋与发送，避免按钮外溢到卡片外 */
+  @container (max-width: 220px) {
+    .input-bottom-row .web-toggle { display: none; }
+  }
+
+  /* 聊天栏极窄时（容器查询，≤360px）：胶囊退化为纯图标圆钮。
+     文案收窄到 0 宽并淡出、内边距与间距同步缩小，过渡自然且不改变开关状态 */
+  @container (max-width: 360px) {
+    .web-toggle { flex: none; gap: 0; padding: 0 7px; justify-content: center; }
+    .web-toggle .tool-label { max-width: 0; opacity: 0; }
+    .deep-think-btn { flex: none; }
+  }
 
   /* 深度思考 / 工具调用：可折叠块，无边框无底色，与聊天窗口融为一体 */
   .msg-deep-thinking,

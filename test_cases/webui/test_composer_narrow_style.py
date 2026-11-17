@@ -1,0 +1,78 @@
+"""输入区底行窄宽度自适应（static/app.css）测试。
+
+覆盖 specs/done/界面布局与偏好持久化.md 第 9 节与验收标准：
+- 底行单行排列、允许内部收缩
+- 胶囊图标不缩、文案单行省略
+- ＋按钮与发送按钮不参与收缩
+- 输入列宽度 ≤ 360px 时胶囊退化为纯图标圆钮
+"""
+
+import re
+
+from sources.core.paths import STATIC_DIR
+
+
+def _css() -> str:
+    return (STATIC_DIR / "app.css").read_text(encoding="utf-8")
+
+
+def _rule(css: str, selector: str) -> str:
+    """取出某个选择器的第一条声明块内容。"""
+    match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
+    assert match, f"未找到样式规则：{selector}"
+    return match.group(1)
+
+
+def test_bottom_row_single_line_and_shrinkable():
+    """底行不换行、允许收缩，避免把发送按钮挤出卡片。"""
+    body = _rule(_css(), ".input-bottom-row")
+    assert "flex-wrap: nowrap" in body
+    assert "min-width: 0" in body
+
+
+def test_toggle_label_ellipsis_and_icon_fixed():
+    """胶囊可收缩：图标固定、文案单行省略。"""
+    css = _css()
+    toggle = _rule(css, ".web-toggle")
+    assert "min-width: 0" in toggle
+    assert "white-space: nowrap" in toggle
+    assert "flex: 0 1 auto" in toggle
+
+    icon = _rule(css, ".web-toggle .tool-icon")
+    assert "flex: none" in icon
+
+    label = _rule(css, ".web-toggle .tool-label")
+    assert "text-overflow: ellipsis" in label
+    assert "white-space: nowrap" in label
+
+
+def test_deep_think_keeps_fixed_basis():
+    """深度思考按钮保持 130px 基准宽度，切换档位不跳变。"""
+    body = _rule(_css(), ".deep-think-btn")
+    assert "flex: 0 1 130px" in body
+
+
+def test_core_buttons_never_shrink():
+    """＋按钮与发送按钮不参与收缩。"""
+    css = _css()
+    assert "flex: none" in _rule(css, ".plus-btn")
+    assert "flex: none" in _rule(css, "#askBtn")
+
+
+def test_narrow_container_collapses_to_icon_buttons():
+    """输入列 ≤360px 时胶囊退化为纯图标圆钮，文案收 0 宽淡出（平滑过渡）。"""
+    css = _css()
+    assert "container-type: inline-size" in _rule(css, ".chat-input-col")
+    assert "@container (max-width: 360px)" in css
+    assert ".web-toggle { flex: none; gap: 0; padding: 0 7px; justify-content: center; }" in css
+    label = _rule(css, ".web-toggle .tool-label")
+    assert "max-width: 200px" in label
+    assert "transition: max-width" in label
+    assert ".web-toggle .tool-label { max-width: 0; opacity: 0; }" in css
+
+
+def test_extreme_narrow_hides_pills():
+    """输入列 ≤220px 时收起三个胶囊，只留＋与发送，防止按钮外溢。"""
+    css = _css()
+    assert "@container (max-width: 220px)" in css
+    assert ".input-bottom-row .web-toggle { display: none; }" in css
