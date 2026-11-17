@@ -178,6 +178,8 @@ window.addEventListener('DOMContentLoaded', function () {
       ? sel.getRangeAt(0).cloneRange() : null;
     const ttsItem = textMenu.querySelector('[data-action="ttsRead"]');
     if (ttsItem) ttsItem.style.display = _ttsCtxRange ? '' : 'none';
+    const ttsFromItem = textMenu.querySelector('[data-action="ttsReadFrom"]');
+    if (ttsFromItem) ttsFromItem.style.display = _ttsCtxRange ? '' : 'none';
     // 可编辑时显示全部菜单项；不可编辑时只显示拷贝+全选
     textMenu.querySelector('[data-action="cut"]').style.display = editable ? '' : 'none';
     textMenu.querySelector('[data-action="paste"]').style.display = editable ? '' : 'none';
@@ -250,6 +252,11 @@ window.addEventListener('DOMContentLoaded', function () {
         const box = el.closest ? el.closest('#docContent, .doc-content, #docPreviewPane') : null;
         if (_ttsCtxRange && box && window.ttsSpeakSelection) {
           window.ttsSpeakSelection(_ttsCtxRange, box);
+        }
+      } else if (action === 'ttsReadFrom') {
+        const box = el.closest ? el.closest('#docContent, .doc-content, #docPreviewPane') : null;
+        if (_ttsCtxRange && box && window.ttsSpeakFromSelection) {
+          window.ttsSpeakFromSelection(_ttsCtxRange, box);
         }
       }
     });
