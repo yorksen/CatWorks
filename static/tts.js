@@ -460,6 +460,28 @@
     return true;
   };
 
+  // ---------- 选区右键「从此处阅读」：从选区起点读到文末 ----------
+
+  window.ttsSpeakFromSelection = function (range, container) {
+    stopAll();
+    if (!range || !container) return false;
+    let from = null;
+    try {
+      from = document.createRange();
+      from.setStart(range.startContainer, range.startOffset);
+      from.setEnd(container, container.childNodes.length);
+    } catch (e) {
+      from = null;
+    }
+    const segments = extractSegments(container, from, MAX_SEGMENT);
+    if (!segments.length) {
+      showError('从选中位置到文末没有可朗读的内容');
+      return false;
+    }
+    run('selection', segments, {});
+    return true;
+  };
+
   // ---------- 聊天回答自动朗读 ----------
 
   window.ttsSpeakChat = function (bubble, rawText) {

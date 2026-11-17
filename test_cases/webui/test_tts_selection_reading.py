@@ -11,12 +11,28 @@ TTS_JS = (ROOT / "static" / "tts.js").read_text(encoding="utf-8")
 def test_menu_item_is_first():
     menu_start = HTML.index('<div class="ctx-menu" id="textCtxMenu">')
     read = HTML.index('data-action="ttsRead"')
+    read_from = HTML.index('data-action="ttsReadFrom"')
     cut = HTML.index('data-action="cut"')
     copy = HTML.index('data-action="copy"')
     select_all = HTML.index('data-action="selectAll"')
-    assert menu_start < read < cut < copy < select_all
+    assert menu_start < read < read_from < cut < copy < select_all
     assert ">阅读</span></button>" in HTML
+    assert ">从此处阅读</span></button>" in HTML
     assert 'data-action="ttsRead" style="display:none"' in HTML
+    assert 'data-action="ttsReadFrom" style="display:none"' in HTML
+
+
+def test_read_from_item_shares_visibility_rule():
+    assert "textMenu.querySelector('[data-action=\"ttsReadFrom\"]')" in BOOT_JS
+    assert "if (ttsFromItem) ttsFromItem.style.display = _ttsCtxRange ? '' : 'none';" in BOOT_JS
+
+
+def test_read_from_click_starts_at_selection_end_of_doc():
+    assert "window.ttsSpeakFromSelection(_ttsCtxRange, box);" in BOOT_JS
+    assert "window.ttsSpeakFromSelection = function (range, container) {\n    stopAll();" in TTS_JS
+    assert "from.setStart(range.startContainer, range.startOffset);" in TTS_JS
+    assert "from.setEnd(container, container.childNodes.length);" in TTS_JS
+    assert "const segments = extractSegments(container, from, MAX_SEGMENT);" in TTS_JS
 
 
 def test_item_only_for_doc_body_selection():
