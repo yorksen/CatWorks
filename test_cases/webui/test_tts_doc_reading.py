@@ -58,3 +58,10 @@ def test_stop_on_document_switch_edit_and_rerender():
 def test_click_uses_current_target_container():
     assert "window.ttsToggleDocument(btn, target);" in DOC_JS
     assert "window.ttsToggleDocument = function (button, container)" in TTS_JS
+
+
+def test_scroll_follow_avoids_sticky_header():
+    """首行文字滚动跟随需让出 sticky 头部高度，避免被阅读按钮所在横幅遮挡。"""
+    assert "function stickyTopOffset(box) {" in TTS_JS
+    assert "const top = boxRect.top + stickyTopOffset(box) + 6;" in TTS_JS
+    assert "scrollIntoView({ block: 'nearest', behavior: 'smooth' })" not in TTS_JS
