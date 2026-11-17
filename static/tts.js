@@ -195,6 +195,21 @@
     try { CSS.highlights.delete('tts-active'); } catch (e) { /* 忽略 */ }
   }
 
+  // 滚动容器内 sticky/fixed 头部（阅读按钮所在 Banner）的高度：
+  // 首行文字滚到容器顶部后会被这层横幅挡住，需要额外让出这段高度
+  function stickyTopOffset(box) {
+    let offset = 0;
+    const kids = box ? box.children : null;
+    if (!kids) return 0;
+    for (let i = 0; i < kids.length; i++) {
+      const st = getComputedStyle(kids[i]);
+      if (st.position !== 'sticky' && st.position !== 'fixed') continue;
+      if (parseFloat(st.top) > 0) continue;
+      offset = Math.max(offset, kids[i].offsetHeight || 0);
+    }
+    return offset;
+  }
+
   function scrollRangeIntoView(range) {
     if (!range || !range.startContainer) return;
     const node = range.startContainer;
@@ -209,8 +224,17 @@
     if (!box || box === document.body) return;
     const rect = range.getBoundingClientRect();
     const boxRect = box.getBoundingClientRect();
-    if (rect.top < boxRect.top || rect.bottom > boxRect.bottom) {
-      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    const top = boxRect.top + stickyTopOffset(box) + 6;
+    const bottom = boxRect.bottom - 6;
+    let delta = 0;
+    if (rect.top < top) delta = rect.top - top;
+    else if (rect.bottom > bottom) delta = rect.bottom - bottom;
+    if (!delta) return;
+    const target = Math.max(0, box.scrollTop + delta);
+    if (typeof box.scrollTo === 'function') {
+      box.scrollTo({ top: target, behavior: 'smooth' });
+    } else {
+      box.scrollTop = target;
     }
   }
 
