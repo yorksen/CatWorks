@@ -312,22 +312,42 @@ def test_upload_entries_requires_session():
     assert "paths: []" in body
 
 
-def test_upload_one_asset_collects_file_result_paths():
-    body = _func(_sidebar(), "_uploadOneAsset")
-    assert "const paths = []" in body
-    assert "ev.type === 'file_result'" in body
-    assert "if (ev.ok && ev.path) paths.push(ev.path);" in body
-    # 成功与失败出口都带回 paths（编辑插入据此决定插入项）
-    assert "skipped: resultEv?.skipped || [], paths}" in body
-    assert "reason: errEv?.error || ('HTTP ' + xhr.status)}], paths}" in body
-
-
-def test_upload_entries_summarizes_paths_in_order():
+def test_upload_entries_collects_file_result_paths():
     body = _func(_sidebar(), "_uploadAssetEntries")
-    assert "_uploadOneAsset(targetDir, file, name)" in body
-    assert "paths: results.flatMap(r => r.paths || [])" in body
+    assert "ev.type === 'file_result'" in body
+    assert "if (p.result.path) paths.push(p.result.path);" in body
+    # 成功与失败出口都带回 paths（编辑插入据此决定插入项）
+    assert "skipped: outSkipped.filter(" in body
+    assert "paths," in body
+
+
+def test_upload_batch_single_request_keeps_md_and_images_together():
+    """同一批文件合并为一个请求：md 富解析才能匹配到同批上传的图片。"""
+    body = _func(_sidebar(), "_uploadAssetEntries")
+    assert "for (const p of plans) fd.append('files', p.file, p.rel);" in body
+    assert "Promise.all" not in body
+    assert "_uploadOneAsset" not in body
+    # 逐文件 file_result 匹配与收尾
+    assert "plans.find(x => x.rel === ev.name)" in body
+    assert "_assetsUploads.delete(p.upKey);" in body
 
 
 def test_assets_panel_upload_reuses_shared_helper():
     body = _func(_sidebar(), "_submitAssetsUpload")
     assert "_uploadAssetEntries(targetDir, entries)" in body
+
+
+def test_upload_placeholder_supports_select_and_cancel():
+    """上传占位行可选中，右键/删除可取消该文件的上传与解析。"""
+    sidebar = _sidebar()
+    placeholder = _func(sidebar, "_appendUploadPlaceholders")
+    # 占位行携带 taskId/rel，并支持点击选中与右键菜单
+    assert "taskId}" in sidebar or "taskId" in sidebar
+    assert "_assetsSelected.has(key)" in placeholder
+    assert "_assetsCtxPath = key;" in placeholder
+    # 取消请求按 task_id + 单个文件名提交，只跳过该文件
+    assert "cancel_upload" in sidebar
+    assert "task_id: up.taskId, files: [up.rel]" in sidebar
+    # 上传中右键菜单只保留「取消上传」
+    assert "child.id === 'ctxDelete'" in sidebar
+    assert "'取消上传'" in sidebar

@@ -676,9 +676,7 @@
   .tree-icon svg { width: 16px; height: 16px; display: block; }
   .tree-toggle { flex: none; width: 14px; text-align: center; color: #9ca3af; font-size: 10px; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
   .tree-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  /* 资产上传占位行：灰色文件名 + 括号文字进度，不可交互 */
-  .tree-row.asset-uploading { cursor: default; }
-  .tree-row.asset-uploading:hover { background: transparent; }
+  /* 资产上传占位行：灰色文件名 + 括号文字进度；悬停/选中与普通行一致 */
   .tree-row.asset-uploading .tree-label { color: #9ca3af; }
   .tree-children { padding-left: 18px; }
   /* 资产边栏宽度调整把手 */

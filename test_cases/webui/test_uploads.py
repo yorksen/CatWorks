@@ -214,6 +214,29 @@ def test_process_zip_unsupported_type_skipped(tmp_path):
     assert "不支持" in skipped[0]["reason"]
 
 
+def test_process_zip_should_stop_halts_remaining_members(tmp_path):
+    """取消（should_stop 命中）后停止解压后续成员，并记录已产出的文件供清理。"""
+    skipped = []
+    created = []
+    dest = tmp_path / "dest"
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.md", "a")
+        zf.writestr("b.md", "b")
+    calls = {"n": 0}
+
+    def stop():
+        calls["n"] += 1
+        return calls["n"] > 2   # 入口 + 第一个成员放行，第二个成员前停止
+
+    uploads._process_zip_upload(buf.getvalue(), dest, skipped,
+                                should_stop=stop, created=created)
+
+    assert created == [dest / "a.md"]
+    assert (dest / "a.md").read_text(encoding="utf-8") == "a"
+    assert not (dest / "b.md").exists()
+
+
 def test_process_zip_bad_zip_reported(tmp_path):
     skipped = []
     uploads._process_zip_upload(b"not a zip", tmp_path / "dest", skipped)

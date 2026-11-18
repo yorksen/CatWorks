@@ -9,7 +9,9 @@
 - 删除正在编辑的文件后，前端编辑区收到 closed 信号并退出编辑态；
 - save 接口拒绝非 .md 文件；
 - 下载 output_dir 仅允许单级相对目录，防止路径穿越；
-- docx 下载中 md_texts 覆盖注入（Mermaid 图以 PNG 嵌入的前置条件）。
+- docx 下载中 md_texts 覆盖注入（Mermaid 图以 PNG 嵌入的前置条件）；
+- 「上传解析」开启时 md 的图片引用富解析（同批/资产已有/基名兜底/降级/关闭回归）；
+- 「上传解析」开启时 zip 内 md 的递归富解析（图片复制/改写/描述，关闭时原样）。
 
 HTTP 重命名/移动路由（用户右键菜单/拖拽）不迁移 editor_state：未保存内容仍留在
 旧路径键下（spec §1.10 已如实记录该行为，疑似实现缺口）。相关用例断言当前实际
@@ -18,6 +20,7 @@ HTTP 重命名/移动路由（用户右键菜单/拖拽）不迁移 editor_state
 
 import json
 import sys
+import threading
 import zipfile
 from io import BytesIO
 from unittest.mock import MagicMock
@@ -482,6 +485,262 @@ def test_upload_requires_multipart(assets_api_env):
     h.headers["Content-Type"] = "application/json"
     h._route_post_assets("/api/assets/s1/upload", b"{}")
     assert h.responses[-1][1] == 400
+
+
+# ---- 「上传解析」对 md 生效（spec《上传解析开关与富解析链路》AC-26）
+
+class _FakeDescriber:
+    """视觉模型替身：记录调用并返回固定描述。"""
+
+    def __init__(self, result="一只猫坐在窗台上", error=None):
+        self.calls = []
+        self.result = result
+        self.error = error
+
+    def describe(self, path, blob):
+        self.calls.append(str(path))
+        if self.error:
+            raise self.error
+        return self.result
+
+
+def _patch_describer(monkeypatch, fake):
+    from sources.docproc import image_describer
+    monkeypatch.setattr(image_describer, "get_image_describer", lambda: fake)
+
+
+def _upload(h, root, fields, files):
+    body, ctype = _multipart(fields=fields, files=files)
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    return h.result
+
+
+def test_upload_md_enhance_same_batch_image(assets_api_env, png_bytes, monkeypatch):
+    """enhance=true：同批拖入的图片被复制到 images/<md stem>/，引用改写并追加描述。"""
+    root, Handler = assets_api_env
+    fake = _FakeDescriber()
+    _patch_describer(monkeypatch, fake)
+    md = "正文\n\n![图](pic.png)"
+    obj = _upload(Handler(), root, {"task_id": "m1", "enhance": "true"},
+                  [("md/笔记.md", md), ("md/pic.png", png_bytes)])
+
+    assert obj["ok"] is True
+    assert "md/笔记.md" in obj["uploaded"]
+    text = (root / "md" / "笔记.md").read_text(encoding="utf-8")
+    assert "![图](images/笔记/pic.png)" in text
+    assert "> **图片描述**（图）：一只猫坐在窗台上" in text
+    assert (root / "md" / "images" / "笔记" / "pic.png").read_bytes() == png_bytes
+    assert len(fake.calls) == 1
+
+
+def test_upload_md_enhance_existing_asset_image(assets_api_env, png_bytes, monkeypatch):
+    """enhance=true：引用资产目录中已存在的图片同样解析，无需再随 md 上传。"""
+    root, Handler = assets_api_env
+    _patch_describer(monkeypatch, _FakeDescriber("已有图片"))
+    (root / "pic.png").write_bytes(png_bytes)
+
+    obj = _upload(Handler(), root, {"task_id": "m2", "enhance": "true"},
+                  [("笔记.md", "![a](pic.png)")])
+
+    assert "笔记.md" in obj["uploaded"]
+    text = (root / "笔记.md").read_text(encoding="utf-8")
+    assert "![a](images/笔记/pic.png)" in text
+    assert "已有图片" in text
+    assert (root / "images" / "笔记" / "pic.png").exists()
+
+
+def test_upload_md_enhance_basename_fallback(assets_api_env, png_bytes, monkeypatch):
+    """enhance=true：目录对不上时按同批图片基名兜底匹配。"""
+    root, Handler = assets_api_env
+    _patch_describer(monkeypatch, _FakeDescriber("兜底命中"))
+    obj = _upload(Handler(), root, {"task_id": "m3", "enhance": "true"},
+                  [("docs/a.md", "![x](pics/cat.png)"), ("other/cat.png", png_bytes)])
+
+    assert "docs/a.md" in obj["uploaded"]
+    text = (root / "docs" / "a.md").read_text(encoding="utf-8")
+    assert "![x](images/a/cat.png)" in text
+    assert (root / "docs" / "images" / "a" / "cat.png").exists()
+
+
+def test_upload_md_without_enhance_keeps_raw(assets_api_env, png_bytes, monkeypatch):
+    """enhance 关闭：md 仍原样直存，不落 images 目录、不调用视觉模型。"""
+    root, Handler = assets_api_env
+    fake = _FakeDescriber()
+    _patch_describer(monkeypatch, fake)
+    md = "正文\n\n![图](pic.png)"
+    obj = _upload(Handler(), root, {"task_id": "m4"},
+                  [("md/笔记.md", md), ("md/pic.png", png_bytes)])
+
+    assert "md/笔记.md" in obj["uploaded"]
+    assert (root / "md" / "笔记.md").read_text(encoding="utf-8") == md
+    assert not (root / "md" / "images").exists()
+    assert fake.calls == []
+
+
+def test_upload_md_enhance_degrades_on_error(assets_api_env, png_bytes, monkeypatch):
+    """视觉模型异常：降级保留原样 md，文件仍算上传成功，不阻塞整批。"""
+    root, Handler = assets_api_env
+    _patch_describer(monkeypatch, _FakeDescriber(error=RuntimeError("boom")))
+    md = "![图](pic.png)"
+    obj = _upload(Handler(), root, {"task_id": "m5", "enhance": "true"},
+                  [("笔记.md", md), ("pic.png", png_bytes)])
+
+    assert obj["ok"] is True
+    assert "笔记.md" in obj["uploaded"]
+    assert obj["skipped"] == []
+    assert (root / "笔记.md").read_text(encoding="utf-8") == md
+
+
+# ---- zip 内 md 的递归富解析（spec《上传解析开关与富解析链路》4.3）
+
+def _zip_bytes(members):
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def test_zip_upload_md_enhance_parses_images(assets_api_env, png_bytes, monkeypatch):
+    """enhance=true：zip 内 md 的图片引用同样被复制、改写并生成描述。"""
+    root, Handler = assets_api_env
+    fake = _FakeDescriber("zip 内图片")
+    _patch_describer(monkeypatch, fake)
+    zdata = _zip_bytes({
+        "images/图.png": png_bytes,
+        "说明.md": "正文\n\n![图](images/图.png)",
+    })
+
+    obj = _upload(Handler(), root, {"task_id": "z1", "enhance": "true"},
+                  [("资料.zip", zdata)])
+
+    assert obj["ok"] is True
+    text = (root / "资料" / "说明.md").read_text(encoding="utf-8")
+    assert "![图](images/说明/图.png)" in text
+    assert "> **图片描述**（图）：zip 内图片" in text
+    assert (root / "资料" / "images" / "说明" / "图.png").read_bytes() == png_bytes
+    assert len(fake.calls) == 1
+
+
+def test_zip_upload_nested_md_enhance(assets_api_env, png_bytes, monkeypatch):
+    """enhance=true：嵌套 zip 内的 md 同样参与整包富解析。"""
+    root, Handler = assets_api_env
+    fake = _FakeDescriber("嵌套命中")
+    _patch_describer(monkeypatch, fake)
+    inner = _zip_bytes({"图片/a.png": png_bytes, "笔记.md": "![图](图片/a.png)"})
+    outer = _zip_bytes({"包/内层.zip": inner})
+
+    obj = _upload(Handler(), root, {"task_id": "z3", "enhance": "true"},
+                  [("资料.zip", outer)])
+
+    assert obj["ok"] is True
+    md = root / "资料" / "包" / "内层" / "笔记.md"
+    assert "![图](images/笔记/a.png)" in md.read_text(encoding="utf-8")
+    assert (md.parent / "images" / "笔记" / "a.png").read_bytes() == png_bytes
+    assert len(fake.calls) == 1
+
+
+def test_zip_upload_md_without_enhance_keeps_raw(assets_api_env, png_bytes, monkeypatch):
+    """enhance 关闭：zip 内 md 原样解压，不改写引用、不生成 images 子目录。"""
+    root, Handler = assets_api_env
+    fake = _FakeDescriber()
+    _patch_describer(monkeypatch, fake)
+    md = "正文\n\n![图](images/图.png)"
+    zdata = _zip_bytes({"images/图.png": png_bytes, "说明.md": md})
+
+    obj = _upload(Handler(), root, {"task_id": "z2"},
+                  [("资料.zip", zdata)])
+
+    assert obj["ok"] is True
+    assert (root / "资料" / "说明.md").read_text(encoding="utf-8") == md
+    assert not (root / "资料" / "images" / "说明").exists()
+    assert fake.calls == []
+
+
+# ---- 上传中按文件取消（删除上传占位行）
+
+def test_cancel_upload_route_preregisters_and_skips_file(assets_api_env):
+    """取消请求早于上传 handler 注册（读 body 期间）也能生效：只跳过指定文件。"""
+    root, Handler = assets_api_env
+    h = Handler()
+    _post(h, "cancel_upload", {"task_id": "c1", "files": ["a.md"]})
+    assert h.responses[-1][0]["ok"] is True
+
+    obj = _upload(Handler(), root, {"task_id": "c1"},
+                  [("a.md", "被取消"), ("b.md", "保留")])
+
+    assert obj["ok"] is True
+    assert not (root / "a.md").exists()
+    assert (root / "b.md").read_text(encoding="utf-8") == "保留"
+    assert obj["uploaded"] == ["b.md"]
+    assert obj["skipped"] == [{"name": "a.md", "reason": "已取消"}]
+    assert "c1" not in api_assets._UPLOAD_CANCELS
+
+
+def test_cancel_upload_route_sets_running_task(assets_api_env):
+    """上传 handler 已注册任务时，取消请求直接写入其 cancel 集合。"""
+    _, Handler = assets_api_env
+    task_id = "c2"
+    task = {"stop": threading.Event(), "sid": "s1", "cancel": set()}
+    with api_assets._parse_tasks_lock:
+        api_assets._PARSE_TASKS[task_id] = task
+    try:
+        h = Handler()
+        _post(h, "cancel_upload", {"task_id": task_id, "files": ["x.pdf"]})
+        assert h.responses[-1][0]["ok"] is True
+        assert "x.pdf" in task["cancel"]
+    finally:
+        with api_assets._parse_tasks_lock:
+            api_assets._PARSE_TASKS.pop(task_id, None)
+
+
+def test_cancel_upload_route_rejects_bad_request(assets_api_env):
+    """缺少 task_id 或 files 时返回 400。"""
+    _, Handler = assets_api_env
+    h = Handler()
+    _post(h, "cancel_upload", {"task_id": "", "files": ["a.md"]})
+    assert h.responses[-1][1] == 400
+    h2 = Handler()
+    _post(h2, "cancel_upload", {"task_id": "c4", "files": []})
+    assert h2.responses[-1][1] == 400
+
+
+def test_upload_cancel_enhanced_md_skips_parse(
+        assets_api_env, png_bytes, monkeypatch):
+    """开启上传解析时取消 md：延迟落盘阶段直接跳过，不复制图片、不调视觉模型。"""
+    root, Handler = assets_api_env
+    fake = _FakeDescriber()
+    _patch_describer(monkeypatch, fake)
+    h = Handler()
+    _post(h, "cancel_upload", {"task_id": "c3", "files": ["a.md"]})
+
+    obj = _upload(Handler(), root, {"task_id": "c3", "enhance": "true"},
+                  [("a.md", "![x](pic.png)"), ("pic.png", png_bytes)])
+
+    assert not (root / "a.md").exists()
+    assert not (root / "images" / "a").exists()
+    assert fake.calls == []
+    assert obj["uploaded"] == ["pic.png"]
+
+
+def test_upload_cancel_during_md_enhance_is_honored(assets_api_env, monkeypatch):
+    """md 富解析进行中取消：解析返回后不再落盘（延迟落盘的取消检查）。"""
+    root, Handler = assets_api_env
+
+    def fake_enhance(*args, **kwargs):
+        # 模拟用户在 md 富解析期间删除占位行
+        with api_assets._parse_tasks_lock:
+            for t in api_assets._PARSE_TASKS.values():
+                t.setdefault("cancel", set()).add("a.md")
+        return args[0], 0
+
+    monkeypatch.setattr(api_assets, "enhance_asset_md_images", fake_enhance)
+    obj = _upload(Handler(), root, {"task_id": "c5", "enhance": "true"},
+                  [("a.md", "![x](p.png)")])
+
+    assert not (root / "a.md").exists()
+    assert obj["skipped"] == [{"name": "a.md", "reason": "已取消"}]
 
 
 def test_upload_requires_task_id(assets_api_env):
