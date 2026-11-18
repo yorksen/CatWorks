@@ -795,8 +795,8 @@ class AssetsApiMixin:
                                 _emit({"type": "file_result", "task_id": task_id,
                                        "name": fname, "ok": True,
                                        "path": rel_out})
-                        elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS or suffix in (".doc", ".docx"):
-                            # 统一走 _extract_context_file_text（已处理 pdf/doc/docx 三条链路，带 A~D 进度检查点）
+                        elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS or suffix in (".doc", ".docx", ".txt"):
+                            # 统一走 _extract_context_file_text（已处理 pdf/doc/docx/txt 链路，带 A~D 进度检查点）
                             # enhance 开启时内嵌图片落盘到 <目标目录>/images/<stem>/，
                             # 子目录名与最终 .md 同 stem（out 已唯一化，同名不同内容不互相覆盖）
                             target.parent.mkdir(parents=True, exist_ok=True)
@@ -972,12 +972,17 @@ class AssetsApiMixin:
                                     _emit_cancelled(item["fname"], item["base"],
                                                     item["share"])
                                     continue
-                                if n:
+                                normalized = md_text.replace("\r\n", "\n").replace("\r", "\n")
+                                if n or new_text != normalized:
                                     atomic_write_text(out, new_text)
-                                    safe_print(
-                                        f"[上传解析] {item['fname']} 图片 {n} 张")
+                                    if n:
+                                        safe_print(
+                                            f"[上传解析] {item['fname']} 图片 {n} 张")
+                                    else:
+                                        safe_print(
+                                            f"[上传解析] {item['fname']} 正文附译")
                                 else:
-                                    # 无图片引用：按原字节直存，不改动换行/编码
+                                    # 无图片引用、无外文：按原字节直存，不改动换行/编码
                                     atomic_write_bytes(out, item["data"])
                             except Exception as e:
                                 # 富解析失败降级：原样落盘，文件仍算上传成功

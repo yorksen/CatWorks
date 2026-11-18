@@ -119,6 +119,26 @@ def test_page_count_and_naming(out, make_pdf):
         "Page 1 body", "Page 2 body", "Page 3 body"]
 
 
+def test_out_stem_keeps_same_stem_docs_apart(out, make_pdf, tmp_path):
+    """out_stem 带源扩展名：a.docx 与 a.pdf 的分页产物互不覆盖，旧命名被清理。"""
+    src, images = out
+    src.mkdir(parents=True, exist_ok=True)
+    docx_like = make_pdf([{"texts": [(72, 700, 10, "docx body")]}],
+                         path=tmp_path / "a.docx")
+    pdf_like = make_pdf([{"texts": [(72, 700, 10, "pdf body")]}],
+                        path=tmp_path / "a.pdf")
+    (src / "a_page_001.md").write_text("旧产物", encoding="utf-8")
+
+    pdf_to_md.convert_pdf_to_md(docx_like, out_dir=src, images_root=images,
+                                enhance=False, out_stem="a_docx")
+    pdf_to_md.convert_pdf_to_md(pdf_like, out_dir=src, images_root=images,
+                                enhance=False, out_stem="a_pdf")
+
+    assert (src / "a_docx_page_001.md").is_file()
+    assert (src / "a_pdf_page_001.md").is_file()
+    assert not (src / "a_page_001.md").exists()
+
+
 def test_repaged_output_has_no_stale_files(out, make_pdf, tmp_path):
     """重新解析页数变少时清理旧分页文件，不残留。"""
     src = out[0]

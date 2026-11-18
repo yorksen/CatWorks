@@ -45,7 +45,7 @@ import certifi
 from sources.core import parallel_utils
 from sources.core import app_core
 from sources.core import prompts
-from sources.docproc.batch_translator import get_translator
+from sources.docproc.batch_translator import FOREIGN_RE, get_translator
 from sources.docproc.image_describer import get_image_describer
 from docx import Document
 from docx.oxml.ns import qn
@@ -71,6 +71,22 @@ PAGE_CHAR_LIMIT = 1000
 
 # 视觉模型判定为结构图时，返回文本中的 ```mermaid 源码块
 _MERMAID_FENCE_RE = re.compile(r"```mermaid\s*\n(.*?)```", re.DOTALL)
+# 行首已有的 Markdown 引用前缀（可能被模型重复或带缩进），用于幂等归一化
+_QUOTE_PREFIX_RE = re.compile(r"^(?:[ \t]*>[ \t]?)+")
+
+# Markdown 正文翻译：这些片段整体脱敏，避免模型往代码/网址/标签里插中文
+_MD_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_LINK_URL_RE = re.compile(r"(?<=\]\()[^)\n]*(?=\))")
+_MD_BARE_URL_RE = re.compile(r"<?(?:https?|ftp)://[^\s>)\]]+>?")
+_MD_HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
+# 链接/脚注定义行（[id]: url）原样保留
+_MD_REF_DEF_RE = re.compile(r"^\s*\[[^\]]+\]:\s*\S")
+_MD_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:|-]+\|?\s*$")
+_MD_TABLE_ROW_RE = re.compile(r"^\s*\|.*$")
+_PLACEHOLDER_FMT = "\ue000{}\ue001"
+_PLACEHOLDER_RE = re.compile("\ue000(\\d+)\ue001")
 
 
 def extract_mermaid_code(text):
@@ -375,6 +391,121 @@ def apply_translations(blocks, translator):
                     td["content"] = mapping.get(td["content"], td["content"])
 
 
+def _mask_md_line(line):
+    """把一行里不应翻译的片段替换成占位符，返回 (脱敏文本, 原片段列表)。"""
+    store = []
+
+    def _mask(m):
+        store.append(m.group(0))
+        return _PLACEHOLDER_FMT.format(len(store) - 1)
+
+    for pat in (_MD_INLINE_CODE_RE, _MD_IMAGE_RE, _MD_LINK_URL_RE,
+                _MD_BARE_URL_RE, _MD_HTML_TAG_RE):
+        line = pat.sub(_mask, line)
+    return line, store
+
+
+def _unmask_md_text(text, store):
+    def _restore(m):
+        idx = int(m.group(1))
+        return store[idx] if idx < len(store) else m.group(0)
+
+    return _PLACEHOLDER_RE.sub(_restore, text)
+
+
+def _md_job(masked):
+    """脱敏后仍有外文时才需要翻译（纯中文/纯占位符直接跳过）。"""
+    return bool(FOREIGN_RE.search(_PLACEHOLDER_RE.sub("", masked)))
+
+
+def translate_markdown(text, translator=None):
+    """Markdown 正文/表格附中文翻译（与 doc/docx/pdf 同一翻译口径）。
+
+    触发条件由调用方控制（知识库解析始终翻译；聊天框/资产面板仅在开启
+    「上传解析」时翻译），本函数只负责转换本身：
+      - 标题、段落、列表、引用、管道表格单元格、HTML 表格单元格中的外文，
+        在原文后附中文括号，原文保留；
+      - 围栏代码块、行内代码、图片引用、链接地址、裸网址、HTML 标签、
+        链接定义行整体脱敏，原样保留；
+      - 纯中文/纯数字/纯符号的行不产生翻译请求。
+    """
+    src = str(text or "")
+    if not src:
+        return src
+    lines = src.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+    plans = []
+    jobs = []
+    in_fence = None
+    for i, line in enumerate(lines):
+        fence = _MD_FENCE_RE.match(line)
+        if in_fence is None:
+            if fence:
+                in_fence = fence.group(1)[0]
+                continue
+        else:
+            if fence and fence.group(1)[0] == in_fence:
+                in_fence = None
+            continue
+        if _MD_REF_DEF_RE.match(line) or _MD_TABLE_SEP_RE.match(line):
+            continue
+        if _MD_TABLE_ROW_RE.match(line):
+            cells = line.split("|")
+            end = len(cells) - 1 if line.rstrip().endswith("|") else len(cells)
+            entries = []
+            for ci in range(1, end):
+                core = cells[ci].strip()
+                if not core:
+                    continue
+                masked, store = _mask_md_line(core)
+                if not _md_job(masked):
+                    continue
+                entries.append((ci, masked, store))
+                jobs.append(masked)
+            if entries:
+                plans.append(("cells", i, entries))
+            continue
+        masked, store = _mask_md_line(line)
+        if not _md_job(masked):
+            continue
+        plans.append(("line", i, (masked, store)))
+        jobs.append(masked)
+
+    if not plans:
+        return src
+
+    translator = translator or get_translator()
+    mapping = translator.translate_all(jobs) or {}
+
+    out = list(lines)
+    changed = False
+    for kind, idx, payload in plans:
+        if kind == "line":
+            masked, store = payload
+            annotated = mapping.get(masked, masked)
+            if annotated == masked:
+                continue      # 翻译器没给出附译（未配置 Key/纯中文），保留原行
+            if len(_PLACEHOLDER_RE.findall(annotated)) != len(store):
+                continue      # 模型弄丢了占位符，整行保留原文
+            out[idx] = _unmask_md_text(annotated, store)
+            changed = True
+            continue
+        cells = out[idx].split("|")
+        for ci, masked, store in payload:
+            annotated = mapping.get(masked, masked)
+            if annotated == masked:
+                continue
+            if len(_PLACEHOLDER_RE.findall(annotated)) != len(store):
+                continue
+            raw = cells[ci]
+            lead = raw[:len(raw) - len(raw.lstrip())]
+            trail = raw[len(raw.rstrip()):]
+            cells[ci] = lead + _unmask_md_text(annotated, store) + trail
+            changed = True
+        out[idx] = "|".join(cells)
+    return "\n".join(out) if changed else src
+
+
 # ---------------------------------------------------------------- 渲染
 
 def render_table(rows):
@@ -394,6 +525,25 @@ def render_table(rows):
     return "\n".join(lines)
 
 
+def quote_block(text):
+    """把多行文本整体转为 Markdown 引用块（幂等）。
+
+    视觉模型返回的图片描述是多行文本（分「整体内容与主题 / 可见文字 / 布局」
+    等段落）。若只在首行加 "> " 前缀，后续行会脱离引用块，前端只把首行渲染
+    在描述框内、其余内容散落在框外。逐行补前缀（空行写 ">"）保证整段描述
+    仍是一个完整引用块。
+
+    模型偶尔会在描述行前自带 ">"，因此先去掉已有的引用前缀再统一补一次，
+    不会出现 "> > " 这类重复前缀。
+    """
+    lines = str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out = []
+    for ln in lines:
+        body = _QUOTE_PREFIX_RE.sub("", ln)
+        out.append("> " + body if body.strip() else ">")
+    return "\n".join(out)
+
+
 def render_block(b):
     if b["type"] == "heading":
         return f"{'#' * b['level']} {b['text']}\n"
@@ -406,7 +556,8 @@ def render_block(b):
             return (f"![图片{b['idx']}]({b['rel']})\n\n"
                     f"> **结构图**（视觉模型识别，已转换为 Mermaid 图表，原图见上）：\n\n"
                     f"```mermaid\n{code}\n```\n")
-        return f"![图片{b['idx']}]({b['rel']})\n\n> **图片描述**：{b['desc']}\n"
+        return (f"![图片{b['idx']}]({b['rel']})\n\n"
+                f"{quote_block('**图片描述**：' + b['desc'])}\n")
     return render_table(b["rows"]) + "\n"
 
 
@@ -547,7 +698,7 @@ def _write_plaintext_pages(text, stem, src_dir, page_chars):
 def convert_word_to_md(word_path, page_chars=PAGE_CHAR_LIMIT,
                        out_dir=None, images_root=None, convert_dir=None,
                        enhance=True, save_images=None, translate=None,
-                       progress=None):
+                       progress=None, out_stem=None):
     """将单个 .doc/.docx 转为多个 md 文件，返回输出路径列表。
 
     线程安全前提：每个文档的 stem 唯一，拥有独立的 images/<stem>/ 目录和
@@ -557,6 +708,8 @@ def convert_word_to_md(word_path, page_chars=PAGE_CHAR_LIMIT,
       out_dir      md 输出目录（默认 SOURCE_DIR）
       images_root  图片根目录（默认 IMAGES_ROOT），其下按 stem 分子目录
       convert_dir  .doc→.docx 临时转换目录（默认 DOC_CONVERT_DIR）
+      out_stem     产物 stem（默认取源文件名 stem）；知识库重建传入带源扩展名的
+                   stem（如 a_docx），避免 a.docx / a.pdf 同名时互相覆盖
     解析档位由 save_images / translate 两个独立开关控制：
       save_images  图片提取、落盘与视觉模型描述；
       translate    非中文内容批量附中文翻译。
@@ -572,6 +725,7 @@ def convert_word_to_md(word_path, page_chars=PAGE_CHAR_LIMIT,
         translate = enhance
     word_path = Path(word_path)
     stem = word_path.stem
+    emit_stem = out_stem or stem
 
     src_dir = Path(out_dir) if out_dir else SOURCE_DIR
     src_dir.mkdir(parents=True, exist_ok=True)
@@ -594,17 +748,21 @@ def convert_word_to_md(word_path, page_chars=PAGE_CHAR_LIMIT,
     else:
         docx_path = ensure_docx(word_path, convert_dir=convert_dir)
 
-    # 清理该文档的旧分页文件，避免残留（glob 模式含 stem，不会动其他文档）
-    for old in src_dir.glob(f"{stem}_page_*.md"):
+    # 清理该文档的旧分页文件，避免残留（glob 模式含 stem，不会动其他文档）；
+    # out_stem 带扩展名时顺带清理旧版本的无扩展名产物（迁移兼容）
+    for old in src_dir.glob(f"{emit_stem}_page_*.md"):
         old.unlink()
+    if emit_stem != stem:
+        for old in src_dir.glob(f"{stem}_page_*.md"):
+            old.unlink()
 
     if fallback_text is not None:
-        return _write_plaintext_pages(fallback_text, stem, src_dir, page_chars)
+        return _write_plaintext_pages(fallback_text, emit_stem, src_dir, page_chars)
 
     doc = Document(str(docx_path))
 
     if save_images:
-        images_dir = (Path(images_root) if images_root else IMAGES_ROOT) / stem
+        images_dir = (Path(images_root) if images_root else IMAGES_ROOT) / emit_stem
         images_dir.mkdir(parents=True, exist_ok=True)
         # md 文件到图片目录的相对路径
         img_rel = os.path.relpath(images_dir, src_dir)
@@ -629,7 +787,7 @@ def convert_word_to_md(word_path, page_chars=PAGE_CHAR_LIMIT,
     width = max(3, len(str(len(pages))))
     out_files = []
     for i, page in enumerate(pages, 1):
-        md_path = src_dir / f"{stem}_page_{i:0{width}d}.md"
+        md_path = src_dir / f"{emit_stem}_page_{i:0{width}d}.md"
         md_path.write_text("\n".join(render_block(b) for b in page), encoding="utf-8")
         out_files.append(md_path)
 

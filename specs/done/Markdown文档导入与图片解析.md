@@ -145,6 +145,9 @@ Raw 原文。
 | AC-18 | 多目录同时上传且各目录内含同名图片时，按各 md 所在目录精确匹配，图片不串到其他文档 | `webui/test_api_files.py::test_upload_multiple_dirs_same_image_name_matches_each_dir` |
 | AC-19 | 从知识库删除 Markdown 时，其派生图片目录 `Wiki/images/<stem>/` 一并删除，无残留 | `webui/test_api_files.py::test_delete_raw_md_cleans_wiki_images_subdir` |
 | AC-20 | macOS 下用「+ 添加」选择**含空格路径**（如 `.../LLM 猫工坊/原始测试数据/`）中的文件或目录，与无空格路径行为一致：文件正常上传、文件夹内文件全部收集，不出现「空文件」「没有可上传的文件」错误 | `entry/test_launcher_window.py::TestPatchCocoaQuote` |
+| AC-21 | Markdown 内图片的视觉模型描述为多行时，source md 中该描述的每一行都带 `> ` 前缀（空行写 `>`），预览时整段描述位于同一个引用块内，不会只显示首行 | `docproc/test_md_parser.py::test_multiline_desc_quoted_line_by_line` |
+| AC-22 | 知识库导入的 `.md` 重建时，正文/表格中的非中文外文附中文翻译（与 doc/docx/pdf 同一翻译器与缓存）；管道表格保持 `\|` 管道语法、不转换成 HTML 表格；围栏代码块、行内代码、图片引用、链接地址、HTML 标签与链接定义行不翻译；纯中文内容不产生翻译请求 | `docproc/test_word_to_md.py::test_translate_markdown_*`、`docproc/test_md_parser.py::test_processor_translates_markdown_body` |
+| AC-23 | `.txt` 上传时先转为 `<stem>_txt.md`（编码识别、换行归一化）再进入本流程；产物名带 `_txt` 标记，可与已存在的同名 `.md` 共存；因 `.txt` 无图片/表格，不产生 images 子目录，仅按 md 口径做非中文附译 | `webui/test_api_files.py::test_upload_txt_converted_to_md`、`docproc/test_txt_to_md.py` |
 
 ## 三、涉及文件
 
@@ -173,7 +176,7 @@ Raw 原文。
   - 复用 `sanitize_upload_name_for_os`、`atomic_write_bytes`、`_safe_assets_path`
 - `sources/docproc/doc_deleter.py`
   - `delete_raw_file`：新增 `Raw/images/<stem>/` 清理；`IMAGE_SUFFIXES` 增加 `.md`，使派生图片目录 `Wiki/images/<stem>/` 也被级联删除
-- `sources/docproc/md_parser.py`：无需改动，复用既有图片解析逻辑
+- `sources/docproc/md_parser.py`：解析时先调用 `word_to_md.translate_markdown` 对正文/表格附中文翻译，再复用既有图片解析逻辑
 - `sources/docproc/doc_rebuilder.py`：复用 `start_rebuild`，无需改动
 
 桌面原生层（macOS）：

@@ -3,7 +3,8 @@
 
 pipeline 解析步骤的 md 分支：将 Raw 下的 .md 文件透传到 Wiki/source，
 处理流程与 Word 文档导入（word_to_md.py）对齐：
-  - 正文/表格      原样保留，不做章节清洗、不翻译
+  - 正文/表格      结构原样保留，不做章节清洗；非中文外文附中文翻译
+                   （与 doc/docx/pdf 同一口径，代码块/网址/图片引用不翻译）
   - 本地图片引用   解析 ![alt](路径)，把图片复制到 images/<文档名>/ 并改写
                    引用路径，调用视觉模型（设置页可配置）生成文字描述或
                    Mermaid 图表（结构图），追加在图片引用之后（带 md5 缓存）
@@ -126,7 +127,8 @@ def process_images(text, resolve_image, make_src):
                 out_lines.append("```")
             else:
                 out_lines.append("")
-                out_lines.append(f"> **图片描述**（{alt}）：{desc}")
+                out_lines.append(
+                    word_to_md.quote_block(f"**图片描述**（{alt}）：{desc}"))
         count += len(pending)
     return "\n".join(out_lines), count
 
@@ -139,6 +141,8 @@ def process_one(md_file):
     """
     md_file = Path(md_file)
     content = md_file.read_text(encoding="utf-8")
+    # 与 doc/docx/pdf 一致：先对正文/表格做非中文附译，再处理图片引用
+    content = word_to_md.translate_markdown(content)
 
     stem = md_file.stem
     images_dir = IMAGES_ROOT / stem

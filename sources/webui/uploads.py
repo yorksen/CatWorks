@@ -19,6 +19,7 @@ from sources.docproc import doc_rebuilder
 from sources.docproc import doc_to_md
 from sources.docproc import md_parser
 from sources.docproc import pdf_to_md
+from sources.docproc import txt_to_md
 from sources.docproc import word_to_md
 from sources.imggen import image_io
 from sources.media import media_io
@@ -27,8 +28,8 @@ from .sessions import ASSETS_DIR
 
 # ============================== 上传允许的扩展名与临时上下文限制 ==============================
 
-# 上传允许的扩展名（与 Raw 支持的文件类型一致）
-UPLOAD_EXTENSIONS = {".md", ".doc", ".docx", ".pdf"}
+# 上传允许的扩展名（与 Raw 支持的文件类型一致；.txt 入库前转为 .md）
+UPLOAD_EXTENSIONS = {".md", ".txt", ".doc", ".docx", ".pdf"}
 
 
 # ============================== 中断安全落盘与残留清理 ==============================
@@ -145,7 +146,7 @@ def _parse_pinned_files(data):
 
 
 # 临时上下文文件（外部拖入/选择，不入库不建索引）的限制
-CONTEXT_EXTENSIONS = {".md", ".doc", ".docx", ".pdf"}
+CONTEXT_EXTENSIONS = {".md", ".txt", ".doc", ".docx", ".pdf"}
 CONTEXT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024   # 单文件上传大小上限 20MB
 CONTEXT_MAX_TEXT_CHARS = 20000                # 单篇解析文本回传上限
 CONTEXT_MAX_DOCS = 10
@@ -851,14 +852,17 @@ def _extract_context_file_text(name, payload, work_dir, progress=None, should_st
                                images_dest_root=None, images_dest_name=None):
     """把单个外部文件解析为纯文本（Markdown 形式），返回 (text, 图片子目录名或 None)。
 
-    - .md：直接按 UTF-8 读取；
+    - .md：直接按 UTF-8 读取；translate 开启时对正文/表格做非中文附译；
+    - .txt：识别编码并归一化换行后按 md 文本处理（无图片/表格），translate
+      开启时同样附译；
     - .doc/.docx：复用 word_to_md 的解析逻辑（doc→docx→块→分页 md），再拼回文本；
     - .pdf：复用 pdf_to_md 的同一解析模块，拼回各物理页文本。
     解析中间产物全部落在 work_dir，调用方负责整体删除。
 
     save_images=True（「上传解析」开关开启）时提取内嵌图片、落盘并调用视觉模型
-    生成描述；translate 控制非中文翻译（聊天框/资产面板链路始终 False，翻译仅
-    服务知识库 Pipeline）。images_dest_root 给出图片最终落盘根目录（聊天框：
+    生成描述；translate 控制非中文翻译（聊天框/资产面板仅在开启「上传解析」时
+    传 True，知识库 Pipeline 恒为 True）。
+    images_dest_root 给出图片最终落盘根目录（聊天框：
     SessionFiles/<sid>/images；资产面板：<目标目录>/images），子目录名规则：
       - images_dest_name 显式给出时直接使用（资产面板：与最终 .md 同 stem）；
       - 否则取「净化 stem + . + md5(改写前文本)[:8]」，与 save_session_ext_file
@@ -883,10 +887,16 @@ def _extract_context_file_text(name, payload, work_dir, progress=None, should_st
 
     suffix = Path(name).suffix.lower()
     _ckpt(15)   # A：文件字节读取完成（payload 已随请求体读入内存）
-    if suffix == ".md":
-        text = payload.decode("utf-8", errors="replace")
+    if suffix in (".md", ".txt"):
+        if suffix == ".md":
+            text = payload.decode("utf-8", errors="replace")
+        else:
+            # .txt 无图片、无表格：识别编码并归一化换行后按 md 文本处理
+            text = txt_to_md.convert_txt_to_md(payload)
         _ckpt(30)   # B：格式识别完成（纯文本无需转换）
-        _ckpt(50)   # C：正文转换完成
+        if translate:
+            text = word_to_md.translate_markdown(text)
+        _ckpt(50)   # C：正文转换（含非中文附译）完成
         _ckpt(70)   # D：后处理与拼接完成
         return text, None
 
@@ -1099,9 +1109,10 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False,
                         assets_root=None, batch_files=None,
                         batch_basenames=None, pending_md=None,
                         should_stop=None, created=None, created_dirs=None):
-    """递归解压 zip 到 dest_dir，转换 doc/docx/pdf 为 md，嵌套 zip 继续解压。
+    """递归解压 zip 到 dest_dir，转换 doc/docx/pdf/txt 为 md，嵌套 zip 继续解压。
 
     - .md       写入（save_images=True 时等整包解压完再富解析图片引用，见下）
+    - .txt      转换为同名 .md 写入（无图片/表格；save_images=True 时附译）
     - .doc/.docx 转换为 .md 写入（save_images=True 时走富解析链路，图片落盘到
       images/<stem>/；False 时保持 doc_to_md 轻量转换）
     - .pdf      按物理页解析后拼接为单个 .md 写入（save_images=True 时同样富解析）
@@ -1191,6 +1202,23 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False,
                 if rel:
                     batch_files[rel] = target
                 batch_basenames.setdefault(target.name.lower(), target)
+            elif suffix == ".txt":
+                # 纯文本转 .md（无图片/表格）；save_images（即「上传解析」）开启时附译
+                md_target = _unique_path(target.parent, target.stem + ".md")
+                try:
+                    md_target.parent.mkdir(parents=True, exist_ok=True)
+                    md_text = txt_to_md.convert_txt_to_md(data)
+                    if save_images:
+                        md_text = word_to_md.translate_markdown(md_text)
+                    atomic_write_text(md_target, md_text)
+                    if created is not None:
+                        created.append(md_target)
+                    rel = _rel_of(md_target)
+                    if rel:
+                        batch_files[rel] = md_target
+                except Exception as e:
+                    skipped.append({"name": member,
+                                    "reason": f"转换失败：{type(e).__name__}: {e}"})
             elif suffix in (".doc", ".docx"):
                 # 转换为 .md，用唯一路径避免与已有 .md 重名覆盖
                 md_target = _unique_path(target.parent, target.stem + ".md")
@@ -1374,7 +1402,7 @@ def _batch_rel_join(base_rel, src):
 
 def enhance_asset_md_images(md_text, md_rel, md_path, assets_root,
                             batch_files=None, batch_basenames=None):
-    """资产面板「上传解析」开启时对 .md 的富解析（图片落盘 + 视觉描述）。
+    """资产面板「上传解析」开启时对 .md 的富解析（图片落盘 + 视觉描述 + 附译）。
 
     把 md 引用的本地图片按以下顺序匹配：
       1. 相对 md 所在批次目录的同批文件；
@@ -1383,7 +1411,8 @@ def enhance_asset_md_images(md_text, md_rel, md_path, assets_root,
       4. 同批图片基名兜底。
     命中的图片复制到 <md 所在目录>/images/<md stem>/，引用改写为
     images/<md stem>/<文件名>；并调用视觉模型生成描述（结构图转 Mermaid），
-    追加在引用之后。正文原样保留、不翻译——与知识库 md 解析口径一致。
+    追加在引用之后。正文/表格结构与知识库 md 解析一致地保留，外文附中文翻译
+    （与 doc/docx/pdf 开启上传解析时同一口径）。
 
     参数：
       md_text         原始 md 文本
@@ -1456,6 +1485,8 @@ def enhance_asset_md_images(md_text, md_rel, md_path, assets_root,
     def _make_src(_src, target):
         return encode_md_image_url(f"images/{md_path.stem}/{Path(target).name}")
 
+    # 先附译正文/表格，再处理图片：图片描述本身已由视觉模型附中文，不重复翻译
+    md_text = word_to_md.translate_markdown(md_text)
     return md_parser.process_images(md_text, _resolve_and_place, _make_src)
 
 

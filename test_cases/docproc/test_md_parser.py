@@ -1,14 +1,14 @@
 """test_md_parser.py — md_parser（Raw 下 .md 透传到 Wiki/source）测试
 
 覆盖 specs/文档解析与格式转换.md 与 word_to_md 对齐的 md 分支行为：
-- 正文/表格原样保留，不做清洗、不翻译
+- 正文/表格结构原样保留，不做清洗；非中文外文附中文翻译（代码块/网址不翻译）
 - 本地图片复制到 images/<文档stem>/ 并改写引用为相对路径，追加视觉模型
   描述（结构图追加 Mermaid 源码块）
 - 网络图片 / 缺失文件 / 非图片扩展名的引用原样保留
 - 同名同内容幂等复用；同名不同内容追加序号；同一图片多次引用只复制一次
 - convert_all 只处理 .md、跳过 ~$ 与点开头文件，返回 (成功数, 失败列表)
 
-视觉模型描述器以假对象替换，离线运行。
+视觉模型描述器与翻译器均以假对象替换，离线运行。
 """
 
 import os
@@ -18,13 +18,14 @@ import pytest
 
 from sources.docproc import image_describer
 from sources.docproc import md_parser
+from sources.docproc import word_to_md
 
 
 # ---- 路径与假描述器 ----
 
 @pytest.fixture()
 def sandbox(tmp_path, monkeypatch):
-    """把 md_parser 的输出目录绑到临时 Wiki，并替换图片描述器单例。"""
+    """把 md_parser 的输出目录绑到临时 Wiki，并替换图片描述器/翻译器单例。"""
     out_dir = tmp_path / "Wiki" / "source"
     images_root = tmp_path / "Wiki" / "images"
     monkeypatch.setattr(md_parser, "OUT_DIR", out_dir)
@@ -41,6 +42,12 @@ def sandbox(tmp_path, monkeypatch):
 
     fake = FakeDescriber()
     monkeypatch.setattr(image_describer, "get_image_describer", lambda: fake)
+
+    class FakeTranslator:
+        def translate_all(self, texts):
+            return {}
+
+    monkeypatch.setattr(word_to_md, "get_translator", lambda: FakeTranslator())
     return out_dir, images_root, fake
 
 
@@ -71,6 +78,27 @@ class TestPassthrough:
         assert (sandbox[0] / "同名.md").is_file()
 
 
+# ---- 正文附中文翻译 ----
+
+class TestTranslation:
+    def test_processor_translates_markdown_body(self, sandbox, tmp_path,
+                                                 monkeypatch):
+        """知识库 md 解析：正文/表格外文附译，代码块与管道表格结构不变。"""
+        class AnnotatingTranslator:
+            def translate_all(self, texts):
+                return {t: t.replace("Hello", "Hello（你好）") for t in texts}
+
+        monkeypatch.setattr(word_to_md, "get_translator",
+                            lambda: AnnotatingTranslator())
+        out = _run(sandbox, tmp_path, "t.md",
+                   "# Hello\n\n| Name | Note |\n| --- | --- |\n| Hello | 中文 |\n"
+                   "\n```python\nprint(\"Hello\")\n```\n")
+        assert "# Hello（你好）" in out
+        assert "| Hello（你好） | 中文 |" in out
+        assert "<table" not in out          # 管道表格不转 HTML
+        assert 'print("Hello")' in out      # 代码块不翻译
+
+
 # ---- 本地图片处理 ----
 
 class TestLocalImages:
@@ -89,6 +117,18 @@ class TestLocalImages:
         out = _run(sandbox, tmp_path, "d.md", '![a](x.png "标题")\n',
                    images=[("x.png", b"\x89PNG-x")])
         assert '"标题"' in out
+
+    def test_multiline_desc_quoted_line_by_line(self, sandbox, tmp_path):
+        """多行描述逐行补引用前缀，后续行不得脱离描述引用块。"""
+        _, _, fake = sandbox
+        fake.next_desc = "1. 整体内容与主题：\n画面说明文字。\n\n2. 可见文字：\n- 标题"
+        out = _run(sandbox, tmp_path, "多行.md", "![图](a.png)\n",
+                   images=[("a.png", b"\x89PNG-a")])
+        assert "> **图片描述**（图）：1. 整体内容与主题：" in out
+        assert "> 画面说明文字。" in out
+        assert "> 2. 可见文字：" in out
+        assert "> - 标题" in out
+        assert "\n\n画面说明文字。" not in out
 
     def test_mermaid_desc_appends_code_block(self, sandbox, tmp_path):
         _, _, fake = sandbox

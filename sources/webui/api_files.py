@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
+from sources.docproc import txt_to_md
 from sources.imggen import image_io
 from sources.media import media_io
 
@@ -299,7 +300,7 @@ class FilesApiMixin:
             # 支持跨网络访问（文件经 HTTP 传输，而非服务器本地拷贝）
             #
             # 两阶段处理：
-            #   阶段一：文档（.md/.doc/.docx/.pdf）落盘到 Raw，图片暂存内存；
+            #   阶段一：文档（.md/.txt/.doc/.docx/.pdf）落盘到 Raw（.txt 转为 .md），图片暂存内存；
             #   阶段二：对每个已落盘的 .md 扫描本地图片引用，从同批次图片中匹配，
             #           复制到 Raw/images/<stem>/ 并改写引用；
             #   阶段三：触发重建。
@@ -328,7 +329,30 @@ class FilesApiMixin:
                     skipped.append({"file": fname, "reason": "不合法的文件名"})
                     continue
                 suffix = Path(safe).suffix.lower()
-                if suffix in UPLOAD_EXTENSIONS:
+                if suffix == ".txt":
+                    # 纯文本先转换为 .md 再入库：无图片/表格，后续走 md 解译链路。
+                    # 产物名带 _txt 标记（a.txt → a_txt.md），避免与已有的 a.md
+                    # 同名冲突；重复上传同一份 .txt 时按同名冲突跳过（与其他格式一致）
+                    if not payload:
+                        skipped.append({"file": safe, "reason": "空文件"})
+                        continue
+                    md_name = sanitize_upload_name_for_os(Path(safe).stem + "_txt.md")
+                    low = md_name.lower()
+                    if low in existing or low in batch_seen:
+                        skipped.append({"file": safe, "reason": "同名文件已存在"})
+                        continue
+                    try:
+                        (doc_rebuilder.RAW_DIR / md_name).write_text(
+                            txt_to_md.convert_txt_to_md(payload), encoding="utf-8")
+                    except (OSError, UnicodeError) as e:
+                        skipped.append({"file": safe,
+                                        "reason": f"写入失败：{e}"})
+                        continue
+                    saved.append(md_name)
+                    saved_rel[md_name] = rel
+                    batch_seen.add(low)
+                    safe_print(f"[上传] {safe} → {md_name}（{len(payload)} 字节）")
+                elif suffix in UPLOAD_EXTENSIONS:
                     # 文档：落盘到 Raw
                     if not payload:
                         skipped.append({"file": safe, "reason": "空文件"})
@@ -354,7 +378,7 @@ class FilesApiMixin:
                     image_basename_map.setdefault(Path(rel).name.lower(), rel)
                 else:
                     skipped.append({"file": safe,
-                                    "reason": "不支持的扩展名（仅 .md/.doc/.docx/.pdf 及图片）"})
+                                    "reason": "不支持的扩展名（仅 .md/.txt/.doc/.docx/.pdf 及图片）"})
             # 阶段二：对每个已落盘的 .md 收集并复制引用图片
             missing_images = []  # 记录引用了但未随批次上传的图片
             for name in saved:

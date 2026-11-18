@@ -7,8 +7,9 @@
 删除一个 Raw 文件时按顺序清理（Raw 本体最后删除）：
   1. 定位其派生产物 source md：
        - .md        Raw X.md      → source/X.md（同名，1:1）
-       - .doc/.docx Raw X.docx    → source/X_page_*.md（1:N，分页产物）
-       - .pdf       Raw X.pdf     → source/X_page_*.md（1:N，按物理页分页产物）
+       - .doc/.docx Raw X.docx    → source/X_docx_page_*.md（1:N，分页产物）
+       - .pdf       Raw X.pdf     → source/X_pdf_page_*.md（1:N，按物理页分页产物）
+         （分页产物 stem 带源扩展名，使同名 X.docx / X.pdf 可以共存）
   2. 从这些 source 中收集它们引用的 [[链接]] 术语（删除前先记录）。
   3. 删除派生产物 source md。
   4. SQLite：删除对应 documents 行（外键 ON DELETE CASCADE 自动清掉
@@ -17,7 +18,7 @@
        · 若全库已无任何文档引用：删除 terms 行（级联）并删除其 entity/concept .md。
   5. FAISS：按切片 metadata.source 删除该文件的全部向量切片，重建 doc_map.pkl
      并重新持久化（删除/保存不调用嵌入接口，无 API 开销）。
-  6. Word/PDF 文档额外删除提取图片目录 images/{stem}/；.doc 还删除转换临时文件。
+  6. Word/PDF 文档额外删除提取图片目录 images/{stem}_{扩展名}/；.doc 还删除转换临时文件。
   7. 最后删除 Raw 文件本体。
 
 所有路径参数化（默认取 app_core 常量），便于对沙箱副本做验证；delete 用
@@ -47,7 +48,7 @@ VECTOR_DB_DIR = app_core.VECTOR_DB_DIR
 IMAGES_ROOT = WIKI_DIR / "images"
 DOC_CONVERT_DIR = WIKI_DIR / ".doc_converted"
 
-# 会产生 {stem}_page_*.md 分页产物的原始文件扩展名
+# 会产生 {stem}_{扩展名}_page_*.md 分页产物的原始文件扩展名
 PAGED_SUFFIXES = (".doc", ".docx", ".pdf")
 
 # 会在 images/{stem}/ 下留下图片的原始文件扩展名
@@ -103,7 +104,9 @@ def _invalidate_runtime_caches():
 def _derive_source_files(raw_name, source_dir):
     """按 Raw 扩展名精确定位其派生产物 source md 的 Path 列表。
 
-    .md → 同名文件；.doc/.docx/.pdf → 文件名严格匹配 {stem}_page_数字.md
+    .md → 同名文件；.doc/.docx/.pdf → 文件名严格匹配
+    {stem}_{扩展名}_page_数字.md（如 a_docx_page_001.md），使 a.docx 与 a.pdf
+    的同名文档产物互不覆盖；新命名产物缺失时兼容旧版本的 {stem}_page_数字.md
     （用 re.escape + 正则精确匹配，避免 stem 中的 glob 魔术字符与短词前缀误匹配）。
     """
     source_dir = Path(source_dir)
@@ -115,8 +118,14 @@ def _derive_source_files(raw_name, source_dir):
         return [f] if f.exists() else []
 
     if suffix in PAGED_SUFFIXES:
-        pat = re.compile(r"^" + re.escape(stem) + r"_page_\d+\.md$")
-        return sorted(f for f in source_dir.glob("*.md") if pat.match(f.name))
+        pat = re.compile(r"^" + re.escape(stem) + r"_"
+                         + re.escape(suffix.lstrip(".")) + r"_page_\d+\.md$")
+        files = sorted(f for f in source_dir.glob("*.md") if pat.match(f.name))
+        if files:
+            return files
+        # 仅在新命名产物缺失时兜底旧命名，避免误删恰好同名的普通 .md 文档
+        legacy = re.compile(r"^" + re.escape(stem) + r"_page_\d+\.md$")
+        return sorted(f for f in source_dir.glob("*.md") if legacy.match(f.name))
 
     return []
 
@@ -300,13 +309,21 @@ def _clear_derived(raw_name, raw_dir, wiki_dir):
             app_core.EMBEDDING_MODEL, app_core.dashscope.api_key,
         )
 
-    # 7) Word/PDF 文档：删提取图片目录；.doc 另删转换临时文件
+    # 7) Word/PDF 文档：删提取图片目录（新命名 images/{stem}_{扩展名}）；
+    #    旧版本的 images/{stem} 仅在没有同名 .md 文档占用时一并清理，避免误删
+    #    .doc 另删转换临时文件
     images_removed = False
     if suffix in IMAGE_SUFFIXES:
-        img_dir = images_root / stem
-        if img_dir.is_dir():
-            shutil.rmtree(img_dir)
-            images_removed = True
+        if suffix in PAGED_SUFFIXES:
+            img_dirs = [images_root / f"{stem}_{suffix.lstrip('.')}"]
+            if not (raw_dir / f"{stem}.md").exists():
+                img_dirs.append(images_root / stem)
+        else:
+            img_dirs = [images_root / stem]
+        for img_dir in img_dirs:
+            if img_dir.is_dir():
+                shutil.rmtree(img_dir)
+                images_removed = True
     if suffix in (".doc", ".docx"):
         converted = doc_convert_dir / f"{stem}.docx"
         if converted.exists():

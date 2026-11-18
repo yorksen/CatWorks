@@ -91,6 +91,82 @@ class TestRenderBlock:
         assert "![图片1](../images/d/image_1.png)" in out
         assert "> **图片描述**：一只猫" in out
 
+    def test_image_multiline_desc_stays_in_quote_block(self):
+        """多行描述逐行补引用前缀，后续行不得脱离描述引用块。"""
+        b = {"type": "image", "idx": 3, "rel": "../images/d/image_3.png",
+             "desc": "1. 整体内容与主题：\n画面说明文字。\n\n2. 可见文字：\n- 标题"}
+        out = word_to_md.render_block(b)
+        assert "> **图片描述**：1. 整体内容与主题：" in out
+        assert "> 画面说明文字。" in out
+        assert "> 2. 可见文字：" in out
+        assert "> - 标题" in out
+        assert "\n\n画面说明文字。" not in out      # 正文未脱离引用块
+
+    def test_quote_block_strips_existing_prefix(self):
+        """模型自带 ">" 前缀时做幂等归一化，不出现重复的 "> > "。"""
+        text = "**图片描述**：1. 主题：\n> 正文\n> > 二级引用\n  > 缩进引用\n"
+        out = word_to_md.quote_block(text)
+        assert out == ("> **图片描述**：1. 主题：\n> 正文\n"
+                       "> 二级引用\n> 缩进引用\n>")
+
+
+class _FakeTranslator:
+    """离线假翻译器：把 Hello 替换为附译形式，其余原样返回。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def translate_all(self, texts):
+        self.calls.append(list(texts))
+        return {t: t.replace("Hello", "Hello（你好）") for t in texts}
+
+
+class TestTranslateMarkdown:
+    def test_translates_heading_paragraph_and_table_cells(self):
+        text = ("# Hello Title\n\nSome Hello text.\n\n"
+                "| Name | Note |\n| --- | --- |\n| Hello | 中文 |\n")
+        fake = _FakeTranslator()
+        out = word_to_md.translate_markdown(text, fake)
+        assert "# Hello（你好） Title" in out
+        assert "Some Hello（你好） text." in out
+        assert "| Hello（你好） | 中文 |" in out
+        assert "| --- | --- |" in out
+        assert "<table" not in out      # 保持管道表格，不转换成 HTML 表格
+        # 纯中文单元格不产生翻译请求
+        assert all("中文" not in t for t in fake.calls[0])
+
+    def test_protects_code_and_image_and_link_urls(self):
+        text = ("```python\nprint(\"Hello\")\n```\n\n"
+                "`Hello` 与 [Hello](https://hello.example.com/Hello) "
+                "以及 ![Hello](images/hello.png)\n")
+        fake = _FakeTranslator()
+        out = word_to_md.translate_markdown(text, fake)
+        assert 'print("Hello")' in out
+        assert "`Hello`" in out
+        assert "https://hello.example.com/Hello" in out
+        assert "![Hello](images/hello.png)" in out
+        assert "[Hello（你好）]" in out
+
+    def test_no_foreign_returns_original_without_calling(self):
+        text = "纯中文正文。\n\n| 甲 | 乙 |\n| --- | --- |\n| 一 | 二 |\n"
+        fake = _FakeTranslator()
+        assert word_to_md.translate_markdown(text, fake) == text
+        assert fake.calls == []
+
+    def test_unconfigured_translator_keeps_source_bytes(self):
+        """翻译器返回空映射（未配置 Key 等）时原样返回，不改动换行。"""
+        class _EmptyTranslator:
+            def translate_all(self, texts):
+                return {}
+
+        text = "# Hello\r\n\r\nHello world\r\n"
+        assert word_to_md.translate_markdown(text, _EmptyTranslator()) == text
+
+    def test_translated_returns_annotated_text(self):
+        text = "# Hello\r\n"
+        assert word_to_md.translate_markdown(
+            text, _FakeTranslator()) == "# Hello（你好）\n"
+
     def test_image_mermaid_desc_keeps_both(self):
         b = {"type": "image", "idx": 2, "rel": "../images/d/image_2.png",
              "desc": "```mermaid\ngraph LR\nX-->Y\n```"}
@@ -207,6 +283,21 @@ class TestLightPipeline:
         assert "<table" in text                              # 表格保留
         assert "![图片" not in text                           # 图片未被增强处理
         assert not (tmp_path / "imgs").exists()               # 不落盘图片
+
+    def test_out_stem_names_output_and_clears_legacy(self, tmp_path, monkeypatch):
+        """out_stem 带源扩展名（a_docx）：产物按新名写入，旧命名产物一并清理。"""
+        monkeypatch.setattr(word_to_md, "get_image_describer", lambda: None)
+        monkeypatch.setattr(word_to_md, "get_translator", lambda: None)
+        src = build_docx(tmp_path / "a.docx")
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        (out_dir / "a_page_001.md").write_text("旧产物", encoding="utf-8")
+
+        files = word_to_md.convert_word_to_md(
+            src, out_dir=out_dir, enhance=False, out_stem="a_docx")
+
+        assert [f.name for f in files] == ["a_docx_page_001.md"]
+        assert not (out_dir / "a_page_001.md").exists()
 
     def test_clears_stale_page_files(self, tmp_path, monkeypatch):
         monkeypatch.setattr(word_to_md, "get_image_describer", lambda: None)
