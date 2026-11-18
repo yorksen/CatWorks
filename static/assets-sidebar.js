@@ -419,6 +419,9 @@ function _renderTreeNodes(nodes, parentPath, dirtyDirs) {
 }
 
 const assetsCtxMenu = document.getElementById('assetsCtxMenu');
+// Windows 系统文件对话框不支持「文件 + 目录」混合多选：右键菜单拆出
+// 「上传目录」独立入口；macOS 的 NSOpenPanel 支持混合，保持原有单入口实现
+const ASSETS_IS_WIN = document.documentElement.classList.contains('is-win');
 // 下载目标：右键项在多选集合中→下载整个选中集合；否则仅下载右键项。
 // 根目录（空路径）也可下载（下载全部资产）。
 function _downloadTargetPaths() {
@@ -517,6 +520,7 @@ function _syncDownloadMenuVisibility() {
     ctxDownloadMd: canDownload,
     ctxDownloadDocx: canDownload && !imgOnly,
     ctxUpload: showUpload,
+    ctxUploadDir: showUpload && ASSETS_IS_WIN,
     ctxSepDelete: !isCtxRoot,   // 根目录不显示删除
     ctxDelete: !isCtxRoot,
   };
@@ -667,7 +671,7 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
       // 下载目录时，压缩包名由后端自动生成（目录名或"资产文件"），
       // 不再弹 appPrompt 让用户输入——系统「另存为」对话框已可修改文件名。
       await downloadAssets(targets, fmt, '');
-    } else if (action === 'upload') {
+    } else if (action === 'upload' || action === 'upload-dir') {
       // 上传：仅目录（含根）可见；点击后打开文件选择器
       const targetDir = _assetsCtxPath || '';
       const input = document.getElementById('assetsUploadInput');
@@ -676,7 +680,10 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
       // macOS 桌面端补 webkitdirectory：选中目录被 WebKit 递归枚举（结构与拖拽一致）。
       // pywebview 桥在页面加载完成后才注入，脚本加载时检测不到，必须在点击时判断；
       // 浏览器端不支持目录选择，保持普通文件多选（目录请用拖拽）。
-      if (window.pywebview) input.setAttribute('webkitdirectory', '');
+      // Windows 侧系统对话框不能混合多选：两个菜单项分别决定是否按目录递归。
+      if (action === 'upload-dir') input.setAttribute('webkitdirectory', '');
+      else if (ASSETS_IS_WIN) input.removeAttribute('webkitdirectory');
+      else if (window.pywebview) input.setAttribute('webkitdirectory', '');
       input.click();
     } else if (action === 'delete') {
       // 根目录不允许删除
