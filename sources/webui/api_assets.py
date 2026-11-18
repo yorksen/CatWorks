@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 import zipfile
 
 from hashlib import md5
@@ -44,11 +45,19 @@ from .uploads import (
     _unique_path,
     atomic_write_bytes,
     atomic_write_text,
+    enhance_asset_md_images,
+    safe_print,
 )
 
 # 资产上传安全限制（模块级常量，便于测试 monkeypatch）
 ASSET_MAX_UPLOAD_BYTES = 100 * 1024 * 1024   # 单文件 100MB
 ASSET_MAX_FILES = 50                         # 单次最多 50 个文件
+
+# 资产上传「按文件取消」预登记：删除上传占位行的取消请求，可能先于上传 handler
+# 读完 multipart body（此时 task 尚未注册）到达本地服务，先按 task_id 记下来，
+# 上传 handler 注册任务时合并进 task["cancel"]。过期条目在下次写入时顺带清理。
+_UPLOAD_CANCELS = {}            # task_id -> {"files": set[str], "at": monotonic}
+_UPLOAD_CANCEL_TTL = 3600.0
 
 
 def _read_asset_content(path, suffix):
@@ -275,7 +284,7 @@ class AssetsApiMixin:
         return True
 
     def _route_post_assets(self, path, body):
-        """POST /api/assets/<sid>/{create,rename,delete,save,move,download,upload}
+        """POST /api/assets/<sid>/{create,rename,delete,save,move,download,upload,cancel_upload}
         | /api/assets/split_audio | /api/assets/merge_videos"""
         if path in ("/api/assets/split_audio", "/api/assets/merge_videos"):
             return self._route_media_batch(path, body)
@@ -340,6 +349,35 @@ class AssetsApiMixin:
                                 self._send_json({"ok": True, "tree": _build_tree(root)})
                             except Exception as e:
                                 self._send_json({"ok": False, "error": str(e)}, 500)
+            elif action == "cancel_upload":
+                # 取消上传中的单个文件（删除占位行触发）：只跳过指定文件，
+                # 同批其他文件继续处理。请求成功即返回，实际中断由上传 handler
+                # 在文件边界 / 解析检查点观察 task["cancel"] 完成。
+                try:
+                    data = json.loads(body.decode("utf-8"))
+                except Exception:
+                    data = {}
+                task_id = str(data.get("task_id") or "")
+                names = [n for n in (data.get("files") or [])
+                         if isinstance(n, str) and n]
+                if not _TASK_ID_RE.match(task_id) or not names:
+                    self._send_json(
+                        {"ok": False, "error": "缺少或非法的 task_id/files"}, 400)
+                else:
+                    now = time.monotonic()
+                    with _parse_tasks_lock:
+                        task = _PARSE_TASKS.get(task_id)
+                        if task is not None:
+                            task.setdefault("cancel", set()).update(names)
+                        else:
+                            for k in [k for k, v in _UPLOAD_CANCELS.items()
+                                      if now - v["at"] > _UPLOAD_CANCEL_TTL]:
+                                _UPLOAD_CANCELS.pop(k, None)
+                            entry = _UPLOAD_CANCELS.setdefault(
+                                task_id, {"files": set(), "at": now})
+                            entry["files"].update(names)
+                            entry["at"] = now
+                    self._send_json({"ok": True})
             elif action == "delete":
                 try:
                     data = json.loads(body.decode("utf-8"))
@@ -608,8 +646,9 @@ class AssetsApiMixin:
                     self._send_json({"ok": False, "error": "需要 multipart/form-data"}, 400)
                     return True
                 files, fields = parse_multipart(body, ctype)
-                # 可选字段 enhance=true：开启「上传解析」富解析档位（图片落盘
-                # 到资产目录 images/<stem>/ + 视觉模型描述 + 英译中翻译）
+                # 可选字段 enhance=true：开启「上传解析」富解析档位（doc/docx/pdf
+                # 落盘内嵌图片 + 视觉描述 + 英译中；md 解析图片引用、复制图片并
+                # 生成视觉描述，正文不翻译）
                 enhance = (fields.get("enhance") or "").strip().lower() == "true"
                 target_rel = (fields.get("target_dir") or "").strip().strip('/')
                 if target_rel:
@@ -626,12 +665,18 @@ class AssetsApiMixin:
                 if not _TASK_ID_RE.match(task_id):
                     self._send_json({"ok": False, "error": "缺少或非法的 task_id"}, 400)
                     return True
-                task = {"stop": threading.Event(), "sid": sid}
+                task = {"stop": threading.Event(), "sid": sid, "cancel": set()}
                 with _parse_tasks_lock:
                     # 若 cancel 已先到达（stop 事件已被设置），保留其状态
                     existing = _PARSE_TASKS.get(task_id)
-                    if existing is not None and existing["stop"].is_set():
-                        task["stop"] = existing["stop"]
+                    if existing is not None:
+                        if existing["stop"].is_set():
+                            task["stop"] = existing["stop"]
+                        task["cancel"].update(existing.get("cancel") or ())
+                    # 读 body 期间到达的「按文件取消」预登记，合并后移除
+                    pending_cancel = _UPLOAD_CANCELS.pop(task_id, None)
+                    if pending_cancel:
+                        task["cancel"].update(pending_cancel["files"])
                     _PARSE_TASKS[task_id] = task
                 self.send_response(200)
                 self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
@@ -645,6 +690,11 @@ class AssetsApiMixin:
 
                 uploaded = []
                 skipped = []
+                # 本批已落盘文件：{批次相对路径(posix): 绝对路径}，供 md 富解析匹配图片；
+                # pending_md：enhance 时暂存待富解析的 md，等整批文件落盘后再处理
+                batch_files = {}
+                batch_image_basenames = {}
+                pending_md = []
                 total = len(files)
                 if total == 0:
                     _emit({"type": "progress", "task_id": task_id, "pct": 100})
@@ -652,11 +702,28 @@ class AssetsApiMixin:
                            "uploaded": [], "skipped": skipped, "tree": _build_tree(root)})
                     return True
                 share = 70.0 / total if total else 70.0  # 每个文件在解析阶段占的份额（百分比）
+
+                def _is_cancelled(name):
+                    """该文件是否已被用户取消（删除其上传占位行）。"""
+                    with _parse_tasks_lock:
+                        return name in task["cancel"]
+
+                def _emit_cancelled(name, base, share):
+                    """单文件取消收尾：记 skipped 并通知前端移除占位行。"""
+                    skipped.append({"name": name, "reason": "已取消"})
+                    _emit({"type": "progress", "task_id": task_id,
+                           "pct": round(base + share)})
+                    _emit({"type": "file_result", "task_id": task_id,
+                           "name": name, "ok": False, "skipped": skipped[-1]})
+
                 try:
                     for idx, (fname, data) in enumerate(files):
                         if task["stop"].is_set():
                             break
                         base = 30 + idx * share  # 该文件解析进度 0% 对应的总进度
+                        if _is_cancelled(fname):
+                            _emit_cancelled(fname, base, share)
+                            continue
                         # 单文件内部 progress 回调：把 0-100% 折算到 base → base+share
                         def _progress(p, base=base, share=share):
                             if not task["stop"].is_set():
@@ -702,17 +769,32 @@ class AssetsApiMixin:
                                    "skipped": {"name": fname, "reason": "文件路径不合法"}})
                             continue
                         suffix = target.suffix.lower()
+                        rel_posix = rel.replace("\\", "/")
                         if suffix == ".md":
-                            # 直存：无解析阶段，直接跳过份额
                             target.parent.mkdir(parents=True, exist_ok=True)
-                            out = _unique_path(target.parent, target.name)
-                            atomic_write_bytes(out, data)
-                            uploaded.append(out.relative_to(root).as_posix())
-                            _emit({"type": "progress", "task_id": task_id,
-                                   "pct": round(base + share)})
-                            _emit({"type": "file_result", "task_id": task_id,
-                                   "name": fname, "ok": True,
-                                   "path": out.relative_to(root).as_posix()})
+                            if enhance:
+                                # 「上传解析」开启：延迟落盘，等该批文件全部落盘后统一
+                                # 解析图片引用再写入，避免解析期间 md 已出现在资产树中、
+                                # 与占位行并存造成「同名文件重复」的观感
+                                pending_md.append({
+                                    "fname": fname, "rel": rel_posix,
+                                    "target": target, "data": data,
+                                    "base": base, "share": share,
+                                })
+                                _emit({"type": "progress", "task_id": task_id,
+                                       "pct": round(base + 10 * share / 100)})
+                            else:
+                                # 直存：无解析阶段，直接跳过份额
+                                out = _unique_path(target.parent, target.name)
+                                atomic_write_bytes(out, data)
+                                rel_out = out.relative_to(root).as_posix()
+                                batch_files[rel_posix] = out
+                                uploaded.append(rel_out)
+                                _emit({"type": "progress", "task_id": task_id,
+                                       "pct": round(base + share)})
+                                _emit({"type": "file_result", "task_id": task_id,
+                                       "name": fname, "ok": True,
+                                       "path": rel_out})
                         elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS or suffix in (".doc", ".docx"):
                             # 统一走 _extract_context_file_text（已处理 pdf/doc/docx 三条链路，带 A~D 进度检查点）
                             # enhance 开启时内嵌图片落盘到 <目标目录>/images/<stem>/，
@@ -724,7 +806,8 @@ class AssetsApiMixin:
                                     md_text, _image_sub = _extract_context_file_text(
                                         target.name, data, Path(tmp),
                                         progress=_progress,
-                                        should_stop=task["stop"].is_set,
+                                        should_stop=lambda: (task["stop"].is_set()
+                                                             or _is_cancelled(fname)),
                                         save_images=enhance,
                                         translate=enhance,
                                         images_dest_root=(target.parent / "images")
@@ -733,9 +816,22 @@ class AssetsApiMixin:
                                     )
                                 if task["stop"].is_set():
                                     break
+                                if _is_cancelled(fname):
+                                    # 解析期间被取消：清掉已迁移的图片目录，不落盘 md
+                                    if enhance and _image_sub:
+                                        shutil.rmtree(
+                                            target.parent / "images" / _image_sub,
+                                            ignore_errors=True)
+                                    _emit_cancelled(fname, base, share)
+                                    continue
                                 atomic_write_text(out, md_text)
+                                batch_files[rel_posix] = out
                             except ParseAborted:
-                                break
+                                if task["stop"].is_set():
+                                    break
+                                # 单文件取消：只跳过该文件，同批其余文件继续
+                                _emit_cancelled(fname, base, share)
+                                continue
                             except Exception as e:
                                 skipped.append({"name": fname,
                                                 "reason": f"转换失败：{type(e).__name__}: {e}"})
@@ -768,6 +864,8 @@ class AssetsApiMixin:
                             target.parent.mkdir(parents=True, exist_ok=True)
                             out = _unique_path(target.parent, target.name)
                             atomic_write_bytes(out, data)
+                            batch_files[rel_posix] = out
+                            batch_image_basenames.setdefault(out.name.lower(), out)
                             _emit({"type": "progress", "task_id": task_id,
                                    "pct": round(base + 90 * share / 100)})
                             rel_out = out.relative_to(root).as_posix()
@@ -799,16 +897,41 @@ class AssetsApiMixin:
                             _emit({"type": "file_result", "task_id": task_id,
                                    "name": fname, "ok": True, "path": rel_out})
                         elif suffix == ".zip":
-                            # zip 解压：粗粒度进度（开始→结束），内部递归不细分
+                            # zip 解压：粗粒度进度（开始→结束），内部递归不细分。
+                            # created/created_dirs 记录本次解压新产出的文件与图片
+                            # 目录，单文件取消时据此清理，不误删既有资产。
                             zip_stem = target.stem or "解压文件"
                             sub_dir = target.parent / zip_stem
                             sub_dir.mkdir(parents=True, exist_ok=True)
                             _emit({"type": "progress", "task_id": task_id,
                                    "pct": round(base + 10 * share / 100)})
-                            _process_zip_upload(data, sub_dir, skipped,
-                                                save_images=enhance)
+                            created, created_dirs = [], []
+                            _process_zip_upload(
+                                data, sub_dir, skipped,
+                                save_images=enhance, assets_root=root,
+                                should_stop=lambda: (task["stop"].is_set()
+                                                     or _is_cancelled(fname)),
+                                created=created, created_dirs=created_dirs)
                             if task["stop"].is_set():
                                 break
+                            if _is_cancelled(fname):
+                                for d in created_dirs:
+                                    shutil.rmtree(d, ignore_errors=True)
+                                for p in created:
+                                    try:
+                                        p.unlink()
+                                    except OSError:
+                                        pass
+                                # 自底向上删除已空目录（非空目录保留，保护既有资产）
+                                for d in sorted({p.parent for p in created},
+                                                key=lambda x: len(x.parts),
+                                                reverse=True):
+                                    try:
+                                        d.rmdir()
+                                    except OSError:
+                                        pass
+                                _emit_cancelled(fname, base, share)
+                                continue
                             for p in sub_dir.rglob("*"):
                                 if p.is_file():
                                     uploaded.append(p.relative_to(root).as_posix())
@@ -823,6 +946,66 @@ class AssetsApiMixin:
                             _emit({"type": "file_result", "task_id": task_id,
                                    "name": fname, "ok": False,
                                    "skipped": {"name": fname, "reason": "不支持的文件类型"}})
+                    # 富解析暂存的 md：此时整批文件（含同批图片）均已落盘，统一解析后
+                    # 再写入最终路径（重名判断也在这里做，保证 md 只在完成时才出现在树上）
+                    if not task["stop"].is_set():
+                        for item in pending_md:
+                            if task["stop"].is_set():
+                                break
+                            if _is_cancelled(item["fname"]):
+                                _emit_cancelled(item["fname"], item["base"],
+                                                item["share"])
+                                continue
+                            out = None
+                            try:
+                                out = _unique_path(item["target"].parent, item["target"].name)
+                                md_text = item["data"].decode("utf-8", errors="replace")
+                                new_text, n = enhance_asset_md_images(
+                                    md_text, item["rel"], out, root,
+                                    batch_files=batch_files,
+                                    batch_basenames=batch_image_basenames)
+                                if _is_cancelled(item["fname"]):
+                                    # 富解析期间被取消：删除刚复制的图片，不落盘 md
+                                    if n:
+                                        shutil.rmtree(out.parent / "images" / out.stem,
+                                                      ignore_errors=True)
+                                    _emit_cancelled(item["fname"], item["base"],
+                                                    item["share"])
+                                    continue
+                                if n:
+                                    atomic_write_text(out, new_text)
+                                    safe_print(
+                                        f"[上传解析] {item['fname']} 图片 {n} 张")
+                                else:
+                                    # 无图片引用：按原字节直存，不改动换行/编码
+                                    atomic_write_bytes(out, item["data"])
+                            except Exception as e:
+                                # 富解析失败降级：原样落盘，文件仍算上传成功
+                                safe_print(
+                                    f"[上传解析降级] {item['fname']}："
+                                    f"{type(e).__name__}: {e}")
+                                try:
+                                    if out is None:
+                                        out = _unique_path(item["target"].parent,
+                                                           item["target"].name)
+                                    atomic_write_bytes(out, item["data"])
+                                except Exception as e2:
+                                    skipped.append({
+                                        "name": item["fname"],
+                                        "reason": f"写入失败：{type(e2).__name__}: {e2}"})
+                                    _emit({"type": "progress", "task_id": task_id,
+                                           "pct": round(item["base"] + item["share"])})
+                                    _emit({"type": "file_result", "task_id": task_id,
+                                           "name": item["fname"], "ok": False,
+                                           "skipped": skipped[-1]})
+                                    continue
+                            rel_out = out.relative_to(root).as_posix()
+                            uploaded.append(rel_out)
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(item["base"] + item["share"])})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": item["fname"], "ok": True,
+                                   "path": rel_out})
                     # F 检查点（100%）：整体资产树 build + 收尾
                     if not task["stop"].is_set():
                         tree = _build_tree(root)

@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import posixpath
 import re
 import shutil
 import sys
@@ -1073,38 +1074,71 @@ def _safe_zip_member_path(member_name, dest_dir):
     return target
 
 
-def _zip_rich_convert(member, name, data, md_target, skipped):
+def _zip_rich_convert(member, name, data, md_target, skipped, should_stop=None):
     """zip 内 doc/docx/pdf 的富解析：与单文件上传同一链路，内嵌图片落盘到
     md 同级的 images/<stem>/ 子目录并生成视觉模型描述，同时执行英译中翻译。
-    失败时把成员记入 skipped（不静默）。"""
+    失败时把成员记入 skipped（不静默）；取消（ParseAborted）向上抛出。"""
     try:
         with tempfile.TemporaryDirectory(prefix="wiki_zip_") as work:
             md_text, _sub = _extract_context_file_text(
                 name, data, Path(work),
+                should_stop=should_stop,
                 save_images=True, translate=True,
                 images_dest_root=md_target.parent / "images",
                 images_dest_name=md_target.stem)
         md_target.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(md_target, md_text)
+    except ParseAborted:
+        raise
     except Exception as e:
         skipped.append({"name": member,
                         "reason": f"转换失败：{type(e).__name__}: {e}"})
 
 
-def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False):
+def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False,
+                        assets_root=None, batch_files=None,
+                        batch_basenames=None, pending_md=None,
+                        should_stop=None, created=None, created_dirs=None):
     """递归解压 zip 到 dest_dir，转换 doc/docx/pdf 为 md，嵌套 zip 继续解压。
 
-    - .md       直接写入
+    - .md       写入（save_images=True 时等整包解压完再富解析图片引用，见下）
     - .doc/.docx 转换为 .md 写入（save_images=True 时走富解析链路，图片落盘到
       images/<stem>/；False 时保持 doc_to_md 轻量转换）
     - .pdf      按物理页解析后拼接为单个 .md 写入（save_images=True 时同样富解析）
     - .zip      递归解压到同名子目录
     - 其他文件   加入 skipped 列表，不写入
 
+    save_images=True 时，整包（含嵌套 zip）解压完成后统一对 md 做图片引用富解析：
+    把引用的同包图片复制到 <md 目录>/images/<md stem>/、改写引用并生成视觉描述。
+    assets_root 为资产根（用于相对路径登记与越界校验）；batch_files /
+    batch_basenames / pending_md 由顶层创建并共享给嵌套 zip。
+    should_stop()：可选取消检查，命中即停止后续成员（单文件取消用）；
+    created / created_dirs 记录本次解压新产出的文件与图片目录，供取消时清理。
+
     skipped 为 list[dict]，会就地追加 {"name": 原相对路径, "reason": 原因}。
     """
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
+    top_level = pending_md is None
+    if top_level:
+        pending_md = []
+        batch_files = {} if batch_files is None else batch_files
+        batch_basenames = {} if batch_basenames is None else batch_basenames
+    root_path = Path(assets_root).resolve() if assets_root else None
+
+    def _stop():
+        return should_stop is not None and should_stop()
+
+    def _rel_of(p):
+        if root_path is None:
+            return None
+        try:
+            return p.resolve().relative_to(root_path).as_posix()
+        except (ValueError, OSError):
+            return None
+
+    if _stop():
+        return
     try:
         zf = zipfile.ZipFile(BytesIO(zip_data))
     except zipfile.BadZipFile:
@@ -1112,6 +1146,8 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False):
         return
     with zf:
         for member in zf.namelist():
+            if _stop():
+                return
             if member.endswith("/"):
                 continue  # 目录条目
             target = _safe_zip_member_path(member, dest_dir)
@@ -1123,6 +1159,15 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False):
             if suffix == ".md":
                 target.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_bytes(target, data)
+                if created is not None:
+                    created.append(target)
+                rel = _rel_of(target)
+                if save_images:
+                    # 图片成员可能排在 md 之后，等整包解压完再统一解析
+                    pending_md.append({"name": member, "target": target,
+                                       "rel": rel or target.name})
+                if rel:
+                    batch_files[rel] = target
             elif suffix in media_io.MEDIA_SUFFIXES:
                 # 音频/视频资产：校验后原样写入（保留子目录结构）
                 reason = media_io.validate_media(target.name, data[:64])
@@ -1131,6 +1176,9 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False):
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_bytes(target, data)
+                rel = _rel_of(target)
+                if rel:
+                    batch_files[rel] = target
             elif suffix in image_io.IMAGE_INPUT_SUFFIXES:
                 # 图片资产：原样写入（保留子目录结构），校验不过则跳过
                 kind, reason = image_io.validate_image(data, target.name)
@@ -1139,11 +1187,28 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False):
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_bytes(target, data)
+                rel = _rel_of(target)
+                if rel:
+                    batch_files[rel] = target
+                batch_basenames.setdefault(target.name.lower(), target)
             elif suffix in (".doc", ".docx"):
                 # 转换为 .md，用唯一路径避免与已有 .md 重名覆盖
                 md_target = _unique_path(target.parent, target.stem + ".md")
                 if save_images:
-                    _zip_rich_convert(member, target.name, data, md_target, skipped)
+                    images_dir = md_target.parent / "images" / md_target.stem
+                    images_existed = images_dir.exists()
+                    try:
+                        _zip_rich_convert(member, target.name, data, md_target,
+                                          skipped, should_stop=should_stop)
+                    except ParseAborted:
+                        return
+                    if created is not None:
+                        created.append(md_target)
+                    if created_dirs is not None and not images_existed:
+                        created_dirs.append(images_dir)
+                    rel = _rel_of(md_target)
+                    if rel:
+                        batch_files[rel] = md_target
                     continue
                 try:
                     with tempfile.NamedTemporaryFile(
@@ -1157,6 +1222,11 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False):
                     if suffix == ".docx":
                         md_target.parent.mkdir(parents=True, exist_ok=True)
                         atomic_write_text(md_target, md_text)
+                    if created is not None:
+                        created.append(md_target)
+                    rel = _rel_of(md_target)
+                    if rel:
+                        batch_files[rel] = md_target
                 except Exception as e:
                     skipped.append({"name": member,
                                     "reason": f"转换失败：{type(e).__name__}: {e}"})
@@ -1169,7 +1239,20 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False):
                 # 转换为 .md（复用外部文件解析链路：分页解析后拼为单篇）
                 md_target = _unique_path(target.parent, target.stem + ".md")
                 if save_images:
-                    _zip_rich_convert(member, target.name, data, md_target, skipped)
+                    images_dir = md_target.parent / "images" / md_target.stem
+                    images_existed = images_dir.exists()
+                    try:
+                        _zip_rich_convert(member, target.name, data, md_target,
+                                          skipped, should_stop=should_stop)
+                    except ParseAborted:
+                        return
+                    if created is not None:
+                        created.append(md_target)
+                    if created_dirs is not None and not images_existed:
+                        created_dirs.append(images_dir)
+                    rel = _rel_of(md_target)
+                    if rel:
+                        batch_files[rel] = md_target
                     continue
                 try:
                     with tempfile.TemporaryDirectory(prefix="wiki_zip_") as work:
@@ -1177,16 +1260,52 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False):
                             target.name, data, Path(work))
                     md_target.parent.mkdir(parents=True, exist_ok=True)
                     md_target.write_text(md_text, encoding="utf-8")
+                    if created is not None:
+                        created.append(md_target)
+                    rel = _rel_of(md_target)
+                    if rel:
+                        batch_files[rel] = md_target
                 except Exception as e:
                     skipped.append({"name": member,
                                     "reason": f"转换失败：{type(e).__name__}: {e}"})
             elif suffix == ".zip":
-                # 嵌套 zip：解压到同名子目录（去掉 .zip 后缀）
+                # 嵌套 zip：解压到同名子目录（去掉 .zip 后缀），共享待解析 md 与
+                # 同包文件登记，由顶层统一在整包解压完成后处理
                 sub_dest = target.with_suffix("")
                 sub_dest.mkdir(parents=True, exist_ok=True)
-                _process_zip_upload(data, sub_dest, skipped, save_images=save_images)
+                _process_zip_upload(
+                    data, sub_dest, skipped, save_images=save_images,
+                    assets_root=assets_root, batch_files=batch_files,
+                    batch_basenames=batch_basenames, pending_md=pending_md,
+                    should_stop=should_stop,
+                    created=created, created_dirs=created_dirs)
             else:
                 skipped.append({"name": member, "reason": "不支持的文件类型"})
+
+    # 整包（含嵌套 zip）解压完成：对 md 统一做图片引用富解析（失败降级保留原样）
+    if top_level and save_images:
+        for item in pending_md:
+            if _stop():
+                return
+            images_dir = item["target"].parent / "images" / item["target"].stem
+            images_existed = images_dir.exists()
+            try:
+                md_text = item["target"].read_text(
+                    encoding="utf-8", errors="replace")
+                new_text, n = enhance_asset_md_images(
+                    md_text, item["rel"], item["target"],
+                    assets_root or dest_dir,
+                    batch_files=batch_files,
+                    batch_basenames=batch_basenames)
+                if n:
+                    atomic_write_text(item["target"], new_text)
+                    if created_dirs is not None and not images_existed:
+                        created_dirs.append(images_dir)
+                    safe_print(f"[上传解析] {item['name']} 图片 {n} 张")
+            except Exception as e:
+                # 降级：保留原样解压的 md，不中断整包
+                safe_print(f"[上传解析降级] {item['name']}："
+                           f"{type(e).__name__}: {e}")
 
 
 # ============================== Markdown 图片引用收集与改写 ==============================
@@ -1237,6 +1356,107 @@ def rewrite_md_image_refs(md_text, rewrite_map):
         return f'![{alt}]({new_src})'
 
     return _IMAGE_REF_RE.sub(_repl, md_text)
+
+
+def _batch_rel_join(base_rel, src):
+    """把 md 内引用 src 按 md 所在批次目录 base_rel 归一化为批次相对路径。
+
+    绝对路径、盘符路径与越界（含 ..）返回 None，防止跨目录误匹配。
+    """
+    rel = str(src).replace("\\", "/")
+    if rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
+        return None
+    joined = posixpath.normpath(posixpath.join(base_rel or "", rel))
+    if joined in (".", "..") or joined.startswith("../"):
+        return None
+    return joined
+
+
+def enhance_asset_md_images(md_text, md_rel, md_path, assets_root,
+                            batch_files=None, batch_basenames=None):
+    """资产面板「上传解析」开启时对 .md 的富解析（图片落盘 + 视觉描述）。
+
+    把 md 引用的本地图片按以下顺序匹配：
+      1. 相对 md 所在批次目录的同批文件；
+      2. 同批完整相对路径；
+      3. 资产目录中已存在的文件（相对 md 所在目录，防路径穿越）；
+      4. 同批图片基名兜底。
+    命中的图片复制到 <md 所在目录>/images/<md stem>/，引用改写为
+    images/<md stem>/<文件名>；并调用视觉模型生成描述（结构图转 Mermaid），
+    追加在引用之后。正文原样保留、不翻译——与知识库 md 解析口径一致。
+
+    参数：
+      md_text         原始 md 文本
+      md_rel          md 相对上传目标目录的路径（正斜杠）
+      md_path         md 最终落盘的绝对路径（决定 images 子目录位置）
+      assets_root     资产根目录（越界校验基准）
+      batch_files     {批次相对路径: 最终落盘绝对路径}，覆盖本批全部文件
+      batch_basenames {小写文件名: 图片绝对路径}，仅本批图片
+    返回 (改写后文本, 成功处理的图片引用数)；无匹配时原样返回。
+    """
+    batch_files = batch_files or {}
+    batch_basenames = batch_basenames or {}
+    md_path = Path(md_path)
+    assets_root = Path(assets_root).resolve()
+    images_dir = md_path.parent / "images" / md_path.stem
+    md_dir_rel = posixpath.dirname(str(md_rel or "").replace("\\", "/"))
+    copied = {}
+
+    def _is_image(p):
+        p = Path(p)
+        return p.is_file() and p.suffix.lower() in _IMAGE_SUFFIXES
+
+    def _resolve_once(src):
+        rel = str(src).replace("\\", "/")
+        # 1. 相对 md 所在批次目录的同批文件
+        cand = _batch_rel_join(md_dir_rel, rel)
+        if cand and cand in batch_files and _is_image(batch_files[cand]):
+            return Path(batch_files[cand])
+        # 2. 同批完整相对路径
+        norm = posixpath.normpath(rel)
+        if not (norm in (".", "..") or norm.startswith("../")
+                or posixpath.isabs(norm)):
+            p = batch_files.get(norm)
+            if p and _is_image(p):
+                return Path(p)
+        # 3. 资产目录中已有文件（相对 md 所在目录）
+        try:
+            existing = (md_path.parent / rel).resolve()
+            existing.relative_to(assets_root)
+        except (ValueError, OSError):
+            existing = None
+        if existing is not None and _is_image(existing):
+            return existing
+        # 4. 同批图片基名兜底
+        p = batch_basenames.get(Path(rel).name.lower())
+        return Path(p) if p and _is_image(p) else None
+
+    def _resolve(src):
+        p = _resolve_once(src)
+        if p is None and "%" in str(src):
+            # 历史 md 可能保存了百分号编码的引用（空格/括号），解码后再试一次
+            p = _resolve_once(unquote(str(src)))
+        return p
+
+    def _place(path):
+        path = Path(path)
+        if path in copied:
+            return copied[path]
+        images_dir.mkdir(parents=True, exist_ok=True)
+        dest = md_parser._unique_target(images_dir, path.name, path)
+        if not dest.exists():
+            shutil.copy2(path, dest)
+        copied[path] = dest
+        return dest
+
+    def _resolve_and_place(src):
+        p = _resolve(src)
+        return None if p is None else _place(p)
+
+    def _make_src(_src, target):
+        return encode_md_image_url(f"images/{md_path.stem}/{Path(target).name}")
+
+    return md_parser.process_images(md_text, _resolve_and_place, _make_src)
 
 
 def raw_images_dir(raw_dir, stem):

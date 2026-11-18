@@ -77,55 +77,45 @@ def _unique_target(images_dir: Path, name: str, src_path: Path) -> Path:
     return target
 
 
-def process_one(md_file):
-    """处理单个 md 文件并写入 source，返回输出文件名。
+def process_images(text, resolve_image, make_src):
+    """逐行处理 Markdown 图片引用，返回 (新文本, 成功处理的引用数)。
 
-    纯文件任务：每个输入对应同名输出，图片复制到 images/<stem>/（stem 唯一），
-    任务间无共享可写状态；视觉模型描述器为共享单例（内部带锁），可安全并行。
+    resolve_image(src) -> Path | None：把引用 src 解析为「已就位、可读取」的
+        图片路径；返回 None 表示原样保留（远程/内联/缺失/非图片）。
+    make_src(src, target) -> str：为解析成功的图片生成改写后的引用地址。
+
+    与知识库 pipeline 的 md 分支行为一致：对每张图片调用视觉模型生成描述，
+    结构图追加 Mermaid 代码块，其余追加引用块描述（保留 alt 与 title）。
     """
-    md_file = Path(md_file)
-    content = md_file.read_text(encoding="utf-8")
-    lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-
-    stem = md_file.stem
-    images_dir = IMAGES_ROOT / stem
-    # 输出 md 位于 OUT_DIR，图片引用需改为输出文件到图片目录的相对路径
-    img_rel_prefix = Path(os.path.relpath(images_dir, OUT_DIR)).as_posix()
     describer = image_describer.get_image_describer()
-
-    copied = {}  # 源图路径 -> 已复制的目标（同一图片多次引用只复制/识别一次）
+    pending = []
 
     def _rewrite(m):
         alt = m.group(1)
         src, title = _split_image_ref(m.group(2))
         if _REMOTE_RE.match(src):
             return m.group(0)
-        src_path = (md_file.parent / src).resolve()
-        if not (src_path.is_file() and src_path.suffix.lower() in _IMAGE_SUFFIXES):
+        target = resolve_image(src)
+        if target is None:
             return m.group(0)  # 引用文件不存在/不是图片：原样保留
-        images_dir.mkdir(parents=True, exist_ok=True)
-        if src_path in copied:
-            target = copied[src_path]
-        else:
-            target = _unique_target(images_dir, src_path.name, src_path)
-            if not target.exists():
-                shutil.copy2(src_path, target)
-            copied[src_path] = target
-        blob = target.read_bytes()
+        blob = Path(target).read_bytes()
         desc = describer.describe(target, blob)
         # 改写引用路径（保留 alt 与 title）
-        new_ref = f"![{alt}]({img_rel_prefix}/{target.name})"
+        new_ref = f"![{alt}]({make_src(src, target)}"
         if title:
             new_ref += f' "{title}"'
-        _rewrite.pending.append((alt or target.name, desc))
+        new_ref += ")"
+        pending.append((alt or Path(target).name, desc))
         return new_ref
 
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     out_lines = []
+    count = 0
     for line in lines:
-        _rewrite.pending = []
+        pending.clear()
         new_line = _IMAGE_REF_RE.sub(_rewrite, line)
         out_lines.append(new_line)
-        for alt, desc in _rewrite.pending:
+        for alt, desc in pending:
             code = word_to_md.extract_mermaid_code(desc)
             if code is not None:
                 out_lines.append("")
@@ -137,9 +127,44 @@ def process_one(md_file):
             else:
                 out_lines.append("")
                 out_lines.append(f"> **图片描述**（{alt}）：{desc}")
+        count += len(pending)
+    return "\n".join(out_lines), count
+
+
+def process_one(md_file):
+    """处理单个 md 文件并写入 source，返回输出文件名。
+
+    纯文件任务：每个输入对应同名输出，图片复制到 images/<stem>/（stem 唯一），
+    任务间无共享可写状态；视觉模型描述器为共享单例（内部带锁），可安全并行。
+    """
+    md_file = Path(md_file)
+    content = md_file.read_text(encoding="utf-8")
+
+    stem = md_file.stem
+    images_dir = IMAGES_ROOT / stem
+    # 输出 md 位于 OUT_DIR，图片引用需改为输出文件到图片目录的相对路径
+    img_rel_prefix = Path(os.path.relpath(images_dir, OUT_DIR)).as_posix()
+
+    copied = {}  # 源图路径 -> 已复制的目标（同一图片多次引用只复制/识别一次）
+
+    def _resolve(src):
+        src_path = (md_file.parent / src).resolve()
+        if not (src_path.is_file() and src_path.suffix.lower() in _IMAGE_SUFFIXES):
+            return None
+        images_dir.mkdir(parents=True, exist_ok=True)
+        if src_path in copied:
+            return copied[src_path]
+        target = _unique_target(images_dir, src_path.name, src_path)
+        if not target.exists():
+            shutil.copy2(src_path, target)
+        copied[src_path] = target
+        return target
+
+    new_text, _count = process_images(
+        content, _resolve, lambda _src, target: f"{img_rel_prefix}/{target.name}")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / md_file.name).write_text("\n".join(out_lines), encoding="utf-8")
+    (OUT_DIR / md_file.name).write_text(new_text, encoding="utf-8")
     return md_file.name
 
 
