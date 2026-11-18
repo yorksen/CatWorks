@@ -6,7 +6,9 @@ pipeline 解析步骤的 PDF 分支：由 ingest_raw.py 按扩展名调度，将
 向量化步骤无需任何改动即可消费这些文档。
 
 行为与 word_to_md 完全对齐（本体解析不同，产出的块结构与渲染完全复用）：
-  - 一个物理页    -> 一个源文档 <stem>_page_<NNN>.md（与 Word 相同的按页召回粒度）
+  - 一个物理页    -> 一个源文档 <stem>_page_<NNN>.md（与 Word 相同的按页召回粒度；
+                    知识库重建传入带源扩展名的 stem，如 a_pdf_page_001.md，
+                    使 a.docx 与 a.pdf 的同名文档可以共存）
   - 标题          -> Markdown 标题（按字号相对正文的倍数 / 加粗启发式推断层级）
   - 正文          -> Markdown 段落
   - 图片          -> 提取到 Wiki/images/<文档名>/，调用多模态模型生成文字描述（带缓存）
@@ -692,21 +694,28 @@ def _make_renderer(pdf_path, page_count):
 
 
 def _convert(pdf_path, out_dir, images_root, save_images, translate,
-             progress=None):
+             progress=None, out_stem=None):
     """解析 PDF 为分页 md，返回 (输出路径列表, 失败页序号列表)。
 
     progress(frac)：可选进度回调（0~1），每页完成（含该页图片处理与翻译）
     后按页推进，供上传链路把解析/翻译耗时折算进进度条。
+    out_stem：产物 stem（默认取源文件名 stem）；知识库重建传入带扩展名的
+    stem（如 a_pdf），避免 a.docx / a.pdf 同名时互相覆盖。
     """
     pdf_path = Path(pdf_path)
     _require_pdf(pdf_path)
     stem = pdf_path.stem
+    emit_stem = out_stem or stem
 
     src_dir = Path(out_dir) if out_dir else SOURCE_DIR
     src_dir.mkdir(parents=True, exist_ok=True)
-    # 清理该文档的旧分页文件，避免页数变少时残留（glob 含 stem，不动其他文档）
-    for old in src_dir.glob(f"{stem}_page_*.md"):
+    # 清理该文档的旧分页文件，避免页数变少时残留（glob 含 stem，不动其他文档）；
+    # out_stem 带扩展名时顺带清理旧版本的无扩展名产物（迁移兼容）
+    for old in src_dir.glob(f"{emit_stem}_page_*.md"):
         old.unlink()
+    if emit_stem != stem:
+        for old in src_dir.glob(f"{stem}_page_*.md"):
+            old.unlink()
 
     page_count = _count_pages(pdf_path)
     if page_count <= 0:
@@ -715,7 +724,7 @@ def _convert(pdf_path, out_dir, images_root, save_images, translate,
     renderer = None
     translator = None
     if save_images:
-        images_dir = (Path(images_root) if images_root else IMAGES_ROOT) / stem
+        images_dir = (Path(images_root) if images_root else IMAGES_ROOT) / emit_stem
         images_dir.mkdir(parents=True, exist_ok=True)
         img_rel = os.path.relpath(images_dir, src_dir)
         describer = get_image_describer()
@@ -744,7 +753,7 @@ def _convert(pdf_path, out_dir, images_root, save_images, translate,
                 reason = f"{type(e).__name__}: {e}"
                 parallel_utils.log(f"[{stem}] 第 {i} 页解析失败：{reason}")
                 text = f"[第 {i} 页解析失败：{reason}]\n"
-            md_path = src_dir / f"{stem}_page_{i:0{width}d}.md"
+            md_path = src_dir / f"{emit_stem}_page_{i:0{width}d}.md"
             md_path.write_text(text, encoding="utf-8")
             out_files.append(md_path)
             if progress:
@@ -762,7 +771,8 @@ def _convert(pdf_path, out_dir, images_root, save_images, translate,
 
 
 def convert_pdf_to_md(pdf_path, out_dir=None, images_root=None, enhance=True,
-                      save_images=None, translate=None, progress=None):
+                      save_images=None, translate=None, progress=None,
+                      out_stem=None):
     """将单个 PDF 转为多个分页 md 文件，返回输出路径列表。
 
     线程安全前提：每个文档的 stem 唯一，拥有独立的 images/<stem>/ 目录和
@@ -776,13 +786,15 @@ def convert_pdf_to_md(pdf_path, out_dir=None, images_root=None, enhance=True,
     保持既有调用点零改动。enhance=False 时跳过图片提取/落盘/LLM 描述与翻译，
     仅解析文本与表格，适合"临时文件转 md 作为上下文、即用即删"的快速场景。
     progress(frac)：可选进度回调（0~1），逐页推进（含翻译耗时）。
+    out_stem：产物 stem（默认取源文件名 stem）；知识库重建传入带源扩展名的
+    stem（如 a_pdf），避免 a.docx / a.pdf 同名时互相覆盖。
     """
     if save_images is None:
         save_images = enhance
     if translate is None:
         translate = enhance
     return _convert(pdf_path, out_dir, images_root, save_images, translate,
-                    progress=progress)[0]
+                    progress=progress, out_stem=out_stem)[0]
 
 
 def process_file(file_path):

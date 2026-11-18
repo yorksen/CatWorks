@@ -448,6 +448,26 @@ def test_upload_multiple_dirs_same_image_name_matches_each_dir(files_api_env):
     assert "images/黄精/pic.png" in (raw / "黄精.md").read_text(encoding="utf-8")
 
 
+def test_upload_txt_converted_to_md(files_api_env):
+    """.txt 入库前转换为带 _txt 标记的 .md：编码识别 + 换行归一化，不落 .txt 原文件。"""
+    raw, _source, Handler = files_api_env
+    obj, status = _post_upload(Handler, [
+        ("笔记.txt", "Hello\r\n第二行\r\n"),
+    ])
+    assert status == 200
+    assert obj["saved"] == ["笔记_txt.md"]
+    assert (raw / "笔记_txt.md").read_text(encoding="utf-8") == "Hello\n第二行\n"
+    assert not (raw / "笔记.txt").exists()
+
+    # 已有的同名 .md 不受影响：.txt 仍能入库，二者共存
+    (raw / "笔记.md").write_text("原 md 内容", encoding="utf-8")
+    again, _ = _post_upload(Handler, [("笔记.txt", "另一份内容")])
+    assert again["saved"] == []
+    assert again["skipped"][0]["reason"] == "同名文件已存在"
+    assert (raw / "笔记.md").read_text(encoding="utf-8") == "原 md 内容"
+    assert (raw / "笔记_txt.md").read_text(encoding="utf-8") == "Hello\n第二行\n"
+
+
 # ---- 资产库 Markdown 导入 ----
 
 def _post_import_asset(Handler, session_id, paths):

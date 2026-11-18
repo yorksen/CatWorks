@@ -363,6 +363,53 @@ class TestDocDeleter(unittest.TestCase):
         self.assertEqual(ntotal, 1)
         self.assertEqual(sources, {"白皮书附录_page_001.md"})
 
+    def test_same_stem_docx_and_pdf_coexist_without_overwrite(self):
+        """同名 a.docx 与 a.pdf 的分页产物/图片目录按扩展名区分，互不覆盖。"""
+        sb = self.sb
+        sb.add_raw("a.docx", b"fake")
+        sb.add_raw("a.pdf", b"%PDF-1.4 fake")
+        sb.add_source("a_docx_page_001.md", "docx 内容")
+        sb.add_source("a_pdf_page_001.md", "pdf 内容")
+        sb.build_db(["a_docx_page_001.md", "a_pdf_page_001.md"], {})
+        _build_faiss(sb.vector, [
+            {"text": "docx", "source": "a_docx_page_001.md"},
+            {"text": "pdf", "source": "a_pdf_page_001.md"},
+        ])
+        for tag in ("a_docx", "a_pdf"):
+            d = sb.wiki / "images" / tag
+            d.mkdir(parents=True)
+            (d / "image_1.png").write_bytes(b"png")
+
+        stats = doc_deleter.delete_raw_file(
+            "a.docx", raw_dir=sb.raw, wiki_dir=sb.wiki)
+
+        self.assertEqual(stats["source_files_removed"], ["a_docx_page_001.md"])
+        self.assertFalse((sb.source / "a_docx_page_001.md").exists())
+        self.assertTrue((sb.source / "a_pdf_page_001.md").exists())
+        self.assertFalse((sb.wiki / "images" / "a_docx").exists())
+        self.assertTrue((sb.wiki / "images" / "a_pdf" / "image_1.png").exists())
+        self.assertEqual(sb.db_counts()["doc_names"], {"a_pdf_page_001.md"})
+        _ntotal, sources, _ = _load_faiss_sources(sb.vector)
+        self.assertEqual(sources, {"a_pdf_page_001.md"})
+
+    def test_docx_does_not_touch_same_stem_md(self):
+        """a.docx 与 a.md 共存：删除 a.docx 不动 a.md 的 source 与 images/a。"""
+        sb = self.sb
+        sb.add_raw("a.docx", b"fake")
+        sb.add_raw("a.md", "# a")
+        sb.add_source("a.md", "md 内容")
+        sb.add_source("a_docx_page_001.md", "docx 内容")
+        img_a = sb.wiki / "images" / "a"
+        img_a.mkdir(parents=True)
+        (img_a / "image_1.png").write_bytes(b"png")
+
+        stats = doc_deleter.delete_raw_file(
+            "a.docx", raw_dir=sb.raw, wiki_dir=sb.wiki)
+
+        self.assertEqual(stats["source_files_removed"], ["a_docx_page_001.md"])
+        self.assertTrue((sb.source / "a.md").exists())
+        self.assertTrue((img_a / "image_1.png").exists())
+
     def test_delete_everything_leaves_empty_reloadable_store(self):
         """全部文件删完后，空向量库仍可加载，doc_map 为空。"""
         sb = self.sb

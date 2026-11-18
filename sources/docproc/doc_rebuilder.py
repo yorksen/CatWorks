@@ -626,12 +626,15 @@ def _ingest_one(raw_name, cancel_event=None):
         return []
     raw_path = RAW_DIR / raw_name
     suffix = raw_path.suffix.lower()
+    # 分页产物的 stem 带源扩展名（a.docx -> a_docx_page_*.md），
+    # 使同名的 a.docx / a.pdf 能共存而不互相覆盖
+    out_stem = f"{raw_path.stem}_{suffix.lstrip('.')}"
     if suffix == ".md":
         md_parser.process_one(raw_path)
     elif suffix in word_to_md.SUPPORTED_EXTENSIONS:
-        word_to_md.convert_word_to_md(raw_path)
+        word_to_md.convert_word_to_md(raw_path, out_stem=out_stem)
     elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS:
-        pdf_to_md.convert_pdf_to_md(raw_path)
+        pdf_to_md.convert_pdf_to_md(raw_path, out_stem=out_stem)
     else:
         raise RuntimeError(f"不支持的文件类型: {suffix}")
     if cancel_event and cancel_event.is_set():

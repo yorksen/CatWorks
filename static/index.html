@@ -73,7 +73,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
     </div>
     <div id="sbList" class="sb-list"></div>
     <input type="file" id="folderInput" webkitdirectory directory multiple hidden>
-    <div class="sb-drop-overlay"><div class="sb-drop-tip">松开鼠标即可上传文件<span class="sb-drop-sub">支持 .md / .doc / .docx / .pdf 及图片（拖入文件夹可一并导入其中的图片）</span></div></div>
+    <div class="sb-drop-overlay"><div class="sb-drop-tip">松开鼠标即可上传文件<span class="sb-drop-sub">支持 .md / .txt / .doc / .docx / .pdf 及图片（拖入文件夹可一并导入其中的图片）</span></div></div>
   </div>
   </div><!-- /.sb-main -->
 </aside>
@@ -160,7 +160,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       </div>
       <!-- ＋ 弹出菜单：附件 + 检索模式（互斥勾选）；图标与右键菜单统一为线条风格，不显示快捷键 -->
       <div class="plus-menu" id="plusMenu" hidden>
-        <button type="button" class="plus-menu-item" id="attachUploadBtn" title="选择本地 .md/.doc/.docx/.pdf 作为临时上下文（不入库、不建索引）">
+        <button type="button" class="plus-menu-item" id="attachUploadBtn" title="选择本地 .md/.txt/.doc/.docx/.pdf 作为临时上下文（不入库、不建索引）">
           <svg class="pm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><span class="pm-label">附件</span>
         </button>
         <div class="plus-menu-sep"></div>
@@ -182,7 +182,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       </div>
     </div>
   </div>
-  <input type="file" id="ctxFileInput" hidden multiple accept=".md,.doc,.docx,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.mp3,.wav,.m4a,.aac,.mp4,.m4v,.webm">
+  <input type="file" id="ctxFileInput" hidden multiple accept=".md,.txt,.doc,.docx,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.mp3,.wav,.m4a,.aac,.mp4,.m4v,.webm">
 </div>
 </div><!-- /#qaView -->
 <div id="docView" class="doc-view" hidden>
@@ -790,7 +790,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
   <button data-action="delete" id="ctxDelete" class="danger"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg><span class="ctx-mi-label">删除</span><span class="ctx-mi-accel">Delete</span></button>
 </div>
 <!-- 资产上传文件选择器 -->
-<input type="file" id="assetsUploadInput" accept=".md,.doc,.docx,.pdf,.zip,.png,.jpg,.jpeg,.webp,.gif,.bmp,.mp3,.wav,.m4a,.aac,.mp4,.m4v,.webm" multiple hidden>
+<input type="file" id="assetsUploadInput" accept=".md,.txt,.doc,.docx,.pdf,.zip,.png,.jpg,.jpeg,.webp,.gif,.bmp,.mp3,.wav,.m4a,.aac,.mp4,.m4v,.webm" multiple hidden>
 <!-- md 编辑态「添加图片」选择器：仅图片，选中后上传到 md 同目录 images/ 并插入引用 -->
 <input type="file" id="docImageInput" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp" multiple hidden>
 <div id="toast" class="toast"></div>

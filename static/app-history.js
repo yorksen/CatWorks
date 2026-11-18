@@ -190,16 +190,21 @@ function renderRawFiles() {
 }
 
 // 设置「当前浏览文档」高亮：精确匹配列表文件名；召回打开的是分页 source md
-// （<文档名>_page_N.md）时按去分页后缀、去扩展名的 stem 匹配到原始文件。空名清除高亮
+// （<文档名>_<扩展名>_page_N.md，如 a_docx_page_001.md）时先按「stem_扩展名」
+// 匹配原始文件，再兼容旧命名（<文档名>_page_N.md）按 stem 匹配。空名清除高亮
 function setActiveDocHighlight(name) {
   activeDocName = '';
   if (name) {
     if (rawFiles.includes(name)) {
       activeDocName = name;
     } else {
-      const stem = name.replace(/_page_\d+\.md$/i, '').replace(/\.[^.]+$/, '').toLowerCase();
-      activeDocName = rawFiles.find(f =>
-        f.replace(/\.[^.]+$/, '').toLowerCase() === stem) || '';
+      const tagged = name.replace(/_page_\d+\.md$/i, '').toLowerCase();
+      const legacyStem = tagged.replace(/\.[^.]+$/, '');
+      activeDocName = rawFiles.find(f => {
+        const m = f.match(/^(.*)\.([^.]+)$/);
+        return m && (m[1] + '_' + m[2]).toLowerCase() === tagged;
+      }) || rawFiles.find(f =>
+        f.replace(/\.[^.]+$/, '').toLowerCase() === legacyStem) || '';
     }
   }
   renderRawFiles();

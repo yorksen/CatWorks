@@ -744,13 +744,13 @@ def test_rebuild_pdf_regenerates_pages(rb, make_pdf, monkeypatch):
              path=raw / "手册.pdf")
 
     names = module._ingest_one("手册.pdf")
-    assert names == ["手册_page_001.md", "手册_page_002.md"]
+    assert names == ["手册_pdf_page_001.md", "手册_pdf_page_002.md"]
     assert sorted(p.name for p in source.glob("手册*.md")) == names
 
     make_pdf([{"texts": [(72, 700, 10, "Only page")]}],
              path=raw / "手册.pdf")
-    assert module._ingest_one("手册.pdf") == ["手册_page_001.md"]
-    assert (source / "手册_page_002.md").exists() is False
+    assert module._ingest_one("手册.pdf") == ["手册_pdf_page_001.md"]
+    assert (source / "手册_pdf_page_002.md").exists() is False
 
 
 def test_empty_source_names(rb):

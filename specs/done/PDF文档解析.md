@@ -31,7 +31,9 @@
 
 ### 4. 分页与召回粒度
 
-- 一个 PDF 物理页对应一个源文档，命名 `<文件名stem>_page_<NNN>.md`。
+- 一个 PDF 物理页对应一个源文档，命名 `<emit_stem>_page_<NNN>.md`；`emit_stem` 默认取
+  文件名 stem，知识库重建传入带源扩展名的 stem（`out_stem="a_pdf"`），使同名
+  `a.docx` / `a.pdf` 的产物互不覆盖。
 - 序号补零宽度 `width = max(3, 位数)`，与 `word_to_md` 产物命名规则一致。
 - 知识库按这些分页源文档召回，与 `.doc` / `.docx` 的「按页召回」粒度相同。
 - PDF 页为真实物理页，不再按字数做二次切分。
@@ -44,12 +46,13 @@
    - 标题由字号相对正文显著更大或加粗的启发式映射 H1-H6。
 4. 图片处理（重量级）：取内嵌图片的原始码流或重编码为 PNG，矢量图形与 pdfminer
    无法解码的位图（JBIG2 等）改用 pdfium 按区域渲染（细节见第 6 节）；落盘至
-   `Wiki/images/<stem>/image_N.<ext>`，交由视觉模型（复用 `image_describer`，
+   `Wiki/images/<emit_stem>/image_N.<ext>`，交由视觉模型（复用 `image_describer`，
    模型 qwen3-vl-plus）生成描述文字；识别为框图的图片额外转 Mermaid 源码。
 5. 表格处理：按页面内的横竖线条构建网格，文本块按中心点归位到单元格，转 HTML 表格；
    网格填充率过低（单元格几乎全空）时视为矢量图形而非表格，不做表格重建。
 6. 渲染该页 Markdown，并对非中文内容执行翻译（复用 `batch_translator` 的检测与分批策略）。
-7. 写入 `<stem>_page_<NNN>.md`，逐页产出，返回输出路径列表。
+7. 写入 `<emit_stem>_page_<NNN>.md`，逐页产出，返回输出路径列表（写入前清理该 stem
+   的新旧两套旧分页产物，避免页数变少时残留）。
 
 ### 6. 图片提取与图形渲染（重量级）
 
@@ -129,8 +132,8 @@
 | AC-1 | 知识库上传、外部文件拖入、「+」菜单选择、会话资产上传四处均接受 `.pdf`，不再提示「不支持的扩展名」；各前端文件选择器可选中 `.pdf` | `webui/test_uploads.py::test_upload_accepts_pdf`、`webui/test_assets_api.py::test_asset_upload_pdf`、`kb/test_ingest_pipeline.py::test_pdf_ingested` |
 | AC-2 | 仅按魔数 `%PDF-` 判定；扩展名为 `.pdf` 而内容非 PDF 时给出明确失败提示，不静默产出空文档 | `docproc/test_pdf_to_md.py::test_sniff_pdf_magic`、`::test_fake_pdf_raises` |
 | AC-3 | 现有 `.md` / `.doc` / `.docx` 的解析、上传、召回行为完全不变 | `docproc/test_word_to_md.py`、`webui/test_uploads.py` 等既有用例全量回归 |
-| AC-4 | 上传多页 PDF 后生成 `<stem>_page_001.md` … 分页文件，数量等于实际页数，命名与补零宽度与 Word 产物一致 | `docproc/test_pdf_to_md.py::test_page_count_and_naming` |
-| AC-5 | 页面内嵌图片提取至 `Wiki/images/<stem>/`：JPEG / JPEG2000 原样落盘，其余位图重编码为 PNG；每张图的描述文字出现在对应页 Markdown 中；相同图片命中描述缓存不重复调用模型 | `::test_heavy_extracts_images_and_inserts_desc`、`::test_image_desc_cache_hit`、`::test_dct_image_extracted_as_jpeg` |
+| AC-4 | 上传多页 PDF 后生成 `<emit_stem>_page_001.md` … 分页文件，数量等于实际页数，命名与补零宽度与 Word 产物一致；知识库重建使用 `out_stem=a_pdf`，与同名 `a.docx`（`a_docx_page_*.md`）互不覆盖 | `docproc/test_pdf_to_md.py::test_page_count_and_naming`、`::test_out_stem_keeps_same_stem_docs_apart` |
+| AC-5 | 页面内嵌图片提取至 `Wiki/images/<emit_stem>/`：JPEG / JPEG2000 原样落盘，其余位图重编码为 PNG；每张图的描述文字出现在对应页 Markdown 中；相同图片命中描述缓存不重复调用模型 | `::test_heavy_extracts_images_and_inserts_desc`、`::test_image_desc_cache_hit`、`::test_dct_image_extracted_as_jpeg` |
 | AC-6 | 带规则线条的表格转为 HTML `<table>`，行列内容与原文对应；无线条表格降级为段落且不报错 | `::test_table_with_lines_to_html`、`::test_table_without_lines_falls_back` |
 | AC-7 | 无文本层页不报错：含整页内嵌图片时将其（含 JBIG2 等 pdfminer 不解码的扫描页）渲染落盘并交视觉模型生成描述；既无文本也无图片时输出占位提示 | `::test_no_text_page_uses_embedded_image`、`::test_no_text_no_image_placeholder`、`::test_jbig2_image_falls_back_to_render` |
 | AC-8 | 解析全程不逐字 OCR，不引入 OCR 引擎 | `::test_no_ocr_engine_imported` |

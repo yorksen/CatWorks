@@ -51,6 +51,95 @@ def test_extract_md_direct_utf8(tmp_path):
     assert image_sub is None
 
 
+def test_extract_md_translate_when_enabled(tmp_path, monkeypatch):
+    """开启上传解析（translate=True）时 .md 正文/表格附译，代码块不翻译。"""
+    from sources.docproc import word_to_md
+
+    class FakeTranslator:
+        def translate_all(self, texts):
+            return {t: t.replace("Hello", "Hello（你好）") for t in texts}
+
+    monkeypatch.setattr(word_to_md, "get_translator", lambda: FakeTranslator())
+    d = tmp_path / "w"
+    d.mkdir()
+    payload = ("# Hello\n\n| A | B |\n| --- | --- |\n| Hello | 中文 |\n"
+               "\n```\nHello\n```\n").encode("utf-8")
+    text, _ = uploads._extract_context_file_text(
+        "note.md", payload, d, translate=True)
+    assert "# Hello（你好）" in text
+    assert "| Hello（你好） | 中文 |" in text
+    assert "<table" not in text          # 管道表格不转 HTML
+    assert "```\nHello\n```" in text     # 代码块原样
+
+
+def test_extract_md_no_translate_when_disabled(tmp_path):
+    """关闭上传解析时 .md 保持原文，不调用翻译。"""
+    d = tmp_path / "w"
+    d.mkdir()
+    text, _ = uploads._extract_context_file_text(
+        "note.md", b"# Hello\n", d, translate=False)
+    assert text == "# Hello\n"
+
+
+def test_enhance_asset_md_translates_body(tmp_path, monkeypatch):
+    """资产面板开启上传解析：无图片引用的 md 也执行正文附译。"""
+    from sources.docproc import image_describer, word_to_md
+
+    class FakeTranslator:
+        def translate_all(self, texts):
+            return {t: t.replace("Hello", "Hello（你好）") for t in texts}
+
+    class FakeDescriber:
+        def describe(self, path, blob):
+            return "描述"
+
+    monkeypatch.setattr(word_to_md, "get_translator", lambda: FakeTranslator())
+    monkeypatch.setattr(image_describer, "get_image_describer",
+                        lambda: FakeDescriber())
+    root = tmp_path / "assets"
+    root.mkdir()
+    md = root / "a.md"
+    md.write_text("# Hello\n", encoding="utf-8")
+    new_text, n = uploads.enhance_asset_md_images(
+        md.read_text(encoding="utf-8"), "a.md", md, root)
+    assert n == 0
+    assert new_text == "# Hello（你好）\n"
+
+
+def test_extract_txt_converted_to_md_text(tmp_path):
+    """.txt 按纯文本读取并归一化换行，等价于 md 文本。"""
+    d = tmp_path / "w"
+    d.mkdir()
+    text, image_sub = uploads._extract_context_file_text(
+        "note.txt", "第一行\r\n第二行".encode("utf-8"), d)
+    assert text == "第一行\n第二行"
+    assert image_sub is None
+
+
+def test_extract_txt_translated_when_enabled(tmp_path, monkeypatch):
+    """开启上传解析时 .txt 同样做非中文附译。"""
+    from sources.docproc import word_to_md
+
+    class FakeTranslator:
+        def translate_all(self, texts):
+            return {t: t.replace("Hello", "Hello（你好）") for t in texts}
+
+    monkeypatch.setattr(word_to_md, "get_translator", lambda: FakeTranslator())
+    d = tmp_path / "w"
+    d.mkdir()
+    text, _ = uploads._extract_context_file_text(
+        "note.txt", b"# Hello\r\n", d, translate=True)
+    assert text == "# Hello（你好）\n"
+
+
+def test_extract_txt_no_translate_when_disabled(tmp_path):
+    d = tmp_path / "w"
+    d.mkdir()
+    text, _ = uploads._extract_context_file_text(
+        "note.txt", b"# Hello\r\n", d, translate=False)
+    assert text == "# Hello\n"
+
+
 def test_extract_docx_calls_convert_with_enhance_false(tmp_path, monkeypatch):
     """.docx 走 word_to_md.convert_word_to_md，轻量档位（save_images=False,
     translate=False），按页序拼接。"""
@@ -113,7 +202,7 @@ def test_extract_unsupported_extension_raises(tmp_path):
     d = tmp_path / "w"
     d.mkdir()
     with pytest.raises(ValueError, match="不支持的扩展名"):
-        uploads._extract_context_file_text("a.txt", b"x", d)
+        uploads._extract_context_file_text("a.rtf", b"x", d)
 
 
 # ---- _unique_path：重名追加 (N) 后缀
@@ -208,7 +297,7 @@ def test_process_zip_unsupported_type_skipped(tmp_path):
     dest = tmp_path / "dest"
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("a.txt", b"data")
+        zf.writestr("a.rtf", b"data")
     uploads._process_zip_upload(buf.getvalue(), dest, skipped)
     assert len(skipped) == 1
     assert "不支持" in skipped[0]["reason"]
@@ -437,7 +526,7 @@ def test_parse_progress_events_in_order(parse_env):
 def test_parse_rejects_bad_extension(parse_env):
     _, _, Handler = parse_env
     h = Handler()
-    body, ctype = _multipart(fields={"task_id": "t1"}, files=[("a.txt", "hi")])
+    body, ctype = _multipart(fields={"task_id": "t1"}, files=[("a.rtf", "hi")])
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)
     obj = h.result
@@ -651,7 +740,7 @@ def test_parse_all_files_skipped_still_returns_ok_true(parse_env):
     h = Handler()
     body, ctype = _multipart(
         fields={"task_id": "t-allskip"},
-        files=[("empty.md", b""), ("bad.txt", b"hi"), ("big.md", ("x" * (mod.CONTEXT_MAX_UPLOAD_BYTES + 1)).encode("utf-8"))],
+        files=[("empty.md", b""), ("bad.rtf", b"hi"), ("big.md", ("x" * (mod.CONTEXT_MAX_UPLOAD_BYTES + 1)).encode("utf-8"))],
     )
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)

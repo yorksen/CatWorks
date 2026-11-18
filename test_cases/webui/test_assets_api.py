@@ -423,6 +423,37 @@ def test_upload_docx_converted_to_md(assets_api_env, monkeypatch):
     assert (root / "report.md").read_text(encoding="utf-8") == "docx文本"
 
 
+def test_upload_txt_converted_to_md(assets_api_env):
+    """资产上传 .txt：转换为同名 .md，换行归一化；不做富解析、不翻译。"""
+    root, Handler = assets_api_env
+    body, ctype = _multipart(fields={"task_id": "t4"},
+                            files=[("notes.txt", "Hello\r\n第二行\r\n")])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.result
+    assert obj["ok"] is True, obj["skipped"]
+    assert "notes.md" in obj["uploaded"]
+    assert (root / "notes.md").read_text(encoding="utf-8") == "Hello\n第二行\n"
+    assert not (root / "notes.txt").exists()
+
+
+def test_upload_txt_enhance_translates(assets_api_env, monkeypatch):
+    """enhance=true 时 .txt 转 md 的同时做非中文附译。"""
+    root, Handler = assets_api_env
+    import sources.docproc.word_to_md as w2m
+
+    class FakeTranslator:
+        def translate_all(self, texts):
+            return {t: t.replace("Hello", "Hello（你好）") for t in texts}
+
+    monkeypatch.setattr(w2m, "get_translator", lambda: FakeTranslator())
+    obj = _upload(Handler(), root, {"task_id": "t5", "enhance": "true"},
+                  [("notes.txt", "Hello\r\n")])
+    assert "notes.md" in obj["uploaded"]
+    assert (root / "notes.md").read_text(encoding="utf-8") == "Hello（你好）\n"
+
+
 def test_asset_upload_pdf(assets_api_env, make_pdf):
     """资产上传 .pdf：接受并按物理页轻量解析为同名 .md（不落盘图片、不调用模型）。"""
     root, Handler = assets_api_env
@@ -455,7 +486,7 @@ def test_asset_upload_fake_pdf_skipped(assets_api_env):
 
 def test_upload_unsupported_type_skipped(assets_api_env):
     _, Handler = assets_api_env
-    body, ctype = _multipart(fields={"task_id": "t6"}, files=[("a.txt", b"data")])
+    body, ctype = _multipart(fields={"task_id": "t6"}, files=[("a.rtf", b"data")])
     h = Handler()
     h.headers["Content-Type"] = ctype
     h._route_post_assets("/api/assets/s1/upload", body)
@@ -477,6 +508,22 @@ def test_upload_zip_restores_structure(assets_api_env):
     assert any("pkg" in u for u in obj["uploaded"])
     assert (root / "pkg" / "x.md").read_text(encoding="utf-8") == "zip内容"
     assert (root / "pkg" / "sub" / "y.md").read_text(encoding="utf-8") == "nested"
+
+
+def test_zip_upload_txt_converted_to_md(assets_api_env):
+    """zip 内 .txt 成员转换为同名 .md（保留子目录结构）。"""
+    root, Handler = assets_api_env
+    zdata = _zip_bytes({"a.txt": "Hello\r\n", "sub/b.txt": "第二行"})
+    body, ctype = _multipart(fields={"task_id": "t8"},
+                            files=[("pkg.zip", zdata)])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.result
+    assert obj["ok"] is True, obj["skipped"]
+    assert (root / "pkg" / "a.md").read_text(encoding="utf-8") == "Hello\n"
+    assert (root / "pkg" / "sub" / "b.md").read_text(encoding="utf-8") == "第二行"
+    assert not (root / "pkg" / "a.txt").exists()
 
 
 def test_upload_requires_multipart(assets_api_env):
@@ -934,12 +981,12 @@ def test_upload_corrupt_zip_skipped(assets_api_env):
 
 
 def test_upload_mixed_success_and_failure(assets_api_env):
-    """多文件：a.md 成功 + b.txt 不支持 → result 同时有 uploaded 和 skipped。"""
+    """多文件：a.md 成功 + logo.rtf 不支持 → result 同时有 uploaded 和 skipped。"""
     root, Handler = assets_api_env
     body, ctype = _multipart(
         fields={"task_id": "te10"},
         files=[("note.md", "笔记正文".encode("utf-8")),
-               ("logo.txt", b"data")],
+               ("logo.rtf", b"data")],
     )
     h = Handler()
     h.headers["Content-Type"] = ctype
@@ -948,7 +995,7 @@ def test_upload_mixed_success_and_failure(assets_api_env):
     assert res["ok"] is True
     assert res["uploaded"] == ["note.md"]
     assert len(res["skipped"]) == 1
-    assert "logo.txt" in res["skipped"][0]["name"]
+    assert "logo.rtf" in res["skipped"][0]["name"]
     assert "不支持" in res["skipped"][0]["reason"]
     assert (root / "note.md").read_text(encoding="utf-8") == "笔记正文"
 

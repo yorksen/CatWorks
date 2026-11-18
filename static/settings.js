@@ -1220,9 +1220,9 @@ folderInput.addEventListener('change', async () => {
 // 图片会随 .md 一并上传，后端按引用匹配后复制到 Raw/images/<stem>/
 async function uploadFiles(fileList) {
   const files = [...fileList].filter(f =>
-    /\.(md|doc|docx|pdf|png|jpg|jpeg|gif|bmp|webp|tif|tiff|svg)$/i.test(f.name));
+    /\.(md|txt|doc|docx|pdf|png|jpg|jpeg|gif|bmp|webp|tif|tiff|svg)$/i.test(f.name));
   if (!files.length) {
-    showToast('没有可上传的文件（仅支持 .md/.doc/.docx/.pdf 及图片）', true);
+    showToast('没有可上传的文件（仅支持 .md/.txt/.doc/.docx/.pdf 及图片）', true);
     return;
   }
   const fd = new FormData();
