@@ -1204,7 +1204,8 @@ function collectFilesFromEntry(entry, pathPrefix, out) {
 // - macOS 桌面端经 launcher 补丁后，folderInput（webkitdirectory）一个窗口即可
 //   同时选择文件与文件夹，保持原有实现；
 // - Windows 系统对话框不支持文件与目录混合多选，改为弹出「上传文件… / 上传目录…」
-//   两个入口，分别使用纯文件多选与目录递归选择。
+//   两个入口；桌面端「上传目录」走原生目录选择（避开 WebView2 的目录上传确认框），
+//   浏览器版仍用 webkitdirectory 目录多选。
 const KB_IS_WIN = document.documentElement.classList.contains('is-win');
 const filesInput = document.getElementById('filesInput');
 const kbUploadMenu = document.getElementById('kbUploadMenu');
@@ -1225,7 +1226,8 @@ if (KB_IS_WIN) {
     const btn = e.target.closest('button[data-action]');
     if (!btn) return;
     kbUploadMenu.classList.remove('show');
-    (btn.dataset.action === 'folder' ? folderInput : filesInput).click();
+    if (btn.dataset.action === 'folder') { kbPickDir(); return; }
+    filesInput.click();
   });
   document.addEventListener('click', (e) => {
     if (!kbUploadMenu.classList.contains('show')) return;
@@ -1265,7 +1267,42 @@ async function uploadFiles(fileList) {
   showToast(`正在上传 ${files.length} 个文件…`);
   try {
     const resp = await fetch('/api/raw_files/upload', { method: 'POST', body: fd });
-    const data = await resp.json();
+    await afterKbUpload(await resp.json());
+  } catch (e) {
+    showToast('上传失败：' + e.message, true);
+  }
+}
+
+// Windows 桌面端「上传目录」：走原生目录选择 + 原生侧递归投递，
+// 规避 WebView2 对 webkitdirectory 强制的「是否将 N 个文件上传到此站点」确认框；
+// 响应 JSON 与浏览器上传一致，共用 afterKbUpload 收尾。
+async function kbPickDir() {
+  const api = window.pywebview && window.pywebview.api;
+  if (!api || !api.pick_upload_dir) { folderInput.click(); return; }
+  showToast('请选择要上传的目录…');
+  let r;
+  try {
+    r = await api.pick_upload_dir('kb', '{}');
+  } catch (e) {
+    showToast('上传失败：' + e.message, true);
+    return;
+  }
+  if (!r || r.cancelled) return;
+  if (!r.ok) { showToast('上传失败：' + (r.error || '未知错误'), true); return; }
+  let data;
+  try {
+    data = JSON.parse(r.body || '{}');
+  } catch (_) {
+    showToast('上传失败：响应解析失败', true);
+    return;
+  }
+  await afterKbUpload(data);
+}
+
+// 上传响应统一收尾（浏览器多选上传与 Windows 原生目录上传共用）：
+// 展示冲突/跳过/图片缺失信息 → 刷新列表 → 对成功文件触发索引重建
+async function afterKbUpload(data) {
+  try {
     const skipped = data.skipped || [];
     const conflicts = skipped.filter(s => s.reason === '同名文件已存在');
     const others = skipped.filter(s => s.reason !== '同名文件已存在');

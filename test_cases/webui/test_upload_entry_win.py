@@ -37,8 +37,14 @@ def test_kb_add_split_menu_only_on_windows():
     assert "folderInput.click();" in js
     # Windows 下弹出两个入口的菜单，按所选项触发对应选择器
     assert "window.showMenuAt(kbUploadMenu" in js
-    assert "btn.dataset.action === 'folder' ? folderInput : filesInput" in js
+    assert "if (btn.dataset.action === 'folder') { kbPickDir(); return; }" in js
     assert "await uploadFiles(files);" in js
+    # 桌面端「上传目录」走原生目录选择（规避 WebView2 的目录上传确认框），
+    # 响应收尾与浏览器上传共用 afterKbUpload；浏览器版仍回落到 folderInput
+    assert "api.pick_upload_dir('kb', '{}')" in js
+    assert "if (!api || !api.pick_upload_dir) { folderInput.click(); return; }" in js
+    assert "await afterKbUpload(await resp.json());" in js
+    assert "await afterKbUpload(data);" in js
 
 
 def test_assets_upload_split_menu_only_on_windows():
@@ -55,6 +61,10 @@ def test_assets_upload_split_menu_only_on_windows():
     assert "else if (ASSETS_IS_WIN) input.removeAttribute('webkitdirectory');" in js
     # macOS 桌面端分支保持原样：pywebview 存在时补 webkitdirectory
     assert "else if (window.pywebview) input.setAttribute('webkitdirectory', '');" in js
+    # Windows 桌面端「上传目录」走原生目录选择，响应按 NDJSON 事件刷新资产树
+    assert "window.pywebview.api.pick_upload_dir('assets'" in js
+    assert "_uploadDirNative(targetDir);" in js
+    assert "if (ev.type === 'result') resultEv = ev;" in js
 
 
 def test_macos_keeps_single_entry():

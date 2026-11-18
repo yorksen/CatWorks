@@ -13,6 +13,9 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
+
+from urllib.parse import quote
 
 # ---------- 定位项目根目录（打包后与源码运行均兼容） ----------
 if getattr(sys, "frozen", False):
@@ -48,6 +51,56 @@ def find_free_port(start: int = 50051, count: int = 20) -> int:
 
 # ---------- 启动 Web 服务（子线程） ----------
 _port = 50051
+
+# 原生目录上传的文件筛选：知识库收文档与图片，其余交给后端逐项跳过
+_KB_UPLOAD_SUFFIXES = {
+    ".md", ".txt", ".doc", ".docx", ".pdf",
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".svg",
+}
+
+
+def iter_dir_upload_files(root_dir, suffixes=None):
+    """递归产出 (相对路径, 绝对路径)。
+
+    相对路径以所选目录名为前缀（对齐浏览器的 webkitRelativePath），统一用
+    正斜杠；跳过隐藏文件与 Office 临时文件，suffixes 非空时只保留指定扩展名。
+    """
+    root = os.path.abspath(root_dir)
+    base = os.path.basename(root)
+    for cur, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(names):
+            if name.startswith(".") or name.startswith("~$"):
+                continue
+            if suffixes and os.path.splitext(name)[1].lower() not in suffixes:
+                continue
+            path = os.path.join(cur, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            yield f"{base}/{rel}", path
+
+
+def build_multipart(fields, files):
+    """构造 multipart/form-data 请求体。
+
+    fields: {字段名: 值}；files: [(字段名, 相对路径, bytes)]。
+    文件名同时给出 filename 与 RFC5987 filename*（UTF-8），与浏览器一致，
+    保证中文文件名在服务端按原样还原。
+    """
+    boundary = "----CatWorkshop" + uuid.uuid4().hex
+    chunks = []
+    for name, value in fields.items():
+        chunks.append(
+            (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"'
+             f"\r\n\r\n{value}\r\n").encode("utf-8"))
+    for field, rel, data in files:
+        safe = rel.replace('"', "_")
+        chunks.append(
+            (f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; '
+             f'filename="{safe}"; filename*=UTF-8\'\'{quote(safe)}\r\n'
+             "Content-Type: application/octet-stream\r\n\r\n").encode("utf-8"))
+        chunks.append(data + b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
 class JsApi:
@@ -131,6 +184,62 @@ class JsApi:
             return {"ok": True, "path": save_path}
         except Exception as e:
             return {"ok": False, "error": str(e)}
+
+    def pick_upload_dir(self, kind, params_json=""):
+        """原生目录选择 + 递归上传（Windows 桌面端专用）。
+
+        WebView2（Chromium）对 webkitdirectory 目录上传强制弹出「是否将 N 个
+        文件上传到此站点」确认框，页面无法关闭；桌面端改由原生侧弹目录选择
+        框，递归遍历后按与浏览器相同的 multipart 规则投递到本地上传接口。
+
+        kind: "kb" 知识库 / "assets" 资产面板（需要 sid、target_dir、enhance）。
+        返回 {ok, body}（响应正文原样带回，前端复用既有处理逻辑）或
+        {ok: False, cancelled: True}。
+        """
+        import webview
+        win = webview.windows[0] if webview.windows else None
+        if not win:
+            return {"ok": False, "error": "无可用窗口"}
+        try:
+            params = json.loads(params_json) if params_json else {}
+        except Exception:
+            params = {}
+
+        result = win.create_file_dialog(webview.FOLDER_DIALOG)
+        if not result:
+            return {"ok": False, "cancelled": True}
+        folder = result if isinstance(result, str) else result[0]
+
+        if kind == "assets":
+            sid = str(params.get("sid") or "").strip()
+            if not sid:
+                return {"ok": False, "error": "请先选择会话"}
+            fields = {
+                "target_dir": str(params.get("target_dir") or ""),
+                "enhance": "true" if params.get("enhance") else "false",
+                "task_id": "a" + uuid.uuid4().hex[:24],
+            }
+            suffixes = None          # 资产侧与浏览器一致：全部提交，由后端逐项跳过
+            url = f"http://127.0.0.1:{_port}/api/assets/{quote(sid)}/upload"
+        else:
+            fields = {}
+            suffixes = _KB_UPLOAD_SUFFIXES
+            url = f"http://127.0.0.1:{_port}/api/raw_files/upload"
+
+        try:
+            files = []
+            for rel, path in iter_dir_upload_files(folder, suffixes):
+                with open(path, "rb") as f:
+                    files.append(("files", rel, f.read()))
+            if not files:
+                return {"ok": False, "error": "所选目录中没有可上传的文件"}
+            body, ctype = build_multipart(fields, files)
+            req = urllib.request.Request(
+                url, data=body, headers={"Content-Type": ctype})
+            with urllib.request.urlopen(req, timeout=3600) as resp:
+                return {"ok": True, "body": resp.read().decode("utf-8", "replace")}
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
     def confirm_exit(self):
         """用户在前端确认「继续退出」后调用：强制关闭窗口（跳过未保存拦截）。
