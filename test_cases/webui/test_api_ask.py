@@ -409,12 +409,12 @@ def test_session_id_missing_auto_created(ask_mocks):
 
 
 def test_mode_omitted_uses_session_saved_mode(ask_mocks, monkeypatch):
-    """mode 省略时使用该会话当前保存的检索模式（ui_prefs）。"""
-    # 模拟 ui_prefs 中保存的检索模式为 hybrid
-    monkeypatch.setattr(mod, "load_ui_prefs",
-                        lambda: {"mode": "hybrid", "webSearch": False, "sessionId": "s1"})
+    """mode 省略时使用该会话自己保存的检索模式。"""
+    # 模拟该会话保存的检索模式为 hybrid
+    monkeypatch.setattr(mod, "load_session_prefs",
+                        lambda sid: {"mode": "hybrid", "sessionId": sid})
     h = Handler()
     body = json.dumps({"query": "问题", "session_id": "s1"}).encode("utf-8")
     h._route_post_ask("/api/ask/stream", body)
-    # stream_query 收到的 mode 应是 ui_prefs 中保存的 "hybrid"，而非 "auto"
+    # stream_query 收到的 mode 应是该会话保存的 "hybrid"，而非 "auto"
     assert ask_mocks["stream_query"]["mode"] == "hybrid"

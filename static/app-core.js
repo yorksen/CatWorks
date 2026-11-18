@@ -164,58 +164,81 @@ const DEEP_THINK_LEVELS = ['off', 'low', 'high', 'max'];
 const DEEP_THINK_LABELS = {off: '关闭', low: '低', high: '高', max: '最高'};
 let currentDeepThink = 'off';
 
-// UI 偏好持久化：检索模式 + 联网搜索 + 上传解析 + 语音回复开关 + 当前会话，由后端存 JSON，重启 app 后注入还原
+// ===== 输入区配置（按会话独立持久化）=====
+// 每个会话在 sessions.json 中单独保存一套输入区配置，切换会话即整体恢复。
+// 新增配置只需在 INPUT_PREF_FIELDS 登记一个字段（复选框控件或 get/set），
+// 保存、恢复、会话切换与重启还原都会自动覆盖，无需改动其他位置。
+const INPUT_PREF_DEFAULTS = {
+  mode: 'none', webSearch: false, docParse: false, ttsReply: false, deepThink: 'off'
+};
+const INPUT_PREF_FIELDS = [
+  {key: 'mode', get: () => currentMode, set: applyRetrievalMode},
+  {key: 'webSearch', checkbox: 'webSearchInput', toggle: 'webSearchToggle'},
+  {key: 'docParse', checkbox: 'docParseInput', toggle: 'docParseToggle',
+   set: v => { window._docParseEnhanced = v; }},
+  {key: 'ttsReply', checkbox: 'ttsReplyInput', toggle: 'ttsReplyToggle'},
+  {key: 'deepThink', get: () => currentDeepThink, set: applyDeepThinkLevel},
+];
+
+// 应用检索模式：同步互斥勾选态；非法值回落默认（无知识库）
+function applyRetrievalMode(mode) {
+  currentMode = ['auto', 'vector', 'hybrid', 'entity', 'none'].includes(mode)
+    ? mode : INPUT_PREF_DEFAULTS.mode;
+  document.querySelectorAll('.plus-menu-item[data-mode]').forEach(b => {
+    b.classList.toggle('checked', b.dataset.mode === currentMode);
+  });
+}
+// 应用深度思考档位：非法值回落关闭
+function applyDeepThinkLevel(level) {
+  currentDeepThink = DEEP_THINK_LEVELS.includes(level)
+    ? level : INPUT_PREF_DEFAULTS.deepThink;
+  updateDeepThinkBtn();
+}
+// 采集当前输入区全部配置（供保存/入队前快照复用）
+function collectInputPrefs() {
+  const prefs = {};
+  for (const f of INPUT_PREF_FIELDS) {
+    prefs[f.key] = f.checkbox
+      ? document.getElementById(f.checkbox)?.checked === true
+      : f.get();
+  }
+  return prefs;
+}
+// 用一份配置整体刷新输入区控件（缺失项回落默认值）
+function applyInputPrefs(raw) {
+  const prefs = Object.assign({}, INPUT_PREF_DEFAULTS, raw || {});
+  for (const f of INPUT_PREF_FIELDS) {
+    const value = prefs[f.key];
+    if (f.checkbox) {
+      const input = document.getElementById(f.checkbox);
+      if (input) input.checked = value === true;
+      document.getElementById(f.toggle)?.classList.toggle('active', value === true);
+    }
+    if (f.set) f.set(value);
+  }
+}
+// 保存当前会话的输入区配置（无当前会话时跳过）
 function saveUiPrefs() {
+  saveUiState({prefs: collectInputPrefs()});
+}
+// 只记录当前会话 id（切换会话时调用，避免把旧界面的开关写进新会话）
+function saveLastSession() {
+  saveUiState({});
+}
+function saveUiState(extra) {
+  if (!currentSessionId) return;
   try {
     fetch('/api/ui_prefs', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        mode: currentMode,
-        webSearch: document.getElementById('webSearchInput')?.checked === true,
-        docParse: document.getElementById('docParseInput')?.checked === true,
-        ttsReply: document.getElementById('ttsReplyInput')?.checked === true,
-        sessionId: currentSessionId,
-        deepThink: currentDeepThink
-      })
+      body: JSON.stringify(Object.assign({sessionId: currentSessionId}, extra))
     });
   } catch (e) { /* 保存失败静默 */ }
 }
+// 启动还原：使用服务端注入的上次会话配置，避免二次请求造成的闪烁
 function restoreUiPrefs() {
   try {
-    const prefs = window.__UI_PREFS;
-    if (!prefs) return;
-    if (prefs.mode && ['auto', 'vector', 'hybrid', 'entity', 'none'].includes(prefs.mode)) {
-      currentMode = prefs.mode;
-      document.querySelectorAll('.plus-menu-item[data-mode]').forEach(b => {
-        b.classList.toggle('checked', b.dataset.mode === prefs.mode);
-      });
-    }
-    if (prefs.webSearch) {
-      const input = document.getElementById('webSearchInput');
-      if (input) {
-        input.checked = true;
-        document.getElementById('webSearchToggle')?.classList.add('active');
-      }
-    }
-    if (prefs.docParse) {
-      const input = document.getElementById('docParseInput');
-      if (input) {
-        input.checked = true;
-        document.getElementById('docParseToggle')?.classList.add('active');
-      }
-    }
-    if (prefs.ttsReply) {
-      const input = document.getElementById('ttsReplyInput');
-      if (input) {
-        input.checked = true;
-        document.getElementById('ttsReplyToggle')?.classList.add('active');
-      }
-    }
-    if (prefs.deepThink && DEEP_THINK_LEVELS.includes(prefs.deepThink)) {
-      currentDeepThink = prefs.deepThink;
-      updateDeepThinkBtn();
-    }
+    applyInputPrefs((window.__UI_PREFS || {}).prefs || {});
   } catch (e) { /* 偏好损坏时回退默认 */ }
 }
 restoreUiPrefs();

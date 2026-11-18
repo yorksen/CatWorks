@@ -116,6 +116,31 @@ def get_session(sid: str) -> dict | None:
     return None
 
 
+def get_session_ui_prefs(sid: str) -> dict | None:
+    """读取会话保存的输入区配置；未保存过时返回 None。"""
+    sess = get_session(sid)
+    if not sess:
+        return None
+    prefs = sess.get("ui_prefs")
+    return prefs if isinstance(prefs, dict) else None
+
+
+def update_session_ui_prefs(sid: str, prefs: dict) -> bool:
+    """覆盖保存会话的输入区配置。
+
+    不更新 updated_at：切换输入区开关不属于会话内容变化，不应改变会话排序。
+    """
+    if not isinstance(prefs, dict):
+        return False
+    data = _load_sessions()
+    for s in data.get("sessions", []):
+        if s["id"] == sid:
+            s["ui_prefs"] = prefs
+            _save_sessions(data)
+            return True
+    return False
+
+
 EMPTY_SESSION_NAME = "空会话"
 
 

@@ -1,7 +1,7 @@
 """webui.page — 根页面渲染。
 
 读取 static/index.html 模板，注入：
-  - __UI_PREFS_INJECT__ → 已保存的 UI 偏好（前端启动无闪烁还原）
+  - __UI_PREFS_INJECT__ → 上次会话及其输入区配置（前端启动无闪烁还原）
   - __ASSET_VER__       → 静态资源版本（文件 mtime），改动即失效浏览器缓存
 """
 
@@ -9,7 +9,7 @@ import json
 
 from sources.core.paths import STATIC_DIR
 
-from .uiprefs import load_ui_prefs
+from .uiprefs import load_last_session_id, load_session_prefs
 
 _TEMPLATE = STATIC_DIR / "index.html"
 
@@ -31,11 +31,12 @@ def _static_ver() -> str:
 
 
 def _render_index_html():
-    """把已保存的 UI 偏好注入根 HTML，供前端启动时同步读取（无闪烁）。"""
-    prefs = load_ui_prefs()
+    """把上次会话及其输入区配置注入根 HTML，供前端启动时同步读取（无闪烁）。"""
+    sid = load_last_session_id()
+    state = {"sessionId": sid, "prefs": load_session_prefs(sid)}
     inject = (
         '<script>window.__UI_PREFS='
-        + json.dumps(prefs, ensure_ascii=False)
+        + json.dumps(state, ensure_ascii=False)
         + ';</script>'
     )
     return (

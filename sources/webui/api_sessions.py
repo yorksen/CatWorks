@@ -12,7 +12,9 @@ from .sessions import (
     create_session, delete_session, get_session, list_sessions,
     read_session_log, rename_session,
 )
-from .uiprefs import save_ui_prefs
+from .uiprefs import (
+    load_session_prefs, save_last_session_id, save_session_prefs,
+)
 
 
 class SessionsApiMixin:
@@ -57,25 +59,23 @@ class SessionsApiMixin:
     def _route_post_sessions(self, path, body):
         """POST /api/ui_prefs | /api/sessions（新建）| /api/sessions/<sid>/{rename,delete}"""
         if path == "/api/ui_prefs":
-            # 保存检索模式 / 联网搜索开关偏好
+            # 保存「当前会话」与（可选）该会话的输入区配置
             try:
                 payload = json.loads(body.decode("utf-8")) if body else {}
             except Exception:
                 payload = {}
             if not isinstance(payload, dict):
                 payload = {}
-            prefs = save_ui_prefs(
-                mode=payload.get("mode"),
-                web_search=payload.get("webSearch") if "webSearch" in payload
-                else payload.get("web_search"),
-                session_id=payload.get("sessionId"),
-                doc_parse=payload.get("docParse") if "docParse" in payload else None,
-                deep_think=payload.get("deepThink") if "deepThink" in payload
-                else payload.get("deep_think"),
-                tts_reply=payload.get("ttsReply") if "ttsReply" in payload
-                else payload.get("tts_reply"),
-            )
-            self._send_json({"ok": True, "prefs": prefs})
+            sid = payload.get("sessionId") or payload.get("session_id")
+            sid = sid if isinstance(sid, str) and sid else None
+            if sid:
+                save_last_session_id(sid)
+            prefs = payload.get("prefs")
+            if sid and isinstance(prefs, dict):
+                prefs = save_session_prefs(sid, prefs)
+            else:
+                prefs = load_session_prefs(sid)
+            self._send_json({"ok": True, "sessionId": sid, "prefs": prefs})
         elif path == "/api/sessions":
             # 新建会话（可选 body {"name": "..."}，默认「新会话」）
             init_name = "新会话"
