@@ -29,13 +29,16 @@ def static_dir(tmp_path, monkeypatch):
 
 
 def test_render_injects_ui_prefs(static_dir, monkeypatch):
-    """渲染结果包含 window.__UI_PREFS 注入。"""
-    monkeypatch.setattr(page, "load_ui_prefs", lambda: {"mode": "hybrid", "webSearch": True, "sessionId": "s1"})
+    """渲染结果包含 window.__UI_PREFS 注入（上次会话 + 该会话的输入区配置）。"""
+    monkeypatch.setattr(page, "load_last_session_id", lambda: "s1")
+    monkeypatch.setattr(page, "load_session_prefs",
+                        lambda sid: {"mode": "hybrid", "webSearch": True})
     html = page._render_index_html()
     assert "window.__UI_PREFS=" in html
+    assert '"sessionId": "s1"' in html
+    assert '"prefs":' in html
     assert '"mode": "hybrid"' in html
     assert '"webSearch": true' in html
-    assert '"sessionId": "s1"' in html
     assert "__UI_PREFS_INJECT__" not in html
 
 

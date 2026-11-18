@@ -559,14 +559,19 @@ def test_assets_upload_enhance_default_off(assets_env, monkeypatch):
 
 # ============================== UI 偏好持久化 ==============================
 
-def test_uiprefs_doc_parse_roundtrip(tmp_path, monkeypatch):
-    """AC-3（后端部分）：docParse 键随 save_ui_prefs 落盘并可回读。"""
+def test_session_prefs_doc_parse_roundtrip(tmp_path, monkeypatch):
+    """AC-3（后端部分）：docParse 随会话配置独立落盘并可回读。"""
+    from sources.webui import sessions
     monkeypatch.setattr(uiprefs, "_UI_PREFS_FILE", tmp_path / "ui_prefs.json")
-    assert uiprefs.load_ui_prefs()["docParse"] is False
-    uiprefs.save_ui_prefs(doc_parse=True)
-    assert uiprefs.load_ui_prefs()["docParse"] is True
+    monkeypatch.setattr(sessions, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(sessions, "ASSETS_DIR", tmp_path / "assets")
+    (tmp_path / "sessions.json").write_text(json.dumps({"sessions": [
+        {"id": "s1", "name": "会话", "messages": []}]}), encoding="utf-8")
+    assert uiprefs.load_session_prefs("s1")["docParse"] is False
+    uiprefs.save_session_prefs("s1", {"docParse": True})
+    assert uiprefs.load_session_prefs("s1")["docParse"] is True
     # 只更新传入字段：docParse 不被其他保存抹掉
-    uiprefs.save_ui_prefs(mode="auto")
-    prefs = uiprefs.load_ui_prefs()
+    uiprefs.save_session_prefs("s1", {"mode": "auto"})
+    prefs = uiprefs.load_session_prefs("s1")
     assert prefs["docParse"] is True
     assert prefs["mode"] == "auto"

@@ -19,14 +19,13 @@ def test_capsule_before_doc_parse_with_same_structure():
     assert ">语音回复</span>" in HTML
 
 
-def test_toggle_persisted_in_ui_prefs():
+def test_toggle_persisted_per_session():
+    """语音回复随会话输入区配置持久化：登记在配置表，按会话保存与恢复。"""
     assert '"ttsReply": False' in UIPREFS
-    assert 'prefs["ttsReply"] = bool(d.get("ttsReply", False))' in UIPREFS
-    assert "tts_reply=payload.get(\"ttsReply\") if \"ttsReply\" in payload" in \
-        (ROOT / "sources" / "webui" / "api_sessions.py").read_text(encoding="utf-8")
-    assert "ttsReply: document.getElementById('ttsReplyInput')?.checked === true," in APP_CORE
-    assert "ttsReply" in APP_CORE
-    assert "document.getElementById('ttsReplyToggle')?.classList.add('active');" in APP_CORE
+    assert "{key: 'ttsReply', checkbox: 'ttsReplyInput', toggle: 'ttsReplyToggle'}" in APP_CORE
+    assert "saveUiState({prefs: collectInputPrefs()})" in APP_CORE
+    assert "applyInputPrefs((window.__UI_PREFS || {}).prefs || {});" in APP_CORE
+    assert "applyInputPrefs(j.session.ui_prefs || {});" in SESSIONS_JS
 
 
 def test_enable_requires_qwen_key_and_disable_stops():
@@ -54,11 +53,10 @@ def test_stop_hooks_for_session_switching():
 
 
 def test_toggle_not_in_message_snapshot():
-    """语音回复不进入消息配置快照：快照构造里不出现 ttsReply。"""
-    total = APP_CORE.count("ttsReply")
-    assert total >= 2
-    # 快照相关字段（webSearch/docParse/deepThink）存在，但 ttsReply 只出现在 UI 偏好与触发处
-    assert "ttsReply: document.getElementById('ttsReplyInput')?.checked === true," in APP_CORE
+    """语音回复不进入消息配置快照：只作为输入区配置登记与触发朗读。"""
+    assert "{key: 'ttsReply', checkbox: 'ttsReplyInput', toggle: 'ttsReplyToggle'}" in APP_CORE
+    # 消息快照（options）仍只含检索模式 / 联网 / 深度思考
+    assert "mode, web_search: webSearch, deep_think: deepThink" in APP_CORE
 
 
 def test_chat_reading_does_not_highlight():

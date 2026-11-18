@@ -22,7 +22,12 @@ async function loadSessions() {
         body: JSON.stringify({ name: '空会话' })
       });
       const cj = await cr.json();
-      if (cj.ok) { currentSessionId = cj.session.id; sessions = [cj.session]; }
+      if (cj.ok) {
+        currentSessionId = cj.session.id;
+        sessions = [cj.session];
+        saveLastSession();
+        applyInputPrefs({});   // 自动补建的空会话使用默认配置
+      }
     }
     renderSessions();
     // 启动时自动打开会话：优先恢复上次 UI 偏好里的 sessionId（后端还在就直接选中）；
@@ -193,7 +198,8 @@ async function newSession() {
       if (currentSessionId) sessionHistories.set(currentSessionId, chatHistory);
       currentSessionId = j.session.id;
       sessionHistories.set(currentSessionId, []);
-      saveUiPrefs();  // 新会话成为当前会话，同步记住
+      saveLastSession();      // 新会话成为当前会话，同步记住
+      applyInputPrefs({});    // 每个会话配置独立：新会话回到默认配置
       clearChat();
       await loadSessions();
       loadAssetsTree();
@@ -226,7 +232,9 @@ async function openSession(sid) {
     // 离开前把当前会话的历史存入缓存（进行中问答持有同一数组引用，可继续回写）
     if (currentSessionId) sessionHistories.set(currentSessionId, chatHistory);
     currentSessionId = sid;
-    saveUiPrefs();  // 记住本次选中的会话，供下次启动恢复
+    saveLastSession();  // 记住本次选中的会话，供下次启动恢复
+    // 恢复该会话自己的输入区配置（未保存过时回落默认值）
+    applyInputPrefs(j.session.ui_prefs || {});
     clearChat();
     const msgs = (j.session.messages || []);
     // 优先使用缓存的历史（含进行中问答尚未持久化的本轮 user 消息）。

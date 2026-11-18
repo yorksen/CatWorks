@@ -1,133 +1,162 @@
-"""webui.uiprefs 模块测试。
+"""webui.uiprefs / 会话输入区配置测试。
 
 覆盖 specs/界面布局与偏好持久化.md 的验收标准：
-- 偏好读写 API（load_ui_prefs / save_ui_prefs）
-- 持久化文件 Workspace/ui_prefs.json
-- 非法 mode 值被后端归一
-- 仅更新传入字段（部分更新）
-- webSearch / sessionId 字段读写
+- 每个会话独立保存输入区配置（会话之间互不影响）
+- 配置缺失 / 非法值回落默认值
+- 未登记的新配置键（标量）可原样存取，非标量被忽略
+- Workspace/ui_prefs.json 只记录上次打开的会话，旧版全局配置自动迁移到该会话
+- 全局文件损坏 / 写盘失败时不抛异常
 """
 
 import json
 
 import pytest
 
-from sources.webui import uiprefs
+from sources.webui import sessions, uiprefs
 
 
 @pytest.fixture()
-def prefs_file(tmp_path, monkeypatch):
-    """把 _UI_PREFS_FILE 指向临时目录，返回文件路径。"""
-    f = tmp_path / "ui_prefs.json"
-    monkeypatch.setattr(uiprefs, "_UI_PREFS_FILE", f)
-    return f
+def store(tmp_path, monkeypatch):
+    """把全局偏好文件与会话存储都指向临时目录，并预置两个会话。"""
+    prefs_file = tmp_path / "ui_prefs.json"
+    sess_file = tmp_path / "sessions.json"
+    monkeypatch.setattr(uiprefs, "_UI_PREFS_FILE", prefs_file)
+    monkeypatch.setattr(sessions, "_SESSIONS_FILE", sess_file)
+    monkeypatch.setattr(sessions, "ASSETS_DIR", tmp_path / "assets")
+    sess_file.write_text(json.dumps({"sessions": [
+        {"id": "s1", "name": "会话一", "messages": []},
+        {"id": "s2", "name": "会话二", "messages": []},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    return tmp_path
 
 
-# ---- 读取默认值 ----
+# ---- 默认值 ----
 
-def test_load_ui_prefs_returns_defaults_when_missing(prefs_file):
-    """文件不存在时返回默认偏好。"""
-    prefs = uiprefs.load_ui_prefs()
-    assert prefs == {"mode": "none", "webSearch": False, "docParse": False,
-                     "sessionId": None, "deepThink": "off", "ttsReply": False}
-
-
-def test_load_ui_prefs_returns_saved_values(prefs_file):
-    """已保存的偏好能被正确读取。"""
-    prefs_file.write_text(json.dumps({
-        "mode": "hybrid", "webSearch": True, "docParse": True,
-        "sessionId": "abc123", "deepThink": "max"
-    }), encoding="utf-8")
-    prefs = uiprefs.load_ui_prefs()
-    assert prefs == {"mode": "hybrid", "webSearch": True, "docParse": True,
-                     "sessionId": "abc123", "deepThink": "max", "ttsReply": False}
+def test_missing_session_prefs_returns_defaults(store):
+    """会话未保存过配置时返回默认配置。"""
+    assert uiprefs.load_session_prefs("s1") == {
+        "mode": "none", "webSearch": False, "docParse": False,
+        "ttsReply": False, "deepThink": "off",
+    }
 
 
-def test_load_ui_prefs_invalid_mode_falls_back(prefs_file):
-    """文件中非法 mode 被归一为默认值 none。"""
-    prefs_file.write_text(json.dumps({"mode": "invalid"}), encoding="utf-8")
-    prefs = uiprefs.load_ui_prefs()
-    assert prefs["mode"] == "none"
+def test_empty_or_unknown_session_returns_defaults(store):
+    """无会话 id / 会话不存在时同样回落到默认配置。"""
+    assert uiprefs.load_session_prefs(None)["mode"] == "none"
+    assert uiprefs.load_session_prefs("")["mode"] == "none"
+    assert uiprefs.load_session_prefs("not-exist")["mode"] == "none"
 
 
-def test_load_ui_prefs_corrupted_json_returns_defaults(prefs_file):
-    """文件损坏时返回默认值，不抛异常。"""
-    prefs_file.write_text("not-json", encoding="utf-8")
-    prefs = uiprefs.load_ui_prefs()
-    assert prefs["mode"] == "none"
+# ---- 按会话隔离 ----
+
+def test_sessions_keep_independent_prefs(store):
+    """两个会话各自保存一套配置，读写互不影响。"""
+    uiprefs.save_session_prefs("s1", {"mode": "hybrid", "webSearch": True,
+                                      "deepThink": "max"})
+    uiprefs.save_session_prefs("s2", {"mode": "vector", "docParse": True})
+    p1 = uiprefs.load_session_prefs("s1")
+    p2 = uiprefs.load_session_prefs("s2")
+    assert (p1["mode"], p1["webSearch"], p1["deepThink"]) == ("hybrid", True, "max")
+    assert (p2["mode"], p2["docParse"], p2["webSearch"]) == ("vector", True, False)
+    assert p1["docParse"] is False
 
 
-# ---- 保存与部分更新 ----
-
-def test_save_ui_prefs_writes_file(prefs_file):
-    """保存后文件内容正确。"""
-    uiprefs.save_ui_prefs(mode="vector", web_search=True, session_id="s1",
-                          doc_parse=True, deep_think="high")
-    data = json.loads(prefs_file.read_text(encoding="utf-8"))
-    assert data == {"mode": "vector", "webSearch": True, "docParse": True,
-                    "sessionId": "s1", "deepThink": "high", "ttsReply": False}
-
-
-def test_save_ui_prefs_partial_update(prefs_file):
-    """仅更新传入的字段，未传入字段保留旧值。"""
-    prefs_file.write_text(json.dumps({
-        "mode": "hybrid", "webSearch": True, "docParse": True, "sessionId": "old"
-    }), encoding="utf-8")
-    prefs = uiprefs.save_ui_prefs(mode="entity")
+def test_partial_update_keeps_other_fields(store):
+    """仅更新传入字段，未传入字段保留旧值。"""
+    uiprefs.save_session_prefs("s1", {"mode": "hybrid", "webSearch": True,
+                                      "docParse": True, "ttsReply": True})
+    prefs = uiprefs.save_session_prefs("s1", {"mode": "entity"})
     assert prefs["mode"] == "entity"
-    assert prefs["webSearch"] is True       # 未传入，保留
-    assert prefs["docParse"] is True        # 未传入，保留
-    assert prefs["sessionId"] == "old"      # 未传入，保留
+    assert prefs["webSearch"] is True
+    assert prefs["docParse"] is True
+    assert prefs["ttsReply"] is True
 
 
-def test_save_ui_prefs_invalid_mode_ignored(prefs_file):
-    """保存非法 mode 时忽略该字段（归一为合法值由调用方保证）。"""
-    prefs = uiprefs.save_ui_prefs(mode="invalid")
-    assert prefs["mode"] == "none"   # 默认值
+def test_prefs_persisted_in_sessions_json(store):
+    """配置落在 sessions.json 对应会话的 ui_prefs 字段，而非全局文件。"""
+    uiprefs.save_session_prefs("s1", {"mode": "hybrid"})
+    data = json.loads((store / "sessions.json").read_text(encoding="utf-8"))
+    by_id = {s["id"]: s for s in data["sessions"]}
+    assert by_id["s1"]["ui_prefs"]["mode"] == "hybrid"
+    assert "ui_prefs" not in by_id["s2"]
 
 
-def test_save_ui_prefs_all_valid_modes(prefs_file):
-    """所有合法 mode 均可保存并读回。"""
-    for mode in ("auto", "vector", "hybrid", "entity", "none"):
-        uiprefs.save_ui_prefs(mode=mode)
-        assert uiprefs.load_ui_prefs()["mode"] == mode
+# ---- 校验与扩展 ----
+
+def test_invalid_mode_and_deep_think_fall_back(store):
+    """非法检索模式 / 深度思考档位被归一为默认值。"""
+    prefs = uiprefs.save_session_prefs("s1", {"mode": "invalid", "deepThink": "x"})
+    assert prefs["mode"] == "none"
+    assert prefs["deepThink"] == "off"
 
 
-def test_save_ui_prefs_empty_session_id_ignored(prefs_file):
-    """空字符串 session_id 不覆盖旧值。"""
-    prefs_file.write_text(json.dumps({"sessionId": "old"}), encoding="utf-8")
-    prefs = uiprefs.save_ui_prefs(session_id="")
-    assert prefs["sessionId"] == "old"
+def test_unknown_scalar_key_roundtrip(store):
+    """未登记的新配置键（标量）自动随会话存取，新增配置无需改后端。"""
+    uiprefs.save_session_prefs("s1", {"voiceSpeed": 1.5, "kbName": "默认库"})
+    prefs = uiprefs.load_session_prefs("s1")
+    assert prefs["voiceSpeed"] == 1.5
+    assert prefs["kbName"] == "默认库"
 
 
-def test_save_ui_prefs_write_failure_returns_current(prefs_file, monkeypatch):
-    """写盘失败时返回内存中的当前值，不抛异常。"""
+def test_non_scalar_value_ignored(store):
+    """对象 / 数组等非标量值不落盘。"""
+    uiprefs.save_session_prefs("s1", {"bad": {"x": 1}, "mode": "auto"})
+    prefs = uiprefs.load_session_prefs("s1")
+    assert "bad" not in prefs
+    assert prefs["mode"] == "auto"
+
+
+# ---- 上次打开会话 ----
+
+def test_last_session_id_roundtrip(store):
+    """上次打开的会话 id 可保存并读回；空值不覆盖。"""
+    assert uiprefs.load_last_session_id() is None
+    uiprefs.save_last_session_id("s2")
+    assert uiprefs.load_last_session_id() == "s2"
+    uiprefs.save_last_session_id("")
+    assert uiprefs.load_last_session_id() == "s2"
+
+
+def test_corrupted_global_file_returns_none(store):
+    """全局偏好文件损坏时返回 None，不抛异常。"""
+    (store / "ui_prefs.json").write_text("not-json", encoding="utf-8")
+    assert uiprefs.load_last_session_id() is None
+
+
+# ---- 旧版全局配置迁移 ----
+
+def test_legacy_global_prefs_migrated_to_last_session(store):
+    """旧版全局配置迁移到当时的活动会话，全局文件收敛为仅 sessionId。"""
+    (store / "ui_prefs.json").write_text(json.dumps({
+        "mode": "hybrid", "webSearch": True, "docParse": True,
+        "deepThink": "max", "ttsReply": True, "sessionId": "s1",
+    }), encoding="utf-8")
+    assert uiprefs.load_last_session_id() == "s1"
+    prefs = uiprefs.load_session_prefs("s1")
+    assert (prefs["mode"], prefs["webSearch"], prefs["docParse"],
+            prefs["deepThink"], prefs["ttsReply"]) == ("hybrid", True, True, "max", True)
+    # 迁移后全局文件只保留 sessionId，其他会话仍是默认配置
+    assert json.loads((store / "ui_prefs.json").read_text(encoding="utf-8")) == {
+        "sessionId": "s1"}
+    assert uiprefs.load_session_prefs("s2")["mode"] == "none"
+
+
+def test_legacy_migration_skips_existing_session_prefs(store):
+    """会话已有自己的配置时，旧全局配置不得覆盖它。"""
+    uiprefs.save_session_prefs("s1", {"mode": "vector"})
+    (store / "ui_prefs.json").write_text(json.dumps({
+        "mode": "hybrid", "sessionId": "s1",
+    }), encoding="utf-8")
+    uiprefs.load_last_session_id()
+    assert uiprefs.load_session_prefs("s1")["mode"] == "vector"
+
+
+def test_write_failure_does_not_raise(store, monkeypatch):
+    """全局文件写盘失败时仅静默跳过，不影响返回。"""
     from unittest.mock import MagicMock
     mock_file = MagicMock()
     mock_file.is_file.return_value = False
     mock_file.write_text.side_effect = OSError("disk full")
     monkeypatch.setattr(uiprefs, "_UI_PREFS_FILE", mock_file)
-    prefs = uiprefs.save_ui_prefs(mode="vector")
-    assert prefs["mode"] == "vector"
-
-
-# ---- 深度思考档位 ----
-
-def test_save_ui_prefs_all_valid_deep_think_levels(prefs_file):
-    """所有合法深度思考档位均可保存并读回。"""
-    for level in ("off", "low", "high", "max"):
-        uiprefs.save_ui_prefs(deep_think=level)
-        assert uiprefs.load_ui_prefs()["deepThink"] == level
-
-
-def test_save_ui_prefs_invalid_deep_think_ignored(prefs_file):
-    """非法深度思考档位被忽略，保留旧值。"""
-    uiprefs.save_ui_prefs(deep_think="high")
-    prefs = uiprefs.save_ui_prefs(deep_think="invalid")
-    assert prefs["deepThink"] == "high"   # 旧值保留
-
-
-def test_load_ui_prefs_missing_deep_think_defaults_off(prefs_file):
-    """旧偏好文件无 deepThink 字段时默认 off。"""
-    prefs_file.write_text(json.dumps({"mode": "none"}), encoding="utf-8")
-    assert uiprefs.load_ui_prefs()["deepThink"] == "off"
+    uiprefs.save_last_session_id("s1")
+    assert uiprefs.load_last_session_id() is None

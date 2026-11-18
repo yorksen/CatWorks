@@ -20,7 +20,7 @@ from .multipart import parse_multipart
 from .sessions import (
     _persist_session_messages, append_session_log, create_session, get_session,
 )
-from .uiprefs import load_ui_prefs
+from .uiprefs import load_session_prefs
 from .uploads import (
     CONTEXT_EXTENSIONS, CONTEXT_MAX_DOCS, CONTEXT_MAX_TEXT_CHARS,
     CONTEXT_MAX_UPLOAD_BYTES, ParseAborted, _extract_context_file_text,
@@ -351,9 +351,9 @@ class AskApiMixin:
             # 会话不存在时自动补建，保证资产目录与消息容器可用
             if session_id and not get_session(session_id):
                 create_session(sid=session_id)
-            # mode 省略时取该会话保存的检索模式（ui_prefs），非法值回退 auto
+            # mode 省略时取该会话自己保存的检索模式，非法值回退 auto
             if mode is None and session_id:
-                mode = load_ui_prefs()["mode"]
+                mode = load_session_prefs(session_id)["mode"]
             if mode not in ("entity", "vector", "hybrid", "auto", "none"):
                 mode = "auto"
             # 引用型附件：无会话上下文，外部临时引用无法按名取回内容（占位说明）
@@ -402,9 +402,9 @@ class AskApiMixin:
             # 会话不存在时自动补建，保证资产目录与消息容器可用
             if session_id and not get_session(session_id):
                 create_session(sid=session_id)
-            # mode 省略时取该会话保存的检索模式（ui_prefs），非法值回退 auto
+            # mode 省略时取该会话自己保存的检索模式，非法值回退 auto
             if mode is None and session_id:
-                mode = load_ui_prefs()["mode"]
+                mode = load_session_prefs(session_id)["mode"]
             # 引用型附件解析：先缓存本次携带全文的文档，再把 ref 条目按名解析为文本
             #（ext→会话缓存；asset/asset-folder→资产目录现读；知识库引用在前端已并入 files）
             store_session_docs(session_id, [d for d in external_docs if not d.get("ref")])
