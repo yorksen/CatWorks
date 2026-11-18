@@ -1200,13 +1200,45 @@ function collectFilesFromEntry(entry, pathPrefix, out) {
   });
 }
 
-// "+ 添加"按钮：直接弹出文件/文件夹选择窗口（不再先弹菜单）
-// folderInput 带 webkitdirectory：macOS 桌面端经 launcher 补丁后文件与文件夹
-// 均可选择；浏览器端（暴露到网络访问）仅能选文件夹，单文件请改用拖拽
+// "+ 添加"按钮：
+// - macOS 桌面端经 launcher 补丁后，folderInput（webkitdirectory）一个窗口即可
+//   同时选择文件与文件夹，保持原有实现；
+// - Windows 系统对话框不支持文件与目录混合多选，改为弹出「上传文件… / 上传目录…」
+//   两个入口，分别使用纯文件多选与目录递归选择。
+const KB_IS_WIN = document.documentElement.classList.contains('is-win');
+const filesInput = document.getElementById('filesInput');
+const kbUploadMenu = document.getElementById('kbUploadMenu');
+
 document.getElementById('btnAdd').addEventListener('click', (e) => {
   e.preventDefault();
-  folderInput.click();
+  if (!KB_IS_WIN) {
+    folderInput.click();
+    return;
+  }
+  const r = e.currentTarget.getBoundingClientRect();
+  const mp = window.menuPosFromRect(r.left, r.bottom + 2);
+  window.showMenuAt(kbUploadMenu, mp.x, mp.y);
 });
+
+if (KB_IS_WIN) {
+  kbUploadMenu.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    kbUploadMenu.classList.remove('show');
+    (btn.dataset.action === 'folder' ? folderInput : filesInput).click();
+  });
+  document.addEventListener('click', (e) => {
+    if (!kbUploadMenu.classList.contains('show')) return;
+    if (kbUploadMenu.contains(e.target) || e.target.closest('#btnAdd')) return;
+    kbUploadMenu.classList.remove('show');
+  });
+  filesInput.addEventListener('change', async () => {
+    const files = [...filesInput.files];
+    filesInput.value = '';
+    if (!files.length) return;
+    await uploadFiles(files);
+  });
+}
 
 folderInput.addEventListener('change', async () => {
   const files = [...folderInput.files];

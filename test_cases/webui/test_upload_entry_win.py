@@ -1,0 +1,67 @@
+"""webui 上传入口的 Windows 平台分支静态用例。
+
+Windows 系统文件对话框不支持「文件 + 目录」混合多选，知识库「+ 添加」与资产
+面板右键上传在 Windows 下拆分为「上传文件…」「上传目录…」两个入口；
+macOS 桌面端经 launcher 补丁后单个窗口即可混合选择，保持原有实现。
+覆盖 specs/done/知识库文件管理.md 与 specs/done/会话资产管理.md 的对应验收标准。
+"""
+
+from sources.core.paths import STATIC_DIR
+
+
+def _html():
+    return (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+
+
+def _js(name):
+    return (STATIC_DIR / name).read_text(encoding="utf-8")
+
+
+def _line_with(text, needle):
+    return next(line for line in text.splitlines() if needle in line)
+
+
+def test_kb_add_split_menu_only_on_windows():
+    html = _html()
+    menu = html[html.index('id="kbUploadMenu"'):html.index('id="textCtxMenu"')]
+    assert 'data-action="files"' in menu and "上传文件…" in menu
+    assert 'data-action="folder"' in menu and "上传目录…" in menu
+    # 纯文件选择器不带 webkitdirectory；目录选择器仍递归选择
+    assert "webkitdirectory" not in _line_with(html, 'id="filesInput"')
+    assert "webkitdirectory" in _line_with(html, 'id="folderInput"')
+
+    js = _js("settings.js")
+    assert "const KB_IS_WIN = document.documentElement.classList.contains('is-win');" in js
+    # 非 Windows（macOS 桌面端等）保持原有实现：直接打开目录选择器
+    assert "if (!KB_IS_WIN) {" in js
+    assert "folderInput.click();" in js
+    # Windows 下弹出两个入口的菜单，按所选项触发对应选择器
+    assert "window.showMenuAt(kbUploadMenu" in js
+    assert "btn.dataset.action === 'folder' ? folderInput : filesInput" in js
+    assert "await uploadFiles(files);" in js
+
+
+def test_assets_upload_split_menu_only_on_windows():
+    html = _html()
+    assert 'id="ctxUploadDir"' in html
+    assert "上传目录" in html
+
+    js = _js("assets-sidebar.js")
+    assert "const ASSETS_IS_WIN = document.documentElement.classList.contains('is-win');" in js
+    # 「上传目录」入口仅在 Windows 显示
+    assert "ctxUploadDir: showUpload && ASSETS_IS_WIN," in js
+    assert "action === 'upload' || action === 'upload-dir'" in js
+    assert "if (action === 'upload-dir') input.setAttribute('webkitdirectory', '');" in js
+    assert "else if (ASSETS_IS_WIN) input.removeAttribute('webkitdirectory');" in js
+    # macOS 桌面端分支保持原样：pywebview 存在时补 webkitdirectory
+    assert "else if (window.pywebview) input.setAttribute('webkitdirectory', '');" in js
+
+
+def test_macos_keeps_single_entry():
+    js = _js("settings.js")
+    # 知识库入口仅在 Windows 分支出现菜单，其余平台直接打开原选择器
+    assert "if (!KB_IS_WIN) {\n    folderInput.click();\n    return;\n  }" in js
+    assets_js = _js("assets-sidebar.js")
+    # 资产右键菜单的混合选择依赖 NSOpenPanel，macOS 不设置额外入口分支
+    assert "ASSETS_IS_WIN" in assets_js
+    assert "is-mac" not in assets_js
