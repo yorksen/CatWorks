@@ -674,6 +674,13 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
     } else if (action === 'upload' || action === 'upload-dir') {
       // 上传：仅目录（含根）可见；点击后打开文件选择器
       const targetDir = _assetsCtxPath || '';
+      // Windows 桌面端「上传目录」：走原生目录选择，规避 WebView2 对
+      // webkitdirectory 强制的「是否将 N 个文件上传到此站点」确认框
+      if (action === 'upload-dir' && ASSETS_IS_WIN && window.pywebview
+          && window.pywebview.api && window.pywebview.api.pick_upload_dir) {
+        _uploadDirNative(targetDir);
+        return;
+      }
       const input = document.getElementById('assetsUploadInput');
       input.value = '';
       input.dataset.targetDir = targetDir;
@@ -899,6 +906,54 @@ async function _uploadAssetEntries(targetDir, entries) {
     xhr.onerror = () => finish('网络错误');
     xhr.send(fd);
   });
+}
+
+// Windows 桌面端「上传目录」：原生目录选择 + 原生侧递归投递，规避 WebView2 的
+// 目录上传确认框。原生侧无法逐文件构造 File 对象，故不显示逐文件进度行，
+// 完成后按返回的 result 事件刷新资产树并汇总提示。
+async function _uploadDirNative(targetDir) {
+  if (!currentSessionId) { showToast('请先选择会话', true); return; }
+  showToast('正在上传目录…');
+  let r;
+  try {
+    r = await window.pywebview.api.pick_upload_dir('assets', JSON.stringify({
+      sid: currentSessionId,
+      target_dir: targetDir,
+      enhance: !!window._docParseEnhanced,
+    }));
+  } catch (e) { showToast('上传失败：' + e.message, true); return; }
+  if (!r || r.cancelled) return;
+  if (!r.ok) { showToast('上传失败：' + (r.error || '未知错误'), true); return; }
+  let resultEv = null, errEv = null;
+  for (const line of String(r.body || '').split('\n')) {
+    const t = line.trim();
+    if (!t) continue;
+    let ev; try { ev = JSON.parse(t); } catch (_) { continue; }
+    if (!ev) continue;
+    if (ev.type === 'result') resultEv = ev;
+    else if (ev.type === 'aborted' || ev.type === 'error') errEv = ev;
+  }
+  if (!resultEv) {
+    showToast('上传失败：' + (errEv?.error || '未收到处理结果'), true);
+    return;
+  }
+  _assetsTree = resultEv.tree;
+  renderAssetsTree();
+  const nUp = (resultEv.uploaded || []).length;
+  const skipped = (resultEv.skipped || []).filter(s => s && s.reason !== '已取消');
+  if (nUp) {
+    let msg = `已上传 ${nUp} 个文件`;
+    if (targetDir) msg += ` 到「${targetDir.split('/').pop()}」`;
+    showToast(msg);
+  } else {
+    showToast('没有可上传的文件', true);
+  }
+  if (skipped.length) {
+    const lines = skipped.map(s => `• ${s.name}：${s.reason}`).join('\n');
+    setTimeout(() => {
+      appConfirm(`以下文件上传失败/不支持，已跳过：\n\n${lines}`, { okText: '知道了' });
+    }, 300);
+  }
 }
 
 // 资产上传统一提交入口（右键菜单文件选择 & 外部拖拽共用）：上传成功后应用返回的资产树
