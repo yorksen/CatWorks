@@ -5,7 +5,8 @@
 - 分批：每批 25 条或 2500 字符
 - 候选模型 qwen-flash / qwen-turbo 依次尝试
 - 译文按原文 md5 缓存 .translate_cache.json，二次重建不重复翻译
-- 无 API key / 翻译失败时保留原文降级
+- 整句纯外文被原样回显时，用整句翻译提示词兜底重试一次
+- 无 API key / 翻译失败 / 原样回显时保留原文，且不写入缓存（下次自动重试）
 
 LLM 调用（dashscope Generation / 本地 OpenAI 兼容路由）全部 mock，离线运行。
 """
@@ -180,7 +181,8 @@ class TestFallbacks:
             batch_translator.Generation, "call",
             lambda **kw: (_ for _ in ()).throw(TimeoutError("全部失败")))
         out = translator.translate_all(["Hello world"])
-        assert out == {"Hello world": "Hello world"}          # 降级保留原文
+        assert out == {}                       # 无译文，调用方保留原文
+        assert translator.cache == {}          # 失败结果不入缓存，下次重试
 
     def test_bad_model_output_keeps_original(self, translator, monkeypatch):
         bad = SimpleNamespace(
@@ -189,7 +191,8 @@ class TestFallbacks:
                 message=SimpleNamespace(content="这不是JSON数组"))]))
         monkeypatch.setattr(batch_translator.Generation, "call", lambda **kw: bad)
         out = translator.translate_all(["Hello world"])
-        assert out == {"Hello world": "Hello world"}
+        assert out == {}
+        assert translator.cache == {}
 
     def test_length_mismatch_keeps_original(self, translator, monkeypatch):
         short = SimpleNamespace(
@@ -198,7 +201,8 @@ class TestFallbacks:
                 message=SimpleNamespace(content='["只有一条"]'))]))
         monkeypatch.setattr(batch_translator.Generation, "call", lambda **kw: short)
         out = translator.translate_all(["Hello one", "Hello two"])
-        assert out == {"Hello one": "Hello one", "Hello two": "Hello two"}
+        assert out == {}
+        assert translator.cache == {}
 
     def test_local_provider_routes_to_call_llm(self, translator, monkeypatch):
         monkeypatch.setattr(app_core, "get_llm_config",
@@ -213,3 +217,54 @@ class TestFallbacks:
         out = translator.translate_all(["Hello world"])
         assert out == {"Hello world": "译文:Hello world"}
         assert len(captured) == 1
+
+
+class TestIdentityEcho:
+    """整句纯外文时模型可能原样回显：需用整句翻译提示词兜底重试。"""
+
+    @staticmethod
+    def _resp(batch):
+        return SimpleNamespace(
+            status_code=200,
+            output=SimpleNamespace(choices=[SimpleNamespace(
+                message=SimpleNamespace(
+                    content=json.dumps(batch, ensure_ascii=False)))]))
+
+    def test_echo_retried_with_full_prompt(self, translator, monkeypatch):
+        prompts_seen = []
+
+        def call(model, messages, result_format):
+            prompt = messages[0]["content"]
+            prompts_seen.append(prompt)
+            batch = json.loads(prompt[prompt.rindex("["):])
+            if "请把每个元素中的非中文内容翻译为中文" in prompt:
+                return self._resp([t + "（这是中文译文）" for t in batch])
+            return self._resp(batch)           # 第一遍原样回显
+
+        monkeypatch.setattr(batch_translator.Generation, "call", call)
+        out = translator.translate_all(["It's a very good day today."])
+        assert out == {"It's a very good day today.":
+                       "It's a very good day today.（这是中文译文）"}
+        assert len(prompts_seen) == 2
+
+    def test_echo_not_cached_and_retried_next_run(self, translator, monkeypatch):
+        calls = []
+
+        def echo(model, messages, result_format):
+            calls.append(1)
+            prompt = messages[0]["content"]
+            return self._resp(json.loads(prompt[prompt.rindex("["):]))
+
+        monkeypatch.setattr(batch_translator.Generation, "call", echo)
+        assert translator.translate_all(["Hello world"]) == {}
+        assert translator.cache == {}
+        assert translator.translate_all(["Hello world"]) == {}
+        assert len(calls) == 4                # 每轮两遍（常规 + 整句兜底），无缓存命中
+
+    def test_identity_cache_entry_treated_as_miss(self, translator, monkeypatch):
+        import hashlib
+        translator.cache[hashlib.md5(b"Hello world").hexdigest()] = "Hello world"
+        monkeypatch.setattr(batch_translator.Generation, "call", _generation_ok(None))
+        # 旧版本把失败结果写成恒等映射：应视为未命中并重新翻译
+        assert translator.translate_all(["Hello world"]) == {
+            "Hello world": "译文:Hello world"}

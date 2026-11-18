@@ -2,7 +2,8 @@
 """batch_translator.py — 文本批量翻译服务
 
 职责单一：批量为文档中的非中文文本附中文翻译（DashScope 云端按候选模型
-列表依次尝试，本地部署走 OpenAI 兼容路由），结果按 md5 缓存。
+列表依次尝试，本地部署走 OpenAI 兼容路由），成功译文按 md5 缓存；失败或
+原样回显不写缓存，下次重建自动重试。
 由 word_to_md 的文档转换链路消费。
 """
 
@@ -46,6 +47,11 @@ class BatchTranslator:
     def needs_translation(text):
         return bool(FOREIGN_RE.search(text))
 
+    def _cached(self, text):
+        """返回有效缓存；与原样回显（失败时写入的恒等映射）区分开，后者视为未命中。"""
+        hit = self.cache.get(hashlib.md5(text.encode()).hexdigest())
+        return hit if hit and hit != text else None
+
     def translate_all(self, texts):
         """texts: 需要去重前的原文列表，返回 {原文: 附翻译后的文本}。"""
         with self._lock:
@@ -56,7 +62,7 @@ class BatchTranslator:
                 print("  [警告] 未设置 DASHSCOPE_API_KEY，跳过文本翻译")
                 return {}
 
-            todo = [t for t in uniq if hashlib.md5(t.encode()).hexdigest() not in self.cache]
+            todo = [t for t in uniq if self._cached(t) is None]
             # 按条数与总长度分批，尽量少的调用次数
             batches, cur, cur_len = [], [], 0
             for t in todo:
@@ -75,26 +81,41 @@ class BatchTranslator:
                 self.cache_path.write_text(
                     json.dumps(self.cache, ensure_ascii=False, indent=2), encoding="utf-8"
                 )
-            return {t: self.cache[hashlib.md5(t.encode()).hexdigest()] for t in uniq}
+            return {t: self._cached(t) for t in uniq if self._cached(t)}
 
     def _translate_batch(self, batch):
-        prompt = prompts.TRANSLATE_PROMPT + json.dumps(batch, ensure_ascii=False)
+        # 第一遍：常规「单词/短语后附中文」提示词
+        got = self._request(batch, prompts.TRANSLATE_PROMPT) or [None] * len(batch)
+        # 整句纯外文时模型可能原样回显：只对回显项用整句翻译提示词再试一次
+        pending = [i for i, src in enumerate(batch)
+                   if got[i] == src and self.needs_translation(src)]
+        if pending:
+            again = self._request([batch[i] for i in pending],
+                                  prompts.TRANSLATE_FULL_PROMPT) or []
+            for i, anno in zip(pending, again):
+                if anno and anno != batch[i]:
+                    got[i] = anno
+        failed = 0
+        for orig, anno in zip(batch, got):
+            # 失败与原样回显都不写缓存，避免把未翻译结果永久固化，下次继续重试
+            if not anno or anno == orig:
+                failed += 1
+                continue
+            self.cache[hashlib.md5(orig.encode()).hexdigest()] = anno
+        if failed:
+            print(f"  [警告] 翻译失败，{failed} 条文本保留原文（未缓存，下次重试）")
+
+    def _request(self, batch, template):
+        """按配置路由调用模型，返回与 batch 等长的字符串数组或 None。"""
+        prompt = template + json.dumps(batch, ensure_ascii=False)
         # 本地部署 LLM：走统一的 OpenAI 兼容路由，直接使用设置页配置的模型
         if app_core.get_llm_config()["provider"] == "local":
             content = app_core.call_llm([{"role": "user", "content": prompt}])
             arr = self._parse_json_array(content) if content else None
-            if arr is not None and len(arr) == len(batch):
-                for orig, anno in zip(batch, arr):
-                    self.cache[hashlib.md5(orig.encode()).hexdigest()] = anno
-                return
-        else:
-            self._translate_batch_dashscope(batch, prompt)
-            return
-        print(f"  [警告] 翻译失败，{len(batch)} 条文本保留原文")
-        for orig in batch:
-            self.cache[hashlib.md5(orig.encode()).hexdigest()] = orig
+            return arr if arr is not None and len(arr) == len(batch) else None
+        return self._request_dashscope(batch, prompt)
 
-    def _translate_batch_dashscope(self, batch, prompt):
+    def _request_dashscope(self, batch, prompt):
         """DashScope 云端：按候选模型列表依次尝试。"""
         for model in TRANSLATE_MODELS:
             try:
@@ -107,15 +128,10 @@ class BatchTranslator:
                 continue
             if resp.status_code != 200:
                 continue
-            content = resp.output.choices[0].message.content
-            arr = self._parse_json_array(content)
+            arr = self._parse_json_array(resp.output.choices[0].message.content)
             if arr is not None and len(arr) == len(batch):
-                for orig, anno in zip(batch, arr):
-                    self.cache[hashlib.md5(orig.encode()).hexdigest()] = anno
-                return
-        print(f"  [警告] 翻译失败，{len(batch)} 条文本保留原文")
-        for orig in batch:
-            self.cache[hashlib.md5(orig.encode()).hexdigest()] = orig
+                return arr
+        return None
 
     @staticmethod
     def _parse_json_array(content):
