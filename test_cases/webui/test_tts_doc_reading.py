@@ -21,6 +21,18 @@ def test_views_register_tts_button():
     assert "ttsBtn: 'btnEditorTts'" in DOC_JS
 
 
+def test_button_has_speaker_icon():
+    """「阅读」按钮文字左侧的喇叭图标与输入区「语音回复」胶囊一致（AC-21）。"""
+    icon = (
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>'
+        '<path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>'
+        '<path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg><span>阅读</span>'
+    )
+    assert HTML.count(icon) == 2
+
+
 def test_visibility_matches_zoom_and_hides_without_text():
     assert "const show = !editing || !!previewing;" in DOC_JS
     assert "const hasText = !!(target && (target.textContent || '').trim());" in DOC_JS
