@@ -1,9 +1,10 @@
 #!/usr/bin/env python
 """tools_fileops.py — agent 的文件资产管理与协同编辑工具
 
-职责单一：定义 LLM 可调用的文件操作工具（24 个）与操作指南工具：
+职责单一：定义 LLM 可调用的文件操作工具（27 个）与操作指南工具：
   - 目录：create_directory / delete_directory / rename_directory
-  - 文件：create_file / delete_file / write_file_content / rename_file
+  - 文件：create_file / delete_file / write_file_content / append_file_content / rename_file
+  - 局部编辑：replace_text / insert_after / insert_before（只传差异，避免整篇重写）
   - 复制/移动：copy_file / copy_directory / move_file / move_directory
   - 查看：list_directory / read_file / read_ext_file / read_kb_file
   - 统计：count_file_chars / count_ext_file_chars / count_kb_file_chars
@@ -146,6 +147,45 @@ def _localize_md_image_refs(content, assets_root, md_rel):
     return _MD_IMAGE_REF_RE.sub(repl, content)
 
 
+def _missing_image_refs(content, assets_root, md_rel):
+    """返回文档引用、但 md 目录与资产根下都不存在的本地图片路径（去重保序）。
+
+    写入后的即时自检：若模型手写 ``images/xxx.png`` 而未真正转存，图片文件并不存在，
+    写入虽成功但文档引用会失效；据此在工具结果里提醒模型改用临时引用重写。
+    """
+    if not content or assets_root is None:
+        return []
+    from sources.docproc import md_parser
+
+    root = Path(assets_root)
+    parent = Path(md_rel).parent.as_posix() if md_rel else ""
+    missing = []
+    for m in _MD_IMAGE_REF_RE.finditer(content):
+        src = (md_parser._split_image_ref(m.group(2))[0] or "").strip()
+        if (not src or src.startswith(("/", "#"))
+                or re.match(r"^(https?:|data:|mailto:)", src, re.IGNORECASE)):
+            continue
+        if (root / parent / src).is_file() or (root / src).is_file():
+            continue
+        if src not in missing:
+            missing.append(src)
+    return missing
+
+
+def _image_missing_hint(content, assets_root, md_rel):
+    """生成写入结果末尾的缺图提醒；没有缺失图片时返回空串。"""
+    missing = _missing_image_refs(content, assets_root, md_rel)
+    if not missing:
+        return ""
+    shown = "、".join(missing[:3]) + ("等" if len(missing) > 3 else "")
+    return (
+        f"\n提示：文档引用的本地图片不存在：{shown}。这些图片没有真正转存——"
+        "请把 search_images / generate_image 返回的临时引用"
+        "（/api/session_ext_image?sid=...&key=...）原样写入 content，由系统自动转存到"
+        "资产目录；不要手写 images/xxx.png 资产路径。"
+    )
+
+
 @tool
 def file_ops_guide() -> str:
     """查询文件操作工具的完整使用指南。**在执行任何会改动文件系统的操作之前必须先调用本工具**，
@@ -194,6 +234,105 @@ def _ensure_md(path: Path) -> Path:
     if path.suffix.lower() != '.md':
         path = path.with_suffix('.md')
     return path
+
+
+def _resolve_write_target(path: str, require_exist: bool):
+    """解析写入/编辑目标文件（_write_asset_file 与局部编辑工具共用）。
+
+    返回 (target, error)：error 非空时调用方直接作为结果返回；target 为资产目录内
+    的绝对 Path。统一处理路径安全（_safe_resolve）、.md 补全、按文件名在资产树中
+    兜底查找（兼容 LLM 只传文件名），避免多处重复实现。
+    require_exist=True 时目标必须是已存在的文件，否则返回错误。
+    """
+    if _get_assets_root() is None:
+        return None, "错误：未指定当前会话资产目录，无法操作。"
+    target = _safe_resolve(path)
+    if target is None:
+        return None, f"错误：路径「{path}」不合法或越出资产目录范围。"
+    target = _ensure_md(target)
+    if not target.exists():
+        root = _get_assets_root().resolve()
+        matches = [p for p in root.rglob(target.name) if p.is_file()]
+        if len(matches) == 1:
+            target = matches[0]
+    if require_exist and not target.is_file():
+        return None, f"错误：文件「{path}」不存在或路径越界。"
+    return target, None
+
+
+def _read_asset_base(sid, rel: str, target: Path):
+    """读取目标文件的最新内容：优先取编辑态未保存缓存，其次取磁盘。
+
+    局部编辑工具以此为基准做替换/插入，保证修改基于用户最新编辑内容而非磁盘旧版。
+    无缓存且磁盘不可读时返回 None。
+    """
+    dirty = editor_state.get_dirty(sid, rel) if sid else None
+    if dirty is not None:
+        return dirty
+    try:
+        return target.read_text(encoding="utf-8")
+    except Exception:
+        return None
+
+
+def _find_all(text: str, sub: str):
+    """返回 sub 在 text 中所有非重叠出现的起始索引列表。"""
+    if not sub:
+        return []
+    indices = []
+    start = 0
+    while True:
+        i = text.find(sub, start)
+        if i == -1:
+            break
+        indices.append(i)
+        start = i + len(sub)
+    return indices
+
+
+def _line_of(text: str, index: int) -> int:
+    """返回 text 中 index 位置所在的行号（1-based）。"""
+    return text[:index].count("\n") + 1
+
+
+def _persist_asset_content(rel: str, target: Path, content: str,
+                           tool_name: str, disk_msg: str, memory_msg: str) -> str:
+    """写入编辑结果：编辑态或存在未保存内容时只写内存缓存，否则直接落盘。
+
+    与 _write_asset_file 共用同一套分流逻辑：
+      - in_memory（有 dirty 或正处于编辑态）：mark_dirty 标记未保存，面板仍打开
+        时附 pending 驱动前端刷新，不落盘；
+      - 否则：写磁盘；当前打开但非编辑态的文件写盘后也设 pending 驱动 UI 刷新。
+    调用方需在传入前对 content 完成 SessionFiles 图片迁移与引用实体化。
+    """
+    sid = _get_session_id()
+    cur = editor_state.get_current(sid) if sid else None
+    dirty = editor_state.get_dirty(sid, rel) if sid else None
+    editing = bool(cur and cur.get("path") == rel and cur.get("editing"))
+    in_memory = dirty is not None or editing
+    hint = _image_missing_hint(content, _get_assets_root(), rel)
+    if in_memory:
+        editor_state.mark_dirty(sid, rel, content, target)
+        if cur and cur.get("path") == rel:
+            editor_state.set_pending(sid, rel, content)
+        _flag_file_ops({"tool": tool_name, "path": rel})
+        return memory_msg + hint
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    if cur and cur.get("path") == rel and not cur.get("editing"):
+        editor_state.set_pending(sid, rel, content)
+    _flag_file_ops({"tool": tool_name, "path": rel})
+    return disk_msg + hint
+
+
+def _commit_edit(rel: str, target: Path, new_content: str, root, sid,
+                 tool_name: str, disk_msg: str) -> str:
+    """局部编辑结果提交（replace_text / insert_* 共用）：
+    先对完整内容执行 SessionFiles 图片迁移与引用实体化，再按编辑态分流落盘或写内存。"""
+    new_content, _ = _migrate_session_images_in_md(new_content, root, sid, rel)
+    new_content = _localize_md_image_refs(new_content, root, rel)
+    memory_msg = disk_msg + "（未保存，保存后落盘）"
+    return _persist_asset_content(rel, target, new_content, tool_name, disk_msg, memory_msg)
 
 
 @tool
@@ -295,7 +434,7 @@ def create_file(path: str, content: str = "") -> str:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         _flag_file_ops({"tool": "create_file", "path": rel})
-        return f"已创建文件：{rel}"
+        return f"已创建文件：{rel}" + _image_missing_hint(content, root, rel)
     except Exception as e:
         return f"创建文件失败：{type(e).__name__}: {e}"
 
@@ -329,45 +468,21 @@ def delete_file(path: str) -> str:
 def _write_asset_file(path: str, content: str, append: bool) -> str:
     """写入/追加资产文件的公共实现（write_file_content 与 append_file_content 共用）。
 
-    append=False 为覆盖写入，append=True 为在末尾追加。路径安全（_safe_resolve）、
-    .md 补全、编辑态联动（dirty + pending）与 _flag_file_ops 记录在此统一处理，
-    避免两处重复实现。
+    append=False 为覆盖写入，append=True 为在末尾追加。路径解析、编辑态联动
+    （dirty + pending）与落盘分流统一交给 _resolve_write_target / _persist_asset_content，
+    与局部编辑工具（replace_text / insert_after / insert_before）共享同一套实现，避免重复。
     """
-    if _get_assets_root() is None:
-        return "错误：未指定当前会话资产目录，无法操作。"
-    target = _safe_resolve(path)
-    if target is None:
-        return f"错误：路径「{path}」不合法或越出资产目录范围。"
-    target = _ensure_md(target)
-    # 若精确路径不存在，但资产树中已有同名文件（LLM 可能只传了文件名），
-    # 则操作那个已有文件，避免在根目录误建同名文件。
-    if not target.exists():
-        root = _get_assets_root().resolve()
-        matches = [p for p in root.rglob(target.name) if p.is_file()]
-        if len(matches) == 1:
-            target = matches[0]
+    target, err = _resolve_write_target(path, require_exist=False)
+    if err:
+        return err
     try:
         root = _get_assets_root().resolve()
         rel = target.relative_to(root).as_posix()
         sid = _get_session_id()
-        cur = editor_state.get_current(sid) if sid else None
-        # 未保存内容即编辑缓存：面板关闭后 dirty 仍保留（如普通模式下切回聊天再操作），
-        # 此时内存内容仍是用户最新编辑版，LLM 写入必须继续以内存为准，否则会绕过缓存
-        # 直接改磁盘，重开面板后看不到本次修改，甚至覆盖掉用户未保存的改动。
-        dirty = editor_state.get_dirty(sid, rel) if sid else None
-        # 目标是否恰为当前处于**编辑态**的文件：命中则只写内存（dirty + pending），
-        # 不写磁盘——编辑态下内存内容优先，由用户点"完成"或 save_asset_file 落盘。
-        editing = bool(cur and cur.get("path") == rel and cur.get("editing"))
-        in_memory = dirty is not None or editing
         tool_name = "append_file_content" if append else "write_file_content"
         if append:
             # 追加：以「内存未保存内容 → 磁盘内容」为基准，保证始终基于最新内容
-            if in_memory:
-                base = dirty
-                if base is None:
-                    base = target.read_text(encoding="utf-8") if target.is_file() else ""
-            else:
-                base = target.read_text(encoding="utf-8") if target.is_file() else ""
+            base = _read_asset_base(sid, rel, target) or ""
             new_content = base + content
         else:
             new_content = content
@@ -377,27 +492,12 @@ def _write_asset_file(path: str, content: str, append: bool) -> str:
         new_content, _migrated = _migrate_session_images_in_md(new_content, root, sid, rel)
         new_content = _localize_md_image_refs(new_content, root, rel)
         if append:
-            result = f"已追加写入：{rel}（本次 {len(content)} 字符，累计 {len(new_content)} 字符）"
+            disk_msg = f"已追加写入：{rel}（本次 {len(content)} 字符，累计 {len(new_content)} 字符）"
+            memory_msg = disk_msg + "（未保存，保存后落盘）"
         else:
-            result = f"已写入文件：{rel}（{len(content)} 字符）"
-        if in_memory:
-            editor_state.mark_dirty(sid, rel, new_content, target)
-            # pending 仅对「已打开面板」有意义；面板已关闭时 dirty 会在下次
-            # /api/editor/open 时回显，无需排队待刷新内容
-            if cur and cur.get("path") == rel:
-                editor_state.set_pending(sid, rel, new_content)
-            _flag_file_ops({"tool": tool_name, "path": rel})
-            if not append:
-                return f"已更新文件：{rel}（{len(content)} 字符，未保存，保存后落盘）"
-            return result + "（未保存，保存后落盘）"
-        # 无未保存内容且非编辑态（包括目标是其他文件）：直接写入磁盘
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(new_content, encoding="utf-8")
-        # 若写入的是当前打开但非编辑态的文件，也设 pending 让 UI 刷新（非编辑态无未保存标记）
-        if cur and cur.get("path") == rel and not cur.get("editing"):
-            editor_state.set_pending(sid, rel, new_content)
-        _flag_file_ops({"tool": tool_name, "path": rel})
-        return result
+            disk_msg = f"已写入文件：{rel}（{len(content)} 字符）"
+            memory_msg = f"已更新文件：{rel}（{len(content)} 字符，未保存，保存后落盘）"
+        return _persist_asset_content(rel, target, new_content, tool_name, disk_msg, memory_msg)
     except Exception as e:
         return f"{'追加写入' if append else '写入文件'}失败：{type(e).__name__}: {e}"
 
@@ -430,6 +530,116 @@ def append_file_content(path: str, content: str) -> str:
     返回本次追加与累计字符数；只更新内存时返回末尾会带「（未保存，保存后落盘）」，
     无此后缀表示已直接落盘。"""
     return _write_asset_file(path, content, append=True)
+
+
+@tool
+def replace_text(path: str, old: str, new: str = "", count: int = 1) -> str:
+    """精确字符串替换：把当前会话资产文件中的 old 片段替换为 new，**只传差异、不传全文**，
+    适合「改一句话 / 改一个参数值 / 改一个术语」，避免大文件整篇重写。
+    path：文件的**完整相对路径**（如 "docs/设计.md"），修改前建议先用 read_file 读取确认锚点。
+    old：待替换的原文片段，必须与文件内容**逐字符一致**（含空格、标点、全半角、换行）。
+    new：替换后的新内容，可为空字符串（等价于删除匹配片段）。
+    count：替换处数上限，默认 1。
+      - count=1（默认）：只允许**唯一匹配**；匹配到 0 处或多处均报错（多处时返回所有候选行号，
+        请加长 old 使其唯一，或改用 count=-1 替换全部）。
+      - count=-1：替换**全部**匹配，返回替换总处数与每处行号。
+      - count=0：非法值，直接报错。
+    写入落点由系统自动判断：目标存在未保存内容或处于编辑态时只更新内存（标记未保存，
+    保存后落盘），否则直接落盘；返回末尾带「（未保存，保存后落盘）」表示只写了内存。"""
+    if not old:
+        return "错误：old 不能为空。"
+    if count == 0:
+        return "错误：count 不能为 0（1=仅唯一匹配，-1=替换全部）。"
+    target, err = _resolve_write_target(path, require_exist=True)
+    if err:
+        return err
+    root = _get_assets_root().resolve()
+    rel = target.relative_to(root).as_posix()
+    sid = _get_session_id()
+    base = _read_asset_base(sid, rel, target)
+    if base is None:
+        return f"错误：文件「{path}」无法读取。"
+    matches = _find_all(base, old)
+    n = len(matches)
+    if n == 0:
+        return ("错误：未找到锚点，请检查 old 是否与原文逐字符一致"
+                "（空格、标点、全半角、换行都必须完全相同）。")
+    if count == 1:
+        if n > 1:
+            lines = sorted({_line_of(base, i) for i in matches})
+            return (f"错误：锚点不唯一，匹配到 {n} 处（行 {lines}），"
+                    f"请加长 old 使其唯一，或改用 count=-1 替换全部。")
+        line = _line_of(base, matches[0])
+        new_content = base.replace(old, new, 1)
+        disk_msg = f"已替换：{rel}（1 处，行 {line}）"
+    else:
+        replace_n = n if count == -1 else min(n, count)
+        new_content = base.replace(old, new, replace_n)
+        lines = sorted({_line_of(base, i) for i in matches[:replace_n]})
+        if count == -1:
+            disk_msg = f"已替换：{rel}（共 {replace_n} 处，行 {lines}）"
+        else:
+            disk_msg = f"已替换：{rel}（{replace_n}/{n} 处，行 {lines}）"
+    return _commit_edit(rel, target, new_content, root, sid, "replace_text", disk_msg)
+
+
+def _insert_text(path: str, anchor: str, content: str, after: bool) -> str:
+    """insert_after / insert_before 的公共实现：在唯一锚点前/后插入 content（不删原文）。"""
+    if not anchor:
+        return "错误：anchor 不能为空。"
+    target, err = _resolve_write_target(path, require_exist=True)
+    if err:
+        return err
+    root = _get_assets_root().resolve()
+    rel = target.relative_to(root).as_posix()
+    sid = _get_session_id()
+    base = _read_asset_base(sid, rel, target)
+    if base is None:
+        return f"错误：文件「{path}」无法读取。"
+    matches = _find_all(base, anchor)
+    n = len(matches)
+    if n == 0:
+        return ("错误：未找到锚点，请检查 anchor 是否与原文逐字符一致"
+                "（空格、标点、全半角、换行都必须完全相同）。")
+    if n > 1:
+        lines = sorted({_line_of(base, i) for i in matches})
+        return f"错误：锚点不唯一，匹配到 {n} 处（行 {lines}），请加长 anchor 使其唯一。"
+    idx = matches[0]
+    insert_at = idx + len(anchor) if after else idx
+    new_content = base[:insert_at] + content + base[insert_at:]
+    line = _line_of(base, idx)
+    pos = "锚点后" if after else "锚点前"
+    tool = "insert_after" if after else "insert_before"
+    disk_msg = f"已在{pos}插入：{rel}（行 {line}，本次 {len(content)} 字符）"
+    return _commit_edit(rel, target, new_content, root, sid, tool, disk_msg)
+
+
+@tool
+def insert_after(path: str, anchor: str, content: str) -> str:
+    """在当前会话资产文件的**锚点字符串之后**插入内容（不删除原文），补上「插入」语义，
+    适合「在某小节后新增一段 / 在某标题后插入新章节」，避免整篇重写。
+    path：文件的**完整相对路径**；修改前建议先用 read_file 读取确认锚点。
+    anchor：定位用的**唯一字符串**，建议取一整行（如小标题「## 3. 接口」）而非短词，避免多处匹配。
+    content：要插入的 Markdown 内容；若希望新内容独占一行，请让 content 自行以「\\n」开头。
+    anchor 要求**唯一匹配**：匹配到 0 处或多处均报错（多处时返回所有候选行号，请加长 anchor）。
+    插入位置在 anchor 结束位置之后。写入落点由系统自动判断：目标存在未保存内容或处于编辑态时
+    只更新内存（标记未保存，保存后落盘），否则直接落盘；返回末尾带「（未保存，保存后落盘）」
+    表示只写了内存。"""
+    return _insert_text(path, anchor, content, after=True)
+
+
+@tool
+def insert_before(path: str, anchor: str, content: str) -> str:
+    """在当前会话资产文件的**锚点字符串之前**插入内容（不删除原文），补上「插入」语义，
+    适合「在某标题前插入新章节」，避免整篇重写。
+    path：文件的**完整相对路径**；修改前建议先用 read_file 读取确认锚点。
+    anchor：定位用的**唯一字符串**，建议取一整行而非短词，避免多处匹配。
+    content：要插入的 Markdown 内容；若希望新内容独占一行，请让 content 自行以「\\n」结尾。
+    anchor 要求**唯一匹配**：匹配到 0 处或多处均报错（多处时返回所有候选行号，请加长 anchor）。
+    插入位置在 anchor 起始位置之前。写入落点由系统自动判断：目标存在未保存内容或处于编辑态时
+    只更新内存（标记未保存，保存后落盘），否则直接落盘；返回末尾带「（未保存，保存后落盘）」
+    表示只写了内存。"""
+    return _insert_text(path, anchor, content, after=False)
 
 
 @tool
@@ -940,6 +1150,7 @@ FILEOPS_TOOLS = [
     file_ops_guide,
     create_directory, delete_directory, rename_directory,
     create_file, delete_file, write_file_content, append_file_content, rename_file,
+    replace_text, insert_after, insert_before,
     copy_file, copy_directory, move_file, move_directory,
     list_directory, read_file, read_ext_file, read_kb_file,
     count_file_chars, count_ext_file_chars, count_kb_file_chars,

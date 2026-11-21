@@ -39,11 +39,12 @@ def agent(editor_state_module, tmp_path):
     ra._reset_file_ops_ctx()
 
 
-# 23 个工具（spec 工具清单）
+# 26 个工具（spec 工具清单，含新增局部编辑工具 replace_text/insert_after/insert_before）
 _ALL_FILEOPS = {
     "file_ops_guide",
     "create_directory", "delete_directory", "rename_directory",
     "create_file", "delete_file", "write_file_content", "append_file_content", "rename_file",
+    "replace_text", "insert_after", "insert_before",
     "copy_file", "copy_directory", "move_file", "move_directory",
     "list_directory", "read_file", "read_ext_file", "read_kb_file",
     "count_file_chars", "count_ext_file_chars", "count_kb_file_chars",
@@ -53,9 +54,9 @@ _ALL_FILEOPS = {
 
 # ---- 工具注册与指南
 
-def test_all_23_fileops_tools_registered_and_callable():
-    """23 个工具全部注册进 TOOLS，且每个都可经 .func 直接调用。"""
-    assert len(_ALL_FILEOPS) == 23
+def test_all_26_fileops_tools_registered_and_callable():
+    """26 个工具全部注册进 TOOLS，且每个都可经 .func 直接调用。"""
+    assert len(_ALL_FILEOPS) == 26
     names = {t.name for t in ra.TOOLS}
     assert _ALL_FILEOPS <= names
     for t in ra.TOOLS:

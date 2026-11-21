@@ -169,7 +169,7 @@ let currentDeepThink = 'off';
 // 新增配置只需在 INPUT_PREF_FIELDS 登记一个字段（复选框控件或 get/set），
 // 保存、恢复、会话切换与重启还原都会自动覆盖，无需改动其他位置。
 const INPUT_PREF_DEFAULTS = {
-  mode: 'none', webSearch: false, docParse: false, ttsReply: false, deepThink: 'off'
+  mode: 'none', webSearch: true, docParse: false, ttsReply: false, deepThink: 'off'
 };
 const INPUT_PREF_FIELDS = [
   {key: 'mode', get: () => currentMode, set: applyRetrievalMode},
@@ -285,8 +285,11 @@ document.querySelectorAll('.plus-menu-item[data-mode]').forEach(btn => {
 function updateDeepThinkBtn() {
   const btn = document.getElementById('deepThinkBtn');
   if (!btn) return;
+  const levelText = DEEP_THINK_LABELS[currentDeepThink];
   const label = btn.querySelector('.tool-label');
-  if (label) label.textContent = '深度思考：' + DEEP_THINK_LABELS[currentDeepThink];
+  if (label) label.textContent = '深度思考：' + levelText;
+  // tooltip 带当前档位：聊天栏变窄、胶囊退化为纯图标圆钮时，靠它判断当前思考强度
+  btn.title = '深度思考：当前' + levelText + '（点击循环切换：关闭→低→高→最高）';
   btn.classList.toggle('active', currentDeepThink !== 'off');
 }
 (function setupDeepThinkBtn() {
@@ -727,6 +730,9 @@ const TOOL_LABELS = {
   rename_file: '重命名文件',
   copy_file: '复制文件', copy_directory: '复制目录',
   move_file: '移动文件', move_directory: '移动目录',
+  // 局部编辑（只传差异，避免整篇重写）
+  replace_text: '替换文本', insert_after: '锚点后插入',
+  insert_before: '锚点前插入',
   // 读取（三类来源需区分显示）
   read_file: '读取资产文件',
   read_ext_file: '读取外部文件',

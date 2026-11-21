@@ -35,7 +35,7 @@ def store(tmp_path, monkeypatch):
 def test_missing_session_prefs_returns_defaults(store):
     """会话未保存过配置时返回默认配置。"""
     assert uiprefs.load_session_prefs("s1") == {
-        "mode": "none", "webSearch": False, "docParse": False,
+        "mode": "none", "webSearch": True, "docParse": False,
         "ttsReply": False, "deepThink": "off",
     }
 
@@ -57,8 +57,17 @@ def test_sessions_keep_independent_prefs(store):
     p1 = uiprefs.load_session_prefs("s1")
     p2 = uiprefs.load_session_prefs("s2")
     assert (p1["mode"], p1["webSearch"], p1["deepThink"]) == ("hybrid", True, "max")
-    assert (p2["mode"], p2["docParse"], p2["webSearch"]) == ("vector", True, False)
+    assert (p2["mode"], p2["docParse"], p2["webSearch"]) == ("vector", True, True)
     assert p1["docParse"] is False
+
+
+def test_manual_off_keeps_while_others_default_on(store):
+    """某会话手动关闭联网搜索后仅该会话保持关闭；其余会话仍默认开启。"""
+    uiprefs.save_session_prefs("s1", {"webSearch": False})
+    assert uiprefs.load_session_prefs("s1")["webSearch"] is False
+    # 未保存过配置的会话（含后续新建）回落默认值：联网搜索默认开启
+    assert uiprefs.load_session_prefs("s2")["webSearch"] is True
+    assert uiprefs.load_session_prefs("new-session")["webSearch"] is True
 
 
 def test_partial_update_keeps_other_fields(store):

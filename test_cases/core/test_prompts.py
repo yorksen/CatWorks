@@ -118,6 +118,31 @@ def test_image_search_prompt_allows_reusing_history_refs():
     assert "把历史对话里看到的临时 URL 复制过来" not in p
 
 
+def test_file_naming_rule_in_base_prompt():
+    """落盘文件（含图片）命名要求进入系统提示词，禁止无意义名称。"""
+    p = prompts.SYSTEM_PROMPT_BASE
+    assert "文件命名要求" in p
+    assert "翘嘴鱼-侧视.png" in p
+    assert "img_1234" in p and "纯时间戳" in p
+
+
+def test_image_search_prompt_asks_for_meaningful_names():
+    """搜索图片作为资产长期保留时：先转存，再 rename_file 改名 + replace_text 同步引用。"""
+    p = prompts.SYSTEM_PROMPT_IMAGE_SEARCH
+    assert "转存后再规范图片文件名" in p
+    assert 'rename_file("images/<旧名>"' in p
+    assert "replace_text" in p
+
+
+def test_image_search_prompt_forbids_handwritten_asset_paths():
+    """写入图片必须用临时引用，禁止手写 images/xxx.png（否则不会转存、引用失效）。"""
+    p = prompts.SYSTEM_PROMPT_IMAGE_SEARCH
+    assert "严禁手写" in p
+    assert "禁止手写资产图片路径" in p
+    assert "本地图片不存在" in p          # 写入工具缺图提示的联动指引
+    assert "list_directory" in p          # 配图后自检
+
+
 def test_chat_preview_allowed_without_saving():
     """用户要求只在聊天里看时，允许贴完整图文且不受 5 行限制。"""
     p = prompts.SYSTEM_PROMPT_IMAGE_SEARCH
