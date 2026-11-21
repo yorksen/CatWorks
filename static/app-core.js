@@ -732,9 +732,11 @@ const TOOL_LABELS = {
   move_file: '移动文件', move_directory: '移动目录',
   // 局部编辑（只传差异，避免整篇重写）
   replace_text: '替换文本', insert_after: '锚点后插入',
-  insert_before: '锚点前插入',
+  insert_before: '锚点前插入', replace_lines: '按行替换',
+  patch_file: '批量编辑文件',
   // 读取（三类来源需区分显示）
   read_file: '读取资产文件',
+  read_lines: '按行读取文件',
   read_ext_file: '读取外部文件',
   read_kb_file: '读取知识库文件',
   // 统计字符数（三类来源需区分显示）
