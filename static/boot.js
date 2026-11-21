@@ -157,10 +157,13 @@ window.addEventListener('DOMContentLoaded', function () {
     return el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable);
   }
 
-  // 选区朗读要联动的顶部「阅读」按钮：编辑预览用 btnEditorTts，文档浏览用 btnDocTts
+  // 选区朗读要联动的顶部「阅读」按钮：按所在文档视图判断。
+  // 不能用 #docPreviewPane 判断——主文档页进入编辑预览后，预览面板也挂在主
+  // 文档页里，会误点亮编辑面板的隐藏按钮，可见按钮就不显示凹陷态。
   function _ttsCtxButton(box) {
-    const editor = box && box.closest ? box.closest('#docPreviewPane') : null;
-    return document.getElementById(editor ? 'btnEditorTts' : 'btnDocTts');
+    const editor = box && box.closest ? box.closest('#editorView') : null;
+    return document.getElementById(editor ? 'btnEditorTts' : 'btnDocTts') ||
+      document.getElementById('btnDocTts') || document.getElementById('btnEditorTts');
   }
   function _hasSelection(el) {
     if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'))
