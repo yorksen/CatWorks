@@ -17,7 +17,7 @@ _UI_PREFS_FILE = BASE / "Workspace" / "ui_prefs.json"
 # 输入区配置默认值（新增配置项在此登记默认值；前端 INPUT_PREF_FIELDS 同步登记控件）
 INPUT_PREF_DEFAULTS = {
     "mode": "none",
-    "webSearch": False,
+    "webSearch": True,
     "docParse": False,
     "ttsReply": False,
     "deepThink": "off",

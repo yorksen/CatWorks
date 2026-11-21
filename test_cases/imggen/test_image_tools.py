@@ -573,3 +573,13 @@ def test_image_gen_guide_content():
     assert "describe_image" in guide
     assert "images/" in guide and "10MB" in guide
     assert "临时" in guide and "session_ext_image" in guide
+
+
+def test_image_gen_guide_requires_meaningful_names():
+    """AC-53：指南要求落盘图片使用能体现内容的描述性文件名，禁止无意义名称。"""
+    from sources.imggen import tools
+
+    guide = tools.image_gen_guide.func()
+    assert "图片命名规则" in guide
+    assert "翘嘴鱼-侧视.png" in guide
+    assert "img_1234" in guide and "纯时间戳" in guide

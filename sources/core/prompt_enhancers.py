@@ -256,6 +256,7 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
 - 工具一览
 - 目录类：create_directory(path)｜delete_directory(path)｜rename_directory(path,new_name)｜copy_directory(path,target_dir="")｜move_directory(path,target_dir="")｜list_directory(path="")
 - 文件类：create_file(path,content)（新建，已存在则报错）｜write_file_content(path,content)（按路径覆盖，不存在则创建；**若目标是当前打开的编辑态文件则只写内存**）｜append_file_content(path,content)（在文件末尾追加，不存在则创建；**长文档分段写入用**）｜read_file(path,offset=0,limit=8000)（可分页读取，长文件按 offset 续读）｜count_file_chars(path)（只统计资产文件的总字符数/字数，不返回正文）｜rename_file(path,new_name)｜copy_file(path,target_dir="")｜move_file(path,target_dir="")｜delete_file(path)
+- 局部编辑类（只传差异、不传全文，改大文件优先用）：replace_text(path,old,new="",count=1)（精确字符串替换，count=1 要求唯一匹配、count=-1 替换全部、new 为空即删除）｜insert_after(path,anchor,content)（在唯一锚点字符串之后插入）｜insert_before(path,anchor,content)（在唯一锚点字符串之前插入）
 - 协同编辑/当前文件：get_current_asset_file()（返回 path/filename/editing/dirty，**不含内容**）｜list_unsaved_files()（列出当前会话所有已编辑未保存文件的相对路径）｜save_current_edit_file()（存档**当前打开的资产文件**，无需路径）｜save_asset_file(path)（存档**指定文件**：该文件有未保存内容才写盘，否则什么都不做；可存档任意文件）
 
 - 复制 / 移动规则（copy_*、move_*）
@@ -274,6 +275,12 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
 6. 用户要求存档某个指定路径的文件时：调用 save_asset_file(path)。
 7. 用户要求「保存所有文件」时：先 list_unsaved_files() 取全部未保存路径，再**逐个**调用 save_asset_file(path)（逐个调用，勿与 list_unsaved_files 同批并发发出）。
 8. 用户询问某个文件「有多少字 / 共多少字符」时：资产文件用 count_file_chars(path)；外部附件用 count_ext_file_chars(名称)；知识库文件用 count_kb_file_chars(名称)。只统计、不要为拿数字而整篇读取。
+
+- 局部编辑规则（修改已有文件，尤其是大文件时必读）
+1. 只改一处文字 / 一个参数值 / 一个术语 → 用 `replace_text(path, old, new)`，old 必须与原文逐字符一致（含空格、标点、全半角、换行）。count 默认 1 要求唯一匹配；匹配多处时报错并给出候选行号，此时请加长 old 或改用 count=-1 替换全部；new 留空即删除该片段。
+2. 在某小节 / 标题后新增一段 → 用 `insert_after(path, anchor, content)`；在某标题前插入 → 用 `insert_before(path, anchor, content)`。anchor 要求唯一匹配（建议取一整行），content 想独占一行就自行以「\n」开头（insert_after）或结尾（insert_before）。
+3. 这三个工具**只传差异、不传全文**，比「read_file 读全文 → write_file_content 写全文」省 token、少往返、不易错位；修改前先用 read_file 定位锚点，写入落点（内存 / 磁盘）同样由系统按编辑态自动判断，无需关心。
+4. 仅当要**整篇重写**或文件尚不存在时，才用 write_file_content / create_file；多处分散修改且想一次原子提交时，等后续 patch_file 工具上线前，可连续调用上述局部编辑工具逐处完成。
 
 - 长文档分段读写（内容较长时必读）
 1. 写入：预计正文超过阈值（约 3000 字符 / 2500 汉字）时**禁止在单次工具调用里写完**。先用 create_file 写入首段，再对**同一路径**多次调用 append_file_content 追加后续段落，按章节/段落等语义边界切分。注意 write_file_content 是**覆盖**语义，重复调用会冲掉前面内容，追加务必用 append_file_content。
@@ -339,6 +346,15 @@ _IMAGE_OPS_GUIDE = """【图像生成工具指南】
   4. 这样做比四次独立生成省 3/4 的算力，且四视角天然保持同一角色外观（独立生成易漂移）。
   5. 违反判断：当用户说「角色定妆」「角色设定」「character sheet」「turnaround」
      或同时列出多个方向（正面+侧面+背面 / 前+后+左+右）时，一律按本规则合成到一张图。
+
+- 图片命名规则（重要）
+1. 保存到资产目录时（generate_image / edit_image 的 path、save_image_to_assets 的
+   target_path），文件名必须能体现画面内容，如 "images/翘嘴鱼-侧视.png"、
+   "images/西湖-日落-海报.png"；严禁 img_1234、a1b2c3d4、随机串、纯时间戳等无意义名称。
+2. 名称保持简短（建议不超过 20 个汉字或 40 个字符），用「-」或「_」分词，保留正确
+   扩展名；同一主题多张图用序号区分，如 "翘嘴鱼-侧视-01.png"。
+3. 用户要求保存/留档时不要只传 "images/" 交给系统自动命名；仅当用户明确只要临时
+   预览、不落盘时才留空 path。
 
 - 参数格式
 1. prompt：直接写画面内容与风格要求，避免空泛；超过 5000 字符会被拒绝。

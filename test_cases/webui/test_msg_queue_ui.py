@@ -310,3 +310,12 @@ def test_deep_think_switch_allowed_while_inflight():
     assert "deepThink = ov && ov.deep_think ? ov.deep_think : currentDeepThink" in core
     # 入队按入队瞬间的档位写入队列条目快照
     assert "deep_think: typeof currentDeepThink !== 'undefined' ? currentDeepThink : 'off'" in queue
+
+
+def test_deep_think_tooltip_reflects_current_level():
+    """胶囊 tooltip 随档位更新并标明当前强度，窄屏收成圆钮时仍可辨认。"""
+    core = _core_js()
+    fn = core.split("function updateDeepThinkBtn", 1)[1].split("\n}", 1)[0]
+    assert "const levelText = DEEP_THINK_LABELS[currentDeepThink];" in fn
+    assert ("btn.title = '深度思考：当前' + levelText + '（点击循环切换：关闭→低→高→最高）';"
+            in fn)

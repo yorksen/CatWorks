@@ -3,8 +3,8 @@
 覆盖验收标准：
 - 选择 vector/hybrid/entity 模式时，模型可用工具中只出现对应的一个检索工具；
 - none 模式（无知识库）下工具列表不含任何检索工具；auto 模式包含全部三个；
-- 无论何种模式，get_current_datetime、mermaid_syntax、23 个文件操作工具与
-  3 个图像工具（图像指南/文生图/图生图）均可用；
+- 无论何种模式，get_current_datetime、mermaid_syntax、27 个文件操作工具（含局部编辑
+  replace_text / insert_after / insert_before）与图像/视频/媒体工具均可用；
 - 未知模式回退为 auto；
 - agent 缓存键包含 (web_search, mode)：同一组合复用已构建 agent，
   切换任一条件即重建（切换模式后首次问答使用新模式的工具集合）；
@@ -21,11 +21,13 @@ import pytest
 
 from sources.agents import react_agent as ra
 
-# 24 个文件操作工具（specs/大模型资产文件操作工具.md 与 specs/附件与引用上下文.md 工具清单）
+# 27 个文件操作工具（specs/大模型资产文件操作工具.md 与 specs/附件与引用上下文.md 工具清单，
+# 含局部编辑工具 replace_text / insert_after / insert_before）
 _FILEOPS_TOOL_NAMES = {
     "file_ops_guide",
     "create_directory", "delete_directory", "rename_directory",
     "create_file", "delete_file", "write_file_content", "append_file_content", "rename_file",
+    "replace_text", "insert_after", "insert_before",
     "copy_file", "copy_directory", "move_file", "move_directory",
     "list_directory", "read_file", "read_ext_file", "read_kb_file",
     "count_file_chars", "count_ext_file_chars", "count_kb_file_chars",

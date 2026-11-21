@@ -173,6 +173,34 @@ def test_session_files_original_preserved_after_migration(ctx):
     assert (uploads.SESSION_FILES_DIR / sid / key).exists()
 
 
+# ---- 写入后缺图自检（手写资产路径未转存时即时提醒）
+
+def test_write_warns_when_local_image_missing(ctx):
+    """手写不存在的 images/xxx.png：写入成功但结果附带缺图提醒，指引改用临时引用。"""
+    sid, root, _ = ctx
+    ret = tf.write_file_content.invoke(
+        {"path": "article.md", "content": "![图](images/翘嘴鱼-侧视.png)"})
+    assert "已写入文件" in ret
+    assert "本地图片不存在" in ret and "临时引用" in ret
+    assert (root / "article.md").is_file()
+
+
+def test_create_file_warns_when_local_image_missing(ctx):
+    """create_file 同样做缺图自检。"""
+    sid, root, _ = ctx
+    ret = tf.create_file.invoke(
+        {"path": "article.md", "content": "![图](images/不存在.png)"})
+    assert "已创建文件" in ret
+    assert "本地图片不存在" in ret
+
+
+def test_write_no_warning_when_image_exists(ctx):
+    """引用真实存在的资产图片（转存后）不附加缺图提醒。"""
+    sid, root, key = ctx
+    ret = tf.create_file.invoke({"path": "article.md", "content": _ref(sid, key)})
+    assert "本地图片不存在" not in ret
+
+
 # ---- 图片引用以「md 所在目录」为基准（Markdown 通用约定）
 
 def test_migrate_writes_images_next_to_md(ctx):
