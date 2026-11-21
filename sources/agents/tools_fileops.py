@@ -1,12 +1,13 @@
 #!/usr/bin/env python
 """tools_fileops.py — agent 的文件资产管理与协同编辑工具
 
-职责单一：定义 LLM 可调用的文件操作工具（27 个）与操作指南工具：
+职责单一：定义 LLM 可调用的文件操作工具（30 个）与操作指南工具：
   - 目录：create_directory / delete_directory / rename_directory
   - 文件：create_file / delete_file / write_file_content / append_file_content / rename_file
-  - 局部编辑：replace_text / insert_after / insert_before（只传差异，避免整篇重写）
+  - 局部编辑：replace_text / insert_after / insert_before / replace_lines / patch_file
+    （只传差异，避免整篇重写）
   - 复制/移动：copy_file / copy_directory / move_file / move_directory
-  - 查看：list_directory / read_file / read_ext_file / read_kb_file
+  - 查看：list_directory / read_file / read_lines / read_ext_file / read_kb_file
   - 统计：count_file_chars / count_ext_file_chars / count_kb_file_chars
   - 协同编辑：get_current_asset_file / list_unsaved_files / save_asset_file /
     save_current_edit_file
@@ -642,6 +643,236 @@ def insert_before(path: str, anchor: str, content: str) -> str:
     return _insert_text(path, anchor, content, after=False)
 
 
+def _text_lines(text: str):
+    """按行拆分正文（丢弃换行符），并返回文件主导换行符（\\r\\n / \\n）。"""
+    return text.splitlines(), ("\r\n" if "\r\n" in text else "\n")
+
+
+@tool
+def read_lines(path: str, start: int = 1, end: int = 0) -> str:
+    """按**行号**读取当前会话资产文件的内容（1-based，含首含尾），比字符 offset 更符合
+    「第几行」的直觉，便于配合 replace_lines / patch_file 做精确局部编辑。
+    path：文件的**完整相对路径**（如 "docs/设计.md"）。
+    start：起始行号（默认 1）。
+    end：结束行号（默认 0 表示读到文件末尾；超出总行数自动截断并提示实际总行数）。
+    返回每行形如「行号| 正文」；存在未保存的编辑缓存时优先返回缓存内容。
+    末尾附总行数与本次区间，便于继续分页读取。"""
+    if _get_assets_root() is None:
+        return "错误：未指定当前会话资产目录，无法操作。"
+    target, err = _resolve_write_target(path, require_exist=True)
+    if err:
+        return err
+    try:
+        root = _get_assets_root().resolve()
+        rel = target.relative_to(root).as_posix()
+        content = _read_asset_base(_get_session_id(), rel, target)
+        if content is None:
+            return f"错误：文件「{path}」无法读取。"
+        lines, _nl = _text_lines(content)
+        total = len(lines)
+        if total == 0:
+            return f"（文件为空：{rel}，共 0 行）"
+        s = _to_int(start, 1)
+        e = _to_int(end, 0)
+        if s < 1:
+            return "错误：start 必须 >= 1（行号从 1 开始）。"
+        if e != 0 and e < s:
+            return f"错误：end（{e}）不能小于 start（{s}）。"
+        if s > total:
+            return f"错误：起始行 {s} 超出文件总行数 {total}。"
+        truncated = e > total
+        if e == 0 or e > total:
+            e = total
+        body = "\n".join(f"{i}| {lines[i - 1]}" for i in range(s, e + 1))
+        tail = f"\n\n（共 {total} 行，本次读取第 {s}~{e} 行"
+        if e < total:
+            tail += f"，已截断；剩余可继续读 start={e + 1}"
+        elif truncated:
+            tail += f"，请求的 end 超出总行数，已截断到 {total}"
+        tail += "）"
+        return body + tail
+    except Exception as e:
+        return f"读取文件失败：{type(e).__name__}: {e}"
+
+
+@tool
+def replace_lines(path: str, start: int, end: int, content: str = "") -> str:
+    """按**行号区间**替换当前会话资产文件的内容（1-based，含首含尾），**只传差异、不传全文**，
+    适合「第 120~135 行整段换掉」这类需求，避免大文件整篇重写。
+    path：文件的**完整相对路径**（如 "docs/设计.md"）；建议先用 read_lines 确认行号。
+    start / end：替换区间的起止行号（end >= start；end 超出总行数按末行截断）。
+    content：替换后的新内容；为空字符串等价于删除该行区间；行数可与原区间不同。
+    写入落点由系统自动判断：目标存在未保存内容或处于编辑态时只更新内存（标记未保存，
+    保存后落盘），否则直接落盘；返回末尾带「（未保存，保存后落盘）」表示只写了内存。"""
+    s = _to_int(start, 0)
+    e = _to_int(end, 0)
+    if s < 1:
+        return "错误：start 必须 >= 1（行号从 1 开始）。"
+    if e < s:
+        return f"错误：end（{e}）不能小于 start（{s}）。"
+    target, err = _resolve_write_target(path, require_exist=True)
+    if err:
+        return err
+    root = _get_assets_root().resolve()
+    rel = target.relative_to(root).as_posix()
+    sid = _get_session_id()
+    base = _read_asset_base(sid, rel, target)
+    if base is None:
+        return f"错误：文件「{path}」无法读取。"
+    raw = base.splitlines(keepends=True)
+    total = len(raw)
+    if total == 0:
+        return "错误：文件为空，无可替换的行。"
+    if s > total:
+        return f"错误：起始行 {s} 超出文件总行数 {total}。"
+    if e > total:
+        e = total
+    nl = "\r\n" if "\r\n" in base else "\n"
+    before = [x.rstrip("\r\n") for x in raw[:s - 1]]
+    after = [x.rstrip("\r\n") for x in raw[e:]]
+    new_lines = content.splitlines() if content else []
+    new_content = nl.join(before + new_lines + after)
+    if base.endswith(("\n", "\r")):
+        new_content += nl
+    disk_msg = (f"已替换行区间：{rel}（第 {s}~{e} 行 → {len(new_lines)} 行，"
+                f"原 {e - s + 1} 行，本次 {len(content)} 字符）")
+    return _commit_edit(rel, target, new_content, root, sid, "replace_lines", disk_msg)
+
+
+def _patch_line_offsets(raw):
+    """raw 为 splitlines(keepends=True) 结果：offs[k] 为第 k+1 行起始偏移。"""
+    offs = [0]
+    acc = 0
+    for ln in raw:
+        acc += len(ln)
+        offs.append(acc)
+    return offs
+
+
+@tool
+def patch_file(path: str, diffs: list) -> str:
+    """一次性提交**多处局部修改**（批量原子编辑），只传差异、不传全文，适合一篇文档多处小改。
+    path：文件的**完整相对路径**（如 "docs/设计.md"）。
+    diffs：操作数组，每项按 op 区分必填字段：
+      - {"op":"replace","old":"旧片段","new":"新片段"}：唯一匹配后替换（new 省略即删除）；
+      - {"op":"delete","old":"旧片段"}：删除唯一匹配的片段；
+      - {"op":"insert_after","anchor":"唯一锚点","content":"插入内容"}：锚点后插入；
+      - {"op":"insert_before","anchor":"唯一锚点","content":"插入内容"}：锚点前插入；
+      - {"op":"replace_lines","start":120,"end":135,"content":"整段新内容"}：按行号区间替换
+        （1-based 含首含尾；content 为空等价删除该区间）。
+    任一操作失败（锚点 0 处/多处、行号越界、区间重叠）→ **整体回滚**，文件保持原样，
+    返回失败项序号与原因。内部按位置从后往前应用，前面的改动不会顶偏后面的位置。
+    写入落点与 replace_text 一致：存在未保存内容或处于编辑态时只更新内存（标记未保存，
+    保存后落盘），否则直接落盘。返回每项操作的行号与改动字符数。"""
+    if isinstance(diffs, str):
+        try:
+            diffs = json.loads(diffs)
+        except Exception:
+            return "错误：diffs 必须是操作数组（JSON 数组文本或列表）。"
+    if not isinstance(diffs, list):
+        return "错误：diffs 必须是操作数组。"
+    if not diffs:
+        return "无操作：diffs 为空，文件未改动。"
+    target, err = _resolve_write_target(path, require_exist=True)
+    if err:
+        return err
+    root = _get_assets_root().resolve()
+    rel = target.relative_to(root).as_posix()
+    sid = _get_session_id()
+    base = _read_asset_base(sid, rel, target)
+    if base is None:
+        return f"错误：文件「{path}」无法读取。"
+    raw = base.splitlines(keepends=True)
+    total = len(raw)
+    offs = _patch_line_offsets(raw)
+
+    ops = []  # (start, end, repl, label)
+    for i, item in enumerate(diffs):
+        if not isinstance(item, dict):
+            return f"错误：第 {i} 项操作格式非法（应为对象）。文件未改动（原子回滚）。"
+        op = str(item.get("op", "")).strip().lower()
+        try:
+            if op in ("replace", "delete"):
+                old = item.get("old", "")
+                if not isinstance(old, str) or not old:
+                    raise ValueError("old 必须是字符串且不能为空")
+                new = "" if op == "delete" else item.get("new", "") or ""
+                if not isinstance(new, str):
+                    raise ValueError("new 必须是字符串")
+                hits = _find_all(base, old)
+                if not hits:
+                    raise ValueError("未找到 old 匹配片段（请检查空格/标点/全半角/换行）")
+                if len(hits) > 1:
+                    lines = sorted({_line_of(base, h) for h in hits})
+                    raise ValueError(f"old 匹配到 {len(hits)} 处（行 {lines}），请加长使其唯一")
+                idx = hits[0]
+                ops.append((idx, idx + len(old), new,
+                            f"{op} 行 {_line_of(base, idx)}（-{len(old)}/+{len(new)} 字符）"))
+            elif op in ("insert_after", "insert_before"):
+                anchor = item.get("anchor", "")
+                if not isinstance(anchor, str) or not anchor:
+                    raise ValueError("anchor 必须是字符串且不能为空")
+                content = item.get("content", "") or ""
+                if not isinstance(content, str):
+                    raise ValueError("content 必须是字符串")
+                hits = _find_all(base, anchor)
+                if not hits:
+                    raise ValueError("未找到 anchor 匹配片段（请检查空格/标点/全半角/换行）")
+                if len(hits) > 1:
+                    lines = sorted({_line_of(base, h) for h in hits})
+                    raise ValueError(f"anchor 匹配到 {len(hits)} 处（行 {lines}），请加长使其唯一")
+                idx = hits[0] + (len(anchor) if op == "insert_after" else 0)
+                pos = "锚点后" if op == "insert_after" else "锚点前"
+                ops.append((idx, idx, content,
+                            f"{op} {pos} 行 {_line_of(base, hits[0])}（+{len(content)} 字符）"))
+            elif op == "replace_lines":
+                s = _to_int(item.get("start"), 0)
+                e = _to_int(item.get("end"), 0)
+                if s < 1:
+                    raise ValueError("start 必须 >= 1（行号从 1 开始）")
+                if e < s:
+                    raise ValueError(f"end（{e}）不能小于 start（{s}）")
+                if s > total:
+                    raise ValueError(f"起始行 {s} 超出文件总行数 {total}")
+                if e > total:
+                    e = total
+                content = item.get("content", "") or ""
+                if not isinstance(content, str):
+                    raise ValueError("content 必须是字符串")
+                start_off = offs[s - 1]
+                end_off = offs[e] if e < len(offs) else len(base)
+                # 原区间以换行结尾时，新内容若未以换行结尾则补一个，保证后续内容独立成行
+                if content and not content.endswith("\n") and base[end_off - 1:end_off] == "\n":
+                    content += "\n"
+                ops.append((start_off, end_off, content,
+                            f"replace_lines 第 {s}~{e} 行（-{end_off - start_off}/+{len(content)} 字符）"))
+            else:
+                raise ValueError(f"不支持的 op「{op}」")
+        except ValueError as ex:
+            return f"错误：第 {i} 项操作失败：{ex}。文件未改动（原子回滚）。"
+
+    # 区间重叠/位置冲突校验（插入点为零宽区间）
+    max_end = -1
+    max_end_i = -1
+    for i in sorted(range(len(ops)), key=lambda k: ops[k][0]):
+        s0, e0 = ops[i][0], ops[i][1]
+        if s0 < max_end:
+            return (f"错误：第 {i} 项与第 {max_end_i} 项操作区间重叠/位置冲突。"
+                    "文件未改动（原子回滚）。")
+        if e0 > max_end:
+            max_end, max_end_i = e0, i
+
+    # 从后往前应用，位置偏移互不影响；同位置插入按 diffs 数组顺序生效
+    new_content = base
+    for i in sorted(range(len(ops)), key=lambda k: (ops[k][0], k), reverse=True):
+        s0, e0, repl, _label = ops[i]
+        new_content = new_content[:s0] + repl + new_content[e0:]
+
+    summary = [f"已应用 {len(ops)} 处修改：{rel}"]
+    summary += [f"- [{i}] {ops[i][3]}" for i in range(len(ops))]
+    return _commit_edit(rel, target, new_content, root, sid, "patch_file", "\n".join(summary))
+
+
 @tool
 def rename_file(path: str, new_name: str) -> str:
     """重命名当前会话资产目录下的文件。
@@ -1151,8 +1382,9 @@ FILEOPS_TOOLS = [
     create_directory, delete_directory, rename_directory,
     create_file, delete_file, write_file_content, append_file_content, rename_file,
     replace_text, insert_after, insert_before,
+    replace_lines, patch_file,
     copy_file, copy_directory, move_file, move_directory,
-    list_directory, read_file, read_ext_file, read_kb_file,
+    list_directory, read_file, read_lines, read_ext_file, read_kb_file,
     count_file_chars, count_ext_file_chars, count_kb_file_chars,
     get_current_asset_file, list_unsaved_files, save_asset_file,
     save_current_edit_file,

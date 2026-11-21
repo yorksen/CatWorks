@@ -101,11 +101,14 @@ a1b2c3d4、随机串、纯数字、纯时间戳等无意义文件名。
 - `write_file_content(path, content)`      写入（覆盖）文件。**由系统自动分流**：若目标正是当前打开的**编辑态**文件，则只写内存、不落盘；否则直接写入磁盘。
 - `replace_text(path, old, new="", count=1)`  精确字符串替换（只传差异，不传全文）：count=1 要求唯一匹配、count=-1 替换全部、new 为空即删除。**同样由系统自动分流**：编辑态只写内存，非编辑态直接落盘。
 - `insert_after(path, anchor, content)` / `insert_before(path, anchor, content)`  在唯一锚点字符串之后/之前插入内容（不删原文）。**同样由系统自动分流**。
+- `read_lines(path, start=1, end=0)`       按行号读取（1-based，含首含尾），返回「行号| 正文」，配合行号编辑定位。
+- `replace_lines(path, start, end, content="")`  按行号区间替换（content 为空即删除该区间）。**同样由系统自动分流**。
+- `patch_file(path, diffs)`                一次提交多处局部修改（diffs 每项 op 为 replace / delete / insert_after / insert_before / replace_lines），任一操作失败整体回滚。**同样由系统自动分流**。
 - `save_asset_file(path)`                 将**指定文件**的内存（未保存）内容写入磁盘（存档）：该文件存在未保存内容才写盘，否则什么都不做（可存档任意文件，不限于当前打开的）
 - `save_current_edit_file()`              将**当前会话打开的资产文件**的未保存内容写入磁盘（存档），无需路径；保存后该文件与所在会话的未保存星号自动清除
 
 规则：
-- 当用户提到「当前文件」「这个文件」「正在编辑的文件」并要求修改时，先调用 `get_current_asset_file` 确认文件并取 **path** 字段：若只是**改一两处文字 / 参数 / 在某处插入段落**，优先用 `replace_text` / `insert_after` / `insert_before`（只传差异，锚点先用 `read_file` 定位）；只有**整篇重写**时才用 `write_file_content(path, 完整内容)`。
+- 当用户提到「当前文件」「这个文件」「正在编辑的文件」并要求修改时，先调用 `get_current_asset_file` 确认文件并取 **path** 字段：若只是**改一两处文字 / 参数 / 在某处插入段落**，优先用 `replace_text` / `insert_after` / `insert_before`（只传差异，锚点先用 `read_file` 定位）；按行号改一段用 `read_lines` 定位 + `replace_lines`；同一文件多处分散修改用 `patch_file` 一次原子提交；只有**整篇重写**时才用 `write_file_content(path, 完整内容)`。
 - **当用户要求「保存/存档当前编辑内容」「保存这个文件」时**：直接调用 `save_current_edit_file()`（无需先取路径）。
 - **当用户要求存档某个指定路径的文件时**：调用 `save_asset_file(path)`。
 - **当用户要求「保存所有文件」「保存全部未保存文件」「把改过的都存档」时**：先调用 `list_unsaved_files` 获取全部未保存文件的相对路径，再对每个路径**逐个**调用 `save_asset_file(path)`（逐个调用，不要与 `list_unsaved_files` 同批并发发出）；若列表为空则告知用户当前没有未保存文件。

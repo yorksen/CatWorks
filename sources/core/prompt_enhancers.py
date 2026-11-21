@@ -256,7 +256,7 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
 - 工具一览
 - 目录类：create_directory(path)｜delete_directory(path)｜rename_directory(path,new_name)｜copy_directory(path,target_dir="")｜move_directory(path,target_dir="")｜list_directory(path="")
 - 文件类：create_file(path,content)（新建，已存在则报错）｜write_file_content(path,content)（按路径覆盖，不存在则创建；**若目标是当前打开的编辑态文件则只写内存**）｜append_file_content(path,content)（在文件末尾追加，不存在则创建；**长文档分段写入用**）｜read_file(path,offset=0,limit=8000)（可分页读取，长文件按 offset 续读）｜count_file_chars(path)（只统计资产文件的总字符数/字数，不返回正文）｜rename_file(path,new_name)｜copy_file(path,target_dir="")｜move_file(path,target_dir="")｜delete_file(path)
-- 局部编辑类（只传差异、不传全文，改大文件优先用）：replace_text(path,old,new="",count=1)（精确字符串替换，count=1 要求唯一匹配、count=-1 替换全部、new 为空即删除）｜insert_after(path,anchor,content)（在唯一锚点字符串之后插入）｜insert_before(path,anchor,content)（在唯一锚点字符串之前插入）
+- 局部编辑类（只传差异、不传全文，改大文件优先用）：replace_text(path,old,new="",count=1)（精确字符串替换，count=1 要求唯一匹配、count=-1 替换全部、new 为空即删除）｜insert_after(path,anchor,content)（在唯一锚点字符串之后插入）｜insert_before(path,anchor,content)（在唯一锚点字符串之前插入）｜read_lines(path,start=1,end=0)（按行号读取，返回「行号| 正文」）｜replace_lines(path,start,end,content="")（按行号区间替换，content 为空即删除该区间）｜patch_file(path,diffs)（一次提交多处修改，任一失败整体回滚）
 - 协同编辑/当前文件：get_current_asset_file()（返回 path/filename/editing/dirty，**不含内容**）｜list_unsaved_files()（列出当前会话所有已编辑未保存文件的相对路径）｜save_current_edit_file()（存档**当前打开的资产文件**，无需路径）｜save_asset_file(path)（存档**指定文件**：该文件有未保存内容才写盘，否则什么都不做；可存档任意文件）
 
 - 复制 / 移动规则（copy_*、move_*）
@@ -279,8 +279,10 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
 - 局部编辑规则（修改已有文件，尤其是大文件时必读）
 1. 只改一处文字 / 一个参数值 / 一个术语 → 用 `replace_text(path, old, new)`，old 必须与原文逐字符一致（含空格、标点、全半角、换行）。count 默认 1 要求唯一匹配；匹配多处时报错并给出候选行号，此时请加长 old 或改用 count=-1 替换全部；new 留空即删除该片段。
 2. 在某小节 / 标题后新增一段 → 用 `insert_after(path, anchor, content)`；在某标题前插入 → 用 `insert_before(path, anchor, content)`。anchor 要求唯一匹配（建议取一整行），content 想独占一行就自行以「\n」开头（insert_after）或结尾（insert_before）。
-3. 这三个工具**只传差异、不传全文**，比「read_file 读全文 → write_file_content 写全文」省 token、少往返、不易错位；修改前先用 read_file 定位锚点，写入落点（内存 / 磁盘）同样由系统按编辑态自动判断，无需关心。
-4. 仅当要**整篇重写**或文件尚不存在时，才用 write_file_content / create_file；多处分散修改且想一次原子提交时，等后续 patch_file 工具上线前，可连续调用上述局部编辑工具逐处完成。
+3. 这些工具**只传差异、不传全文**，比「read_file 读全文 → write_file_content 写全文」省 token、少往返、不易错位；修改前先用 read_file / read_lines 定位锚点或行号，写入落点（内存 / 磁盘）同样由系统按编辑态自动判断，无需关心。
+4. 需要按行号操作（如「第 120~135 行整段替换 / 删掉第 8~10 行」）→ 先用 `read_lines(path, start, end)` 看清行号与内容，再用 `replace_lines(path, start, end, content)`；行号 1-based、含首含尾，content 留空即删除该区间。
+5. 同一文件有多处分散修改 → 优先用 `patch_file(path, diffs)` 一次原子提交；diffs 每项 op 可为 replace / delete / insert_after / insert_before / replace_lines。任一操作失败（锚点不唯一、行号越界、区间重叠）整体回滚、文件不变，按返回的失败项序号修正后重试。
+6. 仅当要**整篇重写**或文件尚不存在时，才用 write_file_content / create_file。
 
 - 长文档分段读写（内容较长时必读）
 1. 写入：预计正文超过阈值（约 3000 字符 / 2500 汉字）时**禁止在单次工具调用里写完**。先用 create_file 写入首段，再对**同一路径**多次调用 append_file_content 追加后续段落，按章节/段落等语义边界切分。注意 write_file_content 是**覆盖**语义，重复调用会冲掉前面内容，追加务必用 append_file_content。
