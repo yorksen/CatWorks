@@ -62,7 +62,9 @@ def test_selection_read_stops_other_playback_first():
 def test_selection_reading_presses_top_button_and_click_stops():
     """选区朗读期间顶部「阅读」按钮呈凹陷态，点击即停止当前朗读。"""
     assert "function _ttsCtxButton(box)" in BOOT_JS
-    assert "return document.getElementById(editor ? 'btnEditorTts' : 'btnDocTts');" in BOOT_JS
+    # 按所在文档视图判断：主文档页（含其编辑预览）用 btnDocTts，编辑面板用 btnEditorTts
+    assert "const editor = box && box.closest ? box.closest('#editorView') : null;" in BOOT_JS
+    assert "return document.getElementById(editor ? 'btnEditorTts' : 'btnDocTts') ||" in BOOT_JS
     # 选区朗读传入按钮，run/stopAll 按会话绑定的按钮点亮与复位凹陷态
     assert "run('selection', segments, { button: button || null });" in TTS_JS
     assert "if (session.button) setDocButton(session.button, true);" in TTS_JS
