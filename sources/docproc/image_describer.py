@@ -76,7 +76,7 @@ class ImageDescriber:
         if vc["provider"] == "local":
             ok, text = self._call_local_vision(vc, image_path, blob, prompt)
         else:
-            ok, text = self._call_dashscope_vision(vc, image_path, prompt)
+            ok, text = self._call_dashscope_vision(vc, image_path, blob, prompt)
         if not ok:
             return text  # 失败说明（带星号），不写缓存
         desc = text
@@ -88,11 +88,18 @@ class ImageDescriber:
         return desc
 
     @staticmethod
-    def _call_dashscope_vision(vc, image_path, prompt):
-        """DashScope 云端视觉模型：返回 (是否成功, 文本)。"""
+    def _call_dashscope_vision(vc, image_path, blob, prompt):
+        """DashScope 云端视觉模型：返回 (是否成功, 文本)。
+
+        图片以 base64 data URL 内联上传：云端服务无法读取本地 file:// 路径，
+        直接传本地 URI 会报 "The file ... is not exists"。
+        """
         if not (vc.get("api_key") or dashscope.api_key):
             return False, "*（未设置 DASHSCOPE_API_KEY，无法生成图片描述）*"
         dashscope.api_key = vc["api_key"] or dashscope.api_key
+        mime = ImageDescriber._MIME_TYPES.get(
+            Path(image_path).suffix.lower(), "image/png")
+        data_url = f"data:{mime};base64,{base64.b64encode(blob).decode('ascii')}"
 
         def _call():
             return MultiModalConversation.call(
@@ -100,7 +107,7 @@ class ImageDescriber:
                 messages=[{
                     "role": "user",
                     "content": [
-                        {"image": Path(image_path).resolve().as_uri()},
+                        {"image": data_url},
                         {"text": prompt},
                     ],
                 }],

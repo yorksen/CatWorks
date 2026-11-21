@@ -346,6 +346,24 @@ def test_stream_tool_call_input_summary(monkeypatch):
                                   "ratio": "16:9", "first_frame": "img_red.png"}}}
         yield {"event": "on_tool_start", "name": "merge_videos",
                "data": {"input": {"sources": ["seg_002.mp4", "seg_001.mp4"]}}}
+        # 识图类工具：参数名是 reference，气泡需显示识的是哪张图片
+        yield {"event": "on_tool_start", "name": "describe_image",
+               "data": {"input": {"reference": "images/cat.png", "question": "图里有什么"}}}
+        yield {"event": "on_tool_start", "name": "get_image_info",
+               "data": {"input": {"reference": "images/翘嘴鱼-侧视.png"}}}
+        # 其它工具关键参数：图类型 / 复制目标 / 媒体源与输出 / 批量编辑处数 / 未知工具回退
+        yield {"event": "on_tool_start", "name": "mermaid_syntax",
+               "data": {"input": {"diagram_type": "flowchart"}}}
+        yield {"event": "on_tool_start", "name": "copy_file",
+               "data": {"input": {"path": "a.md", "target_dir": "docs"}}}
+        yield {"event": "on_tool_start", "name": "split_audio",
+               "data": {"input": {"source": "audio.mp3", "path": "seg_1.mp3",
+                                  "segment_seconds": 60}}}
+        yield {"event": "on_tool_start", "name": "patch_file",
+               "data": {"input": {"path": "a.md",
+                                  "diffs": [{"op": "replace"}, {"op": "delete"}]}}}
+        yield {"event": "on_tool_start", "name": "unknown_tool",
+               "data": {"input": {"foo": "bar"}}}
 
     agent = _FakeStreamAgent(_events)
     monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
@@ -377,6 +395,16 @@ def test_stream_tool_call_input_summary(monkeypatch):
     assert "full_input" not in events[0]
     assert inputs[6] == "一只橘猫走过绿荫街道"          # 生成类工具回退取 prompt
     assert inputs[7] == "长" * 60                    # prompt 摘要截断至 60 字符
+    # 识图类工具取 reference，气泡能看出识的是哪个图片文件
+    assert inputs[10] == "images/cat.png"
+    assert inputs[11] == "images/翘嘴鱼-侧视.png"
+    # 其它工具的关键参数也要出现在气泡里
+    assert inputs[9] == "素材 2 个：seg_002.mp4、seg_001.mp4"
+    assert inputs[12] == "flowchart"                  # mermaid_syntax 取 diagram_type
+    assert inputs[13] == "a.md → docs"                # 复制附目标目录
+    assert inputs[14] == "audio.mp3 → seg_1.mp3"      # 媒体处理取 source 并附输出
+    assert inputs[15] == "a.md 共 2 处修改"             # patch_file 附操作处数
+    assert inputs[16] == "bar"                        # 未知工具回退首个短字符串参数
 
 
 def test_stream_tool_result_output_truncated_and_blocks_joined(monkeypatch):

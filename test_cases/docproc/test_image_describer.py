@@ -99,6 +99,21 @@ class TestDescribe:
         assert cache_file.is_file()
         assert len(json.loads(cache_file.read_text(encoding="utf-8"))) == 1
 
+    def test_dashscope_sends_base64_data_url(self, tmp_path, monkeypatch, describer):
+        """云端视觉模型无法读本地路径：图片必须以 data URL 内联上传。"""
+        monkeypatch.setattr(app_core, "get_vision_config",
+                            lambda: _dashscope_config())
+        calls = []
+        monkeypatch.setattr(image_describer.MultiModalConversation, "call",
+                            lambda **kw: (calls.append(kw), _dashscope_ok("一只猫"))[1])
+        img = tmp_path / "b.jpg"
+        img.write_bytes(b"fake-jpeg")
+
+        assert describer.describe(img, b"fake-jpeg") == "一只猫"
+        image_arg = calls[0]["messages"][0]["content"][0]["image"]
+        assert image_arg.startswith("data:image/jpeg;base64,")
+        assert "file://" not in image_arg
+
     def test_second_describe_hits_cache_without_model_call(
             self, tmp_path, monkeypatch, describer):
         """相同图片二次重建命中缓存，不重复调用视觉模型。"""
