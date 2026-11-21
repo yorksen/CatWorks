@@ -292,13 +292,18 @@
   .doc-editor-wrap { position: relative; max-width: 1000px; margin: 0 auto; padding: 18px 24px 60px; }
   /* 拖拽外部图片/资产图片到编辑框时的落点提示：仅描边与浅底，不改变布局、不遮挡文本 */
   .doc-editor-wrap.img-drop-over { outline: 2px dashed #667eea; outline-offset: -2px; background: rgba(102, 126, 234, .06); }
+  /* 透明 textarea 与语法高亮层的共享排版基准：字体族、字号、行高、字距、连字任一不同，
+     两层字宽或换行位置就会不同，表现为「光标在一处、输入字符落在另一处」。这条是唯一
+     来源，两层不得再各写一份 font 简写，需要调整字号/行高时只改这里。 */
+  :is(.doc-editor, .hl-backdrop) { font: 13px/1.7 "SF Mono", Menlo, Consolas, "PingFang SC", monospace; letter-spacing: 0; word-spacing: 0; font-kerning: none; font-variant-ligatures: none; tab-size: 4; }
   /* 编辑框无边框（含聚焦态），避免灰框与蓝色高亮框分散阅读；高亮层同步去掉边框
      以保持与透明 textarea 的文字像素对齐 */
-  .doc-editor { width: 100%; box-sizing: border-box; min-height: calc(100% - 150px); padding: 14px 16px; border: none; font: 13px/1.7 "SF Mono", Menlo, Consolas, "PingFang SC", monospace; color: #1f2937; resize: vertical; outline: none; tab-size: 4; }
-  /* 上面的 is-mac 表单控件继承 body 字体规则特异性更高，会覆盖 .doc-editor 的等宽 font
-     简写：透明 textarea 用比例字体排版，而语法高亮层用等宽字体，换行位置不同，
-     导致光标与可见文字错位。这里以更高特异性补回等宽字体（仅字体族，字号/行高仍来自简写）。 */
-  html.is-mac textarea.doc-editor { font-family: "SF Mono", Menlo, Consolas, "PingFang SC", monospace; }
+  .doc-editor { width: 100%; box-sizing: border-box; min-height: calc(100% - 150px); padding: 14px 16px; border: none; color: #1f2937; resize: vertical; outline: none; }
+  /* 表单控件字体不走普通元素继承：macOS 下全局 `html.is-mac textarea { font-family: inherit }`
+     （特异性 0,1,2）会把 textarea 变成比例字体；Windows 部分 UA 组合也会改写表单字体。
+     用 :root 把特异性提到 0,2,1，在所有平台都把等宽字体族补回（字号/行高仍来自上面的
+     共享规则），避免只修好 macOS、Windows 仍残留比例字体排版。 */
+  :root textarea.doc-editor { font-family: "SF Mono", Menlo, Consolas, "PingFang SC", monospace; }
   /* 编辑态：编辑区填满视口剩余高度，底部留 15px 视觉间距（随缩放补偿）。
      编辑态必须清掉基础规则的 margin:0 auto：flex 纵向容器里左右方向为交叉轴，
      自动外边距会吸收剩余空间并让子项按内容宽度收缩（工具条/编辑框只剩很窄一条），
@@ -318,7 +323,11 @@
   .doc-editor-wrap.previewing .doc-preview-pane { display: block; }
   /* Markdown 语法高亮：透明 textarea 叠加在等高的高亮 pre 上，滚动/字体完全对齐 */
   .hl-box { position: relative; }
-  .hl-backdrop { position: absolute; inset: 0; margin: 0; padding: 14px 16px; border: none; border-radius: 8px; box-sizing: border-box; overflow: hidden; pointer-events: none; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; font: 13px/1.7 "SF Mono", Menlo, Consolas, "PingFang SC", monospace; tab-size: 4; color: #4b5563; background: transparent; }
+  /* 透明 textarea 有纵向滚动条时会占掉内容宽度（Windows 经典滚动条/自定义 8px 滚动条），
+     绝对定位的高亮层没有滚动条，两层每行可用宽度相差一个滚动条宽度，换行点逐行偏移并
+     累积成「光标领先/落后文字若干字符」。--doc-sbw 由 doc-editor.js 实测滚动条宽度后写入，
+     高亮层右侧补同等内边距，使两层换行点重新一致（无滚动条时为 0，macOS 覆盖式不受影响）。 */
+  .hl-backdrop { position: absolute; inset: 0; margin: 0; padding: 14px calc(16px + var(--doc-sbw, 0px)) 14px 16px; border: none; border-radius: 8px; box-sizing: border-box; overflow: hidden; pointer-events: none; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; color: #4b5563; background: transparent; }
   /* 内层 <code> 会被 UA 样式强制为 generic monospace（与 textarea 的 SF Mono 栈不同，
      字宽与换行位置有微小差异），导致高亮文字与 textarea 光标错位；令其完全继承外层 pre 排版 */
   .hl-backdrop code { font: inherit; }
@@ -346,14 +355,17 @@
   .md-tp-cell { width: 18px; height: 18px; box-sizing: border-box; border: 1px solid #d4d9e4; border-radius: 3px; background: #f7f8fc; cursor: pointer; transition: background .08s, border-color .08s; }
   .md-tp-cell.on { border-color: #667eea; background: #dfe4ff; }
   .md-tp-label { margin-top: 6px; text-align: center; font-size: 12px; color: #5b6678; line-height: 1.4; }
-  .mh-heading { color: #111827; font-weight: 700; }
+  /* 高亮层只允许改颜色与绘制效果，禁止改任何影响字形宽度的属性（font-family / font-weight /
+     font-size / letter-spacing）：高亮层宽度必须与透明 textarea 逐像素一致。加粗若用
+     font-weight:700，Windows 下粗体回退字形与 textarea 常规字重的字宽不一致，换行点会偏移并
+     累积成约一个字符的错位；这里用 text-stroke 描边加粗，视觉加粗但不改变字距。 */
+  .mh-heading { color: #111827; -webkit-text-stroke: .4px currentColor; }
   .mh-hash { color: #667eea; }
-  .mh-strong { color: #111827; font-weight: 700; }
+  .mh-strong { color: #111827; -webkit-text-stroke: .4px currentColor; }
   .mh-em { font-style: italic; color: #374151; }
-  .mh-codeinline { color: #be185d; font-family: "SF Mono", Menlo, Consolas, monospace; }
+  .mh-codeinline { color: #be185d; }
   .mh-code { color: #475569; }
   .mh-fence { color: #8b5cf6; }
-  .mh-code, .mh-fence { font-family: "SF Mono", Menlo, Consolas, monospace; }
   .mh-link { color: #2563eb; }
   .mh-quote { color: #9ca3af; }
   .mh-list { color: #667eea; }

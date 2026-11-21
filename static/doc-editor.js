@@ -137,17 +137,21 @@ function _highlightMdSource(src) {
         const i = stash.length; stash.push('<span class="mh-link">' + m + '</span>');
         return '\u0000' + i + '\u0000';
       });
+    // 行内加粗/斜体只套 span（颜色 + 描边），不改变字宽，保证与 textarea 排版一致；
+    // 普通行、引用行、列表行都要处理——此前只有普通行走这段，列表/引用里的 **加粗** 会原样显示星号
+    const emphasize = s => s
+      .replace(/\*\*([^*\n]+)\*\*/g, '<span class="mh-strong">$&</span>')
+      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<span class="mh-em">*$2*</span>');
     if (/^#{1,6}\s/.test(h)) {
       h = h.replace(/^(#{1,6})(\s.*)$/, '<span class="mh-hash">$1</span><span class="mh-heading">$2</span>');
     } else if (/^\s*&gt;\s?/.test(h)) {
-      h = h.replace(/^(\s*&gt;)/, '<span class="mh-quote">$1</span>');
+      h = emphasize(h.replace(/^(\s*&gt;)/, '<span class="mh-quote">$1</span>'));
     } else if (/^\s*([-*+]|\d+\.)\s+/.test(h)) {
-      h = h.replace(/^(\s*)([-*+]|\d+\.)(\s+)/, '$1<span class="mh-list">$2</span>$3');
+      h = emphasize(h.replace(/^(\s*)([-*+]|\d+\.)(\s+)/, '$1<span class="mh-list">$2</span>$3'));
     } else if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(h)) {
       h = '<span class="mh-hr">' + h + '</span>';
     } else {
-      h = h.replace(/\*\*([^*\n]+)\*\*/g, '<span class="mh-strong">$&</span>')
-           .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<span class="mh-em">*$2*</span>');
+      h = emphasize(h);
     }
     h = h.replace(/\u0000(\d+)\u0000/g, (_, i) => stash[Number(i)]);
     out += '<div>' + h + '</div>';
@@ -156,14 +160,31 @@ function _highlightMdSource(src) {
 }
 
 // ===== md 编辑工具条（Word 风格）与撤销/重做 =====
+// 高亮层与透明 textarea 的每行可用宽度必须一致：textarea 出现纵向滚动条时会占掉内容
+// 宽度（Windows 经典滚动条 / 全局自定义 8px 滚动条），而绝对定位的高亮层没有滚动条，
+// 两层换行点逐行错开并累积成「光标领先可见文字若干字符」（Windows 明显，macOS 覆盖式
+// 滚动条不占宽所以无感）。把实测滚动条宽度写进 --doc-sbw，由 .hl-backdrop 的右内边距补偿。
+function _syncDocEditorGutter(ta) {
+  const box = ta.parentElement;
+  if (!box) return;
+  const sbw = Math.max(0, ta.offsetWidth - ta.clientWidth);
+  if (box._docSbw === sbw) return;
+  box._docSbw = sbw;
+  box.style.setProperty('--doc-sbw', sbw + 'px');
+}
 function _syncDocEditorHl() {
   const ta = document.getElementById('docEditor');
   const hl = document.getElementById('docEditorHl');
   if (!ta || !hl) return;
+  _syncDocEditorGutter(ta);
   hl.innerHTML = _highlightMdSource(ta.value);
   hl.parentElement.scrollTop = ta.scrollTop;
   hl.parentElement.scrollLeft = ta.scrollLeft;
 }
+// 窗口缩放/面板调宽会改变换行与滚动条有无，编辑态下重新对齐两层
+window.addEventListener('resize', () => {
+  if (document.getElementById('docEditor')) _syncDocEditorHl();
+});
 
 function _mdSvg(inner) {
   return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + '</svg>';
@@ -1117,7 +1138,8 @@ function _setDocPreview(on) {
     previewBtn.setAttribute('aria-pressed', 'false');
     // 回到源码编辑态：焦点还给编辑框，便于继续键入
     const ta = document.getElementById('docEditor');
-    if (ta) ta.focus();
+    // 预览期间高亮层 display:none，滚动条宽度测不到；重新显示后立即重测并对齐两层
+    if (ta) { _syncDocEditorHl(); ta.focus(); }
   }
   // 预览态显示缩放按钮并只缩放预览面板；退回源码编辑态时按钮重新隐藏
   _applyDocZoom(ctx);
