@@ -958,6 +958,15 @@ const IMAGE_TOOL_NAMES = new Set(['generate_image', 'edit_image']);
 const TRACE_IMAGE_TOOLS = new Set(['search_images', 'generate_image', 'edit_image']);
 const TRACE_MAX_CHARS = 800;
 
+// 工具返回是否失败：与后端 react_agent 的判定保持一致，避免把失败调用写成「真实执行过」。
+function toolResultFailed(out) {
+  const s = (out || '').trim();
+  if (!s) return true;
+  const head = s.slice(0, 30);
+  return s.startsWith('错误') || s.startsWith('无操作') || s.startsWith('未找到')
+    || head.includes('失败：') || head.includes('失败:');
+}
+
 function toolTraceSummary(events) {
   if (!events || !events.length) return '';
   const lines = [];
@@ -968,20 +977,36 @@ function toolTraceSummary(events) {
     lines.push(line);
     used += line.length;
   };
+  // 只按「真实返回结果」记录状态：仅有 tool_call 而无 tool_result 的工具不记录，
+  // 因为无法证明它执行成功。同一工具可能被多次调用，用队列按顺序配对。
+  const pendingInputs = {};
   for (const ev of events) {
     if (ev.type === 'tool_call') {
-      push(`- 调用 ${ev.tool}(${ev.input || ''})`);
-    } else if (ev.type === 'tool_result' && TRACE_IMAGE_TOOLS.has(ev.tool)) {
-      const refs = (ev.output || '').split('\n')
-        .map(l => l.trim())
-        .filter(l => l.includes('![') || l.includes('images/'));
-      for (const r of refs.slice(0, 8)) push('  ' + r);
+      (pendingInputs[ev.tool] = pendingInputs[ev.tool] || []).push(ev.input || '');
+    } else if (ev.type === 'tool_result') {
+      const queue = pendingInputs[ev.tool] || [];
+      const arg = queue.length ? queue.shift() : '';
+      const failed = toolResultFailed(ev.output);
+      if (failed) {
+        const first = (ev.output || '').split('\n')[0].trim().slice(0, 120);
+        push(`- 失败 ${ev.tool}(${arg})${first ? '：' + first : ''}`);
+        continue;
+      }
+      push(`- 成功 ${ev.tool}(${arg})`);
+      // 图片类工具成功输出的引用行继续保留，供跨轮直接复用
+      if (TRACE_IMAGE_TOOLS.has(ev.tool)) {
+        const refs = (ev.output || '').split('\n')
+          .map(l => l.trim())
+          .filter(l => l.includes('![') || l.includes('images/'));
+        for (const r of refs.slice(0, 8)) push('  ' + r);
+      }
     }
   }
   if (!lines.length) return '';
-  return '\n\n[上轮工具调用记录（真实执行过，请勿怀疑为编造，也勿重复调用）]\n'
-    + lines.join('\n');
+  return '\n\n[系统附注·上一轮工具结果（供核对，非本轮；禁止据此声称本轮已完成任何操作，'
+    + '也禁止在正文复述本段）]\n' + lines.join('\n');
 }
+
 
 // 资产相对路径 → 静态直出地址（与资产面板 /tree 使用同一套 sid + rel 规则）
 function assetImageUrl(rel, sid) {
@@ -1489,6 +1514,13 @@ function applyStreamEvent(rec, ev) {
       rec.finalAnswer = true;
       scroll();
       break;
+    case 'retract':
+      // 服务端判定上一条回答为空口声明（声称完成但本轮无对应工具成功结果）：
+      // 清空已流出的内容，随后服务端会重发如实说明作为最终回答。
+      rec.curBlock.textContent = '';
+      rec.streamedText = '';
+      rec.ansRaw = '';
+      break;
     case 'stopped':
       // 历史重放：被手动终止的轮次在末尾补灰色提示（实时流由收尾逻辑渲染）
       if (ev.manual) appendStoppedNote(rec);
@@ -1754,8 +1786,10 @@ async function ask(opts) {
 
     // 只有非「停止」且回答已完整（收到了 finalize_answer）时才保存到该会话的对话历史
     if (!stopped && rec.finalAnswer && rec.ansRaw.trim()) {
-      rec.hist.push({mid: rec.mid, role: 'assistant',
-        content: rec.ansRaw.trim() + toolTraceSummary(rec.events)});
+      rec.hist.push({mid: rec.mid, role: 'assistant', content: rec.ansRaw.trim()});
+      // 工具轨迹作为独立 system 条目：绝不拼进 assistant 正文，否则模型会照抄成回答格式
+      const trace = toolTraceSummary(rec.events);
+      if (trace) rec.hist.push({role: 'system', content: trace});
       if (rec.hist.length > 40) rec.hist.splice(0, rec.hist.length - 40);
     } else if (stopped) {
       // 手动停止：已获取的部分输出与末尾终止提示一并写入历史，用户随后说「继续」
@@ -1763,8 +1797,9 @@ async function ask(opts) {
       if (!rec.pendingInsertId) {
         const partial = (rec.ansRaw || '').trim() || (rec.streamedText || '').trim();
         const content = (partial ? partial + '\n\n' : '') + '输出被手动终止';
-        rec.hist.push({mid: rec.mid, role: 'assistant',
-          content: content + toolTraceSummary(rec.events)});
+        rec.hist.push({mid: rec.mid, role: 'assistant', content});
+        const trace = toolTraceSummary(rec.events);
+        if (trace) rec.hist.push({role: 'system', content: trace});
         if (rec.hist.length > 40) rec.hist.splice(0, rec.hist.length - 40);
       }
     }

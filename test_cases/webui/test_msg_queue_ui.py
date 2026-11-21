@@ -217,7 +217,8 @@ def test_stopped_turn_saves_partial_output_and_note():
     branch = core.split("} else if (stopped) {", 1)[1]
     assert "rec.streamedText" in branch[:400]
     assert "输出被手动终止" in branch[:400]
-    assert "toolTraceSummary(rec.events)" in branch[:400]
+    assert "const trace = toolTraceSummary(rec.events);" in branch[:800]
+    assert "rec.hist.push({role: 'system', content: trace})" in branch[:800]
     assert "rec.pendingInsertId" in branch[:400]
 
 

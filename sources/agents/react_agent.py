@@ -1072,6 +1072,10 @@ def _build_messages(query: str, mode: str, history: list, pinned_context: str = 
             msgs.append(("user", content))
         elif role == "assistant":
             msgs.append(("assistant", content))
+        elif role == "system":
+            # 跨轮工具结果附注以独立 system 消息注入，绝不拼进 assistant 正文：
+            # 否则模型会把它当成自己的输出格式照抄（spec 工具调用真实性约束）。
+            msgs.append(("system", content.strip()))
     msgs.append(("user", _build_user_msg(query, mode, pinned_context)))
     return msgs
 
@@ -1213,6 +1217,174 @@ def _extract_token_usage(msg):
     return None
 
 
+# ===== 工具调用真实性校验（specs/done/工具调用真实性约束.md）=====
+# 只有这些「写操作」工具的成功返回，才能作为回答中对应完成声明的依据。
+# 只读/检索类工具不在此表内：仅调用它们等于没有执行。
+_WRITE_TOOL_DOMAINS = {
+    # 文件 / 目录增删改与存档
+    "create_directory": "file", "delete_directory": "file", "rename_directory": "file",
+    "create_file": "file", "delete_file": "file", "write_file_content": "file",
+    "append_file_content": "file", "rename_file": "file", "replace_text": "file",
+    "insert_after": "file", "insert_before": "file", "replace_lines": "file",
+    "patch_file": "file", "copy_file": "file", "copy_directory": "file",
+    "move_file": "file", "move_directory": "file", "save_asset_file": "file",
+    "save_current_edit_file": "file",
+    # 图片
+    "generate_image": "image", "edit_image": "image", "search_images": "image",
+    "save_image_to_assets": "image",
+    # 视频
+    "generate_video": "video", "generate_video_frames": "video",
+    "generate_video_references": "video", "edit_video": "video",
+    "extend_video": "video", "save_video_to_assets": "video",
+    # 音视频处理
+    "split_audio": "media", "clip_audio": "media", "clip_video": "media",
+    "extract_video_audio": "media", "extract_video_frames": "media",
+    "merge_videos": "media",
+}
+
+_DOMAIN_LABELS = {
+    "file": "文件/目录操作",
+    "image": "图片生成或保存",
+    "video": "视频生成或编辑",
+    "media": "音视频处理",
+}
+
+# 回答正文里出现这些标记，说明模型在复述工具轨迹（属于越界内容）。
+_TRACE_BLOCK_MARKERS = (
+    "[上轮工具调用记录", "[系统附注·上一轮工具结果", "[工具调用记录",
+    "请勿怀疑为编造",
+)
+
+# 否定表述先剔除，避免「无需修改」「未删除」被当作完成声明。
+_NEGATED_ACTION_RE = re.compile(
+    r"(?:无需|不用|不需要|未|没有|并未|尚未)[^。！？\n]{0,10}"
+    r"(?:修改|更新|调整|改动|删除|创建|写入|保存)"
+)
+
+_FILE_DONE_VERBS = (
+    "插入|插好|插进|写入|写进|写到|写好|保存|存档|存好|创建|新建|修改|改好|更新"
+    "|替换|删除|移除|重命名|改名|复制|移动|转存|追加|落盘"
+)
+_FILE_OBJECT = r"(?:文件|文档|章节|目录|文件夹|内容|图片|图|引用|正文|路径|\.md)"
+
+# 完成声明：必须带「已完成」语义（前缀 已/已经/成功，或后缀 了/好了/完毕 等）。
+# 普通叙述（「如何插入文件」「已删除的文件可以恢复」）不会命中，避免误伤正常问答。
+# 检测顺序按具体到宽泛：图片/视频/媒体的声明常夹带「保存/写入到目录」等文件动词，
+# 先判定具体域，最后才回落到 file，保证如实说明里的类别准确。
+_CLAIM_PATTERNS = {
+    "image": re.compile(
+        r"(?:已|已经|刚刚|刚|成功)[^。！？\n]{0,12}?(?:生成|画好|绘制|创作|出图)(?!的)"
+        r"[^。！？\n]{0,12}?(?:图片|图|插画|海报|照片)"
+        r"|(?:图片|图|插画|海报|照片)[^。！？\n]{0,10}?(?:已|已经)(?!的)"
+        r"[^。！？\n]{0,8}?(?:生成|画好|绘制|保存)"
+        r"|(?:图片|图)(?:已)?生成好了"
+    ),
+    "video": re.compile(
+        r"(?:已|已经|刚刚|刚|成功)[^。！？\n]{0,12}?(?:生成|剪辑|延长|编辑|合成)(?!的)"
+        r"[^。！？\n]{0,12}?视频"
+        r"|视频[^。！？\n]{0,10}?(?:已|已经)(?!的)[^。！？\n]{0,8}?(?:生成|剪辑|延长|合成|保存)"
+    ),
+    "media": re.compile(
+        r"(?:已|已经|刚刚|刚|成功)[^。！？\n]{0,12}?(?:切分|截取|提取|合并|排序)(?!的)"
+        r"[^。！？\n]{0,12}?(?:音频|视频|帧)"
+    ),
+    "file": re.compile(
+        rf"(?:已|已经|刚刚|刚|成功)[^。！？\n]{{0,30}}?(?:{_FILE_DONE_VERBS})(?!的)"
+        rf"[^。！？\n]{{0,20}}?{_FILE_OBJECT}"
+        r"|(?:插入|插进|插|写入|写进|保存|存档|转存|落盘|删除|重命名|改名)"
+        r"(?:了|好了|进去|完毕)"
+    ),
+}
+
+
+def _tool_result_failed(out: str) -> bool:
+    """判断工具输出是否为失败（与前端 toolTraceSummary 的判定保持一致）。"""
+    s = (out or "").strip()
+    if not s:
+        return True
+    head = s[:30]
+    return (s.startswith("错误") or s.startswith("无操作")
+            or s.startswith("未找到") or "失败：" in head or "失败:" in head)
+
+
+def _first_line(text: str, limit: int = 120) -> str:
+    line = (text or "").strip().split("\n")[0].strip()
+    return line[:limit]
+
+
+def _record_tool_result(ok_domains: set, failed: dict, name: str, output: str) -> None:
+    """把一次写工具结果记入本轮账本：成功记域，失败记首个错误原因。"""
+    domain = _WRITE_TOOL_DOMAINS.get(name)
+    if not domain:
+        return
+    if _tool_result_failed(output):
+        failed.setdefault(domain, _first_line(output))
+    else:
+        ok_domains.add(domain)
+
+
+def _ledger_from_messages(messages) -> tuple:
+    """同步链路：从 agent 返回的消息里还原本轮写工具结果账本。"""
+    ok_domains, failed = set(), {}
+    for m in messages or []:
+        if getattr(m, "type", "") != "tool":
+            continue
+        content = getattr(m, "content", "")
+        if isinstance(content, list):
+            content = "".join(
+                blk.get("text", "") if isinstance(blk, dict) else str(blk)
+                for blk in content)
+        _record_tool_result(ok_domains, failed, getattr(m, "name", "") or "",
+                            "" if content is None else str(content))
+    return ok_domains, failed
+
+
+def _strip_trace_block(text: str) -> str:
+    """剔除回答正文里被复述的工具轨迹段（轨迹本不该出现在回答里）。
+
+    轨迹附注总是追加在末尾，因此从最早出现的标记处截断到结尾即可；
+    保留标记之前的有效回答，避免「回答正确但含轨迹」被整段丢弃。
+    """
+    s = text or ""
+    cut = len(s)
+    for marker in _TRACE_BLOCK_MARKERS:
+        idx = s.find(marker)
+        if idx != -1:
+            cut = min(cut, idx)
+    return s[:cut].rstrip()
+
+
+def _detect_unverified_claim(answer: str, ok_domains: set) -> str:
+    """检测「声称完成但本轮无对应成功工具结果」的回答。
+
+    返回命中的域（file/image/video/media），未命中返回空串。
+    判定偏保守：宁可漏判，也不拦截正常问答；调用前应先用
+    _strip_trace_block 去掉轨迹段，只校验真正的回答内容。
+    """
+    text = answer or ""
+    cleaned = _NEGATED_ACTION_RE.sub("", text)
+    for domain, pattern in _CLAIM_PATTERNS.items():
+        if domain in ok_domains:
+            continue
+        if pattern.search(cleaned):
+            return domain
+    return ""
+
+
+def _honest_claim_text(domain: str, failed: dict) -> str:
+    """未通过真实性校验时的如实回答文案。"""
+    if domain == "trace":
+        return ("（工具调用记录由系统展示，不属于回答正文；本轮实际执行结果请以界面上的"
+                "工具记录为准。）")
+    label = _DOMAIN_LABELS.get(domain, "操作")
+    reason = failed.get(domain)
+    if reason:
+        return (f"本轮「{label}」没有成功执行，因此不能确认已完成。\n\n"
+                f"失败原因：{reason}\n\n请重试，或告诉我下一步怎么处理。")
+    return (f"本轮没有检测到「{label}」的执行结果，因此不能确认已完成。\n\n"
+            "我不会把没做的事说成已完成。需要我重新执行吗？")
+
+
 def _run_once(query: str, mode: str = "auto", history: list = None, files: list = None,
               external_docs: list = None, web_search: bool = False, assets_root: Path = None,
               session_id: str = None, deep_think: str = LEVEL_OFF,
@@ -1273,6 +1445,19 @@ def _run_once(query: str, mode: str = "auto", history: list = None, files: list 
         answer = _tool_args_truncated_hint()
     if not answer:
         answer = "（未能生成回答）"
+
+    # 工具调用真实性：先剔除模型复述的轨迹段，再判断「声称完成」是否真有工具结果支撑。
+    # 违规时改为如实说明，避免「空口说白话」（spec 工具调用真实性约束 AC-10）。
+    raw_answer = answer
+    answer = _strip_trace_block(raw_answer)
+    ok_domains, failed = _ledger_from_messages(messages)
+    claim = _detect_unverified_claim(answer, ok_domains)
+    if claim:
+        _safe_print(f"[react_agent] 检测到未经工具验证的完成声明（{claim}），已改为如实说明")
+        answer = _honest_claim_text(claim, failed)
+    elif not answer:
+        # 回答只有被复述的工具轨迹段：换成中立的轨迹说明
+        answer = _honest_claim_text("trace", failed)
 
     return {"answer": answer, "tool_calls": tool_calls, "metadata": _metadata_list()}
 
@@ -1353,6 +1538,9 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
     img_run_start = {}
     # 视频工具起止计时：tool_result 携带 video_elapsed，前端展示生成耗时
     video_run_start = {}
+    # 本轮写工具结果账本：只有成功返回的写工具才能支撑回答中的完成声明
+    ok_domains = set()
+    failed_domains = {}
 
     # 流式分类状态机：
     #   - 每个 LLM 消息的 token 先暂存到 cur_buf，实时以 thinking_token 流出
@@ -1364,6 +1552,8 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
     cur_has_tools = False
     streamed_parts = []  # 本轮已流出的全部 LLM 文本（递归超限时兜底为答案）
     final_answer = ""    # 已确认的最终回答全文（最后一条不带 tool_calls 的消息）
+    # 暂存的最终回答候选：流结束后先做工具调用真实性校验，通过才 finalize
+    pending_final = None
     reasoning_content = ""  # 本轮完整深度思考过程文本，done 事件携带并写入会话日志
     token_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     usage_seen = False   # 本轮是否有任一 LLM 消息返回了 usage 信息
@@ -1420,10 +1610,11 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                     yield {"type": "error", "message": _tool_args_truncated_hint()}
                     cur_has_tools = True
                 else:
-                    # 不带 tool_calls 的 LLM 消息 = 最终回答；把完整文本一并传出，供后端持久化到会话
+                    # 不带 tool_calls 的 LLM 消息 = 最终回答候选；先暂存，
+                    # 等本轮结束后校验「声称完成是否真有工具结果」，再决定是否 finalize。
                     ans_text = getattr(msg, "content", "") or ""
                     final_answer = ans_text
-                    yield {"type": "finalize_answer", "text": ans_text}
+                    pending_final = ans_text
 
             elif etype == "on_tool_start":
                 # 工具名在事件顶层 name 字段，不在 data 里
@@ -1487,6 +1678,8 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                     meta = None
                 result_ev = {"type": "tool_result", "tool": name,
                              "metadata": meta, "output": out_str}
+                # 记账：写工具的成功/失败决定回答里的完成声明是否成立
+                _record_tool_result(ok_domains, failed_domains, name, out_str)
                 if name in _IMAGE_TOOL_NAMES:
                     start = img_run_start.pop(event.get("run_id") or "", None)
                     if start is not None:
@@ -1521,6 +1714,37 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                     _safe_print("[react_agent] 视频工具失败，提前收尾")
                     yield {"type": "finalize_answer", "text": text}
                     break
+
+        # 工具调用真实性校验：回答声称完成，但本轮没有对应写工具的成功结果（或工具失败）
+        # 时，不下发这条虚假回答；先 retract 清空前端已流出的内容，再改为如实说明。
+        # 纯问答/解释类回答不含完成声明，不会命中，行为与改造前一致。
+        if pending_final is not None and not (callable(should_stop) and should_stop()):
+            original = pending_final or ""
+            cleaned = _strip_trace_block(original)
+            had_trace = cleaned != original.rstrip()
+            claim = _detect_unverified_claim(cleaned, ok_domains) if cleaned else ""
+            if claim:
+                _safe_print(f"[react_agent] 检测到未经工具验证的完成声明（{claim}），已拦截并改为如实说明")
+                yield {"type": "retract"}
+                text = _honest_claim_text(claim, failed_domains)
+                final_answer = text
+                yield {"type": "thinking_token", "text": text}
+                yield {"type": "finalize_answer", "text": text}
+            elif had_trace and not cleaned:
+                # 回答只有被复述的轨迹段：清空后换成中立的轨迹说明
+                yield {"type": "retract"}
+                text = _honest_claim_text("trace", failed_domains)
+                final_answer = text
+                yield {"type": "thinking_token", "text": text}
+                yield {"type": "finalize_answer", "text": text}
+            elif had_trace:
+                # 有效回答 + 误复述的轨迹段：只去掉轨迹段，保留真实回答
+                yield {"type": "retract"}
+                final_answer = cleaned
+                yield {"type": "thinking_token", "text": cleaned}
+                yield {"type": "finalize_answer", "text": cleaned}
+            else:
+                yield {"type": "finalize_answer", "text": pending_final}
     except GraphRecursionError:
         # 达到单轮步数安全上限：把已流出内容作为最终回答下发，末尾追加提示（spec §5）
         hint = _recursion_limit_hint()
