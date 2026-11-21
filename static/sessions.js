@@ -241,12 +241,18 @@ async function openSession(sid) {
     // 从持久化消息重建时补上附件来源标注：否则切换/重启会话后，
     // 模型在后续轮次被「该文档」间接指代时将无从判断附件来自哪一类来源。
     chatHistory = sessionHistories.get(sid)
-      || msgs.map(m => ({
-        mid: m.mid, role: m.role,
-        content: m.role === 'user'
-          ? (m.content + attSourceHint(m.attachments))
-          : (m.content + (typeof toolTraceSummary === 'function' ? toolTraceSummary(m.events) : '')),
-      }));
+      || msgs.flatMap(m => {
+        const out = [{
+          mid: m.mid, role: m.role,
+          content: m.role === 'user' ? (m.content + attSourceHint(m.attachments)) : m.content,
+        }];
+        // 工具轨迹独立成 system 条目：拼进 assistant 正文会被模型当成自己的输出格式照抄
+        if (m.role === 'assistant' && typeof toolTraceSummary === 'function') {
+          const trace = toolTraceSummary(m.events);
+          if (trace) out.push({role: 'system', content: trace});
+        }
+        return out;
+      });
     // _msgSeq 只能增不能减：进行中的问答已占用了较大的 mid
     if (msgs.length) _msgSeq = Math.max(_msgSeq, ...msgs.map(m => m.mid));
     for (const m of msgs) {

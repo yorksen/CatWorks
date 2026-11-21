@@ -15,17 +15,23 @@ def _read(name: str) -> str:
 def test_tool_trace_summary_built_from_events():
     js = _read("app-core.js")
     assert "function toolTraceSummary(events)" in js
-    assert "[上轮工具调用记录" in js
+    assert "[系统附注·上一轮工具结果" in js
     # 只保留可复用的图片引用/资产路径，避免历史膨胀
     assert "TRACE_MAX_CHARS" in js
     assert "includes('![')" in js
 
 
-def test_completed_turn_history_appends_trace():
+def test_completed_turn_history_appends_trace_as_system_message():
     js = _read("app-core.js")
-    assert "content: rec.ansRaw.trim() + toolTraceSummary(rec.events)" in js
+    # 轨迹独立成 system 条目，绝不能拼进 assistant 正文（否则模型会照抄成回答格式）
+    assert "const trace = toolTraceSummary(rec.events);" in js
+    assert "rec.hist.push({role: 'system', content: trace})" in js
+    assert "rec.ansRaw.trim() + toolTraceSummary" not in js
 
 
-def test_restored_session_history_appends_trace():
+def test_restored_session_history_appends_trace_as_system_message():
     js = _read("sessions.js")
     assert "toolTraceSummary(m.events)" in js
+    assert "out.push({role: 'system', content: trace})" in js
+    # 重建时 assistant 正文只保留原文，不再拼接轨迹
+    assert "m.content + (typeof toolTraceSummary" not in js
