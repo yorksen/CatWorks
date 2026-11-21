@@ -1397,7 +1397,8 @@ function applyStreamEvent(rec, ev) {
       if (hasFull) {
         toolLine.innerHTML = _renderToolCallDetails(ev.tool, label, ev.input, ev.full_input);
       } else {
-        toolLine.textContent = '🔧 调用工具：' + label + '（"' + ev.input + '"）…';
+        const argText = ev.input ? '（"' + ev.input + '"）' : '';
+        toolLine.textContent = '🔧 调用工具：' + label + argText + '…';
       }
       rec.bubble.insertBefore(toolLine, rec.curBlock);
       // curBlock 可能已被 thinking_token 塞入纯文本：为避免后续 textContent 追加
@@ -1972,6 +1973,10 @@ function onAssetsWidthChange(width) {
 }
 
 async function enterVisualMode() {
+  // 进入交互编辑模式：toast 告知当前模式与保存机制（AI 修改先进待保存内容，保存后落盘）
+  if (typeof showToast === 'function') {
+    showToast('已进入交互编辑模式：可直接编辑文档，AI 的修改会先存入待保存内容，点击「保存」后落盘');
+  }
   // 主面板若打开了资产文件 → 迁移到独立编辑面板：先让主面板回到聊天页
   // （_closeAssetPanel 会先 flush 编辑中的未保存内容，随后 open 时经 /api/editor/open 取回），
   // 避免同一文件在主面板与编辑面板同时显示。知识库文件不占 _mainPanelFile，留在主面板不受影响。

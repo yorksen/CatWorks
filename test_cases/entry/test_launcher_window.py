@@ -478,10 +478,17 @@ class TestWaitForReady:
 class TestServerLifecycle:
     def test_start_then_stop_releases_port(self):
         """关闭窗口即停止服务：start 后端口可连，stop 后连接被拒。"""
-        port = launcher.find_free_port()
-        # Windows 下 SO_REUSEADDR 允许与已在监听的进程共用端口：若本机已有真实
-        # 实例（如桌面应用正在运行）占用该端口，停止测试服务后连接仍会被真实
-        # 实例接住，断言失去意义，直接跳过。
+        # 用系统分配的临时端口，避免与本机正在运行的实例（默认 50051）冲突：
+        # find_free_port 的探测与真实启动之间存在竞争窗口，Windows 下 SO_REUSEADDR
+        # 又允许与已监听进程共用端口，会让「停止后连接被拒」的断言失真。
+        probe = socket.socket()
+        try:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        finally:
+            probe.close()
+        # Windows 下 SO_REUSEADDR 允许与已在监听的进程共用端口：若该端口仍被本机
+        # 真实实例占用，停止测试服务后连接会被真实实例接住，断言失去意义，直接跳过。
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.3):
                 pytest.skip(f"端口 {port} 已被本机运行中的实例占用")

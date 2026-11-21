@@ -348,6 +348,72 @@ _MEDIA_LOG_FIELDS = (
 )
 
 
+def _tool_input_summary(inp) -> str:
+    """提炼工具入参中适合聊天气泡展示的关键参数摘要。
+
+    主参数优先级：query → reference → source → source_video → path → name →
+    diagram_type → prompt（截断 60 字符）→ 首个不超过 80 字符的字符串参数；
+    再依次追加：offset、行号区间、内容长度、→ new_name / target_dir / target_path /
+    输出 path、prompt 摘要、素材与参考图列表、diffs 数量、key / which。
+    """
+    if not isinstance(inp, dict):
+        return str(inp)[:100]
+    prompt = inp.get("prompt") if isinstance(inp.get("prompt"), str) else ""
+    q = ""
+    for k in ("query", "reference", "source", "source_video", "path", "name", "diagram_type"):
+        v = inp.get(k)
+        if isinstance(v, str) and v:
+            q = v
+            break
+    if not q and prompt:
+        q = prompt[:60]
+    if not q:
+        for k, v in inp.items():
+            if k in ("content", "diffs", "old", "anchor", "new", "text", "code", "prompt"):
+                continue
+            if isinstance(v, str) and v and len(v) <= 80:
+                q = v
+                break
+    primary = q
+
+    def add(seg):
+        nonlocal q
+        q = f"{q} {seg}" if q else seg
+
+    if inp.get("offset"):
+        add(f"offset={inp['offset']}")
+    start_line, end_line = inp.get("start"), inp.get("end")
+    if (isinstance(start_line, int) and isinstance(end_line, int)
+            and end_line >= start_line):
+        add(f"第 {start_line}~{end_line} 行")
+    content = inp.get("content")
+    if isinstance(content, str) and content:
+        q = f"{q}（{len(content)} 字符）" if q else f"（{len(content)} 字符）"
+    for k in ("new_name", "target_dir", "target_path"):
+        v = inp.get(k)
+        if isinstance(v, str) and v:
+            add(f"→ {v}")
+    out_path = inp.get("path")
+    if isinstance(out_path, str) and out_path and out_path != primary:
+        add(f"→ {out_path}")
+    if prompt and prompt[:60] not in q:
+        add(f"prompt={prompt[:30]}")
+    for k, label in (("sources", "素材"), ("references", "参考图"),
+                     ("reference_images", "参考图")):
+        v = inp.get(k)
+        if isinstance(v, list) and v:
+            preview = "、".join(str(x) for x in v[:3]) + ("…" if len(v) > 3 else "")
+            add(f"{label} {len(v)} 个：{preview}")
+    diffs = inp.get("diffs")
+    if isinstance(diffs, list) and diffs:
+        add(f"共 {len(diffs)} 处修改")
+    for k in ("key", "which"):
+        v = inp.get(k)
+        if isinstance(v, str) and v:
+            add(f"{k}={v}")
+    return q
+
+
 def _media_log_detail(name, inp, summary):
     """返回视频/媒体工具的日志输入明细；非媒体工具或无可记录字段时返回空串。"""
     if name not in _VIDEO_TOOL_NAMES and name not in _MEDIA_TOOL_NAMES:
@@ -1363,24 +1429,8 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                 # 工具名在事件顶层 name 字段，不在 data 里
                 name = event.get("name") or ""
                 inp = data.get("input") or {}
-                # 提取工具输入摘要：检索工具用 query，文件工具用 path/name/content
-                if isinstance(inp, dict):
-                    q = inp.get("query") or inp.get("path") or inp.get("name") or ""
-                    # 生成类工具没有 query/path/name，用 prompt 摘要（截断，避免过长）
-                    if not q:
-                        q = str(inp.get("prompt") or "")[:60]
-                    # 分页读取类工具（read_file/read_ext_file/read_kb_file）附带起始偏移
-                    if inp.get("offset"):
-                        q = f"{q} offset={inp['offset']}"
-                    # 文件写入类工具附带内容长度
-                    content = inp.get("content", "")
-                    if content:
-                        q = f"{q}（{len(content)} 字符）"
-                    new_name = inp.get("new_name", "")
-                    if new_name:
-                        q = f"{q} → {new_name}"
-                else:
-                    q = str(inp)[:100]
+                # 提取工具输入摘要（query/path/name/reference/source/prompt 等关键参数）
+                q = _tool_input_summary(inp)
                 _safe_print(f"[工具调用] {name}: {q}")
                 if (name in _IMAGE_TOOL_NAMES or name in _VIDEO_TOOL_NAMES
                         or name in _MEDIA_TOOL_NAMES):
