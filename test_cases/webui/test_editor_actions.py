@@ -210,14 +210,14 @@ def test_mode_switch_migration_preserves_edit_history():
 
 
 def test_enter_visual_mode_shows_hint_toast():
-    """进入交互编辑模式时 toast 告知模式与保存机制，退出不提示。"""
+    """进入交互编辑模式时 toast 提示，退出不提示。"""
     src = (STATIC_DIR / "app-core.js").read_text(encoding="utf-8")
     m = re.search(r"function enterVisualMode\(\) \{.*?\n\}", src, re.S)
     assert m, "app-core.js 中未找到函数 enterVisualMode"
     body = m.group(0)
     assert "showToast(" in body
-    assert "交互编辑模式" in body
-    assert "待保存内容" in body
+    assert "showToast('已进入交互编辑模式')" in body
+    assert "待保存内容" not in body
 
     m_exit = re.search(r"function exitVisualMode\(\) \{.*?\n\}", src, re.S)
     assert m_exit, "app-core.js 中未找到函数 exitVisualMode"
