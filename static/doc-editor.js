@@ -177,7 +177,24 @@ function _syncDocEditorHl() {
   const hl = document.getElementById('docEditorHl');
   if (!ta || !hl) return;
   _syncDocEditorGutter(ta);
+  const lines = ta.value.split('\n');
+  // 行号 gutter：逐行对应高亮层 div，宽度随最大行号位数自适应
+  const gutter = document.getElementById('docGutterInner');
+  if (gutter) {
+    const digits = String(lines.length).length;
+    const gutterW = Math.max(40, digits * 8 + 24);
+    const box = ta.parentElement;
+    box.style.setProperty('--doc-gutter-w', gutterW + 'px');
+  }
   hl.innerHTML = _highlightMdSource(ta.value);
+  if (gutter) {
+    // 一个逻辑行可能因软换行占多个视觉行，行号行高必须跟随对应高亮行，
+    // 否则长行之后的行号会逐行上移。先集中测量，再统一写入，避免读写交错触发布局抖动。
+    const lineHeights = Array.from(hl.children, line => getComputedStyle(line).height);
+    gutter.innerHTML = lines.map((_, i) => '<div>' + (i + 1) + '</div>').join('');
+    for (let i = 0; i < lines.length; i++) gutter.children[i].style.height = lineHeights[i];
+    gutter.parentElement.scrollTop = ta.scrollTop;
+  }
   hl.parentElement.scrollTop = ta.scrollTop;
   hl.parentElement.scrollLeft = ta.scrollLeft;
 }
@@ -891,7 +908,9 @@ function _enterDocEdit(preserveHist) {
   content.className = 'doc-editor-wrap';
   content.innerHTML =
     _MD_TOOLBAR_HTML +
-    '<div class="hl-box"><pre class="hl-backdrop" aria-hidden="true"><code id="docEditorHl"></code></pre>' +
+    '<div class="hl-box">' +
+    '<div class="doc-gutter" aria-hidden="true"><div class="doc-gutter-inner" id="docGutterInner"></div></div>' +
+    '<pre class="hl-backdrop" aria-hidden="true"><code id="docEditorHl"></code></pre>' +
     '<textarea id="docEditor" class="doc-editor hl-input" spellcheck="false"></textarea></div>';
   // 工具条按钮 title 是硬写的 ⌘X 格式，刚注入 DOM 时还没被 fixShortcutHints 扫描过——
   // 立刻对新注入的子树执行一次替换，保证用户在编辑态看到的是当前平台符号
@@ -919,6 +938,8 @@ function _enterDocEdit(preserveHist) {
     const pre = hl.parentElement;
     pre.scrollTop = ta.scrollTop;
     pre.scrollLeft = ta.scrollLeft;
+    const gutter = document.getElementById('docGutterInner');
+    if (gutter) gutter.parentElement.scrollTop = ta.scrollTop;
   });
   ta.addEventListener('keydown', _docEditorKeydown);
   document.getElementById('mdToolbar').addEventListener('click', (ev) => {

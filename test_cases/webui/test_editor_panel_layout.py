@@ -54,17 +54,21 @@ def test_editor_box_has_no_border_or_focus_ring():
     assert "border: none" in _rule(".hl-backdrop {")
 
 
-def test_editor_and_highlight_share_typography():
-    """透明 textarea 与语法高亮层必须共用同一条排版基准（字体族/字号/行高/字距/连字），
-    否则两层字宽或换行位置不同，出现「光标在一处、输入字符落在另一处」的错位。"""
-    rule = _rule(":is(.doc-editor, .hl-backdrop)")
-    assert 'font: 13px/1.7 "SF Mono"' in rule
+def test_editor_highlight_and_gutter_share_typography():
+    """透明 textarea、语法高亮层与行号共用同一条排版基准，避免字宽或换行位置不同。
+    普通文本与行号固定为常规字重且不描边，只有 Markdown 标题/加粗语法保留描边高亮。"""
+    rule = _rule(":is(.doc-editor, .hl-backdrop, .doc-gutter)")
+    # Menlo（macOS）/ Consolas（Windows）优先，避免 SF Mono 异常字重只影响英文和数字
+    assert 'font: 13px/1.7 Menlo, Consolas, "SF Mono"' in rule
+    assert "font-weight: 400" in rule
+    assert "-webkit-text-stroke: 0" in rule
     assert "letter-spacing: 0" in rule
     assert "word-spacing: 0" in rule
     assert "font-variant-ligatures: none" in rule
-    # 两层不得再各写一份 font 简写，避免字号/行高漂移
+    # 三者不得再各写一份 font 简写，避免字号/行高漂移
     assert "font:" not in _rule(".doc-editor {")
     assert "font:" not in _rule(".hl-backdrop {")
+    assert "font:" not in _rule(".doc-gutter {")
 
 
 def test_editor_textarea_monospace_on_all_platforms():
@@ -129,7 +133,7 @@ def test_preview_pane_has_no_border():
 
 def test_highlight_code_inherits_editor_font():
     """高亮层内层 <code> 必须继承 pre 的等宽字体：UA 会把它强制成 generic monospace，
-    字宽与 textarea 的 SF Mono 栈不同，换行位置随之偏移，表现为光标领先文字约一个字符。"""
+    字宽与 textarea 的等宽字体栈不同，换行位置随之偏移，表现为光标领先文字约一个字符。"""
     assert "font: inherit" in _rule(".hl-backdrop code")
 
 
@@ -140,3 +144,49 @@ def test_highlight_wrap_matches_textarea():
     assert "word-break: normal" in rule
     assert "overflow-wrap: break-word" in rule
     assert "word-break: break-word" not in rule
+
+
+def test_line_number_gutter_in_dom():
+    """编辑区 DOM 包含行号 gutter（.doc-gutter > #docGutterInner），
+    位于 pre 与 textarea 左侧，aria-hidden 避免屏幕阅读器重复朗读。"""
+    js = (STATIC_DIR / "doc-editor.js").read_text(encoding="utf-8")
+    assert 'class="doc-gutter"' in js
+    assert 'id="docGutterInner"' in js
+    assert 'aria-hidden="true"' in js
+
+
+def test_line_number_gutter_style():
+    """行号 gutter 白底、无右分隔线，与编辑区融为一体；字体排版走共享规则。"""
+    rule = _rule(".doc-gutter {")
+    assert "background: #fff" in rule
+    assert "border-right: none" in rule
+    assert "position: absolute" in rule
+    assert "left: 0" in rule
+    assert "user-select: none" in rule
+    assert "pointer-events: none" in rule
+    # 行号列宽度由 CSS 变量控制，随最大行号位数自适应
+    assert "var(--doc-gutter-w" in rule
+    # 行号行高与 pre 的 div 行高一致（13px * 1.7 = 22.1px）
+    inner_rule = _rule(".doc-gutter-inner > div {")
+    assert "height: 22.1px" in inner_rule
+
+
+def test_line_number_gutter_synced_on_input():
+    """输入时同步生成行号，并随最大行号位数自适应宽度。"""
+    js = (STATIC_DIR / "doc-editor.js").read_text(encoding="utf-8")
+    assert "docGutterInner" in js
+    assert "lines.map((_, i) => '<div>' + (i + 1) + '</div>')" in js
+    assert "--doc-gutter-w" in js
+
+
+def test_line_number_gutter_synced_on_scroll():
+    """滚动时行号列与文本同步滚动，避免行号与代码行错位。"""
+    js = (STATIC_DIR / "doc-editor.js").read_text(encoding="utf-8")
+    assert "gutter.parentElement.scrollTop = ta.scrollTop" in js
+
+
+def test_line_number_gutter_matches_wrapped_source_lines():
+    """长行软换行后，行号行高必须跟随对应高亮行，否则后续行号逐行错位。"""
+    js = (STATIC_DIR / "doc-editor.js").read_text(encoding="utf-8")
+    assert "Array.from(hl.children, line => getComputedStyle(line).height)" in js
+    assert "gutter.children[i].style.height = lineHeights[i]" in js

@@ -292,10 +292,10 @@
   .doc-editor-wrap { position: relative; max-width: 1000px; margin: 0 auto; padding: 18px 24px 60px; }
   /* 拖拽外部图片/资产图片到编辑框时的落点提示：仅描边与浅底，不改变布局、不遮挡文本 */
   .doc-editor-wrap.img-drop-over { outline: 2px dashed #667eea; outline-offset: -2px; background: rgba(102, 126, 234, .06); }
-  /* 透明 textarea 与语法高亮层的共享排版基准：字体族、字号、行高、字距、连字任一不同，
-     两层字宽或换行位置就会不同，表现为「光标在一处、输入字符落在另一处」。这条是唯一
-     来源，两层不得再各写一份 font 简写，需要调整字号/行高时只改这里。 */
-  :is(.doc-editor, .hl-backdrop) { font: 13px/1.7 "SF Mono", Menlo, Consolas, "PingFang SC", monospace; letter-spacing: 0; word-spacing: 0; font-kerning: none; font-variant-ligatures: none; tab-size: 4; }
+  /* 透明 textarea、语法高亮层与行号 gutter 的共享排版基准：字体族、字号、行高、字距、
+     连字任一不同，字宽或换行位置就会不同，表现为「光标在一处、输入字符落在另一处」。
+     这条是唯一来源，三者不得再各写一份 font 简写；普通文本与行号固定常规字重、不描边。 */
+  :is(.doc-editor, .hl-backdrop, .doc-gutter) { font: 13px/1.7 Menlo, Consolas, "SF Mono", "PingFang SC", monospace; font-weight: 400; -webkit-text-stroke: 0; letter-spacing: 0; word-spacing: 0; font-kerning: none; font-variant-ligatures: none; tab-size: 4; }
   /* 编辑框无边框（含聚焦态），避免灰框与蓝色高亮框分散阅读；高亮层同步去掉边框
      以保持与透明 textarea 的文字像素对齐 */
   .doc-editor { width: 100%; box-sizing: border-box; min-height: calc(100% - 150px); padding: 14px 16px; border: none; color: #1f2937; resize: vertical; outline: none; }
@@ -303,7 +303,7 @@
      （特异性 0,1,2）会把 textarea 变成比例字体；Windows 部分 UA 组合也会改写表单字体。
      用 :root 把特异性提到 0,2,1，在所有平台都把等宽字体族补回（字号/行高仍来自上面的
      共享规则），避免只修好 macOS、Windows 仍残留比例字体排版。 */
-  :root textarea.doc-editor { font-family: "SF Mono", Menlo, Consolas, "PingFang SC", monospace; }
+  :root textarea.doc-editor { font-family: Menlo, Consolas, "SF Mono", "PingFang SC", monospace; }
   /* 编辑态：编辑区填满视口剩余高度，底部留 15px 视觉间距（随缩放补偿）。
      编辑态必须清掉基础规则的 margin:0 auto：flex 纵向容器里左右方向为交叉轴，
      自动外边距会吸收剩余空间并让子项按内容宽度收缩（工具条/编辑框只剩很窄一条），
@@ -323,15 +323,20 @@
   .doc-editor-wrap.previewing .doc-preview-pane { display: block; }
   /* Markdown 语法高亮：透明 textarea 叠加在等高的高亮 pre 上，滚动/字体完全对齐 */
   .hl-box { position: relative; }
+  /* 行号 gutter：绝对定位在编辑区左侧，与 pre/textarea 共享同一套字体与行高，
+     行号逐行对应 _highlightMdSource 输出的 div，滚动通过 scrollTop 同步。
+     z-index 高于文本层，配合 pointer-events: none，只覆盖左侧留白且不拦截输入。 */
+  .doc-gutter { position: absolute; left: 0; top: 0; bottom: 0; width: var(--doc-gutter-w, 48px); overflow: hidden; z-index: 2; pointer-events: none; user-select: none; color: #9ca3af; text-align: right; padding: 14px 8px 14px 0; border-right: none; box-sizing: border-box; background: #fff; }
+  .doc-gutter-inner > div { height: 22.1px; }
   /* 透明 textarea 有纵向滚动条时会占掉内容宽度（Windows 经典滚动条/自定义 8px 滚动条），
      绝对定位的高亮层没有滚动条，两层每行可用宽度相差一个滚动条宽度，换行点逐行偏移并
      累积成「光标领先/落后文字若干字符」。--doc-sbw 由 doc-editor.js 实测滚动条宽度后写入，
      高亮层右侧补同等内边距，使两层换行点重新一致（无滚动条时为 0，macOS 覆盖式不受影响）。 */
-  .hl-backdrop { position: absolute; inset: 0; margin: 0; padding: 14px calc(16px + var(--doc-sbw, 0px)) 14px 16px; border: none; border-radius: 8px; box-sizing: border-box; overflow: hidden; pointer-events: none; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; color: #4b5563; background: transparent; }
-  /* 内层 <code> 会被 UA 样式强制为 generic monospace（与 textarea 的 SF Mono 栈不同，
+  .hl-backdrop { position: absolute; inset: 0; margin: 0; padding: 14px calc(16px + var(--doc-sbw, 0px)) 14px calc(16px + var(--doc-gutter-w, 48px)); border: none; border-radius: 8px; box-sizing: border-box; overflow: hidden; pointer-events: none; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; color: #4b5563; background: transparent; }
+  /* 内层 <code> 会被 UA 样式强制为 generic monospace（与 textarea 的等宽字体栈不同，
      字宽与换行位置有微小差异），导致高亮文字与 textarea 光标错位；令其完全继承外层 pre 排版 */
   .hl-backdrop code { font: inherit; }
-  .doc-editor.hl-input { display: block; position: relative; color: transparent; background: transparent; caret-color: #111827; z-index: 1; -webkit-text-fill-color: transparent; }
+  .doc-editor.hl-input { display: block; position: relative; color: transparent; background: transparent; caret-color: #111827; z-index: 1; -webkit-text-fill-color: transparent; padding-left: calc(16px + var(--doc-gutter-w, 48px)); }
   .doc-editor.hl-input::selection { background: rgba(102,126,234,.22); -webkit-text-fill-color: transparent; }
   /* md 编辑工具条：Word 风格图标按钮，吸顶跟随 */
   .md-toolbar { position: sticky; top: 50px; z-index: 4; display: flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 5px 8px; margin-bottom: 10px; background: rgba(255,255,255,.97); border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 1px 4px rgba(17,24,39,.06); -webkit-user-select: none; user-select: none; }
