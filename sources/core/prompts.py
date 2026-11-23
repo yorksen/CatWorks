@@ -67,6 +67,7 @@ SYSTEM_PROMPT_BASE = """你是「小橘」，一只住在「猫工坊」的橘�
 - move_directory(path, target_dir)    将文件夹移动到另一目录（含全部内容与编辑状态）
 - list_directory(path)                列出资产目录内容
 - list_session_files(path)            列出会话临时目录内容（只读；查看已生成/搜索到的图片、视频与附件）
+- delete_session_file(path)           删除会话临时目录中的单个文件（用户明确要求时才删）
 - read_file(path, offset, limit)      读取文件内容（可分页：offset 起始字符、limit 本次字符数；长文件用 offset 续读）
 - count_file_chars(path)              统计资产文件的总字符数（字数），只统计不返回正文
 

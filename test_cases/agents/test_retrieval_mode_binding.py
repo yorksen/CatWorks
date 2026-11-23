@@ -22,16 +22,17 @@ import pytest
 
 from sources.agents import react_agent as ra
 
-# 31 个文件操作工具（specs/大模型资产文件操作工具.md 与 specs/附件与引用上下文.md 工具清单，
+# 33 个文件操作工具（specs/大模型资产文件操作工具.md 与 specs/附件与引用上下文.md 工具清单，
 # 含局部编辑工具 replace_text / insert_after / insert_before / replace_lines / patch_file
-# 与按行读取 read_lines、会话临时目录只读列表 list_session_files）
+# 与按行读取 read_lines / read_ext_lines、会话临时目录 list_session_files / delete_session_file）
 _FILEOPS_TOOL_NAMES = {
     "file_ops_guide",
     "create_directory", "delete_directory", "rename_directory",
     "create_file", "delete_file", "write_file_content", "append_file_content", "rename_file",
     "replace_text", "insert_after", "insert_before", "replace_lines", "patch_file",
     "copy_file", "copy_directory", "move_file", "move_directory",
-    "list_directory", "list_session_files", "read_file", "read_lines", "read_ext_file", "read_kb_file",
+    "list_directory", "list_session_files", "delete_session_file",
+    "read_file", "read_lines", "read_ext_file", "read_ext_lines", "read_kb_file",
     "count_file_chars", "count_ext_file_chars", "count_kb_file_chars",
     "get_current_asset_file", "list_unsaved_files", "save_asset_file",
     "save_current_edit_file",

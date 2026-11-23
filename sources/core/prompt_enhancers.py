@@ -254,7 +254,7 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
 严禁只查询本指南就直接输出最终回答——查询指南本身不改变任何文件。
 
 - 工具一览
-- 目录类：create_directory(path)｜delete_directory(path)｜rename_directory(path,new_name)｜copy_directory(path,target_dir="")｜move_directory(path,target_dir="")｜list_directory(path="")｜list_session_files(path="")（只读，列会话临时目录）
+- 目录类：create_directory(path)｜delete_directory(path)｜rename_directory(path,new_name)｜copy_directory(path,target_dir="")｜move_directory(path,target_dir="")｜list_directory(path="")｜list_session_files(path="")（只读，列会话临时目录）｜delete_session_file(path)（删除会话临时目录中的单个文件）
 - 文件类：create_file(path,content)（新建，已存在则报错）｜write_file_content(path,content)（按路径覆盖，不存在则创建；**若目标是当前打开的编辑态文件则只写内存**）｜append_file_content(path,content)（在文件末尾追加，不存在则创建；**长文档分段写入用**）｜read_file(path,offset=0,limit=8000)（可分页读取，长文件按 offset 续读）｜count_file_chars(path)（只统计资产文件的总字符数/字数，不返回正文）｜rename_file(path,new_name)｜copy_file(path,target_dir="")｜move_file(path,target_dir="")｜delete_file(path)
 - 局部编辑类（只传差异、不传全文，改大文件优先用）：replace_text(path,old,new="",count=1)（精确字符串替换，count=1 要求唯一匹配、count=-1 替换全部、new 为空即删除）｜insert_after(path,anchor,content)（在唯一锚点字符串之后插入）｜insert_before(path,anchor,content)（在唯一锚点字符串之前插入）｜read_lines(path,start=1,end=0)（按行号读取，返回「行号| 正文」）｜replace_lines(path,start,end,content="")（按行号区间替换，content 为空即删除该区间）｜patch_file(path,diffs)（一次提交多处修改，任一失败整体回滚）
 - 协同编辑/当前文件：get_current_asset_file()（返回 path/filename/editing/dirty，**不含内容**）｜list_unsaved_files()（列出当前会话所有已编辑未保存文件的相对路径）｜save_current_edit_file()（存档**当前打开的资产文件**，无需路径）｜save_asset_file(path)（存档**指定文件**：该文件有未保存内容才写盘，否则什么都不做；可存档任意文件）
@@ -271,13 +271,17 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
 2. list_directory 只列**资产目录**；要看上一轮生成/搜索到、尚未落盘的图片或视频，用
    list_session_files("")（或 list_session_files("images")），返回的临时相对路径可直接
    作为参考素材传给图片/视频工具，不要凭空猜测临时文件名。
+   用户明确要求删除某个临时文件时用 delete_session_file(path)；仍被回答或文档引用的
+   临时文件不要删，用户上传的附件也仅在明确要求时删除。
 3. 改「当前打开的文件」：先 get_current_asset_file 取 **path**，再 write_file_content(path, content=完整内容)；切勿传 filename。若该文件有已编辑未保存内容（含面板已关闭但未存档），系统会只改内存缓存、不落盘，需再 save_asset_file(path) 才会写入磁盘；你无需关心当前写入内存还是磁盘。修改前用 read_file(path) 读取，它会优先返回未保存的最新内容。
 4. 改「其他指定文件」同样用 write_file_content(path,content)；新建文件用 create_file(path,content)。
 5. 重命名/删除文件用 rename_file / delete_file；目录操作同理。复制/移动到其他目录用 copy_file/copy_directory/move_file/move_directory（见上方规则，不要用 read+create 变通处理文件夹或非 Markdown 文件）。**rename_file 的 new_name 必须带扩展名**（如 "01_clip.mp4"、"笔记.md"），省略扩展名会报错，不会自动补全。
 6. 用户要求「保存/存档当前编辑内容」时：直接调用 save_current_edit_file()（无需先取路径）。
 7. 用户要求存档某个指定路径的文件时：调用 save_asset_file(path)。
-8. 用户要求「保存所有文件」时：先 list_unsaved_files() 取全部未保存路径，再**逐个**调用 save_asset_file(path)（逐个调用，勿与 list_unsaved_files 同批并发发出）。
-9. 用户询问某个文件「有多少字 / 共多少字符」时：资产文件用 count_file_chars(path)；外部附件用 count_ext_file_chars(名称)；知识库文件用 count_kb_file_chars(名称)。只统计、不要为拿数字而整篇读取。
+8. 读外部附件正文：按字符分页用 read_ext_file(name,key,offset,limit)；想看「第几行到
+   第几行」用 read_ext_lines(name,key,start,end)（与资产 read_lines 一致，1-based 含首含尾）。
+9. 用户要求「保存所有文件」时：先 list_unsaved_files() 取全部未保存路径，再**逐个**调用 save_asset_file(path)（逐个调用，勿与 list_unsaved_files 同批并发发出）。
+10. 用户询问某个文件「有多少字 / 共多少字符」时：资产文件用 count_file_chars(path)；外部附件用 count_ext_file_chars(名称)；知识库文件用 count_kb_file_chars(名称)。只统计、不要为拿数字而整篇读取。
 
 - 局部编辑规则（修改已有文件，尤其是大文件时必读）
 1. 只改一处文字 / 一个参数值 / 一个术语 → 用 `replace_text(path, old, new)`，old 必须与原文逐字符一致（含空格、标点、全半角、换行）。count 默认 1 要求唯一匹配；匹配多处时报错并给出候选行号，此时请加长 old 或改用 count=-1 替换全部；new 留空即删除该片段。

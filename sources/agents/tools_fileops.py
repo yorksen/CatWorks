@@ -1,13 +1,14 @@
 #!/usr/bin/env python
 """tools_fileops.py — agent 的文件资产管理与协同编辑工具
 
-职责单一：定义 LLM 可调用的文件操作工具（31 个）与操作指南工具：
+职责单一：定义 LLM 可调用的文件操作工具（33 个）与操作指南工具：
   - 目录：create_directory / delete_directory / rename_directory
   - 文件：create_file / delete_file / write_file_content / append_file_content / rename_file
   - 局部编辑：replace_text / insert_after / insert_before / replace_lines / patch_file
     （只传差异，避免整篇重写）
   - 复制/移动：copy_file / copy_directory / move_file / move_directory
-  - 查看：list_directory / list_session_files / read_file / read_lines / read_ext_file / read_kb_file
+  - 查看：list_directory / list_session_files / read_file / read_lines / read_ext_file / read_ext_lines / read_kb_file
+  - 临时文件：delete_session_file（仅删除会话临时目录中的单个文件）
   - 统计：count_file_chars / count_ext_file_chars / count_kb_file_chars
   - 协同编辑：get_current_asset_file / list_unsaved_files / save_asset_file /
     save_current_edit_file
@@ -649,6 +650,36 @@ def _text_lines(text: str):
     return text.splitlines(), ("\r\n" if "\r\n" in text else "\n")
 
 
+def _format_line_range(lines, start, end, empty_label: str):
+    """按 1-based 行号区间格式化「行号| 正文」并附分页尾注。
+
+    返回 `(text, err)`：`err` 非空表示行号参数或范围非法；内容为空时返回
+    「（<empty_label>，共 0 行）」。资产文件与外部附件共用，避免两处重复实现。
+    """
+    total = len(lines)
+    if total == 0:
+        return f"（{empty_label}，共 0 行）", ""
+    s = _to_int(start, 1)
+    e = _to_int(end, 0)
+    if s < 1:
+        return None, "错误：start 必须 >= 1（行号从 1 开始）。"
+    if e != 0 and e < s:
+        return None, f"错误：end（{e}）不能小于 start（{s}）。"
+    if s > total:
+        return None, f"错误：起始行 {s} 超出文件总行数 {total}。"
+    truncated = e > total
+    if e == 0 or e > total:
+        e = total
+    body = "\n".join(f"{i}| {lines[i - 1]}" for i in range(s, e + 1))
+    tail = f"\n\n（共 {total} 行，本次读取第 {s}~{e} 行"
+    if e < total:
+        tail += f"，已截断；剩余可继续读 start={e + 1}"
+    elif truncated:
+        tail += f"，请求的 end 超出总行数，已截断到 {total}"
+    tail += "）"
+    return body + tail, ""
+
+
 @tool
 def read_lines(path: str, start: int = 1, end: int = 0) -> str:
     """按**行号**读取当前会话资产文件的内容（1-based，含首含尾），比字符 offset 更符合
@@ -670,28 +701,8 @@ def read_lines(path: str, start: int = 1, end: int = 0) -> str:
         if content is None:
             return f"错误：文件「{path}」无法读取。"
         lines, _nl = _text_lines(content)
-        total = len(lines)
-        if total == 0:
-            return f"（文件为空：{rel}，共 0 行）"
-        s = _to_int(start, 1)
-        e = _to_int(end, 0)
-        if s < 1:
-            return "错误：start 必须 >= 1（行号从 1 开始）。"
-        if e != 0 and e < s:
-            return f"错误：end（{e}）不能小于 start（{s}）。"
-        if s > total:
-            return f"错误：起始行 {s} 超出文件总行数 {total}。"
-        truncated = e > total
-        if e == 0 or e > total:
-            e = total
-        body = "\n".join(f"{i}| {lines[i - 1]}" for i in range(s, e + 1))
-        tail = f"\n\n（共 {total} 行，本次读取第 {s}~{e} 行"
-        if e < total:
-            tail += f"，已截断；剩余可继续读 start={e + 1}"
-        elif truncated:
-            tail += f"，请求的 end 超出总行数，已截断到 {total}"
-        tail += "）"
-        return body + tail
+        body, ferr = _format_line_range(lines, start, end, f"文件为空：{rel}")
+        return ferr or body
     except Exception as e:
         return f"读取文件失败：{type(e).__name__}: {e}"
 
@@ -1118,6 +1129,39 @@ def list_session_files(path: str = "") -> str:
             + "\n（以上相对路径可直接作为参考素材传给图片/视频工具。）")
 
 
+@tool
+def delete_session_file(path: str) -> str:
+    """删除当前会话临时目录（SessionFiles/<会话>）中的单个文件。
+    path 为相对会话临时目录的路径（如 "images/一只猫-20261123-114302.png"）。
+    只删临时文件，不影响资产目录；目录、越界路径与不存在的文件均返回错误。
+    注意：不要删除仍被回答内容或文档引用的临时文件，也不要在用户未明确要求时
+    删除用户上传的附件（否则聊天中的图片/视频会失效）。"""
+    root, err = asset_paths.session_temp_root(_get_session_id())
+    if err:
+        return err
+    parts, err = asset_paths.normalize_rel(path)
+    if err:
+        return err
+    if not parts:
+        return "错误：请提供要删除的临时文件相对路径。"
+    rel = "/".join(parts)
+    target = root.joinpath(*parts)
+    try:
+        target.resolve().relative_to(root.resolve())
+    except (ValueError, OSError):
+        return "错误：路径不合法或越界。"
+    if not target.exists():
+        return f"错误：临时文件不存在：{rel}"
+    if target.is_dir():
+        return f"错误：「{rel}」是目录，本工具只删除临时文件。"
+    try:
+        size = target.stat().st_size
+        target.unlink()
+    except Exception as e:
+        return f"删除临时文件失败：{type(e).__name__}: {e}"
+    return f"已删除临时文件：{rel}（{_human_size(size)}）"
+
+
 def _to_int(value, default: int) -> int:
     """把可能的字符串/None 分页参数安全转为 int，失败回退 default。"""
     try:
@@ -1249,6 +1293,28 @@ def read_ext_file(name: str, key: str = None, offset: int = 0, limit: int = 8000
     if ambiguous:
         note = f"（本会话存在多份同名附件，已取最新一份 key={used_key}。）"
     body = _paginated_read(text, offset, limit)
+    return f"--- 外部附件：{name}{note} ---\n{body}"
+
+
+@tool
+def read_ext_lines(name: str, key: str = None, start: int = 1, end: int = 0) -> str:
+    """按**行号**读取当前会话外部拖入附件的正文（1-based，含首含尾）。
+    与 read_lines（资产文件）对应，适合用「第几行」定位较长的外部附件；
+    与 read_ext_file 不同，本工具按行号而非字符偏移分页。
+    name：附件原名（如 "报告.pdf"）；key：落盘定位名（可选，来自上下文标注的短码），
+      缺省或非法时按 name 兜底取最新一份；同名多份时取最新一份并在返回中标注。
+    start：起始行号（默认 1）；end：结束行号（默认 0 表示读到末尾）。
+    返回每行形如「行号| 正文」，末尾附总行数与本次区间，便于继续分页读取。"""
+    text, used_key, ambiguous, err = _load_ext_text(name, key)
+    if err:
+        return err
+    note = ""
+    if ambiguous:
+        note = f"（本会话存在多份同名附件，已取最新一份 key={used_key}。）"
+    lines, _nl = _text_lines(text)
+    body, ferr = _format_line_range(lines, start, end, f"附件为空：{name}")
+    if ferr:
+        return ferr
     return f"--- 外部附件：{name}{note} ---\n{body}"
 
 
@@ -1437,8 +1503,8 @@ FILEOPS_TOOLS = [
     replace_text, insert_after, insert_before,
     replace_lines, patch_file,
     copy_file, copy_directory, move_file, move_directory,
-    list_directory, list_session_files, read_file, read_lines,
-    read_ext_file, read_kb_file,
+    list_directory, list_session_files, delete_session_file,
+    read_file, read_lines, read_ext_file, read_ext_lines, read_kb_file,
     count_file_chars, count_ext_file_chars, count_kb_file_chars,
     get_current_asset_file, list_unsaved_files, save_asset_file,
     save_current_edit_file,
