@@ -252,3 +252,92 @@ def test_localize_noop_when_md_at_root(tmp_path):
     (root / "images" / "x.png").write_bytes(_PNG)
     md = "![图](images/x.png)"
     assert tf._localize_md_image_refs(md, root, "文档.md") == md
+
+
+# ---- 直接写会话临时目录文件名 / 相对路径也能自动转存（AC-30）
+
+def test_migrate_temp_filename_flat(ctx):
+    """直接写平铺临时文件名（list_session_files 可见）：自动转存并重写为 images/<name>。"""
+    sid, root, key = ctx
+    md = f"# 标题\n\n![图]({key})\n"
+    new_md, migrated = _migrate_session_images_in_md(md, root, sid)
+    assert migrated == [f"images/{key}"]
+    assert f"![图](images/{key})" in new_md
+    assert (root / "images" / key).is_file()
+
+
+def test_migrate_temp_filename_nested(ctx):
+    """直接写嵌套 images/xxx.png 临时文件名（generate_image 默认临时落盘）：转存且引用文本不变。"""
+    sid, root, _ = ctx
+    nested = uploads.SESSION_FILES_DIR / sid / "images" / "gen-cat.png"
+    nested.parent.mkdir(parents=True, exist_ok=True)
+    nested.write_bytes(_PNG)
+    md = "![图](images/gen-cat.png)"
+    new_md, migrated = _migrate_session_images_in_md(md, root, sid)
+    assert migrated == ["images/gen-cat.png"]
+    assert new_md == md  # basename 相同，引用文本保持不变
+    assert (root / "images" / "gen-cat.png").is_file()
+
+
+def test_migrate_temp_filename_and_url_coexist(ctx):
+    """URL 引用与临时文件名引用混用：两者都被转存，互不干扰。"""
+    sid, root, key = ctx
+    md = f"{_ref(sid, key, 'a')}\n![b]({key})"
+    new_md, migrated = _migrate_session_images_in_md(md, root, sid)
+    # 同一 key 去重，只迁移一份
+    assert migrated == [f"images/{key}"]
+    assert new_md.count(f"images/{key}") == 2
+    assert "session_ext_image" not in new_md
+
+
+def test_migrate_temp_filename_missing_keeps_untouched(ctx):
+    """临时目录不存在的文件名：不转存、保留原样，由缺图自检提醒。"""
+    sid, root, _ = ctx
+    md = "![图](images/不存在.png)"
+    new_md, migrated = _migrate_session_images_in_md(md, root, sid)
+    assert migrated == []
+    assert new_md == md
+    assert not (root / "images").exists()
+
+
+def test_create_file_migrates_temp_filename_without_warning(ctx):
+    """create_file 直接写临时文件名：自动转存，结果不带缺图提示。"""
+    sid, root, key = ctx
+    ret = tf.create_file.invoke({"path": "article.md", "content": f"![图]({key})"})
+    assert "已创建文件" in ret
+    assert "本地图片不存在" not in ret
+    saved = (root / "article.md").read_text(encoding="utf-8")
+    assert f"images/{key}" in saved
+    assert (root / "images" / key).is_file()
+
+
+def test_write_file_content_migrates_temp_filename_without_warning(ctx):
+    """write_file_content 直接写临时文件名：自动转存且不报缺图。"""
+    sid, root, key = ctx
+    ret = tf.write_file_content.invoke({"path": "article.md", "content": f"![图]({key})"})
+    assert "已写入文件" in ret
+    assert "本地图片不存在" not in ret
+    assert (root / "images" / key).is_file()
+
+
+def test_migrate_temp_filename_into_subdir(ctx):
+    """md 在子目录时：临时文件名转存到该子目录的 images/，不落资产根 images/。"""
+    sid, root, key = ctx
+    rel = "百科/文档.md"
+    new_md, migrated = _migrate_session_images_in_md(f"![图]({key})", root, sid, rel)
+    assert migrated == [f"images/{key}"]
+    assert (root / "百科" / "images" / key).is_file()
+    assert not (root / "images").exists()
+
+
+def test_migrate_temp_filename_skips_existing_asset(ctx):
+    """资产目录 images/ 已存在同名图片：仅修正引用为 images/<name>，不重复复制、不计迁移。"""
+    sid, root, key = ctx
+    # 资产根 images/ 下已存在同名文件（模拟此前已转存）
+    (root / "images").mkdir(parents=True, exist_ok=True)
+    (root / "images" / key).write_bytes(_PNG)
+    md = f"![图]({key})"
+    new_md, migrated = _migrate_session_images_in_md(md, root, sid)
+    assert migrated == []
+    assert f"![图](images/{key})" in new_md   # 引用被修正为可解析的 images/ 形式
+    assert f"![图]({key})" not in new_md      # 原平铺名引用不再残留

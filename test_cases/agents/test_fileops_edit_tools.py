@@ -219,6 +219,72 @@ def test_insert_multiline_content(agent):
         "## 标题\n\n第一段\n第二段\n正文\n"
 
 
+# ---- 插入内容自动换行分隔（避免标题/分隔线与相邻行粘连失效）----
+
+def test_insert_auto_separates_lines_before_no_trailing_newline(agent):
+    """insert_before：content 末尾漏写换行时，自动与锚点标题分隔，不出现 ---## 粘连。"""
+    ra, root = agent
+    _write(agent, "doc.md", "前文\n## 四、常见问题\n后续\n")
+    tf.insert_before.func("doc.md", anchor="## 四、常见问题",
+                          content="## 三、新章节\n内容\n---")
+    content = (root / "doc.md").read_text(encoding="utf-8")
+    assert "---\n## 四、常见问题" in content
+    assert "---## 四、常见问题" not in content
+    assert content == "前文\n## 三、新章节\n内容\n---\n## 四、常见问题\n后续\n"
+
+
+def test_insert_auto_separates_lines_after_no_leading_newline(agent):
+    """insert_after：content 开头漏写换行时，自动与锚点标题分隔，不出现 标题新段落 粘连。"""
+    ra, root = agent
+    _write(agent, "doc.md", "## 一、概述\n正文\n")
+    tf.insert_after.func("doc.md", anchor="## 一、概述", content="新段落")
+    content = (root / "doc.md").read_text(encoding="utf-8")
+    assert content == "## 一、概述\n新段落\n正文\n"
+    assert "概述新段落" not in content
+
+
+def test_insert_auto_separates_no_extra_blank_lines(agent):
+    """相邻侧已有换行、content 无换行时，只补恰好一个换行，不产生多余空行。"""
+    ra, root = agent
+    _write(agent, "doc.md", "A\nB\n")
+    tf.insert_before.func("doc.md", anchor="B", content="X")
+    content = (root / "doc.md").read_text(encoding="utf-8")
+    assert content == "A\nX\nB\n"  # 不是 "A\n\nX\n\nB\n"
+
+
+def test_insert_auto_separates_idempotent_when_newlines_present(agent):
+    """content 已带首尾换行时不重复添加，不产生双倍空行。"""
+    ra, root = agent
+    _write(agent, "doc.md", "A\nB\n")
+    tf.insert_before.func("doc.md", anchor="B", content="\nX\n")
+    content = (root / "doc.md").read_text(encoding="utf-8")
+    # AI 自带的前置换行形成 A 与 X 间一个空行；系统不再额外追加
+    assert content == "A\n\nX\nB\n"
+
+
+def test_insert_auto_separates_leading_side(agent):
+    """锚点前文本不以换行结尾且 content 不以换行开头时，自动在前置侧补换行。"""
+    ra, root = agent
+    _write(agent, "doc.md", "AB")
+    tf.insert_after.func("doc.md", anchor="B", content="C")
+    content = (root / "doc.md").read_text(encoding="utf-8")
+    assert content == "AB\nC"
+    assert "ABC" not in content
+
+
+def test_patch_file_insert_auto_separates_lines(agent):
+    """patch_file 的 insert_before 操作同样自动补换行分隔，不粘连。"""
+    ra, root = agent
+    _write(agent, "doc.md", "前文\n## 二、章节\n末尾\n")
+    tf.patch_file.func("doc.md", diffs=[
+        {"op": "insert_before", "anchor": "## 二、章节",
+         "content": "## 一、新章节\n正文\n---"},
+    ])
+    content = (root / "doc.md").read_text(encoding="utf-8")
+    assert "---\n## 二、章节" in content
+    assert "---## 二、章节" not in content
+
+
 def test_insert_editing_state_writes_memory_only(agent, editor_state_module):
     ra, root = agent
     p = _write(agent, "note.md", "磁盘原文\n")
