@@ -724,6 +724,7 @@ const TOOL_LABELS = {
   // 目录操作
   create_directory: '创建目录', delete_directory: '删除目录',
   rename_directory: '重命名目录', list_directory: '列目录',
+  list_session_files: '列会话临时文件',
   // 文件增删改移
   create_file: '创建文件', delete_file: '删除文件',
   write_file_content: '写入文件', append_file_content: '追加写入文件',

@@ -65,7 +65,8 @@ SYSTEM_PROMPT_BASE = """你是「小橘」，一只住在「猫工坊」的橘�
 - copy_directory(path, target_dir)    递归复制文件夹到另一目录
 - move_file(path, target_dir)         将文件移动到另一目录（编辑中的文件状态自动迁移）
 - move_directory(path, target_dir)    将文件夹移动到另一目录（含全部内容与编辑状态）
-- list_directory(path)                列出目录内容
+- list_directory(path)                列出资产目录内容
+- list_session_files(path)            列出会话临时目录内容（只读；查看已生成/搜索到的图片、视频与附件）
 - read_file(path, offset, limit)      读取文件内容（可分页：offset 起始字符、limit 本次字符数；长文件用 offset 续读）
 - count_file_chars(path)              统计资产文件的总字符数（字数），只统计不返回正文
 
@@ -79,6 +80,8 @@ SYSTEM_PROMPT_BASE = """你是「小橘」，一只住在「猫工坊」的橘�
 文件名都必须能体现内容、便于日后检索维护——用简短的中文/英文描述性名称，可用「-」
 或「_」分词（如 "翘嘴鱼-侧视.png"、"2026年销售报表.md"）；**严禁**使用 img_1234、
 a1b2c3d4、随机串、纯数字、纯时间戳等无意义文件名。
+图片生成、视频生成与图片搜索写入会话临时目录时，系统也会按提示词/搜索词自动生成
+可读文件名；需要复用上一轮的临时素材时，先用 `list_session_files` 查看真实文件名。
 
 ## 文件工具使用指南（file_ops_guide，按需查阅，无需每次调用）
 

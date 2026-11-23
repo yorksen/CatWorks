@@ -228,7 +228,7 @@ def test_directory_path_uses_default_name(env, monkeypatch):
     _install(monkeypatch, tools)
     tools.generate_video.invoke({"prompt": "一只猫", "path": "clips/"})
     names = [p.name for p in (assets / "clips").iterdir()]
-    assert names and names[0].endswith(".mp4") and names[0].startswith("视频-")
+    assert names and names[0].endswith(".mp4") and names[0].startswith("一只猫-")
 
 
 def test_specs_degrade_and_tell_user(env, monkeypatch):

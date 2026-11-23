@@ -19,6 +19,31 @@ from sources.core.paths import SESSION_FILES_DIR
 # 绝对路径判定（POSIX 以 / 开头；Windows 盘符/UNC 也一并拒绝）
 _ABS_RE = re.compile(r"^(?:[/\\]|[A-Za-z]:)")
 
+# 语义文件名主干的最大长度：兼顾可读性与跨平台路径长度限制
+SLUG_MAX_LEN = 24
+
+
+def semantic_slug(text, max_len=SLUG_MAX_LEN, fallback="") -> str:
+    """从提示词 / 搜索词提取可读的文件名主干。
+
+    保留中英文与数字，其余字符（空白、标点、emoji 等）统一折叠为单个 "-"，
+    去掉首尾分隔符；超长截断；提取不到有效内容时返回 fallback。
+    生成的名称可直接用于图片/视频临时产物，替代无意义的纯时间戳命名。
+    """
+    parts, buf = [], []
+    for ch in str(text or ""):
+        if ch.isalnum():
+            buf.append(ch)
+        elif buf:
+            parts.append("".join(buf))
+            buf = []
+    if buf:
+        parts.append("".join(buf))
+    slug = "-".join(p for p in parts if p)
+    if len(slug) > max_len:
+        slug = slug[:max_len].rstrip("-")
+    return slug or (fallback or "")
+
 
 def normalize_rel(path) -> tuple:
     """把用户传入的相对路径归一为分段列表，返回 (parts, 错误文案)。
@@ -37,17 +62,23 @@ def normalize_rel(path) -> tuple:
 
 
 def resolve_output_target(root, path, *, default_dir, default_prefix, suffix,
-                          allowed_suffixes, families=None):
+                          allowed_suffixes, families=None, default_stem="",
+                          append_stamp=True):
     """解析目标落盘路径（允许不存在），返回 (目标 Path, 错误文案)。
 
-    - path 为空 → <default_dir>/<default_prefix>-<时间戳><suffix>
+    - path 为空 → <default_dir>/<default_stem 或 default_prefix>[-<时间戳>]<suffix>
     - path 以 / 结尾或已是目录 → 目录内生成默认文件名
     - 后缀不在 allowed_suffixes / 与内容家族不符 → 按 suffix 补齐
     - 越界（..、绝对路径、反斜杠）→ 错误
+
+    default_stem 通常是按提示词/搜索词生成的语义主干（见 semantic_slug），
+    为空时回退 default_prefix，避免产物出现「图片-时间戳」这类无意义名称。
+    append_stamp=False 时不再追加时间戳（如把已有文件复制到目录时沿用原主名）。
     """
     raw = (path or "").strip()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    default_name = f"{default_prefix}-{stamp}{suffix}"
+    stem = semantic_slug(default_stem, SLUG_MAX_LEN) or default_prefix
+    default_name = f"{stem}{'-' + stamp if append_stamp else ''}{suffix}"
     parts, err = normalize_rel(raw)
     if err:
         return None, err

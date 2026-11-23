@@ -151,11 +151,11 @@ def test_default_path_and_metadata(tool_env, monkeypatch):
     tools, ctx, root = tool_env
     _install_client(monkeypatch, tools)
     out = tools.generate_image.func("一只猫")
-    assert out.startswith("已生成图片：images/图片-")
+    assert out.startswith("已生成图片：images/一只猫-")
     assert "临时结果" in out and "尺寸 64x64" in out
     assert "/api/session_ext_image?sid=s1&key=images/" in out
     created = _temp_files(root)
-    assert len(created) == 1 and created[0].startswith("images/图片-")
+    assert len(created) == 1 and created[0].startswith("images/一只猫-")
     assert created[0].endswith(".png")
     assert (root / "SessionFiles" / "s1" / created[0]).read_bytes() == build_png_bytes(64, 64)
     assert _files(root) == []
@@ -193,7 +193,7 @@ def test_path_directory_generates_default_name(tool_env, monkeypatch):
     _install_client(monkeypatch, tools)
     out = tools.generate_image.func("一只猫", path="images/")
     rel = out.split("：", 1)[1].split("（", 1)[0]
-    assert rel.startswith("images/图片-") and rel.endswith(".png")
+    assert rel.startswith("images/一只猫-") and rel.endswith(".png")
 
 
 def test_path_without_suffix_appends_actual_suffix(tool_env, monkeypatch):
@@ -434,7 +434,8 @@ def test_save_image_to_assets_target_and_errors(tool_env, monkeypatch):
     out = tools.save_image_to_assets.func("images/gen.png", "saved/")
     assert out.startswith("已保存到资产：saved/")
     rel = out.split("（")[0].replace("已保存到资产：", "").strip()
-    assert rel.endswith(".png") and (root / rel).is_file()
+    # 传目录时沿用临时文件主名，不再叠加新时间戳
+    assert rel == "saved/gen.png" and (root / rel).is_file()
     # 临时 .jpg 保存时沿用 .jpg，不会被改写为 .png
     jpg = root / "SessionFiles" / "s1" / "images" / "gen.jpg"
     jpg.parent.mkdir(parents=True, exist_ok=True)

@@ -160,8 +160,8 @@ def test_same_second_conflict_gets_suffix(tmp_path, monkeypatch, clean_ctx):
     assert not errors
     assert len(outs) == 2
     assert _files(tmp_path / "SessionFiles" / "s1") == [
-        "images/图片-20261030-120000 (1).png",
-        "images/图片-20261030-120000.png"]
+        "images/一只猫-20261030-120000 (1).png",
+        "images/一只猫-20261030-120000.png"]
     assert len(set(outs)) == 2
 
 
