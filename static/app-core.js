@@ -724,7 +724,7 @@ const TOOL_LABELS = {
   // 目录操作
   create_directory: '创建目录', delete_directory: '删除目录',
   rename_directory: '重命名目录', list_directory: '列目录',
-  list_session_files: '列会话临时文件',
+  list_session_files: '列会话临时文件', delete_session_file: '删除临时文件',
   // 文件增删改移
   create_file: '创建文件', delete_file: '删除文件',
   write_file_content: '写入文件', append_file_content: '追加写入文件',
@@ -739,6 +739,7 @@ const TOOL_LABELS = {
   read_file: '读取资产文件',
   read_lines: '按行读取文件',
   read_ext_file: '读取外部文件',
+  read_ext_lines: '按行读取外部文件',
   read_kb_file: '读取知识库文件',
   // 统计字符数（三类来源需区分显示）
   count_file_chars: '统计资产文件字数',

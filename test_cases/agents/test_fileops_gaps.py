@@ -3,7 +3,7 @@
 已有 test_react_agent_tools.py / test_agent_copy_move.py 覆盖了协同编辑、复制/移动、
 重命名与删除等条目；本文件只补差距：
 
-- 30 个工具全部注册并可经 .func 调用；file_ops_guide 返回使用说明文本；
+- 32 个工具全部注册并可经 .func 调用；file_ops_guide 返回使用说明文本；
 - create_directory：多级创建、已存在幂等、越界拒绝；
 - create_file：自动补 .md 后缀、父目录自动创建、覆盖已存在文件、越界拒绝且
   不产生文件系统变更；
@@ -11,10 +11,14 @@
   目标是文件、越界；
 - list_session_files：会话临时目录根/子目录列表（显示相对路径与文件大小）、
   空目录、目录不存在、越界、未注入会话时报错、不触发文件操作标记；
+- delete_session_file：删除临时文件并返回大小、文件不存在/目录/越界/空路径拒绝、
+  未注入会话时报错、不触发文件操作标记；
 - read_file：正常读取、分页元信息（总字符数/区间/下一步 offset）、多次分页可拼接全文、
   短文件保持旧行为、文件不存在、目标是目录、越界（../ 与绝对路径）；
 - append_file_content：末尾追加、文件/父目录自动创建、越界拒绝；
 - read_ext_file：按 name/key 分段读当前会话外部附件、无会话报错、找不到报错；
+- read_ext_lines：按行号区间读外部附件（含首含尾、行号前缀、越界与参数错误）、
+  无会话/找不到时报错；
 - read_kb_file：按 Raw 白名单基名分段读派生正文、非白名单报错；
 - count_file_chars / count_ext_file_chars / count_kb_file_chars：返回精确字符数（不返回
   正文），越界/不存在/非白名单/无会话均报错；
@@ -41,16 +45,17 @@ def agent(editor_state_module, tmp_path):
     ra._reset_file_ops_ctx()
 
 
-# 30 个工具（spec 工具清单，含局部编辑工具 replace_text/insert_after/insert_before/
-# replace_lines/patch_file 与按行读取 read_lines、list_session_files）
+# 32 个工具（spec 工具清单，含局部编辑工具 replace_text/insert_after/insert_before/
+# replace_lines/patch_file 与按行读取 read_lines/read_ext_lines、list_session_files、delete_session_file）
 _ALL_FILEOPS = {
     "file_ops_guide",
     "create_directory", "delete_directory", "rename_directory",
     "create_file", "delete_file", "write_file_content", "append_file_content", "rename_file",
     "replace_text", "insert_after", "insert_before", "replace_lines", "patch_file",
     "copy_file", "copy_directory", "move_file", "move_directory",
-    "list_directory", "list_session_files", "read_file", "read_lines",
-    "read_ext_file", "read_kb_file",
+    "list_directory", "list_session_files", "delete_session_file",
+    "read_file", "read_lines",
+    "read_ext_file", "read_ext_lines", "read_kb_file",
     "count_file_chars", "count_ext_file_chars", "count_kb_file_chars",
     "get_current_asset_file", "list_unsaved_files", "save_asset_file",
 }
@@ -59,8 +64,8 @@ _ALL_FILEOPS = {
 # ---- 工具注册与指南
 
 def test_all_fileops_tools_registered_and_callable():
-    """30 个工具全部注册进 TOOLS，且每个都可经 .func 直接调用。"""
-    assert len(_ALL_FILEOPS) == 30
+    """32 个工具全部注册进 TOOLS，且每个都可经 .func 直接调用。"""
+    assert len(_ALL_FILEOPS) == 32
     names = {t.name for t in ra.TOOLS}
     assert _ALL_FILEOPS <= names
     for t in ra.TOOLS:
@@ -258,6 +263,54 @@ def test_list_session_files_does_not_flag_file_ops(session_temp):
     assert ra_._file_ops_flagged() is False
 
 
+# ---- delete_session_file
+
+def test_delete_session_file_removes_file(session_temp):
+    """删除临时文件并返回相对路径与大小。"""
+    _, root = session_temp
+    (root / "images").mkdir()
+    (root / "images" / "一只猫-20261123-114302.png").write_bytes(b"x" * 2048)
+    out = tf.delete_session_file.func("images/一只猫-20261123-114302.png")
+    assert out == "已删除临时文件：images/一只猫-20261123-114302.png（2 KB）"
+    assert not (root / "images" / "一只猫-20261123-114302.png").exists()
+    assert (root / "images").is_dir()
+
+
+def test_delete_session_file_missing(session_temp):
+    assert "不存在" in tf.delete_session_file.func("ghost.png")
+
+
+def test_delete_session_file_rejects_directory(session_temp):
+    _, root = session_temp
+    (root / "images").mkdir()
+    (root / "images" / "a.png").write_bytes(b"x")
+    out = tf.delete_session_file.func("images")
+    assert out.startswith("错误") and "目录" in out
+    assert (root / "images" / "a.png").exists()
+
+
+def test_delete_session_file_rejects_empty_and_out_of_root(session_temp):
+    _, root = session_temp
+    outside = root.parent / "keep.png"
+    outside.write_bytes(b"x")
+    assert tf.delete_session_file.func("").startswith("错误")
+    assert tf.delete_session_file.func("../keep.png").startswith("错误")
+    assert outside.exists()
+
+
+def test_delete_session_file_without_session_errors(agent):
+    ra_, _ = agent
+    ra_._set_session_id(None)
+    assert tf.delete_session_file.func("a.png").startswith("错误")
+
+
+def test_delete_session_file_does_not_flag_file_ops(session_temp):
+    ra_, root = session_temp
+    (root / "a.png").write_bytes(b"x")
+    tf.delete_session_file.func("a.png")
+    assert ra_._file_ops_flagged() is False
+
+
 # ---- read_file
 
 def test_read_file_returns_content(agent):
@@ -391,6 +444,53 @@ def test_read_ext_file_without_session(agent):
     """无会话上下文时返回明确错误。"""
     ra._set_session_id(None)
     assert "错误" in tf.read_ext_file.func("x.md")
+
+
+# ---- read_ext_lines
+
+def _prepare_ext_note(agent, tmp_path, monkeypatch, text="第一行\n第二行\n第三行\n"):
+    from sources.webui import uploads
+    monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
+    uploads.save_session_ext_file("s1", "笔记.md", text)
+
+
+def test_read_ext_lines_reads_all_with_line_numbers(agent, tmp_path, monkeypatch):
+    """默认读全文：每行带行号前缀，末尾给出总行数与区间。"""
+    _prepare_ext_note(agent, tmp_path, monkeypatch)
+    out = tf.read_ext_lines.func("笔记.md")
+    assert "外部附件：笔记.md" in out
+    assert "1| 第一行" in out and "2| 第二行" in out and "3| 第三行" in out
+    assert "共 3 行，本次读取第 1~3 行" in out
+
+
+def test_read_ext_lines_range(agent, tmp_path, monkeypatch):
+    """按行号区间读取（1-based，含首含尾）。"""
+    _prepare_ext_note(agent, tmp_path, monkeypatch)
+    out = tf.read_ext_lines.func("笔记.md", None, 2, 2)
+    assert "2| 第二行" in out and "1| 第一行" not in out and "3| 第三行" not in out
+    assert "本次读取第 2~2 行" in out and "剩余可继续读 start=3" in out
+
+
+def test_read_ext_lines_truncates_over_range(agent, tmp_path, monkeypatch):
+    """end 超出总行数时截断到末尾并说明。"""
+    _prepare_ext_note(agent, tmp_path, monkeypatch)
+    out = tf.read_ext_lines.func("笔记.md", None, 2, 99)
+    assert "3| 第三行" in out and "已截断到 3" in out
+
+
+def test_read_ext_lines_invalid_range(agent, tmp_path, monkeypatch):
+    """非法行号参数返回明确错误。"""
+    _prepare_ext_note(agent, tmp_path, monkeypatch)
+    assert "start 必须 >= 1" in tf.read_ext_lines.func("笔记.md", None, 0, 0)
+    assert "不能小于 start" in tf.read_ext_lines.func("笔记.md", None, 3, 2)
+    assert "超出文件总行数" in tf.read_ext_lines.func("笔记.md", None, 9, 0)
+
+
+def test_read_ext_lines_not_found_and_without_session(agent, tmp_path, monkeypatch):
+    _prepare_ext_note(agent, tmp_path, monkeypatch)
+    assert "找不到" in tf.read_ext_lines.func("不存在.md")
+    ra._set_session_id(None)
+    assert "错误" in tf.read_ext_lines.func("笔记.md")
 
 
 # ---- read_kb_file
