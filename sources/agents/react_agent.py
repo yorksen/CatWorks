@@ -1259,7 +1259,7 @@ _WRITE_TOOL_DOMAINS = {
     "insert_after": "file", "insert_before": "file", "replace_lines": "file",
     "patch_file": "file", "copy_file": "file", "copy_directory": "file",
     "move_file": "file", "move_directory": "file", "save_asset_file": "file",
-    "save_current_edit_file": "file",
+    "save_current_edit_file": "file", "delete_session_file": "file",
     # 图片
     "generate_image": "image", "edit_image": "image", "search_images": "image",
     "save_image_to_assets": "image",

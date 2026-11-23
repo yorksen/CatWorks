@@ -9,6 +9,7 @@
 - AC-8 正文复述工具轨迹 → 按违规处理；
 - AC-9 同域有成功工具结果时正常 finalize；
 - AC-10 同步 run_query 同样校验；
+- AC-13 delete_session_file 纳入 file 域：成功不拦截，失败声称成功被拦截；
 - AC-1 系统提示包含动作真实性铁律，豁免已限定为只读场景。
 
 所有 agent 调用均由假 agent 隔离，不发生真实网络访问。
@@ -167,6 +168,35 @@ def test_claim_with_successful_tool_passes(monkeypatch):
     assert "retract" not in [e["type"] for e in events]
     finals = [e for e in events if e["type"] == "finalize_answer"]
     assert finals[0]["text"] == answer
+
+
+def test_delete_session_file_success_claim_passes(monkeypatch):
+    """delete_session_file 成功删除临时文件后，声称「已删除」不被拦截（AC-13）。"""
+    answer = "已删除这些临时图片，临时目录已清理完毕"
+    agent = _FakeStreamAgent(_events(
+        _tool_call("delete_session_file", {"path": "images/泥鳅-01.png"}),
+        _tool_end("delete_session_file", "已删除临时文件：images/泥鳅-01.png（12 KB）"),
+        _final(answer),
+    ))
+    events = _run_stream(monkeypatch, agent)
+
+    assert "retract" not in [e["type"] for e in events]
+    finals = [e for e in events if e["type"] == "finalize_answer"]
+    assert finals[0]["text"] == answer
+
+
+def test_delete_session_file_failed_claim_is_retracted(monkeypatch):
+    """delete_session_file 失败却声称成功：拦截并给出失败原因（AC-13）。"""
+    agent = _FakeStreamAgent(_events(
+        _tool_call("delete_session_file", {"path": "ghost.png"}),
+        _tool_end("delete_session_file", "错误：临时文件不存在：ghost.png"),
+        _final("已删除这些临时图片，请放心"),
+    ))
+    events = _run_stream(monkeypatch, agent)
+
+    finals = [e for e in events if e["type"] == "finalize_answer"]
+    assert "不能确认已完成" in finals[0]["text"]
+    assert "不存在" in finals[0]["text"]
 
 
 def test_negated_and_instructional_text_not_flagged():
