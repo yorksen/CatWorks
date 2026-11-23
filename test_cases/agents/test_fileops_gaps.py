@@ -3,12 +3,14 @@
 已有 test_react_agent_tools.py / test_agent_copy_move.py 覆盖了协同编辑、复制/移动、
 重命名与删除等条目；本文件只补差距：
 
-- 23 个工具全部注册并可经 .func 调用；file_ops_guide 返回使用说明文本；
+- 30 个工具全部注册并可经 .func 调用；file_ops_guide 返回使用说明文本；
 - create_directory：多级创建、已存在幂等、越界拒绝；
 - create_file：自动补 .md 后缀、父目录自动创建、覆盖已存在文件、越界拒绝且
   不产生文件系统变更；
 - list_directory：根目录/子目录列表（目录在前）、空目录、目录不存在、
   目标是文件、越界；
+- list_session_files：会话临时目录根/子目录列表（显示相对路径与文件大小）、
+  空目录、目录不存在、越界、未注入会话时报错、不触发文件操作标记；
 - read_file：正常读取、分页元信息（总字符数/区间/下一步 offset）、多次分页可拼接全文、
   短文件保持旧行为、文件不存在、目标是目录、越界（../ 与绝对路径）；
 - append_file_content：末尾追加、文件/父目录自动创建、越界拒绝；
@@ -39,15 +41,16 @@ def agent(editor_state_module, tmp_path):
     ra._reset_file_ops_ctx()
 
 
-# 29 个工具（spec 工具清单，含局部编辑工具 replace_text/insert_after/insert_before/
-# replace_lines/patch_file 与按行读取 read_lines）
+# 30 个工具（spec 工具清单，含局部编辑工具 replace_text/insert_after/insert_before/
+# replace_lines/patch_file 与按行读取 read_lines、list_session_files）
 _ALL_FILEOPS = {
     "file_ops_guide",
     "create_directory", "delete_directory", "rename_directory",
     "create_file", "delete_file", "write_file_content", "append_file_content", "rename_file",
     "replace_text", "insert_after", "insert_before", "replace_lines", "patch_file",
     "copy_file", "copy_directory", "move_file", "move_directory",
-    "list_directory", "read_file", "read_lines", "read_ext_file", "read_kb_file",
+    "list_directory", "list_session_files", "read_file", "read_lines",
+    "read_ext_file", "read_kb_file",
     "count_file_chars", "count_ext_file_chars", "count_kb_file_chars",
     "get_current_asset_file", "list_unsaved_files", "save_asset_file",
 }
@@ -56,8 +59,8 @@ _ALL_FILEOPS = {
 # ---- 工具注册与指南
 
 def test_all_fileops_tools_registered_and_callable():
-    """29 个工具全部注册进 TOOLS，且每个都可经 .func 直接调用。"""
-    assert len(_ALL_FILEOPS) == 29
+    """30 个工具全部注册进 TOOLS，且每个都可经 .func 直接调用。"""
+    assert len(_ALL_FILEOPS) == 30
     names = {t.name for t in ra.TOOLS}
     assert _ALL_FILEOPS <= names
     for t in ra.TOOLS:
@@ -191,6 +194,67 @@ def test_list_directory_does_not_flag_file_ops(agent):
     ra_, root = agent
     (root / "a.md").write_text("x", encoding="utf-8")
     tf.list_directory.func("")
+    assert ra_._file_ops_flagged() is False
+
+
+# ---- list_session_files
+
+@pytest.fixture()
+def session_temp(agent, tmp_path, monkeypatch):
+    """把会话临时目录指向 tmp_path/SessionFiles，并预建当前会话根目录。"""
+    monkeypatch.setattr(tf.asset_paths, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
+    root = tmp_path / "SessionFiles" / "s1"
+    root.mkdir(parents=True)
+    return agent[0], root
+
+
+def test_list_session_files_root_dirs_first(session_temp):
+    """列出会话临时目录根：显示相对路径与大小，目录在前。"""
+    _, root = session_temp
+    (root / "images").mkdir()
+    (root / "videos").mkdir()
+    (root / "黄芪-01.abcd1234.png").write_bytes(b"x" * 2048)
+    out = tf.list_session_files.func("")
+    assert "会话临时目录「根目录」内容" in out
+    assert "[目录] images" in out and "[目录] videos" in out
+    assert "[文件] 黄芪-01.abcd1234.png" in out and "2 KB" in out
+    assert out.index("[目录] images") < out.index("[文件] 黄芪-01")
+
+
+def test_list_session_files_subdirectory(session_temp):
+    _, root = session_temp
+    (root / "images").mkdir()
+    (root / "images" / "一只猫-20261123-114302.png").write_bytes(b"x" * 1024)
+    out = tf.list_session_files.func("images")
+    assert "会话临时目录「images」内容" in out
+    assert "images/一只猫-20261123-114302.png" in out and "1 KB" in out
+
+
+def test_list_session_files_empty(session_temp):
+    assert tf.list_session_files.func("") == "会话临时目录「根目录」为空。"
+
+
+def test_list_session_files_not_exist(session_temp):
+    assert "不存在" in tf.list_session_files.func("ghost")
+
+
+def test_list_session_files_out_of_root_rejected(session_temp):
+    out = tf.list_session_files.func("../")
+    assert out.startswith("错误")
+
+
+def test_list_session_files_without_session_errors(agent):
+    """未注入会话 id 时返回明确错误。"""
+    ra_, _ = agent
+    ra_._set_session_id(None)
+    out = tf.list_session_files.func("")
+    assert out.startswith("错误")
+
+
+def test_list_session_files_does_not_flag_file_ops(session_temp):
+    ra_, root = session_temp
+    (root / "a.png").write_bytes(b"x")
+    tf.list_session_files.func("")
     assert ra_._file_ops_flagged() is False
 
 

@@ -97,8 +97,13 @@ def _output_root_or_error(want_asset):
     return root, "temp", err
 
 
-def _resolve_output_target(root, path, kind):
-    """解析目标落盘路径（图片侧参数）：委托 asset_paths.resolve_output_target。"""
+def _resolve_output_target(root, path, kind, stem_hint="", append_stamp=True):
+    """解析目标落盘路径（图片侧参数）：委托 asset_paths.resolve_output_target。
+
+    stem_hint 为由提示词生成的语义主干，用于默认命名（如「一只猫-2026…png」），
+    避免出现纯时间戳文件名的临时产物；复制已有文件到目录时用 append_stamp=False
+    沿用原主名，避免出现双时间戳。
+    """
     return asset_paths.resolve_output_target(
         root, path,
         default_dir="images",
@@ -106,6 +111,8 @@ def _resolve_output_target(root, path, kind):
         suffix=image_io.kind_suffix(kind) or ".png",
         allowed_suffixes=image_io.IMAGE_OUTPUT_SUFFIXES,
         families={".jpeg": ".jpg"},
+        default_stem=stem_hint,
+        append_stamp=append_stamp,
     )
 
 
@@ -254,7 +261,7 @@ def generate_image(prompt: str, path: str = "", size: str = "") -> str:
         return "错误：图像生成失败（服务端未返回图片）"
     result = results[0]
     result["model"] = cfg["model"]
-    target, err = _resolve_output_target(root, path, result.get("kind") or "png")
+    target, err = _resolve_output_target(root, path, result.get("kind") or "png", text)
     if err:
         return err
     return _finish(root, target, "generate_image", text, result, "已生成图片",
@@ -270,7 +277,8 @@ def edit_image(prompt: str, references: list[str], path: str = "", size: str = "
       prompt      希望如何修改/生成图片的描述
       references  参考图列表（至少 1 项，上限见上）。每项可以是：
                     - 资产目录中的图片相对路径（如 "images/cat.png"）
-                    - 上一轮生成图片的临时路径（如 "images/图片-….png"）
+                    - 上一轮生成图片的临时路径（如 "images/一只猫-….png"，
+                      不确定时先用 list_session_files("images") 查看）
                     - 用户本条消息拖入的外部图片原名（如 "cat.png"）
                     - 外部图片的落盘 key（如 "cat.1a2b3c4d.png"）
                     - 工具返回的 /api/session_ext_image?sid=&key= 引用
@@ -328,7 +336,7 @@ def edit_image(prompt: str, references: list[str], path: str = "", size: str = "
         return "错误：图像生成失败（服务端未返回图片）"
     result = results[0]
     result["model"] = edit_model
-    target, err = _resolve_output_target(root, path, result.get("kind") or "png")
+    target, err = _resolve_output_target(root, path, result.get("kind") or "png", text)
     if err:
         return err
     prefix = f"已生成编辑后的图片（参考 {len(names)} 张：{'、'.join(names)}）"
@@ -343,8 +351,9 @@ def save_image_to_assets(path: str, target_path: str = "") -> str:
     不要再重新生成图片，也不要使用通用写文件工具搬运图片。
 
     参数：
-      path         临时图片的相对路径（如 images/图片-20261104-212045.png，
-                   即 generate_image/edit_image 返回的路径）
+      path         临时图片的相对路径（如 images/一只猫-20261104-212045.png，
+                   即 generate_image/edit_image 返回的路径；不确定时先用
+                   list_session_files("images") 查看）
       target_path  可选。资产相对路径；留空时按 path 的同名相对位置写入资产；
                    传目录（如 "images/"）则目录内自动命名；后缀不符会补齐；
                    同名不覆盖，自动追加 (1)(2)
@@ -352,7 +361,8 @@ def save_image_to_assets(path: str, target_path: str = "") -> str:
     """
     key = (path or "").strip()
     if not key:
-        return "错误：请提供要保存的临时图片路径（如 images/图片-….png）。"
+        return "错误：请提供要保存的临时图片路径（如 images/一只猫-….png，"
+        "可先用 list_session_files(\"images\") 查看）。"
     parts, err = asset_paths.normalize_rel(key)
     if err or not parts:
         return "错误：" + (err or "临时图片路径不合法。")
@@ -371,7 +381,8 @@ def save_image_to_assets(path: str, target_path: str = "") -> str:
         return err
     kind = "jpeg" if suffix in (".jpg", ".jpeg") else suffix.lstrip(".")
     target, err = _resolve_output_target(
-        asset_root, (target_path or "").strip() or key, kind)
+        asset_root, (target_path or "").strip() or key, kind, Path(key).stem,
+        append_stamp=False)
     if err:
         return "错误：" + err
     fh, final, err = asset_paths.open_exclusive(asset_root, target)
@@ -408,7 +419,8 @@ def describe_image(reference: str, question: str = "") -> str:
     参数：
       reference  图片引用，取值与 edit_image 的 references 一致：
                     - 资产目录中的图片相对路径（如 "images/cat.png"）
-                    - 上一轮生成图片的临时路径（如 "images/图片-….png"）
+                    - 上一轮生成图片的临时路径（如 "images/一只猫-….png"，
+                      不确定时先用 list_session_files("images") 查看）
                     - 用户本条消息拖入的外部图片原名（如 "cat.png"）
                     - 外部图片的落盘 key（如 "cat.1a2b3c4d.png"）
                     - /api/session_ext_image?sid=&key= 引用
@@ -459,7 +471,7 @@ def get_image_info(reference: str) -> str:
     参数：
       reference  图片引用，取值与 describe_image 一致：
                     - 资产目录中的图片相对路径（如 "images/cat.png"）
-                    - 生成图片的临时路径（如 "images/图片-….png"）
+                    - 生成图片的临时路径（如 "images/一只猫-….png"）
                     - 用户拖入的外部图片原名或落盘 key（如 "cat.png" / "cat.1a2b3c4d.png"）
 
     支持 PNG / JPEG / WebP / GIF / BMP；内容不是有效图片时返回「错误：」开头说明。"""

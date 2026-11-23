@@ -5,7 +5,7 @@
 - 配置 key 后工具按 include_images=True / include_image_descriptions=True 构建；
 - 调用成功时返回「已搜索到 N 张真实图片」+ 每张图片的描述与 Markdown 引用
   （形如 ![desc](/api/session_ext_image?sid=<sid>&key=<key>)）；
-- 图片落盘到 SessionFiles，key 形如 <stem>.<md5前8位>.<ext>；
+- 图片落盘到 SessionFiles，key 形如 <搜索词>-<序号>.<md5前8位>.<ext>（可读命名）；
 - 下载失败 / 校验失败 / 超大小限制的图片被丢弃，不影响其余图片；
 - 全部失败时返回「未搜索到可用的真实图片」；
 - Tavily API 异常时返回「图片搜索失败：」前缀，不抛异常；
@@ -179,6 +179,8 @@ def test_returns_markdown_refs(image_env, monkeypatch):
     assert "/api/session_ext_image?sid=sid-abc&key=img-1.png" in out
     assert "图一描述" in out and "图二描述" in out
     assert len(saved) == 2
+    # 临时落盘按「搜索词-序号」命名，不再沿用来源 URL 的随机串
+    assert [item[1] for item in saved] == ["中药黄精-01.png", "中药黄精-02.png"]
 
 
 def test_supports_string_image_items(image_env, monkeypatch):

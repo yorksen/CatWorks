@@ -43,6 +43,7 @@ from langchain_core.tools import tool
 from langgraph.errors import GraphRecursionError
 
 from sources.core import app_config
+from sources.core import asset_paths
 from sources.core import editor_state
 from sources.retrieval import entity_retrieval
 from sources.retrieval import vector_retrieval
@@ -674,8 +675,14 @@ def _init_tavily_image_tool():
             kind, reason = image_io.validate_image(data, filename)
             if reason:
                 continue
-            # 落盘到 SessionFiles，返回 key（含内容 md5，同内容复用）
-            key = uploads.save_session_ext_image(sid, filename, data)
+            # 落盘到 SessionFiles，返回 key（含内容 md5，同内容复用）。
+            # 文件名用「搜索词-序号」这类可读名称，避免直接沿用来源 URL 的随机串，
+            # 便于后续在临时目录里识别与复用；扩展名仍取校验通过的真实后缀。
+            slug = asset_paths.semantic_slug(query, 20, fallback="搜图")
+            ext = Path(filename).suffix.lower()
+            if ext not in image_io.IMAGE_INPUT_SUFFIXES:
+                ext = image_io.kind_suffix(kind) or ".png"
+            key = uploads.save_session_ext_image(sid, f"{slug}-{saved + 1:02d}{ext}", data)
             if not key:
                 continue
             md_ref = f"![{desc}](/api/session_ext_image?sid={sid}&key={key})"

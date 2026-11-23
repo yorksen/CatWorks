@@ -81,21 +81,26 @@ def _asset_root_or_error():
         return None, "错误：当前没有可用的会话资产目录，无法保存视频。请先建立会话后再试。"
 
 
-def _resolve_temp_target(root):
-    """临时模式目标：<sid>/videos/视频-<YYYYMMDD-HHmmss>.mp4。"""
+def _resolve_temp_target(root, stem_hint=""):
+    """临时模式目标：<sid>/videos/<提示词摘要>-<YYYYMMDD-HHmmss>.mp4。
+
+    stem_hint 为提示词生成的语义主干，为空时回退「视频」。
+    """
     return asset_paths.resolve_output_target(
         root, "",
         default_dir="videos", default_prefix="视频", suffix=".mp4",
         allowed_suffixes=_MP4_SUFFIXES, families={".m4v": ".mp4"},
+        default_stem=stem_hint,
     )
 
 
-def _resolve_asset_target(root, path):
-    """资产模式目标：按用户给出的资产相对路径解析。"""
+def _resolve_asset_target(root, path, stem_hint=""):
+    """资产模式目标：按用户给出的资产相对路径解析；传目录时按 stem_hint 自动命名。"""
     return asset_paths.resolve_output_target(
         root, path,
         default_dir="", default_prefix="视频", suffix=".mp4",
         allowed_suffixes=_MP4_SUFFIXES, families={".m4v": ".mp4"},
+        default_stem=stem_hint,
     )
 
 
@@ -270,12 +275,12 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
         asset_root, err = _asset_root_or_error()
         if err:
             return err
-        target, err = _resolve_asset_target(asset_root, path)
+        target, err = _resolve_asset_target(asset_root, path, prompt)
         if err:
             return err
     else:
         asset_root = None
-        target, err = _resolve_temp_target(temp_root)
+        target, err = _resolve_temp_target(temp_root, prompt)
         if err:
             return err
     target = _apply_output_name(target, name)
@@ -688,12 +693,12 @@ def _run_video_edit(mode, prompt, source_video, reference_images, path,
         asset_root, err = _asset_root_or_error()
         if err:
             return err
-        target, err = _resolve_asset_target(asset_root, path)
+        target, err = _resolve_asset_target(asset_root, path, prompt)
         if err:
             return err
     else:
         asset_root = None
-        target, err = _resolve_temp_target(temp_root)
+        target, err = _resolve_temp_target(temp_root, prompt)
         if err:
             return err
     target = _apply_output_name(target, name)
@@ -822,7 +827,8 @@ def save_video_to_assets(path: str, target_path: str = "") -> str:
     """
     key = (path or "").strip()
     if not key:
-        return "错误：请提供要保存的临时视频路径（如 videos/视频-….mp4）。"
+        return ("错误：请提供要保存的临时视频路径（如 videos/一只猫-….mp4，"
+                "可先用 list_session_files(\"videos\") 查看）。")
     parts, err = asset_paths.normalize_rel(key)
     if err or not parts:
         return err or "错误：临时视频路径不合法。"

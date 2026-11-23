@@ -1,13 +1,13 @@
 #!/usr/bin/env python
 """tools_fileops.py — agent 的文件资产管理与协同编辑工具
 
-职责单一：定义 LLM 可调用的文件操作工具（30 个）与操作指南工具：
+职责单一：定义 LLM 可调用的文件操作工具（31 个）与操作指南工具：
   - 目录：create_directory / delete_directory / rename_directory
   - 文件：create_file / delete_file / write_file_content / append_file_content / rename_file
   - 局部编辑：replace_text / insert_after / insert_before / replace_lines / patch_file
     （只传差异，避免整篇重写）
   - 复制/移动：copy_file / copy_directory / move_file / move_directory
-  - 查看：list_directory / read_file / read_lines / read_ext_file / read_kb_file
+  - 查看：list_directory / list_session_files / read_file / read_lines / read_ext_file / read_kb_file
   - 统计：count_file_chars / count_ext_file_chars / count_kb_file_chars
   - 协同编辑：get_current_asset_file / list_unsaved_files / save_asset_file /
     save_current_edit_file
@@ -26,6 +26,7 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
+from sources.core import asset_paths
 from sources.core import context_builder
 from sources.core import editor_state
 from sources.core import prompt_enhancers
@@ -1065,6 +1066,58 @@ def list_directory(path: str = "") -> str:
         return f"列目录失败：{type(e).__name__}: {e}"
 
 
+def _human_size(n: int) -> str:
+    """把字节数格式化为便于阅读的大小文本。"""
+    if n >= 1048576:
+        return f"{n / 1048576:.1f} MB"
+    if n >= 1024:
+        return f"{max(1, n // 1024)} KB"
+    return f"{n} 字节"
+
+
+@tool
+def list_session_files(path: str = "") -> str:
+    """列出当前会话临时目录（SessionFiles/<会话>）下指定子目录的内容。
+    path 为相对会话临时目录的路径，留空表示根目录。返回文件与子目录的相对路径
+    （文件附大小），用于查看本会话已生成/搜索到的图片、视频、音频与外部附件，
+    这些相对路径可直接作为 edit_image / clip_video / describe_image 等工具的参考素材。
+    只读操作，不修改任何文件；资产目录请改用 list_directory。"""
+    root, err = asset_paths.session_temp_root(_get_session_id())
+    if err:
+        return err
+    parts, err = asset_paths.normalize_rel(path)
+    if err:
+        return err
+    target = root.joinpath(*parts) if parts else root
+    try:
+        target.resolve().relative_to(root.resolve())
+    except (ValueError, OSError):
+        return "错误：路径不合法或越界。"
+    if not target.exists():
+        return f"错误：会话临时目录「{path or '根目录'}」不存在。"
+    if not target.is_dir():
+        return f"错误：「{path}」不是目录。"
+    try:
+        entries = sorted(target.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))
+    except Exception as e:
+        return f"列目录失败：{type(e).__name__}: {e}"
+    if not entries:
+        return f"会话临时目录「{path or '根目录'}」为空。"
+    lines = []
+    for e in entries:
+        rel = e.relative_to(root).as_posix()
+        if e.is_dir():
+            lines.append(f"[目录] {rel}")
+        else:
+            try:
+                size = e.stat().st_size
+            except OSError:
+                size = 0
+            lines.append(f"[文件] {rel}（{_human_size(size)}）")
+    return (f"会话临时目录「{path or '根目录'}」内容：\n" + "\n".join(lines)
+            + "\n（以上相对路径可直接作为参考素材传给图片/视频工具。）")
+
+
 def _to_int(value, default: int) -> int:
     """把可能的字符串/None 分页参数安全转为 int，失败回退 default。"""
     try:
@@ -1384,7 +1437,8 @@ FILEOPS_TOOLS = [
     replace_text, insert_after, insert_before,
     replace_lines, patch_file,
     copy_file, copy_directory, move_file, move_directory,
-    list_directory, read_file, read_lines, read_ext_file, read_kb_file,
+    list_directory, list_session_files, read_file, read_lines,
+    read_ext_file, read_kb_file,
     count_file_chars, count_ext_file_chars, count_kb_file_chars,
     get_current_asset_file, list_unsaved_files, save_asset_file,
     save_current_edit_file,
