@@ -4,7 +4,8 @@
 - 「深度思考」块与可展开的工具调用块共用同一套摘要规则；
 - 两者均无边框、无底色，与聊天窗口融为一体；
 - 三角形定宽 16px（12px 字形 + 4px 间距），与工具调用行左侧图标左对齐；
-- 可展开工具调用摘要不带扳手 emoji。
+- 可展开工具调用摘要不带扳手 emoji；
+- 批量编辑（patch_file）同样可折叠，展开后逐条列出 op 类型与改动。
 """
 
 from sources.core.paths import STATIC_DIR
@@ -49,3 +50,16 @@ def test_expandable_tool_summary_has_no_wrench_emoji():
     core = _core()
     assert "const summaryText = '调用工具：' + label + '…';" in core
     assert "🔧 调用工具：" not in core.split("_renderToolCallDetails", 1)[1].split("function ", 1)[0]
+
+
+def test_patch_file_details_are_collapsible_with_op_types():
+    """批量编辑复用折叠块：展开后逐条展示 op 类型与具体改动，并保留中文操作名。"""
+    core = _core()
+    assert "const PATCH_TOOL_NAMES = new Set(['patch_file']);" in core
+    assert "function _renderPatchFileDetails(label, full)" in core
+    assert "Array.isArray(ev.full_input.diffs)" in core
+    for label in ("替换", "删除", "锚点后插入", "锚点前插入", "按行替换"):
+        assert label in core
+    css = _css()
+    assert ".tool-call-details .tcd-diff {" in css
+    assert ".tool-call-details .tcd-op {" in css

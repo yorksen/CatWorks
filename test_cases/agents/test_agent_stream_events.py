@@ -404,7 +404,35 @@ def test_stream_tool_call_input_summary(monkeypatch):
     assert inputs[13] == "a.md → docs"                # 复制附目标目录
     assert inputs[14] == "audio.mp3 → seg_1.mp3"      # 媒体处理取 source 并附输出
     assert inputs[15] == "a.md 共 2 处修改"             # patch_file 附操作处数
+    # patch_file 额外带 full_input：前端展开后可逐条查看 op 与具体改动
+    assert events[15]["full_input"] == {
+        "path": "a.md",
+        "diffs": [{"op": "replace"}, {"op": "delete"}],
+    }
     assert inputs[16] == "bar"                        # 未知工具回退首个短字符串参数
+
+
+def test_stream_patch_file_full_input_json_and_optional(monkeypatch):
+    """patch_file 的 full_input：JSON 文本可解析、只保留展示字段、无效输入不下发。"""
+
+    async def _events():
+        yield {"event": "on_tool_start", "name": "patch_file",
+               "data": {"input": {"path": "b.md", "diffs":
+                   '[{"op":"insert_after","anchor":"## 标题","content":"正文","extra":1}]'}}}
+        yield {"event": "on_tool_start", "name": "patch_file",
+               "data": {"input": {"path": "c.md", "diffs": "not-json"}}}
+        yield {"event": "on_tool_start", "name": "patch_file",
+               "data": {"input": {"path": "d.md", "diffs": []}}}
+
+    agent = _FakeStreamAgent(_events)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
+    events = [e for e in _run_stream(agent) if e["type"] == "tool_call"]
+    assert events[0]["full_input"] == {
+        "path": "b.md",
+        "diffs": [{"op": "insert_after", "anchor": "## 标题", "content": "正文"}],
+    }
+    assert "full_input" not in events[1]
+    assert "full_input" not in events[2]
 
 
 def test_stream_tool_result_output_truncated_and_blocks_joined(monkeypatch):
