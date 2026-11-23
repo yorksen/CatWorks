@@ -63,3 +63,9 @@ def test_patch_file_details_are_collapsible_with_op_types():
     css = _css()
     assert ".tool-call-details .tcd-diff {" in css
     assert ".tool-call-details .tcd-op {" in css
+
+
+def test_foldable_tool_summary_has_no_extra_vertical_padding():
+    """可折叠工具摘要不得叠加内边距，垂直间距与普通工具行一致。"""
+    css = _css()
+    assert "\n  .tool-call-details > summary { padding: 0; }" in css
