@@ -100,10 +100,79 @@ def _migrate_session_images_in_md(content, assets_root, sid, md_rel=""):
             return m.group(0)
 
     new_content = _SESSION_IMAGE_MD_RE.sub(repl, content)
+    # 同时支持 AI 直接写「会话临时目录文件名 / 相对路径」形式的引用（如 list_session_files
+    # 列出的 牛蛙-活体-01.6e218ad2.webp、images/xxx.png），命中当前会话临时目录则一并转存，
+    # 避免手写临时文件名时系统不认、文档缺图。
+    new_content, more = _migrate_session_temp_refs_in_md(new_content, assets_root, sid, md_rel)
+    for rel in more:
+        if rel not in migrated:
+            migrated.append(rel)
     return new_content, migrated
 
 
 _MD_IMAGE_REF_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
+
+
+def _migrate_session_temp_refs_in_md(content, assets_root, sid, md_rel=""):
+    """把 Markdown 中以「会话临时目录文件名/相对路径」直接引用的图片迁移到资产目录。
+
+    AI 可能通过 ``list_session_files`` 看到临时文件名（如 ``牛蛙-活体-01.6e218ad2.webp``
+    或嵌套的 ``images/xxx.png``）后直接写进文档，而未包成
+    ``/api/session_ext_image?sid=...&key=...`` URL。这里对每个本地相对路径图片引用：
+
+    - 已在 md 目录或资产根下存在 → 不动（已实体化，交由 ``_localize_md_image_refs``）；
+    - 否则尝试在当前会话临时目录（``SessionFiles/<sid>``）定位该文件：平铺 key 走
+      ``load_session_ext_image``，``images/...`` 嵌套 key 走 ``load_session_ext_rel_image``；
+      命中则复制到 md 所在目录的 ``images/<basename>`` 并重写引用为 ``images/<basename>``；
+    - 定位不到 → 原样保留，交由 ``_missing_image_refs`` 做缺图提醒。
+
+    仅处理当前会话 sid 下的临时文件；远程 URL、绝对路径、``/api`` 端点、锚点一律跳过。
+    返回 ``(new_content, migrated_rel_paths)``。
+    """
+    if not content or not sid or assets_root is None:
+        return content, []
+    from sources.docproc import md_parser
+    from sources.webui import uploads
+
+    migrated = []
+    root = Path(assets_root)
+    parent = Path(md_rel).parent.as_posix() if md_rel else ""
+    dest_dir = (root / parent / "images") if parent not in ("", ".") else (root / "images")
+
+    def repl(m):
+        alt, raw = m.group(1), m.group(2)
+        src = (md_parser._split_image_ref(raw)[0] or "").strip()
+        if (not src or src.startswith(("/", "#"))
+                or re.match(r"^(https?:|data:|mailto:)", src, re.IGNORECASE)):
+            return m.group(0)
+        name = Path(src).name
+        images_rel = f"images/{name}"
+        # 1) 引用本身已在 md 目录或资产根解析得到 → 不动（已实体化或本就正确）。
+        if (root / parent / src).is_file() or (root / src).is_file():
+            return m.group(0)
+        # 2) 同名图片已转存在资产目录的 images/ 下（md 目录或资产根）→ 仅把引用修正为
+        #    images/<name> 使其可解析，不重复复制、不计入迁移（key 含 md5，同名即同内容）。
+        if src != images_rel and (
+                (root / parent / images_rel).is_file() or (root / images_rel).is_file()):
+            return f"![{alt}]({images_rel})"
+        # 3) 否则去当前会话临时目录定位，命中则转存。
+        src_path = uploads.load_session_ext_image(sid, src)
+        if src_path is None:
+            src_path = uploads.load_session_ext_rel_image(sid, src)
+        if src_path is None:
+            return m.group(0)
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest = dest_dir / name
+            if not dest.exists():
+                shutil.copy2(src_path, dest)
+            if images_rel not in migrated:
+                migrated.append(images_rel)
+            return f"![{alt}]({images_rel})"
+        except Exception:
+            return m.group(0)
+
+    return _MD_IMAGE_REF_RE.sub(repl, content), migrated
 
 
 def _localize_md_image_refs(content, assets_root, md_rel):
@@ -586,6 +655,23 @@ def replace_text(path: str, old: str, new: str = "", count: int = 1) -> str:
     return _commit_edit(rel, target, new_content, root, sid, "replace_text", disk_msg)
 
 
+def _with_line_breaks(before: str, content: str, after: str) -> str:
+    """保证插入内容与前后文本之间至少有一个换行分隔。
+
+    insert_after / insert_before 用于插入块级 Markdown（新章节、新段落），若 AI 传入的
+    content 首尾漏带换行，会与相邻行粘连到同一行（如分隔线 ``---`` 后紧跟 ``## 标题``
+    变成 ``---## 标题``，Markdown 既不识别分隔线也不识别标题，章节看似消失）。这里在缺失
+    侧补一个 ``\\n``，不额外增加空行；content 为空或两侧本就有换行时原样返回。
+    """
+    if not content:
+        return content
+    if before and not before.endswith("\n") and not content.startswith("\n"):
+        content = "\n" + content
+    if after and not after.startswith("\n") and not content.endswith("\n"):
+        content = content + "\n"
+    return content
+
+
 def _insert_text(path: str, anchor: str, content: str, after: bool) -> str:
     """insert_after / insert_before 的公共实现：在唯一锚点前/后插入 content（不删原文）。"""
     if not anchor:
@@ -609,7 +695,9 @@ def _insert_text(path: str, anchor: str, content: str, after: bool) -> str:
         return f"错误：锚点不唯一，匹配到 {n} 处（行 {lines}），请加长 anchor 使其唯一。"
     idx = matches[0]
     insert_at = idx + len(anchor) if after else idx
-    new_content = base[:insert_at] + content + base[insert_at:]
+    before, after_text = base[:insert_at], base[insert_at:]
+    content = _with_line_breaks(before, content, after_text)
+    new_content = before + content + after_text
     line = _line_of(base, idx)
     pos = "锚点后" if after else "锚点前"
     tool = "insert_after" if after else "insert_before"
@@ -623,7 +711,8 @@ def insert_after(path: str, anchor: str, content: str) -> str:
     适合「在某小节后新增一段 / 在某标题后插入新章节」，避免整篇重写。
     path：文件的**完整相对路径**；修改前建议先用 read_file 读取确认锚点。
     anchor：定位用的**唯一字符串**，建议取一整行（如小标题「## 3. 接口」）而非短词，避免多处匹配。
-    content：要插入的 Markdown 内容；若希望新内容独占一行，请让 content 自行以「\\n」开头。
+    content：要插入的 Markdown 内容。**系统会自动在插入内容与前后文本之间补换行分隔**，保证标题、
+    分隔线（---）、列表等块级元素各自独占一行，不会粘连失效；无需自行在首尾补「\\n」。
     anchor 要求**唯一匹配**：匹配到 0 处或多处均报错（多处时返回所有候选行号，请加长 anchor）。
     插入位置在 anchor 结束位置之后。写入落点由系统自动判断：目标存在未保存内容或处于编辑态时
     只更新内存（标记未保存，保存后落盘），否则直接落盘；返回末尾带「（未保存，保存后落盘）」
@@ -637,7 +726,8 @@ def insert_before(path: str, anchor: str, content: str) -> str:
     适合「在某标题前插入新章节」，避免整篇重写。
     path：文件的**完整相对路径**；修改前建议先用 read_file 读取确认锚点。
     anchor：定位用的**唯一字符串**，建议取一整行而非短词，避免多处匹配。
-    content：要插入的 Markdown 内容；若希望新内容独占一行，请让 content 自行以「\\n」结尾。
+    content：要插入的 Markdown 内容。**系统会自动在插入内容与前后文本之间补换行分隔**，保证标题、
+    分隔线（---）、列表等块级元素各自独占一行，不会粘连失效；无需自行在首尾补「\\n」。
     anchor 要求**唯一匹配**：匹配到 0 处或多处均报错（多处时返回所有候选行号，请加长 anchor）。
     插入位置在 anchor 起始位置之前。写入落点由系统自动判断：目标存在未保存内容或处于编辑态时
     只更新内存（标记未保存，保存后落盘），否则直接落盘；返回末尾带「（未保存，保存后落盘）」
@@ -878,6 +968,8 @@ def patch_file(path: str, diffs: list) -> str:
     new_content = base
     for i in sorted(range(len(ops)), key=lambda k: (ops[k][0], k), reverse=True):
         s0, e0, repl, _label = ops[i]
+        if s0 == e0:  # 插入操作：保证与两侧换行分隔，避免标题/分隔线粘连失效
+            repl = _with_line_breaks(new_content[:s0], repl, new_content[e0:])
         new_content = new_content[:s0] + repl + new_content[e0:]
 
     summary = [f"已应用 {len(ops)} 处修改：{rel}"]

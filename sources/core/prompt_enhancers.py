@@ -285,10 +285,10 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
 
 - 局部编辑规则（修改已有文件，尤其是大文件时必读）
 1. 只改一处文字 / 一个参数值 / 一个术语 → 用 `replace_text(path, old, new)`，old 必须与原文逐字符一致（含空格、标点、全半角、换行）。count 默认 1 要求唯一匹配；匹配多处时报错并给出候选行号，此时请加长 old 或改用 count=-1 替换全部；new 留空即删除该片段。
-2. 在某小节 / 标题后新增一段 → 用 `insert_after(path, anchor, content)`；在某标题前插入 → 用 `insert_before(path, anchor, content)`。anchor 要求唯一匹配（建议取一整行），content 想独占一行就自行以「\n」开头（insert_after）或结尾（insert_before）。插入位置按**字符**计算（after=锚点末尾、before=锚点开头），不是整行行尾/行首。
+2. 在某小节 / 标题后新增一段 → 用 `insert_after(path, anchor, content)`；在某标题前插入 → 用 `insert_before(path, anchor, content)`。anchor 要求唯一匹配（建议取一整行）；**系统会自动在插入内容与前后文本之间补换行分隔**，保证标题、分隔线（---）、列表等块级元素各自独占一行、不会粘连失效，无需自行在 content 首尾补「\n」。插入位置按**字符**计算（after=锚点末尾、before=锚点开头），不是整行行尾/行首。
 3. 这些工具**只传差异、不传全文**，比「read_file 读全文 → write_file_content 写全文」省 token、少往返、不易错位；修改前先用 read_file / read_lines 定位锚点或行号，写入落点（内存 / 磁盘）同样由系统按编辑态自动判断，无需关心。
 4. 需要按行号操作（如「第 120~135 行整段替换 / 删掉第 8~10 行」）→ 先用 `read_lines(path, start, end)` 看清行号与内容，再用 `replace_lines(path, start, end, content)`；行号 1-based、含首含尾，content 留空即删除该区间。
-5. 同一文件有多处分散修改 → 优先用 `patch_file(path, diffs)` 一次原子提交。diffs 每项按 op 区分字段：replace 用 old/new（new 省略即删除）；delete 用 old；insert_after / insert_before 用 anchor/content（与同名单条工具语义一致：在锚点末尾/开头的字符位置插入，不是行尾/行首，content 要独占一行需自行补 \n）；replace_lines 用 start/end/content（1-based 含首含尾，end 超出总行数自动截断，content 为空即删除该区间）。diffs 也可直接传 JSON 数组文本；全部校验通过后按位置从后往前应用，同一位置的多个插入按数组顺序生效；任一操作失败（锚点不唯一、行号越界、区间重叠）整体回滚、文件不变，按返回的失败项序号修正后重试。
+5. 同一文件有多处分散修改 → 优先用 `patch_file(path, diffs)` 一次原子提交。diffs 每项按 op 区分字段：replace 用 old/new（new 省略即删除）；delete 用 old；insert_after / insert_before 用 anchor/content（与同名单条工具语义一致：在锚点末尾/开头的字符位置插入，不是行尾/行首；系统自动在插入内容与前后文本之间补换行分隔，无需自行补 \n）；replace_lines 用 start/end/content（1-based 含首含尾，end 超出总行数自动截断，content 为空即删除该区间）。diffs 也可直接传 JSON 数组文本；全部校验通过后按位置从后往前应用，同一位置的多个插入按数组顺序生效；任一操作失败（锚点不唯一、行号越界、区间重叠）整体回滚、文件不变，按返回的失败项序号修正后重试。
 6. 仅当要**整篇重写**或文件尚不存在时，才用 write_file_content / create_file。
 
 - 长文档分段读写（内容较长时必读）
