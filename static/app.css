@@ -826,6 +826,9 @@
   .msg-deep-thinking > summary,
   .tool-call-details > summary { padding: 4px 0; font-size: 12.5px; line-height: 1.6; color: #99a0b3;
                                  cursor: pointer; user-select: none; list-style: none; }
+  /* 可折叠工具行与普通工具行对齐：去掉 summary 的上下内边距，
+     否则会比普通行上下各多 4px，视觉上像多出一截空白 */
+  .tool-call-details > summary { padding: 0; }
   .msg-deep-thinking > summary::-webkit-details-marker,
   .tool-call-details > summary::-webkit-details-marker { display: none; }
   /* 三角形固定占 16px（12px 字形 + 4px 间距），与工具调用行左侧图标同一起点 */
