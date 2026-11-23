@@ -844,6 +844,12 @@
   .tool-call-details .tcd-prompt { margin-bottom: 6px; white-space: pre-wrap; word-break: break-word; }
   .tool-call-details .tcd-row { margin: 2px 0; word-break: break-word; }
   .tool-call-details .tcd-no-prompt { color: #b6bfd0; font-style: italic; }
+  /* 批量编辑：每条 op 独立成块，左侧细线区分；操作类型高亮便于快速扫读 */
+  .tool-call-details .tcd-diff { margin: 6px 0; padding: 2px 0 2px 8px; border-left: 2px solid #e5e7eb; }
+  .tool-call-details .tcd-diff-head { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+  .tool-call-details .tcd-op { color: #667eea; font-weight: 600; }
+  .tool-call-details .tcd-diff-idx { color: #b6bfd0; font-size: 11.5px; }
+  .tool-call-details .tcd-diff .tcd-row { white-space: pre-wrap; }
 
   /* ＋ 弹出菜单：向上展开的浮层卡片（附件 + 检索模式互斥勾选项）
      与右键菜单统一：淡灰背景、线条图标、无快捷键列 */

@@ -1382,6 +1382,50 @@ function _renderToolCallDetails(tool, label, summary, full) {
     + '</div></details>';
 }
 
+// 批量编辑文件（patch_file）：展开后逐条列出 op 类型与具体改动，
+// 与图像/视频详情块共用 .tool-call-details 折叠样式。仅在后端携带 full_input.diffs 时渲染。
+const PATCH_TOOL_NAMES = new Set(['patch_file']);
+const PATCH_OP_LABELS = {
+  replace: '替换', delete: '删除',
+  insert_after: '锚点后插入', insert_before: '锚点前插入',
+  replace_lines: '按行替换',
+};
+
+function _renderPatchFileDetails(label, full) {
+  const esc = escapeHtml;
+  const diffs = Array.isArray(full.diffs) ? full.diffs : [];
+  const row = (lbl, val) => '<div class="tcd-row"><span class="tcd-lbl">' + lbl + '：</span>'
+    + esc(val == null ? '' : String(val)) + '</div>';
+  const items = diffs.map((d, i) => {
+    const op = String(d.op || '');
+    const opName = PATCH_OP_LABELS[op] || op || '未知操作';
+    let body = '';
+    if (op === 'replace' || op === 'delete') {
+      body += row('原片段', d.old);
+      if (op === 'replace') body += row('新片段', d.new || '（删除）');
+    } else if (op === 'insert_after' || op === 'insert_before') {
+      body += row('锚点', d.anchor);
+      body += row('插入内容', d.content);
+    } else if (op === 'replace_lines') {
+      body += row('行号', '第 ' + (d.start == null ? '?' : d.start)
+        + '~' + (d.end == null ? '?' : d.end) + ' 行');
+      body += row('新内容', d.content || '（删除该区间）');
+    } else {
+      body += row('参数', JSON.stringify(d));
+    }
+    return '<div class="tcd-diff">'
+      + '<div class="tcd-diff-head"><span class="tcd-op">' + esc(opName) + '</span>'
+      + '<span class="tcd-diff-idx">#' + (i + 1) + '</span></div>'
+      + body + '</div>';
+  });
+  return '<details class="tool-call-details">'
+    + '<summary>' + esc('调用工具：' + label + '（' + diffs.length + ' 处修改）…') + '</summary>'
+    + '<div class="tcd-body">'
+    + row('文件', full.path)
+    + items.join('')
+    + '</div></details>';
+}
+
 
 // 把一个流式事件应用到问答记录的渲染节点上（实时流式与切回会话时的重放共用）
 function applyStreamEvent(rec, ev) {
@@ -1414,12 +1458,16 @@ function applyStreamEvent(rec, ev) {
     case 'tool_call': {
       const label = TOOL_LABELS[ev.tool] || ev.tool;
       // 图像 / 视频生成工具携带 full_input：渲染为可折叠块，默认只展示摘要，
-      // 点击后展开完整提示词与关键参数；其它工具维持简短摘要行
+      // 点击后展开完整提示词与关键参数；批量编辑同理展开逐条改动；其它工具维持简短摘要行
       const hasFull = !!ev.full_input
         && (IMAGE_TOOL_NAMES.has(ev.tool) || VIDEO_TOOL_NAMES.has(ev.tool));
+      const hasPatch = !!ev.full_input && Array.isArray(ev.full_input.diffs)
+        && PATCH_TOOL_NAMES.has(ev.tool);
       const toolLine = document.createElement('div');
       toolLine.className = 'tool-call-line';
-      if (hasFull) {
+      if (hasPatch) {
+        toolLine.innerHTML = _renderPatchFileDetails(label, ev.full_input);
+      } else if (hasFull) {
         toolLine.innerHTML = _renderToolCallDetails(ev.tool, label, ev.input, ev.full_input);
       } else {
         const argText = ev.input ? '（"' + ev.input + '"）' : '';

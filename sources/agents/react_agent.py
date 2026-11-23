@@ -442,6 +442,30 @@ def _media_log_detail(name, inp, summary):
     return f"{summary} | {joined}" if summary else joined
 
 
+# 批量编辑工具的可折叠详情：只下发展示需要的操作类型与参数，不塞入整份文件内容；
+# diffs 允许 JSON 数组文本，解析失败时不下发 full_input（气泡仍显示摘要）。
+_PATCH_DIFF_FIELDS = ("op", "old", "new", "anchor", "content", "start", "end")
+
+
+def _patch_full_input(inp):
+    """返回 patch_file 的 full_input（path + 精简后的 diffs），无有效操作时返回 None。"""
+    if not isinstance(inp, dict):
+        return None
+    diffs = inp.get("diffs")
+    if isinstance(diffs, str):
+        try:
+            diffs = json.loads(diffs)
+        except Exception:
+            return None
+    if not isinstance(diffs, list):
+        return None
+    items = [{k: d[k] for k in _PATCH_DIFF_FIELDS if k in d}
+             for d in diffs if isinstance(d, dict)]
+    if not items:
+        return None
+    return {"path": inp.get("path", ""), "diffs": items}
+
+
 # 图像工具连续失败熔断上限：达到后本轮问答直接收尾，防止无限重试
 IMAGE_FAIL_LIMIT = 2
 # 视频工具单次耗时很长且非幂等：失败 1 次即终止本轮，绝不自动重试
@@ -1638,12 +1662,18 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                     ev["log_input"] = detail
                 # 图像 / 视频生成工具：前端气泡可展开查看完整提示词与关键参数
                 # （inp 为 dict 时才带，避免其它工具把全量文件内容塞进事件）
-                if isinstance(inp, dict) and name in _IMAGE_TOOL_NAMES | _VIDEO_TOOL_NAMES:
-                    # 精简成前端需要的字段：prompt、尺寸、画幅、时长、模型等
-                    ev["full_input"] = {k: v for k, v in inp.items()
-                                        if k in ("prompt", "duration", "resolution", "ratio",
-                                                 "path", "first_frame", "last_frame",
-                                                 "references", "audio_url")}
+                if isinstance(inp, dict):
+                    if name in _IMAGE_TOOL_NAMES | _VIDEO_TOOL_NAMES:
+                        # 精简成前端需要的字段：prompt、尺寸、画幅、时长、模型等
+                        ev["full_input"] = {k: v for k, v in inp.items()
+                                            if k in ("prompt", "duration", "resolution", "ratio",
+                                                     "path", "first_frame", "last_frame",
+                                                     "references", "audio_url")}
+                    elif name == "patch_file":
+                        # 批量编辑：前端展开后可逐条查看 op 类型与具体改动
+                        full = _patch_full_input(inp)
+                        if full:
+                            ev["full_input"] = full
                 yield ev
 
             elif etype == "on_tool_end":

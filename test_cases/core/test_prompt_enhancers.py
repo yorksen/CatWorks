@@ -75,3 +75,12 @@ def test_file_ops_guide_covers_core_tools():
     for tool in ("create_file", "write_file_content", "read_file",
                  "save_asset_file", "list_unsaved_files"):
         assert tool in guide
+
+
+def test_file_ops_guide_documents_patch_file_fields():
+    """批量编辑指南给出各 op 字段与字符级插入语义。"""
+    guide = pe.get_file_ops_guide()
+    for token in ("patch_file", "insert_after", "insert_before",
+                  "replace_lines", "anchor", "content", "start", "end",
+                  "JSON", "从后往前", "字符"):
+        assert token in guide
