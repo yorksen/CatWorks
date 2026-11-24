@@ -143,6 +143,16 @@ def test_image_search_prompt_forbids_handwritten_asset_paths():
     assert "list_directory" in p          # 配图后自检
 
 
+def test_image_search_prompt_checks_existing_before_search():
+    """调用 search_images 前必须先检查会话临时目录与资产目录，已有则复用、不重复搜索。"""
+    p = prompts.SYSTEM_PROMPT_IMAGE_SEARCH
+    assert "先检查已有图片" in p
+    assert "避免重复搜索" in p
+    assert "list_session_files" in p and "list_directory" in p
+    assert "严禁再次调用 `search_images`" in p
+    assert "重新搜索" in p  # 用户明确要求时的例外
+
+
 def test_chat_preview_allowed_without_saving():
     """用户要求只在聊天里看时，允许贴完整图文且不受 5 行限制。"""
     p = prompts.SYSTEM_PROMPT_IMAGE_SEARCH
