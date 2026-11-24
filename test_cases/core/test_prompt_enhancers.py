@@ -67,6 +67,18 @@ def test_unknown_topic_returns_hint():
     assert "类图" in text
 
 
+# ---- get_image_ops_guide：生成前先检查已有图片 ----
+
+def test_image_ops_guide_checks_existing_before_generate():
+    """调用 generate_image 前必须先检查会话临时目录与资产目录，已有则复用、不重复生成。"""
+    text = pe.get_image_ops_guide()
+    assert "先检查已有图片" in text
+    assert "避免重复生成" in text
+    assert "list_session_files" in text and "list_directory" in text
+    assert "严禁再次调用 `generate_image`" in text
+    assert "edit_image" in text  # edit_image 基于已有参考图修改，不受此限
+
+
 # ---- get_file_ops_guide ----
 
 def test_file_ops_guide_covers_core_tools():
