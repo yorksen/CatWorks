@@ -36,8 +36,8 @@ def main():
     _install_excepthooks()
     # 清理上次进程被强杀时遗留的解析临时目录与 .part 半成品（后台执行，不阻塞启动）
     cleanup_stale_artifacts_async()
-    if not app_core.dashscope.api_key:
-        raise SystemExit("未检测到 DASHSCOPE_API_KEY 环境变量，请先设置。")
+    if not app_core.get_dashscope_key():
+        raise SystemExit("未配置 DashScope API Key，请在设置页填写或设置 DASHSCOPE_API_KEY 环境变量。")
     if not app_core.DB_PATH.exists():
         raise SystemExit(f"未找到索引数据库: {app_core.DB_PATH}\n请先运行 pipeline.py 构建索引。")
 
