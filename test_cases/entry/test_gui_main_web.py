@@ -23,12 +23,12 @@ from sources.webui import app as webui_app
 
 class TestPrechecks:
     def test_missing_dashscope_key_exits(self, monkeypatch):
-        monkeypatch.setattr(app_core.dashscope, "api_key", None)
+        monkeypatch.setattr(app_core, "get_dashscope_key", lambda: "")
         with pytest.raises(SystemExit, match="DASHSCOPE_API_KEY"):
             gui_main.main()
 
     def test_missing_index_db_exits(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(app_core.dashscope, "api_key", "test-key")
+        monkeypatch.setattr(app_core, "get_dashscope_key", lambda: "test-key")
         monkeypatch.setattr(app_core, "DB_PATH", tmp_path / "不存在.db")
         with pytest.raises(SystemExit, match="索引数据库"):
             gui_main.main()
@@ -40,7 +40,9 @@ class TestPrechecks:
 def web_harness(tmp_path, monkeypatch):
     db = tmp_path / "wiki_index.db"
     db.write_bytes(b"sqlite")
-    monkeypatch.setattr(app_core.dashscope, "api_key", "test-key")
+    monkeypatch.setattr(app_core, "get_dashscope_key", lambda: "test-key")
+    # 其他模块可能清空 SDK 全局 key；启动检查必须以配置源为准。
+    monkeypatch.setattr(app_core.dashscope, "api_key", None)
     monkeypatch.setattr(app_core, "DB_PATH", db)
     monkeypatch.setattr(app_core, "auto_refresh_model_lists_on_startup",
                         lambda: None)
