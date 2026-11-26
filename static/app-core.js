@@ -966,7 +966,7 @@ function toolResultFailed(out) {
   if (!s) return true;
   const head = s.slice(0, 30);
   return s.startsWith('错误') || s.startsWith('无操作') || s.startsWith('未找到')
-    || head.includes('失败：') || head.includes('失败:');
+    || s.startsWith('未搜索到') || head.includes('失败：') || head.includes('失败:');
 }
 
 function toolTraceSummary(events) {

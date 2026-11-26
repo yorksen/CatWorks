@@ -189,7 +189,7 @@ def test_save_asset_file_writes_memory_to_disk(agent):
     assert f.read_text(encoding="utf-8") == "old"
 
     out = json.loads(tf.save_asset_file.func("a.md"))
-    assert out == {"success": True, "path": "a.md", "saved": True}
+    assert out == {"success": True, "path": "a.md", "saved": True, "migrated_images": 0}
     assert f.read_text(encoding="utf-8") == "待存档"
     assert es.get_dirty("s1", "a.md") is None
     assert ra._file_ops_flagged() is True
@@ -210,7 +210,7 @@ def test_save_asset_file_when_memory_equals_disk_clears_dirty(agent):
 
     ra._reset_file_ops_ctx()                               # 隔离存档调用自身的标志贡献
     out = json.loads(tf.save_asset_file.func("a.md"))
-    assert out == {"success": True, "path": "a.md", "saved": False}
+    assert out == {"success": True, "path": "a.md", "saved": False, "migrated_images": 0}
     assert es.get_dirty("s1", "a.md") is None              # 星号标记清除
     assert es.dirty_sessions() == []
     assert f.read_text(encoding="utf-8") == "原文"
@@ -321,7 +321,7 @@ def test_save_asset_file_with_path_saves_specific_file(agent):
     es.mark_dirty("s1", "docs/b.md", "B2", b)
 
     out = json.loads(tf.save_asset_file.func("docs/b.md"))
-    assert out == {"success": True, "path": "docs/b.md", "saved": True}
+    assert out == {"success": True, "path": "docs/b.md", "saved": True, "migrated_images": 0}
     assert b.read_text(encoding="utf-8") == "B2"
     assert a.read_text(encoding="utf-8") == "A"            # 当前打开文件未被连带保存
     assert es.get_dirty("s1", "a.md") == "A2"              # 其未保存状态保留
@@ -364,7 +364,8 @@ def test_save_current_edit_writes_open_file(agent):
     es.mark_dirty("s1", "a.md", "编辑中的内容", f)
 
     out = json.loads(tf.save_current_edit_file.func())
-    assert out == {"success": True, "filename": "a.md", "path": "a.md", "saved": True}
+    assert out == {"success": True, "filename": "a.md", "path": "a.md",
+                   "saved": True, "migrated_images": 0}
     assert f.read_text(encoding="utf-8") == "编辑中的内容"
     assert es.get_dirty("s1", "a.md") is None
     assert es.get_current("s1")["dirty"] is False

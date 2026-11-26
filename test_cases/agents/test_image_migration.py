@@ -166,6 +166,33 @@ def test_save_asset_file_migrates(ctx, editor_state_module):
     assert (root / "images" / key).exists()
 
 
+# ---- 返回值带转存标记（供真实性校验识别「图片保存」已发生）
+
+def test_create_file_return_carries_migration_marker(ctx):
+    """create_file 迁移了图片 → 返回值带「已自动转存 N 张图片」标记。"""
+    sid, root, key = ctx
+    ret = tf.create_file.invoke({"path": "article.md", "content": _ref(sid, key)})
+    assert "已自动转存 1 张图片" in ret
+
+
+def test_write_without_images_carries_no_marker(ctx):
+    """没有图片引用的写入 → 返回值不带转存标记（不改变无图写入结果）。"""
+    sid, root, _ = ctx
+    ret = tf.write_file_content.invoke({"path": "a.md", "content": "# 纯文本"})
+    assert "已自动转存" not in ret
+
+
+def test_save_asset_file_json_reports_migrated_images(ctx, editor_state_module):
+    """save_asset_file 落盘迁移图片 → JSON 中 migrated_images 为正数。"""
+    from sources.core import editor_state
+    import json
+
+    sid, root, key = ctx
+    editor_state.mark_dirty(sid, "article.md", _ref(sid, key), root / "article.md")
+    ret = tf.save_asset_file.invoke({"path": "article.md"})
+    assert json.loads(ret)["migrated_images"] == 1
+
+
 def test_session_files_original_preserved_after_migration(ctx):
     """迁移后 SessionFiles 原图保留。"""
     sid, root, key = ctx
