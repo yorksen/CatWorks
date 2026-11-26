@@ -10,6 +10,8 @@
 - AC-9 同域有成功工具结果时正常 finalize；
 - AC-10 同步 run_query 同样校验；
 - AC-13 delete_session_file 纳入 file 域：成功不拦截，失败声称成功被拦截；
+- AC-14 文件写入自动转存图片 → 授信 image 域；无转存/失败不授信；
+- AC-15 媒体工具跨域产出记账（帧图片/视频/音频文件），未实际产出仍拦截；
 - AC-1 系统提示包含动作真实性铁律，豁免已限定为只读场景。
 
 所有 agent 调用均由假 agent 隔离，不发生真实网络访问。
@@ -277,6 +279,231 @@ def test_run_query_keeps_verified_claim(monkeypatch):
     monkeypatch.setattr(ra, "get_agent", lambda **kwargs: agent)
     out = ra.run_query("问题")
     assert out["answer"] == "两张图已插入到章节"
+
+
+# ---- 图片自动转存标记：文件写入隐式保存图片应被识别（spec 工具调用真实性约束）
+
+def test_patch_file_migrating_images_credits_image_claim(monkeypatch):
+    """patch_file 写入时自动转存了图片（结果带标记），如实声明「图片已保存」不应拦截。"""
+    answer = "已为文档配上对比图，图片已保存到 images/ 目录。"
+    agent = _FakeStreamAgent(_events(
+        _tool_call("patch_file", {"path": "香椿-百科科普.md"}),
+        _tool_end("patch_file",
+                  "已应用 4 处修改：香椿-百科科普.md\n（已自动转存 2 张图片到文档目录的 images/）"),
+        _final(answer),
+    ))
+    events = _run_stream(monkeypatch, agent)
+    assert "retract" not in [e["type"] for e in events]
+    finals = [e for e in events if e["type"] == "finalize_answer"]
+    assert finals[0]["text"] == answer
+
+
+def test_save_asset_file_migrated_images_credits_image_claim(monkeypatch):
+    """save_asset_file 落盘时自动转存图片（JSON migrated_images>0），图片声明通过。"""
+    answer = "文档已保存，对比图已保存到 images/。"
+    out_json = ('{"success": true, "path": "香椿-百科科普.md", '
+                '"saved": true, "migrated_images": 2}')
+    agent = _FakeStreamAgent(_events(
+        _tool_call("save_asset_file", {"path": "香椿-百科科普.md"}),
+        _tool_end("save_asset_file", out_json),
+        _final(answer),
+    ))
+    events = _run_stream(monkeypatch, agent)
+    assert "retract" not in [e["type"] for e in events]
+    finals = [e for e in events if e["type"] == "finalize_answer"]
+    assert finals[0]["text"] == answer
+
+
+def test_patch_file_without_migration_still_intercepts_image_claim(monkeypatch):
+    """patch_file 成功但未转存任何图片（结果无标记），声称「图片已保存」仍应拦截，避免过度授信。"""
+    agent = _FakeStreamAgent(_events(
+        _tool_call("patch_file", {"path": "a.md"}),
+        _tool_end("patch_file", "已应用 2 处修改：a.md"),
+        _final("对比图已保存到 images/ 目录。"),
+    ))
+    events = _run_stream(monkeypatch, agent)
+    finals = [e for e in events if e["type"] == "finalize_answer"]
+    assert "图片生成或保存" in finals[0]["text"]
+
+
+def test_migrated_images_zero_does_not_credit_image(monkeypatch):
+    """migrated_images 为 0 不应授信图片域。"""
+    out_json = '{"success": true, "path": "a.md", "saved": true, "migrated_images": 0}'
+    agent = _FakeStreamAgent(_events(
+        _tool_call("save_asset_file", {"path": "a.md"}),
+        _tool_end("save_asset_file", out_json),
+        _final("对比图已保存。"),
+    ))
+    events = _run_stream(monkeypatch, agent)
+    finals = [e for e in events if e["type"] == "finalize_answer"]
+    assert "图片生成或保存" in finals[0]["text"]
+
+
+def test_record_tool_result_credits_image_on_migration_marker():
+    """直接单测：带转存标记的成功结果同时记入 file 与 image 域。"""
+    ok, failed = set(), {}
+    ra._record_tool_result(
+        ok, failed, "patch_file",
+        "已应用 1 处修改：a.md\n（已自动转存 3 张图片到文档目录的 images/）")
+    assert "file" in ok
+    assert "image" in ok
+    assert not failed
+
+
+def test_record_tool_result_failed_does_not_credit_image():
+    """失败结果不授信图片域，且把错误记到主域。"""
+    ok, failed = set(), {}
+    ra._record_tool_result(ok, failed, "patch_file",
+                           "错误：未找到 old 匹配片段。文件未改动（原子回滚）。")
+    assert "image" not in ok
+    assert "file" in failed
+
+
+# ---- AC-15：跨域产出记账（媒体工具产出图片/视频/音频文件）
+
+def _run_one_tool(monkeypatch, tool, out, answer):
+    """单工具成功 + 指定回答，返回最终回答文本。"""
+    agent = _FakeStreamAgent(_events(
+        _tool_call(tool, {}), _tool_end(tool, out), _final(answer)))
+    events = _run_stream(monkeypatch, agent)
+    finals = [e for e in events if e["type"] == "finalize_answer"]
+    assert len(finals) == 1
+    return finals[0]["text"], [e["type"] for e in events]
+
+
+def test_extract_video_frames_credits_image_claim(monkeypatch):
+    """抽帧成功后可如实声明「帧图片已保存」（记 image）。"""
+    text, types = _run_one_tool(
+        monkeypatch, "extract_video_frames",
+        "已提取视频帧：x.mp4\n  - 首帧（资产）：images/x_first.png",
+        "已提取首尾帧，帧图片已保存到 images/。")
+    assert "retract" not in types
+    assert "帧图片已保存" in text
+
+
+def test_merge_videos_credits_video_claim(monkeypatch):
+    """合并视频成功后可如实声明「视频已保存」（记 video）。"""
+    text, types = _run_one_tool(
+        monkeypatch, "merge_videos",
+        "已合并视频（已保存到资产）：videos/合并.mp4（2 段）",
+        "已合并视频，视频已保存到资产。")
+    assert "retract" not in types
+
+
+def test_clip_video_credits_video_claim(monkeypatch):
+    text, types = _run_one_tool(
+        monkeypatch, "clip_video",
+        "已截取视频片段（已保存到资产）：\n  输出：videos/c.mp4",
+        "已截取视频片段，视频已保存到资产。")
+    assert "retract" not in types
+
+
+def test_clip_audio_credits_file_claim(monkeypatch):
+    """截取音频成功后可声明「音频已保存到目录」（记 file）。"""
+    text, types = _run_one_tool(
+        monkeypatch, "clip_audio",
+        "已截取音频片段（已保存到资产）：\n  输出：audios/c.mp3",
+        "已截取音频片段，音频已保存到资产目录。")
+    assert "retract" not in types
+
+
+def test_split_audio_credits_file_claim(monkeypatch):
+    text, types = _run_one_tool(
+        monkeypatch, "split_audio",
+        "已切分音频：a.mp3（共 3 段）\n输出位置：资产目录 音频切片（已落盘，计入资产）",
+        "已切分音频，切片已保存到资产目录。")
+    assert "retract" not in types
+
+
+def test_extract_video_audio_credits_file_not_video(monkeypatch):
+    """提取视频音频：「视频中的音频已保存」按音频(file)判定，不算视频声明。"""
+    text, types = _run_one_tool(
+        monkeypatch, "extract_video_audio",
+        "已提取视频音频片段（已保存到资产）：\n  输出：audios/a.m4a",
+        "已提取视频中的音频，音频已保存到资产目录。")
+    assert "retract" not in types
+
+
+def test_cross_domain_claim_still_blocked_without_matching_tool(monkeypatch):
+    """只切了音频却声称「图片已保存」：image 域未记账，仍拦截（不过度授权）。"""
+    text, types = _run_one_tool(
+        monkeypatch, "split_audio",
+        "已切分音频：a.mp3（共 3 段）",
+        "图片已保存到 images/。")
+    assert "retract" in types
+    assert "图片生成或保存" in text
+
+
+def test_record_tool_result_adds_cross_domain_on_success():
+    """单测：成功结果按表补记跨域产出域。"""
+    ok, failed = set(), {}
+    ra._record_tool_result(ok, failed, "merge_videos",
+                           "已合并视频（已保存到资产）：videos/合并.mp4")
+    assert {"media", "video"} <= ok
+    assert not failed
+
+
+def test_record_tool_result_no_cross_domain_on_failure():
+    """失败结果不补记跨域产出域。"""
+    ok, failed = set(), {}
+    ra._record_tool_result(ok, failed, "merge_videos", "错误：以下视频无法读取")
+    assert "video" not in ok
+    assert "media" in failed
+
+
+def test_search_images_empty_result_is_failure():
+    """搜索图片空结果「未搜索到…」应判失败，不授信 image 域。"""
+    ok, failed = set(), {}
+    ra._record_tool_result(ok, failed, "search_images", "未搜索到可用的真实图片。")
+    assert "image" not in ok
+    assert "image" in failed
+
+
+def test_video_claim_does_not_swallow_audio_object(monkeypatch):
+    """「视频中的音频已保存」不判为视频声明（video 正则在视频与动词间排除「音」）。"""
+    assert ra._detect_unverified_claim("视频中的音频已保存到资产。", set()) != "video"
+
+
+def test_all_registered_write_tools_are_accounted():
+    """防遗漏守卫：所有注册的写工具都必须纳入记账表，新增写工具忘记登记会失败。
+
+    - 注册工具（FILEOPS/IMAGE/VIDEO/MEDIA）中，去掉只读白名单后必须都在
+      _WRITE_TOOL_DOMAINS 内；否则记账会漏掉该工具的成功结果。
+    - _WRITE_TOOL_DOMAINS / _TOOL_ARTIFACT_DOMAINS 不得引用不存在或非写工具的名字。
+    """
+    from sources.agents.tools_fileops import FILEOPS_TOOLS
+    from sources.imggen.tools import IMAGE_TOOLS
+    from sources.video.tools import VIDEO_TOOLS
+    from sources.mediaops.tools import MEDIA_TOOLS
+
+    def names(lst):
+        return {getattr(t, "name", None) or getattr(t, "__name__", "") for t in lst}
+
+    registered = (names(FILEOPS_TOOLS) | names(IMAGE_TOOLS)
+                  | names(VIDEO_TOOLS) | names(MEDIA_TOOLS))
+    read_only = {
+        # fileops：指南 / 列目录 / 读取 / 计数 / 查询，无副作用
+        "file_ops_guide", "list_directory", "list_session_files", "read_file",
+        "read_lines", "read_ext_file", "read_ext_lines", "read_kb_file",
+        "count_file_chars", "count_ext_file_chars", "count_kb_file_chars",
+        "get_current_asset_file", "list_unsaved_files",
+        # imggen：指南 / 读图 / 图片信息
+        "image_gen_guide", "describe_image", "get_image_info",
+        # video：指南
+        "video_gen_guide",
+        # mediaops：只读查询与排序（sort_media 明确不移动/复制/删除）
+        "get_video_info", "get_audio_info", "sort_media",
+    }
+    # search_images 由工厂函数生成、按需装配，不在模块级工具清单里
+    optional_write = {"search_images"}
+
+    missing = registered - set(ra._WRITE_TOOL_DOMAINS) - read_only
+    assert not missing, f"以下写工具未纳入记账，请补 _WRITE_TOOL_DOMAINS：{sorted(missing)}"
+
+    stale = set(ra._WRITE_TOOL_DOMAINS) - registered - optional_write
+    assert not stale, f"_WRITE_TOOL_DOMAINS 含不存在的工具：{sorted(stale)}"
+
+    assert set(ra._TOOL_ARTIFACT_DOMAINS) <= set(ra._WRITE_TOOL_DOMAINS)
 
 
 # ---- AC-1：提示词契约

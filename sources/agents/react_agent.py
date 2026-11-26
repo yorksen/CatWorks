@@ -1273,6 +1273,22 @@ _WRITE_TOOL_DOMAINS = {
     "merge_videos": "media",
 }
 
+# 跨域产出：工具名只标出主域，但一次成功调用还会产出其他类型的成果。
+# 例如 extract_video_frames 产出帧图片（image）、merge_videos 产出视频（video）、
+# split_audio / clip_audio 产出音频文件（file）。若只按主域记账，agent 如实声明
+# 「帧图片已保存」「视频已保存到资产」「音频已保存到目录」会被误判为未执行而拦截
+# （specs/done/工具调用真实性约束.md AC-15）。
+# 记账口径与既有做法一致：只看本次调用是否成功，不区分落在会话临时还是资产目录。
+_TOOL_ARTIFACT_DOMAINS = {
+    "extract_video_frames": frozenset({"image"}),   # 抽取出的帧图片
+    "merge_videos": frozenset({"video"}),           # 合并产物 mp4
+    "clip_video": frozenset({"video"}),             # 视频片段
+    "clip_audio": frozenset({"file"}),              # 音频片段文件
+    "split_audio": frozenset({"file"}),             # 音频切片文件
+    "extract_video_audio": frozenset({"file"}),     # 从视频中提取的音频文件
+}
+_EMPTY_DOMAINS = frozenset()
+
 _DOMAIN_LABELS = {
     "file": "文件/目录操作",
     "image": "图片生成或保存",
@@ -1313,7 +1329,9 @@ _CLAIM_PATTERNS = {
     "video": re.compile(
         r"(?:已|已经|刚刚|刚|成功)[^。！？\n]{0,12}?(?:生成|剪辑|延长|编辑|合成)(?!的)"
         r"[^。！？\n]{0,12}?视频"
-        r"|视频[^。！？\n]{0,10}?(?:已|已经)(?!的)[^。！？\n]{0,8}?(?:生成|剪辑|延长|合成|保存)"
+        # 间隙排除「音」：避免把「视频中的音频已保存」「视频的音频已保存」这类
+        # 以音频为对象的句子误判成视频完成声明。
+        r"|视频[^。！？\n音]{0,10}?(?:已|已经)(?!的)[^。！？\n]{0,8}?(?:生成|剪辑|延长|合成|保存)"
     ),
     "media": re.compile(
         r"(?:已|已经|刚刚|刚|成功)[^。！？\n]{0,12}?(?:切分|截取|提取|合并|排序)(?!的)"
@@ -1327,6 +1345,15 @@ _CLAIM_PATTERNS = {
     ),
 }
 
+# 文件写入工具在落盘前会自动把会话临时图片转存到资产 images/
+# （_migrate_session_images_in_md，见 specs/done/真实图片搜索与百科配图.md §4）。
+# 这件事隐式发生、工具名仍属 file 域，真实性校验只按工具名记账会漏掉，导致 agent
+# 用 patch_file 插入已有图片后如实说「图片已保存」被误拦。
+# 写工具成功且结果里带以下任一标记，视同「图片保存」已发生：
+#   - 人类可读标记：已自动转存 N 张图片
+#   - save_asset_file / save_current_edit_file 的 JSON 字段 migrated_images > 0
+_IMAGE_SAVED_RE = re.compile(r"已自动转存\s*\d+\s*张图片|\"migrated_images\"\s*:\s*[1-9]\d*")
+
 
 def _tool_result_failed(out: str) -> bool:
     """判断工具输出是否为失败（与前端 toolTraceSummary 的判定保持一致）。"""
@@ -1335,7 +1362,8 @@ def _tool_result_failed(out: str) -> bool:
         return True
     head = s[:30]
     return (s.startswith("错误") or s.startswith("无操作")
-            or s.startswith("未找到") or "失败：" in head or "失败:" in head)
+            or s.startswith("未找到") or s.startswith("未搜索到")
+            or "失败：" in head or "失败:" in head)
 
 
 def _first_line(text: str, limit: int = 120) -> str:
@@ -1345,13 +1373,21 @@ def _first_line(text: str, limit: int = 120) -> str:
 
 def _record_tool_result(ok_domains: set, failed: dict, name: str, output: str) -> None:
     """把一次写工具结果记入本轮账本：成功记域，失败记首个错误原因。"""
+    out = "" if output is None else str(output)
+    failed_flag = _tool_result_failed(out)
     domain = _WRITE_TOOL_DOMAINS.get(name)
-    if not domain:
-        return
-    if _tool_result_failed(output):
-        failed.setdefault(domain, _first_line(output))
-    else:
-        ok_domains.add(domain)
+    if domain:
+        if failed_flag:
+            failed.setdefault(domain, _first_line(out))
+        else:
+            ok_domains.add(domain)
+    if not failed_flag:
+        # 跨域产出：工具成功即视为产出了对应成果域（帧图片/视频/音频文件等）。
+        ok_domains |= _TOOL_ARTIFACT_DOMAINS.get(name, _EMPTY_DOMAINS)
+        # 文件写入工具落盘时自动转存了会话临时图片 → 图片域同样记成功。
+        # 仅在成功时记账：失败结果不会触发转存，不应授信。
+        if _IMAGE_SAVED_RE.search(out):
+            ok_domains.add("image")
 
 
 def _ledger_from_messages(messages) -> tuple:

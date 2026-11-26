@@ -258,6 +258,22 @@ def _image_missing_hint(content, assets_root, md_rel):
     )
 
 
+def _image_migrated_note(migrated):
+    """图片自动转存成功时，在工具结果末尾追加一条可被真实性校验识别的标记。
+
+    文件写入工具（create_file / write_file_content / append_file_content /
+    patch_file / replace_lines / replace_text / insert_* / save_asset_file）在落盘前
+    会把文档引用的会话临时图片复制到资产 images/（_migrate_session_images_in_md）。
+    这是隐式发生的「图片保存」：react_agent 的工具调用真实性校验只按工具名记账，
+    若不把这件事暴露出来，agent 如实声明「图片已保存」会被误判为未执行而拦截。
+    没有转存任何图片时返回空串，不改变无图写入的返回结果。
+    """
+    n = len(migrated or [])
+    if not n:
+        return ""
+    return f"\n（已自动转存 {n} 张图片到文档目录的 images/）"
+
+
 @tool
 def file_ops_guide() -> str:
     """查询文件操作工具的完整使用指南。**在执行任何会改动文件系统的操作之前必须先调用本工具**，
@@ -401,8 +417,11 @@ def _commit_edit(rel: str, target: Path, new_content: str, root, sid,
                  tool_name: str, disk_msg: str) -> str:
     """局部编辑结果提交（replace_text / insert_* 共用）：
     先对完整内容执行 SessionFiles 图片迁移与引用实体化，再按编辑态分流落盘或写内存。"""
-    new_content, _ = _migrate_session_images_in_md(new_content, root, sid, rel)
+    new_content, migrated = _migrate_session_images_in_md(new_content, root, sid, rel)
     new_content = _localize_md_image_refs(new_content, root, rel)
+    note = _image_migrated_note(migrated)
+    if note:
+        disk_msg = disk_msg + note
     memory_msg = disk_msg + "（未保存，保存后落盘）"
     return _persist_asset_content(rel, target, new_content, tool_name, disk_msg, memory_msg)
 
@@ -501,12 +520,13 @@ def create_file(path: str, content: str = "") -> str:
         root = _get_assets_root().resolve()
         sid = _get_session_id()
         rel = target.relative_to(root).as_posix()
-        content, _ = _migrate_session_images_in_md(content or "", root, sid, rel)
+        content, migrated = _migrate_session_images_in_md(content or "", root, sid, rel)
         content = _localize_md_image_refs(content, root, rel)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         _flag_file_ops({"tool": "create_file", "path": rel})
-        return f"已创建文件：{rel}" + _image_missing_hint(content, root, rel)
+        return (f"已创建文件：{rel}" + _image_migrated_note(migrated)
+                + _image_missing_hint(content, root, rel))
     except Exception as e:
         return f"创建文件失败：{type(e).__name__}: {e}"
 
@@ -561,14 +581,15 @@ def _write_asset_file(path: str, content: str, append: bool) -> str:
         # 落盘前迁移 Markdown 中引用的 SessionFiles 临时图片到资产目录，
         # 并把资产根相对的图片引用实体化到 md 所在目录
         # （对当前编辑态文件同样生效：内存中保存的是处理后的内容）
-        new_content, _migrated = _migrate_session_images_in_md(new_content, root, sid, rel)
+        new_content, migrated = _migrate_session_images_in_md(new_content, root, sid, rel)
         new_content = _localize_md_image_refs(new_content, root, rel)
+        note = _image_migrated_note(migrated)
         if append:
-            disk_msg = f"已追加写入：{rel}（本次 {len(content)} 字符，累计 {len(new_content)} 字符）"
+            disk_msg = f"已追加写入：{rel}（本次 {len(content)} 字符，累计 {len(new_content)} 字符）" + note
             memory_msg = disk_msg + "（未保存，保存后落盘）"
         else:
-            disk_msg = f"已写入文件：{rel}（{len(content)} 字符）"
-            memory_msg = f"已更新文件：{rel}（{len(content)} 字符，未保存，保存后落盘）"
+            disk_msg = f"已写入文件：{rel}（{len(content)} 字符）" + note
+            memory_msg = f"已更新文件：{rel}（{len(content)} 字符，未保存，保存后落盘）" + note
         return _persist_asset_content(rel, target, new_content, tool_name, disk_msg, memory_msg)
     except Exception as e:
         return f"{'追加写入' if append else '写入文件'}失败：{type(e).__name__}: {e}"
@@ -1542,7 +1563,8 @@ def save_asset_file(path: str) -> str:
     if res.get("saved"):
         _flag_file_ops({"tool": "save_asset_file", "path": res.get("path", "")})
     return json.dumps({"success": True, "path": res.get("path"),
-                       "saved": bool(res.get("saved"))}, ensure_ascii=False)
+                       "saved": bool(res.get("saved")),
+                       "migrated_images": res.get("migrated_images", 0)}, ensure_ascii=False)
 
 
 def _save_asset_to_disk(sid, path):
@@ -1554,11 +1576,18 @@ def _save_asset_to_disk(sid, path):
     """
     dirty = editor_state.get_dirty(sid, path)
     assets_root = _get_assets_root()
+    migrated_n = 0
     if dirty is not None and assets_root is not None:
-        migrated, _ = _migrate_session_images_in_md(dirty, assets_root, sid, path)
-        migrated = _localize_md_image_refs(migrated, assets_root, path)
-        return editor_state.save(sid, path, content=migrated)
-    return editor_state.save(sid, path)
+        migrated_content, migrated_list = _migrate_session_images_in_md(dirty, assets_root, sid, path)
+        migrated_n = len(migrated_list or [])
+        migrated_content = _localize_md_image_refs(migrated_content, assets_root, path)
+        res = editor_state.save(sid, path, content=migrated_content)
+    else:
+        res = editor_state.save(sid, path)
+    if isinstance(res, dict):
+        # 暴露本次落盘自动转存的图片数量，供真实性校验识别「图片保存」已发生
+        res["migrated_images"] = migrated_n
+    return res
 
 
 @tool
@@ -1584,7 +1613,8 @@ def save_current_edit_file() -> str:
         _flag_file_ops({"tool": "save_current_edit_file", "path": res.get("path", "")})
     return json.dumps({"success": True, "filename": cur["filename"],
                        "path": res.get("path"),
-                       "saved": bool(res.get("saved"))}, ensure_ascii=False)
+                       "saved": bool(res.get("saved")),
+                       "migrated_images": res.get("migrated_images", 0)}, ensure_ascii=False)
 
 
 # 提供给 agent 注册的文件操作工具集合（与文件操作相关的全部 @tool）
