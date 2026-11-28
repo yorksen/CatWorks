@@ -47,8 +47,16 @@ class TestNeedsTranslation:
 
 @pytest.fixture()
 def translator(tmp_path, monkeypatch):
-    """临时缓存文件 + 测试用 api_key 的翻译器。"""
+    """临时缓存文件 + 测试用 api_key 的翻译器。
+
+    固定 provider=dashscope：本文件只 mock 了 DashScope 的 Generation.call。若沿用
+    本机设置页写入的 local provider，请求会改走 app_core.call_llm 发起真实模型调用，
+    既与「全部 mock、离线运行」的约定相悖，也会让断言随本机配置变化。
+    """
     monkeypatch.setattr(batch_translator.dashscope, "api_key", "test-key")
+    monkeypatch.setattr(app_core, "get_llm_config",
+                        lambda: {"provider": "dashscope", "model": "qwen-flash",
+                                 "api_key": "test-key", "base_url": ""})
     return BatchTranslator(tmp_path / ".translate_cache.json")
 
 
