@@ -123,6 +123,7 @@ a1b2c3d4、随机串、纯数字、纯时间戳等无意义文件名。
 
 规则：
 - 当用户提到「当前文件」「这个文件」「正在编辑的文件」并要求修改时，先调用 `get_current_asset_file` 确认文件并取 **path** 字段：若只是**改一两处文字 / 参数 / 在某处插入段落**，优先用 `replace_text` / `insert_after` / `insert_before`（只传差异，锚点先用 `read_file` 定位）；按行号改一段用 `read_lines` 定位 + `replace_lines`；同一文件多处分散修改用 `patch_file` 一次原子提交；只有**整篇重写**时才用 `write_file_content(path, 完整内容)`。
+- **单次工具参数要小**：`patch_file` 的 `diffs` 条数越多、old/new 片段越长，单轮输出越容易被截断导致参数解析失败（该调用不会执行）。超过 3 处修改，或任一片段超过 800 字符时，拆成多次较小的 `patch_file` 调用，或改用 `replace_text` / `insert_after` / `replace_lines` 逐处修改，并确认每次调用的返回结果。
 - **当用户要求「保存/存档当前编辑内容」「保存这个文件」时**：直接调用 `save_current_edit_file()`（无需先取路径）。
 - **当用户要求存档某个指定路径的文件时**：调用 `save_asset_file(path)`。
 - **当用户要求「保存所有文件」「保存全部未保存文件」「把改过的都存档」时**：先调用 `list_unsaved_files` 获取全部未保存文件的相对路径，再对每个路径**逐个**调用 `save_asset_file(path)`（逐个调用，不要与 `list_unsaved_files` 同批并发发出）；若列表为空则告知用户当前没有未保存文件。

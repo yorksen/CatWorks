@@ -1698,6 +1698,9 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
     reasoning_content = ""  # 本轮完整深度思考过程文本，done 事件携带并写入会话日志
     token_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     usage_seen = False   # 本轮是否有任一 LLM 消息返回了 usage 信息
+    # 参数解析失败（invalid_tool_calls）的工具名队列：等待后续 on_tool_start
+    # 逐条消费，用于把这些「只发出调用、不会执行」的事件打标 invalid
+    invalid_tool_queue = []
 
     try:
         _events = agent.astream_events(
@@ -1739,16 +1742,24 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                             token_usage[k] += v
                 calls = getattr(msg, "tool_calls", None)
                 invalid = getattr(msg, "invalid_tool_calls", None) or []
-                if calls:
-                    cur_has_tools = True
-                elif invalid:
+                if invalid:
                     # 工具参数 JSON 不完整/解析失败：多因单轮输出上限截断所致。
-                    # 不得当作最终回答（否则前端只显示空回答、用户无从知晓失败原因），
-                    # 下发 error 事件明示并记录日志（spec 长文档读写不截断 AC-12）。
+                    # 这些调用只会发出 on_tool_start，不会真正执行、也没有 tool_result。
+                    # 无论同一消息里是否还有合法调用都必须报出来，否则用户会误以为
+                    # 批量编辑等工具已经执行（前端也拿不到可展开的完整参数）。
                     names = [c.get("name") for c in invalid if isinstance(c, dict)]
                     _safe_print(
                         f"[react_agent] 工具参数解析失败（疑似被单轮输出上限截断）：{names}")
-                    yield {"type": "error", "message": _tool_args_truncated_hint()}
+                    invalid_tool_queue.extend(n for n in names if n)
+                    if calls:
+                        # 还有合法调用：用灰色提示行告知，避免覆盖后续正常回答
+                        yield {"type": "notice", "text": _tool_args_truncated_hint()}
+                    else:
+                        # 没有任何合法调用：明示错误，防止被当成空回答
+                        yield {"type": "error", "message": _tool_args_truncated_hint()}
+                if calls:
+                    cur_has_tools = True
+                elif invalid:
                     cur_has_tools = True
                 else:
                     # 不带 tool_calls 的 LLM 消息 = 最终回答候选；先暂存，
@@ -1774,6 +1785,11 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                         video_run_start[run_id] = time.monotonic()
                 # 媒体工具额外携带日志明细（前端气泡仍用简短摘要 input）
                 ev = {"type": "tool_call", "tool": name, "input": q}
+                # 参数解析失败的调用：只发出调用、不会执行也没有 tool_result，
+                # 打标后前端可明确提示「未执行」，避免误以为已修改文件
+                if name in invalid_tool_queue:
+                    invalid_tool_queue.remove(name)
+                    ev["invalid"] = True
                 detail = _media_log_detail(name, inp, q)
                 if detail:
                     ev["log_input"] = detail
