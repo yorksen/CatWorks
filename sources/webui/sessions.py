@@ -435,6 +435,9 @@ def _persist_session_messages(session_id, query, answer_text, events=None, attac
                               auto_name=True):
     """把一轮问答持久化到会话；若是首条对话则用 LLM 自动命名。
 
+    自动命名在后台线程执行（见 _auto_name_session）：本地慢模型调用可能耗时
+    数十秒，不得阻塞调用方（流式事件循环）或推迟本轮 done。
+
     allow_empty_answer：用户停止本轮时没有完整回答，仍需把用户消息写入会话，
     保证下一轮（以及重启后）仍能带上被中断问题的上下文；此时不写 assistant 消息、
     也不触发自动命名，避免把空回答当成完整回复。
@@ -465,6 +468,22 @@ def _persist_session_messages(session_id, query, answer_text, events=None, attac
         msgs.append(ai_msg)
     append_session_messages(session_id, msgs)
     if auto_name and was_first_answer and answer_text:
+        # 自动命名要再调一次 LLM：本地慢模型可能耗时数十秒甚至更久，
+        # 必须在后台线程执行——既不能阻塞共享的流式事件循环，也不能推迟本轮 done。
+        threading.Thread(
+            target=_auto_name_session,
+            args=(session_id, query, answer_text),
+            name="session-auto-name",
+            daemon=True,
+        ).start()
+
+
+def _auto_name_session(session_id, query, answer_text):
+    """后台线程：调用 LLM 生成会话标题并重命名（失败仅打印，不影响问答收尾）。"""
+    try:
         new_name = generate_session_name(query, answer_text)
-        rename_session(session_id, new_name)
-        print(f"[会话] 自动命名：{new_name}")
+        if new_name:
+            rename_session(session_id, new_name)
+            print(f"[会话] 自动命名：{new_name}")
+    except Exception as e:
+        print(f"[会话] 自动命名失败：{type(e).__name__}: {e}")

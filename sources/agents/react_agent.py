@@ -19,6 +19,8 @@ create_agent 驱动 ReAct Loop：
   - stream_query()     异步生成器，逐 token 流式输出推理/回答 + 工具调用事件
 """
 
+import asyncio
+import contextlib
 import json
 import os
 import re
@@ -1578,6 +1580,59 @@ def run_query(query: str, mode: str = "auto", history: list = None, files: list 
 # 写入会话交互日志时，单个工具返回结果保留的最大字符数（超出截断，避免日志膨胀）
 _TOOL_OUTPUT_LOG_LIMIT = 2000
 
+# 等待模型事件期间检查停止标记的间隔（秒）
+_STOP_POLL_INTERVAL = 0.2
+
+
+async def _wait_should_stop(should_stop, interval=_STOP_POLL_INTERVAL):
+    """异步轮询停止标记：置位后返回 True。"""
+    while not should_stop():
+        await asyncio.sleep(interval)
+    return True
+
+
+async def _aiter_with_stop(agen, should_stop):
+    """带协作式取消的异步迭代。
+
+    只在事件边界检查停止信号的缺陷：本地部署模型单次请求（长提示词预处理、
+    慢速生成、阻塞工具）可能几十秒不产出任何事件，这段时间「停止」完全失效。
+    这里把「取下一个事件」与「等待停止标记」并发竞争，命中停止即取消在途的
+    模型请求并结束迭代，随后由上层补发 stopped 收尾。
+    """
+    if not callable(should_stop):
+        async for item in agen:
+            yield item
+        return
+    it = agen.__aiter__()
+    while True:
+        if should_stop():
+            return
+        nxt = asyncio.ensure_future(it.__anext__())
+        stop_waiter = asyncio.ensure_future(_wait_should_stop(should_stop))
+        try:
+            done, _ = await asyncio.wait(
+                {nxt, stop_waiter}, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            nxt.cancel()
+            stop_waiter.cancel()
+            raise
+        if stop_waiter in done and not nxt.done():
+            # 停止先到：取消在途请求（httpx 流会随任务取消而中断）
+            nxt.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await nxt
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await it.aclose()
+            return
+        stop_waiter.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await stop_waiter
+        try:
+            item = nxt.result()
+        except StopAsyncIteration:
+            return
+        yield item
+
 
 async def _stream_once(query: str, mode: str = "auto", history: list = None, files: list = None,
                        external_docs: list = None, web_search: bool = False,
@@ -1645,14 +1700,14 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
     usage_seen = False   # 本轮是否有任一 LLM 消息返回了 usage 信息
 
     try:
-        async for event in agent.astream_events(
+        _events = agent.astream_events(
             {"messages": _build_messages(query, mode, history, pinned)},
             version="v2",
             config={"recursion_limit": _recursion_limit()},
-        ):
-            # 事件边界检查取消信号：命中即退出迭代，不再产出任何事件（含 done）
-            if callable(should_stop) and should_stop():
-                break
+        )
+        # 等待模型事件期间持续检查取消信号（见 _aiter_with_stop）：
+        # 命中即取消在途请求并退出迭代，不再产出任何事件（含 done）
+        async for event in _aiter_with_stop(_events, should_stop):
             etype = event.get("event")
             data = event.get("data", {})
 

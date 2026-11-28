@@ -114,6 +114,9 @@ def test_会话资产生命周期(e2e_ws, helpers, agent_stub):
     assert ext_docs[0]["text"] == guide_text
 
     # 6) 删除会话：资产目录 / SessionFiles / 会话日志全部清理，自动补建空会话
+    # 自动命名在后台线程执行：先等资产目录被重命名带走，再做删除断言
+    assert helpers.wait_until(
+        lambda: sessions_mod.get_session(sid)["assets_dir"] != "旅行")
     current_name = sessions_mod.get_session(sid)["name"]  # 首条问答后已被自动命名
     named_assets = e2e_ws.assets / sessions_mod.get_session(sid)["assets_dir"]
     assert named_assets.is_dir()

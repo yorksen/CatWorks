@@ -76,7 +76,9 @@ def test_图片资产与外部参考图全链路(e2e_ws, helpers, agent_stub, pn
         assert d["image_path"]
         assert "PNG" not in d["text"]
 
-    # 首条问答触发自动命名，资产被整体迁移到新目录，图片仍随行
+    # 首条问答触发自动命名（后台线程执行），资产被整体迁移到新目录，图片仍随行
+    assert helpers.wait_until(
+        lambda: sessions_mod.get_session(sid)["assets_dir"] != "画画")
     sess = sessions_mod.get_session(sid)
     new_root = e2e_ws.assets / sess["assets_dir"]
     assert (new_root / "cat.png").read_bytes() == png
