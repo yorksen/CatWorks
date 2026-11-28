@@ -682,6 +682,9 @@ class AssetsApiMixin:
                 self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("X-Accel-Buffering", "no")
+                # 流式响应无 Content-Length：显式关闭连接，客户端才能以 EOF 判定结束
+                self.send_header("Connection", "close")
+                self.close_connection = True
                 self.end_headers()
 
                 def _emit(obj):

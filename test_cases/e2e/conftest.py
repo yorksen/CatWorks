@@ -13,6 +13,7 @@
 import hashlib
 import io
 import json
+import time
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
@@ -328,6 +329,16 @@ def agent_stub(monkeypatch):
     return calls
 
 
+def wait_until(predicate, timeout=5.0, interval=0.02):
+    """轮询等待异步副作用完成（如后台线程执行的首条问答自动命名）。"""
+    end = time.time() + timeout
+    while time.time() < end:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return predicate()
+
+
 @pytest.fixture()
 def helpers(api):
     """把请求构造/解析工具绑定到当前 api Handler 类，供用例直接调用。"""
@@ -339,4 +350,5 @@ def helpers(api):
             post_multipart(api, path, files, fields),
         parse_sse=parse_sse,
         parse_ndjson=parse_ndjson,
+        wait_until=wait_until,
     )

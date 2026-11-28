@@ -162,6 +162,9 @@ def test_post_ask_stream_sse_event_sequence(ask_mocks):
     assert h._route_post_ask("/api/ask/stream", body) is True
     assert h.status == 200
     assert ("Content-Type", "text/event-stream; charset=utf-8") in h.headers_sent
+    # 流式响应无 Content-Length：必须声明关闭连接，客户端才能以 EOF 判定本轮结束
+    assert ("Connection", "close") in h.headers_sent
+    assert h.close_connection is True
 
     data = h.wfile.getvalue().decode("utf-8")
     events = []

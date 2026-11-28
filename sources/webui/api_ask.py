@@ -149,6 +149,11 @@ class AskApiMixin:
             self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Accel-Buffering", "no")
+            # 流式响应无 Content-Length：显式关闭连接，让客户端能以 EOF 判定结束。
+            # 否则 HTTP/1.0 + keep-alive 下响应永不结束，收尾事件一旦丢失就会
+            # 永久卡在「解析中」。
+            self.send_header("Connection", "close")
+            self.close_connection = True
             self.end_headers()
 
             def _emit(obj):
@@ -448,8 +453,12 @@ class AskApiMixin:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "keep-alive")
+            # 流式响应没有 Content-Length / chunked：必须声明 close 并在收尾后
+            # 关闭连接，浏览器才能以 EOF 判定本轮真正结束。此前保持 keep-alive
+            # 会让响应永不终止，一旦 done/stopped 没被前端消费就永久卡住。
+            self.send_header("Connection", "close")
             self.send_header("X-Accel-Buffering", "no")
+            self.close_connection = True
             self.end_headers()
 
             answer_parts = []  # 收集最终回答文本，用于持久化到会话
@@ -510,10 +519,14 @@ class AskApiMixin:
                             if session_id and _final_answer:
                                 append_session_log(session_id, "answer", text=_final_answer,
                                                    reasoning_content=_reasoning)
-                            # 拦截 done：先完成会话持久化（保存消息 + 事件 + 附件 + 首条自动命名），再发给前端
-                            _persist_session_messages(session_id, query, _final_answer, turn_events,
-                                                      msg_attachments, reasoning_content=_reasoning,
-                                                      options=_turn_options)
+                            # 拦截 done：先完成会话持久化（保存消息 + 事件 + 附件；首条自动
+                            # 命名已改为后台线程，不阻塞），再发给前端。持久化含磁盘 IO，
+                            # 放到工作线程执行，避免阻塞共享流事件循环拖慢其它会话。
+                            await asyncio.to_thread(
+                                _persist_session_messages,
+                                session_id, query, _final_answer, turn_events,
+                                msg_attachments, reasoning_content=_reasoning,
+                                options=_turn_options)
                         line = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
                         self.wfile.write(line.encode("utf-8"))
                         self.wfile.flush()
@@ -538,13 +551,15 @@ class AskApiMixin:
                             _stopped_answer = (
                                 (_partial + "\n\n") if _partial else "") + STOPPED_NOTE
                             # stopped 事件随会话持久化：重开会话重放时据此渲染末尾提示
-                            _persist_session_messages(
+                            await asyncio.to_thread(
+                                _persist_session_messages,
                                 session_id, query, _stopped_answer,
                                 turn_events + [{"type": "stopped", "manual": True}],
                                 msg_attachments, options=_turn_options,
                                 auto_name=False)
                         else:
-                            _persist_session_messages(
+                            await asyncio.to_thread(
+                                _persist_session_messages,
                                 session_id, query, "", turn_events, msg_attachments,
                                 allow_empty_answer=True, options=_turn_options)
                     try:

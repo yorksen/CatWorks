@@ -70,10 +70,12 @@ def test_流式问答全链路(e2e_ws, helpers, agent_stub):
     assert [e["type"] for e in msgs[1]["events"]] == [
         "thinking_token", "tool_call", "tool_result", "finalize_answer", "done"]
 
-    # 5) 首条问答触发自动命名（假 LLM 固定返回「智能标题」），资产目录同步更名
-    assert h.json["session"]["name"] == "智能标题"
+    # 5) 首条问答触发自动命名（假 LLM 固定返回「智能标题」，后台线程执行），资产目录同步更名
+    assert helpers.wait_until(
+        lambda: e2e_ws.assets.joinpath("智能标题").is_dir())
     assert not assets_dir.exists()
-    assert (e2e_ws.assets / "智能标题").is_dir()
+    h = helpers.get_json(f"/api/sessions/{sid}")
+    assert h.json["session"]["name"] == "智能标题"
 
     # 6) 提问历史写入临时工作区
     assert "苹果手机芯片怎么样" in chat_history.load_history()

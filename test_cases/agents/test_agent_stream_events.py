@@ -25,6 +25,7 @@
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -730,4 +731,67 @@ def test_image_tool_result_carries_elapsed(monkeypatch):
     assert len(results) == 2
     assert isinstance(results[0].get("img_elapsed"), int) and results[0]["img_elapsed"] >= 0
     assert "img_elapsed" not in results[1]
+
+
+# ---- 停止信号：等待模型期间即时生效（_aiter_with_stop）
+
+def test_stream_stop_interrupts_slow_model_wait(monkeypatch):
+    """模型长时间不产出事件时，停止不必等到下一个事件即可结束本轮。
+
+    本地部署模型一次请求可能几十秒没有任何事件（长提示词预处理/慢生成），
+    旧实现只在事件边界检查停止，命中该窗口时停止完全失效。
+    """
+    flag = {"stop": False}
+    pulled = {"n": 0}
+
+    async def _events():
+        pulled["n"] += 1
+        await asyncio.sleep(30)          # 模拟长时间无事件
+        yield {"event": "on_chat_model_end",
+               "data": {"output": SimpleNamespace(tool_calls=[], content="迟到的回答")}}
+
+    agent = _FakeStreamAgent(_events)
+    monkeypatch.setattr(ra, "get_agent",
+                        lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
+
+    async def _run():
+        asyncio.get_running_loop().call_later(0.3, lambda: flag.update(stop=True))
+        t0 = time.monotonic()
+        events = [ev async for ev in ra.stream_query(
+            "问题", should_stop=lambda: flag["stop"])]
+        return events, time.monotonic() - t0
+
+    events, elapsed = asyncio.run(_run())
+    assert elapsed < 5
+    assert pulled["n"] == 1
+    # 取消后不再产出任何事件（含 done），由上层补发 stopped 收尾
+    assert events == []
+
+
+def test_stream_stop_before_start_no_model_call(monkeypatch):
+    """进入流式前已置位停止信号：不消费任何事件、不产出 done。"""
+    pulled = {"n": 0}
+
+    async def _events():
+        pulled["n"] += 1
+        yield {"event": "on_chat_model_end",
+               "data": {"output": SimpleNamespace(tool_calls=[], content="答案")}}
+
+    agent = _FakeStreamAgent(_events)
+    monkeypatch.setattr(ra, "get_agent",
+                        lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
+    events = _run_stream(agent, should_stop=lambda: True)
+    assert events == [] and pulled["n"] == 0
+
+
+def test_stream_without_stop_keeps_events(monkeypatch):
+    """未提供取消回调时行为不变：事件照常下发并以 done 收尾。"""
+    async def _events():
+        yield {"event": "on_chat_model_end",
+               "data": {"output": SimpleNamespace(tool_calls=[], content="答案")}}
+
+    agent = _FakeStreamAgent(_events)
+    monkeypatch.setattr(ra, "get_agent",
+                        lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
+    assert [e["type"] for e in _run_stream(agent)] == ["finalize_answer", "done"]
 

@@ -19,6 +19,7 @@
 
 import json
 import shutil
+import time
 
 import pytest
 
@@ -237,6 +238,16 @@ def test_legacy_session_without_assets_dir_migrated(sess_env):
 
 
 # ---- 自动命名：首条问答后的 LLM 标题与回退
+# 自动命名在后台线程执行（不阻塞流式事件循环），断言前需轮询等待结果。
+
+def _wait_until(predicate, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
 
 def test_auto_name_uses_llm_title(sess_env, monkeypatch):
     """首条问答持久化后会话名被自动改为 LLM 生成标题（剥离引号/书名号）。"""
@@ -244,7 +255,8 @@ def test_auto_name_uses_llm_title(sess_env, monkeypatch):
     monkeypatch.setattr(sess_env.app_core, "call_llm",
                         lambda *a, **k: '《RAG 助手用法》')
     sess_env._persist_session_messages(sess["id"], "怎么配置模型？", "在设置页……")
-    assert sess_env.get_session(sess["id"])["name"] == "RAG 助手用法"
+    assert _wait_until(
+        lambda: sess_env.get_session(sess["id"])["name"] == "RAG 助手用法")
 
 
 def test_auto_name_takes_first_line(sess_env, monkeypatch):
@@ -253,26 +265,30 @@ def test_auto_name_takes_first_line(sess_env, monkeypatch):
     monkeypatch.setattr(sess_env.app_core, "call_llm",
                         lambda *a, **k: '首行标题\n第二行说明')
     sess_env._persist_session_messages(sess["id"], "问", "答")
-    assert sess_env.get_session(sess["id"])["name"] == "首行标题"
+    assert _wait_until(
+        lambda: sess_env.get_session(sess["id"])["name"] == "首行标题")
 
 
 def test_auto_name_truncates_to_20_chars(sess_env, monkeypatch):
     sess = sess_env.create_session()
     monkeypatch.setattr(sess_env.app_core, "call_llm", lambda *a, **k: "标" * 30)
     sess_env._persist_session_messages(sess["id"], "问", "答")
-    assert sess_env.get_session(sess["id"])["name"] == "标" * 20
+    assert _wait_until(
+        lambda: sess_env.get_session(sess["id"])["name"] == "标" * 20)
 
 
 def test_auto_name_llm_failure_falls_back_to_query(sess_env, monkeypatch):
     """LLM 调用失败时回退为用户问题前 20 字。"""
     sess = sess_env.create_session()
+    query = "这是一个超过二十个字的用户提问用于验证回退"
 
     def _boom(*a, **k):
         raise RuntimeError("网络不可用")
 
     monkeypatch.setattr(sess_env.app_core, "call_llm", _boom)
-    sess_env._persist_session_messages(sess["id"], "这是一个超过二十个字的用户提问用于验证回退", "答")
-    assert sess_env.get_session(sess["id"])["name"] == "这是一个超过二十个字的用户提问用于验证回退"[:20]
+    sess_env._persist_session_messages(sess["id"], query, "答")
+    assert _wait_until(
+        lambda: sess_env.get_session(sess["id"])["name"] == query[:20])
 
 
 def test_auto_name_only_on_first_message(sess_env, monkeypatch):
@@ -286,10 +302,11 @@ def test_auto_name_only_on_first_message(sess_env, monkeypatch):
 
     monkeypatch.setattr(sess_env.app_core, "call_llm", _fake)
     sess_env._persist_session_messages(sess["id"], "q1", "a1")
-    assert len(calls) == 1
+    assert _wait_until(lambda: len(calls) == 1)
     sess_env._persist_session_messages(sess["id"], "q2", "a2")
+    assert _wait_until(
+        lambda: sess_env.get_session(sess["id"])["name"] == "自动标题")
     assert len(calls) == 1
-    assert sess_env.get_session(sess["id"])["name"] == "自动标题"
 
 
 def test_auto_name_also_renames_assets_dir(sess_env, monkeypatch):
@@ -298,8 +315,9 @@ def test_auto_name_also_renames_assets_dir(sess_env, monkeypatch):
     old_dir = sess["assets_dir"]
     monkeypatch.setattr(sess_env.app_core, "call_llm", lambda *a, **k: "标题")
     sess_env._persist_session_messages(sess["id"], "问", "答")
+    assert _wait_until(
+        lambda: sess_env.get_session(sess["id"])["assets_dir"] == "标题")
     updated = sess_env.get_session(sess["id"])
-    assert updated["assets_dir"] == "标题"
     assert not (sess_env.ASSETS_DIR / old_dir).exists()
     assert (sess_env.ASSETS_DIR / "标题").is_dir()
 
@@ -322,7 +340,8 @@ def test_persist_stopped_turn_keeps_user_message_only(sess_env, monkeypatch):
     assert got["name"] == "初始名" and not calls
     # 停止轮次之后的首个完整回答仍会触发自动命名（否则会话会永远停留在新会话）
     sess_env._persist_session_messages(sess["id"], "继续", "完整回答")
-    assert sess_env.get_session(sess["id"])["name"] == "自动标题"
+    assert _wait_until(
+        lambda: sess_env.get_session(sess["id"])["name"] == "自动标题")
     assert [m["role"] for m in sess_env.get_session(sess["id"])["messages"]] == [
         "user", "user", "assistant"]
     # 未显式允许空回答时维持原语义：直接忽略，不写入任何消息

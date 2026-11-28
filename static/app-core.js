@@ -913,6 +913,11 @@ function drawGraph(canvas, graph) {
   });
 }
 
+// 停止看门狗：后端在长时间阻塞调用（本地慢模型的提示词预处理、生图/生视频等）
+// 期间可能无法及时响应取消，若此时终态事件迟迟不到，按钮会永久停在「正在停止…」。
+// 超过该时长仍未收到 stopped/done 时强制断开本轮流并复位。
+const STOP_WATCHDOG_MS = 30000;
+
 function stopAsk() {
   if (window.ttsStopAll) window.ttsStopAll();
   const rec = curInflight();
@@ -924,6 +929,14 @@ function stopAsk() {
   // 如果还在生成中（有光标 / reasoning / 手动终止提示），给上一条用户气泡加「编辑」按钮。
   setTimeout(() => { if (isLastAiIncomplete()) markLastUserEditable(); }, 0);
   cancelTurn(rec);
+  if (rec.stopWatchdog) clearTimeout(rec.stopWatchdog);
+  rec.stopWatchdog = setTimeout(() => {
+    rec.stopWatchdog = null;
+    // 仍属于该会话且仍在停止中：说明后端没有在约定时间内补发 stopped
+    if (!rec.stopping || inflight.get(rec.sid) !== rec) return;
+    rec.cancelFailed = true;
+    if (rec.abortCtrl) { try { rec.abortCtrl.abort(); } catch (_) {} rec.abortCtrl = null; }
+  }, STOP_WATCHDOG_MS);
 }
 
 // 协作式取消：通知后端在下一个事件边界退出，不立即断流；
@@ -1689,6 +1702,7 @@ async function ask(opts) {
     events: [],                    // 已收到的事件缓冲，供切回会话时重放
     abortCtrl: new AbortController(),
     stopped: false, wasStopped: false, stopping: false, hadError: false,
+    stopWatchdog: null,            // 停止看门狗定时器（超时强制断流复位）
     pendingInsertId: null,         // 强行插入等待当前轮结束时待发送的队列条目
     turnId: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
     ansRaw: '', finalAnswer: false,
@@ -1815,6 +1829,7 @@ async function ask(opts) {
       rec.wasStopped = true;
     }
   } finally {
+    if (rec.stopWatchdog) { clearTimeout(rec.stopWatchdog); rec.stopWatchdog = null; }
     const stopped = rec.wasStopped || rec.stopped;
     if (stopped) {
       rec.curBlock.classList.remove('cursor');
