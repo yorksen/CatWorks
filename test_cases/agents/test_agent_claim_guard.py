@@ -239,15 +239,35 @@ def test_valid_answer_with_trace_block_is_kept_without_trace(monkeypatch):
     assert "系统附注" not in finals[0]["text"]
 
 
-def test_build_messages_keeps_trace_as_system_role():
-    """历史里的轨迹附注必须以 system 角色传给模型，不能落在 assistant 正文。"""
+def test_build_messages_merges_trace_into_user_message():
+    """历史轨迹附注并入下一条 user 消息：严格聊天模板不接受中途出现 system 消息。
+
+    本地 DeepSeek 等模型的模板要求 system 只能在首位，中途 system 会直接报
+    「System message must be at the beginning」；同时附注不得落进 assistant 正文。
+    """
     msgs = ra._build_messages("问题", "auto", [
         {"role": "user", "content": "你好"},
         {"role": "assistant", "content": "你好呀"},
         {"role": "system", "content": "  [系统附注·上一轮工具结果]  "},
+        {"role": "user", "content": "继续"},
     ])
-    assert ("system", "[系统附注·上一轮工具结果]") in msgs
+    assert all(role != "system" for role, _ in msgs)
     assert all("系统附注" not in (c or "") for role, c in msgs if role == "assistant")
+    assert msgs[2] == ("user", "[系统附注·上一轮工具结果]\n\n继续")
+
+
+def test_build_messages_never_emits_system_role():
+    """任何历史顺序都不产生 system 角色：对所有模型统一保证 system 只在首位。"""
+    msgs = ra._build_messages("本轮问题", "auto", [
+        {"role": "system", "content": "[系统附注A]"},
+        {"role": "user", "content": "上一轮"},
+        {"role": "assistant", "content": "上轮回答"},
+        {"role": "system", "content": "[系统附注B]"},
+    ])
+    assert all(role != "system" for role, _ in msgs)
+    assert msgs[0] == ("user", "[系统附注A]\n\n上一轮")
+    assert msgs[1] == ("assistant", "上轮回答")
+    assert msgs[-1] == ("user", "[系统附注B]\n\n本轮问题")
 
 
 # ---- AC-6：不重跑

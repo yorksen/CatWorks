@@ -1092,22 +1092,41 @@ def _build_user_msg(query: str, mode: str, pinned_context: str = "") -> str:
 
 
 def _build_messages(query: str, mode: str, history: list, pinned_context: str = ""):
-    """构建传给 agent 的消息列表：历史对话 + 当前用户问题（可含指定文档上下文）。"""
+    """构建传给 agent 的消息列表：历史对话 + 当前用户问题（可含指定文档上下文）。
+
+    与模型/提供方无关的统一角色约束：下发给模型的列表里，system 只允许出现在首位
+    （由 agent 的 system_prompt 负责），历史里不得再夹带 system 消息。OpenAI 兼容
+    端点中，本地部署的 DeepSeek、Mistral 等模型的聊天模板会对「中途出现的 system」
+    直接报错 `System message must be at the beginning`；云端端点虽多能容忍，但没必要
+    为不同模型维护两套行为。
+
+    因此历史里的轨迹附注（role=system）统一并入相邻 user 消息：既不落进 assistant
+    正文（避免模型照抄轨迹格式），也不引入中途 system，对所有模型一致生效。
+    """
     msgs = []
+    pending_notes = []
     for h in history or []:
         role = h.get("role", "")
         content = h.get("content", "")
         if not content:
             continue
         if role == "user":
-            msgs.append(("user", content))
+            parts = pending_notes + [content]
+            pending_notes = []
+            msgs.append(("user", "\n\n".join(parts)))
         elif role == "assistant":
+            if pending_notes:
+                # 异常历史（附注后直接跟 assistant）：单独以 user 消息承载，保持顺序
+                msgs.append(("user", "\n\n".join(pending_notes)))
+                pending_notes = []
             msgs.append(("assistant", content))
         elif role == "system":
-            # 跨轮工具结果附注以独立 system 消息注入，绝不拼进 assistant 正文：
-            # 否则模型会把它当成自己的输出格式照抄（spec 工具调用真实性约束）。
-            msgs.append(("system", content.strip()))
-    msgs.append(("user", _build_user_msg(query, mode, pinned_context)))
+            # 跨轮工具结果附注：缓存到下一个 user 消息里一并下发
+            pending_notes.append(content.strip())
+    current = _build_user_msg(query, mode, pinned_context)
+    if pending_notes:
+        current = "\n\n".join(pending_notes + [current])
+    msgs.append(("user", current))
     return msgs
 
 
