@@ -1485,8 +1485,14 @@ function applyStreamEvent(rec, ev) {
       } else if (hasFull) {
         toolLine.innerHTML = _renderToolCallDetails(ev.tool, label, ev.input, ev.full_input);
       } else {
+        // 参数解析失败的调用（尤其 patch_file 拿不到 diffs）：必须明确提示未执行，
+        // 否则用户会误以为文件已被修改（见 specs 长文档读写不截断 AC-12）
+        const failed = !!ev.invalid
+          || (PATCH_TOOL_NAMES.has(ev.tool) && !!ev.input && !hasPatch);
         const argText = ev.input ? '（"' + ev.input + '"）' : '';
-        toolLine.textContent = '🔧 调用工具：' + label + argText + '…';
+        toolLine.textContent = '🔧 调用工具：' + label + argText
+          + (failed ? '（参数解析失败，未执行）' : '') + '…';
+        if (failed) toolLine.classList.add('tool-call-invalid');
       }
       rec.bubble.insertBefore(toolLine, rec.curBlock);
       // curBlock 可能已被 thinking_token 塞入纯文本：为避免后续 textContent 追加

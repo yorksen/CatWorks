@@ -126,6 +126,14 @@ def test_file_naming_rule_in_base_prompt():
     assert "img_1234" in p and "纯时间戳" in p
 
 
+def test_patch_file_large_edit_split_guidance():
+    """批量编辑参数过大易被截断：系统提示词要求拆分调用/改用小粒度工具。"""
+    p = prompts.SYSTEM_PROMPT_BASE
+    assert "单次工具参数要小" in p
+    assert "拆成多次较小的 `patch_file` 调用" in p
+    assert "800 字符" in p
+
+
 def test_image_search_prompt_asks_for_meaningful_names():
     """搜索图片作为资产长期保留时：先转存，再 rename_file 改名 + replace_text 同步引用。"""
     p = prompts.SYSTEM_PROMPT_IMAGE_SEARCH

@@ -492,6 +492,44 @@ def test_stream_invalid_tool_calls_emits_error_not_finalize(monkeypatch):
     assert "截断" in err["message"] and "append_file_content" in err["message"]
 
 
+def test_stream_invalid_calls_reported_even_with_valid_calls(monkeypatch):
+    """同一消息既有合法调用又有参数解析失败的调用：不能静默丢弃。
+
+    回归：此前 `if calls` 先成立，invalid_tool_calls 被跳过，既不提示也未打标，
+    前端把「不会执行」的 patch_file 渲染成普通摘要，用户误以为已修改文件。
+    """
+
+    async def _events():
+        yield {"event": "on_chat_model_start", "data": {}}
+        yield {"event": "on_chat_model_end",
+               "data": {"output": SimpleNamespace(
+                   tool_calls=[{"name": "insert_after"}],
+                   invalid_tool_calls=[{"name": "patch_file"}],
+                   content="")}}
+        # 无效调用只有 on_tool_start，没有 on_tool_end
+        yield {"event": "on_tool_start", "name": "patch_file",
+               "data": {"input": {"path": "a.md"}}}
+        yield {"event": "on_tool_start", "name": "insert_after",
+               "data": {"input": {"path": "a.md", "anchor": "x", "content": "abc"}}}
+        yield {"event": "on_tool_end", "name": "insert_after",
+               "data": {"output": SimpleNamespace(content="已插入")}}
+        yield {"event": "on_chat_model_end",
+               "data": {"output": SimpleNamespace(tool_calls=[], content="完成")}}
+
+    agent = _FakeStreamAgent(_events)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
+    events = _run_stream(agent)
+    types = [e["type"] for e in events]
+    # 有合法调用时用灰色提示（notice）而非 error，避免覆盖后续正常回答
+    assert "notice" in types
+    assert "截断" in [e["text"] for e in events if e["type"] == "notice"][0]
+    tool_calls = [e for e in events if e["type"] == "tool_call"]
+    assert tool_calls[0].get("invalid") is True
+    assert "invalid" not in tool_calls[1]
+    # 仍有最终回答与 done
+    assert types[-2:] == ["finalize_answer", "done"]
+
+
 def test_run_query_invalid_tool_calls_surfaces_hint(monkeypatch):
     """run_query：无有效回答且存在 invalid_tool_calls 时，返回截断提示而非空回答。"""
     messages = [
