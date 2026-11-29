@@ -222,6 +222,53 @@ def test_save_config_merges_partial_update(config_module):
     assert cfg["embedding_model"] == "emb-b"
 
 
+# ---- 模型名按提供方分别保存 ----
+
+def test_models_isolated_between_providers(config_module):
+    """DashScope 与本地（OpenAI 兼容）各自保存模型名，切换提供方互不覆盖。"""
+    cfg = config_module.save_config({
+        "llm_provider": "local", "llm_model": "qwen3:35b",
+        "llm_model_dashscope": "qwen-max", "llm_model_local": "qwen3:35b",
+        "embedding_provider": "dashscope",
+        "embedding_model": "text-embedding-v4",
+        "embedding_model_dashscope": "text-embedding-v4",
+        "embedding_model_local": "bge-m3",
+        "vision_provider": "dashscope",
+        "vision_model": "qwen3-vl-plus",
+        "vision_model_dashscope": "qwen3-vl-plus",
+        "vision_model_local": "qwen3-vl:2b",
+    })
+    assert cfg["llm_model"] == "qwen3:35b"            # 生效值 = 当前提供方
+    assert cfg["llm_model_dashscope"] == "qwen-max"
+    assert cfg["llm_model_local"] == "qwen3:35b"
+    assert cfg["embedding_model"] == "text-embedding-v4"
+    assert cfg["embedding_model_local"] == "bge-m3"
+    assert cfg["vision_model_local"] == "qwen3-vl:2b"
+
+    # 只切换提供方：生效值取新提供方的槽位，另一方配置原样保留
+    cfg = config_module.save_config({"llm_provider": "dashscope"})
+    assert cfg["llm_model"] == "qwen-max"
+    assert cfg["llm_model_local"] == "qwen3:35b"
+    cfg = config_module.save_config({"llm_provider": "local"})
+    assert cfg["llm_model"] == "qwen3:35b"
+
+
+def test_legacy_single_model_migrates_to_active_provider(config_module):
+    """旧配置只有 llm_model：按当时的提供方归位，另一提供方回退默认。"""
+    _write_config(config_module, {
+        "llm_provider": "local", "llm_model": "qwen3.6:35b",
+        "embedding_provider": "dashscope", "embedding_model": "text-embedding-v4",
+    })
+    cfg = config_module.load_config(force=True)
+    assert cfg["llm_model_local"] == "qwen3.6:35b"
+    assert cfg["llm_model_dashscope"] == config_module.DEFAULTS["llm_model"]
+    assert cfg["llm_model"] == "qwen3.6:35b"
+    # 切回 DashScope 不会沿用本地模型名（设置页不再显示成「自定义」）
+    cfg = config_module.save_config({"llm_provider": "dashscope"})
+    assert cfg["llm_model"] == config_module.DEFAULTS["llm_model"]
+    assert cfg["llm_model_local"] == "qwen3.6:35b"
+
+
 def test_load_config_tolerates_corrupted_file(config_module):
     """config.json 损坏时回退默认配置，不抛异常。"""
     _write_config(config_module, {})

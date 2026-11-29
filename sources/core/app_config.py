@@ -12,8 +12,10 @@
   - tavily_api_key       Tavily 联网搜索 API Key
   - chunk_size           向量化切片大小（字符数）
   - chunk_overlap_ratio  切片 overlap 占切片大小的比例（0.1 / 0.2 / 0.3）
-  - llm_model            大模型名称（DashScope 或本地部署的模型名，可自定义）
-  - embedding_model      向量化模型名称（DashScope 或本地部署的模型名，可自定义）
+  - llm_model / embedding_model  当前提供方生效的大模型 / 向量化模型名
+  - llm_model_dashscope / llm_model_local  大模型按提供方分别保存的模型名
+  - embedding_model_dashscope / embedding_model_local  向量化模型按提供方分别保存
+  - vision_model_dashscope / vision_model_local  视觉模型按提供方分别保存
   - rebuild_max_workers  重建文档时的并行文件数（1~100，默认 8）
   - agent_max_turns      允许的最大对话轮数（一问一答算一轮，25~100 步进 5，默认 50）
   - llm_provider / embedding_provider  提供方：dashscope | local（各自独立）
@@ -56,6 +58,14 @@ DEFAULTS = {
     "chunk_overlap_ratio": 0.1,
     "llm_model": "deepseek-v4.1-flash",
     "embedding_model": "text-embedding-v1",
+    # 模型名按提供方分别保存：切换提供方时各自的模型名互不覆盖。
+    # <kind>_model 仍是「当前提供方生效的模型名」，运行时只读它。
+    "llm_model_dashscope": "deepseek-v4.1-flash",
+    "llm_model_local": "",
+    "embedding_model_dashscope": "text-embedding-v1",
+    "embedding_model_local": "",
+    "vision_model_dashscope": "qwen3-vl-plus",
+    "vision_model_local": "",
     "rebuild_max_workers": 8,
     # 最大对话轮数：一问一答算一轮，工具调用不计入。仅用于超限时提示用户，
     # 不会中断本轮执行；轮数越多上下文越长，回答质量与速度会逐步下降
@@ -207,6 +217,29 @@ _lock = threading.RLock()
 _config = None
 
 
+# 模型类别 → 提供方开关字段
+_MODEL_KINDS = (("llm", "llm_provider"), ("embedding", "embedding_provider"),
+                ("vision", "vision_provider"))
+
+
+def _migrate_legacy_models(data: dict) -> None:
+    """旧配置只有单一 <kind>_model：就地按当时的提供方迁移到对应槽位。
+
+    不迁移的话，与默认值合并后 DashScope 槽位会占住默认模型，切换提供方时会
+    沿用另一方的模型名（设置页表现为下拉变成「自定义」且名称被覆盖）。
+    """
+    if any(f"{kind}_model_{p}" in data
+           for kind, _ in _MODEL_KINDS for p in ("dashscope", "local")):
+        return
+    for kind, provider_key in _MODEL_KINDS:
+        model = str(data.get(f"{kind}_model", "") or "").strip()
+        if not model:
+            continue
+        provider = data.get(provider_key)
+        provider = provider if provider in PROVIDER_CHOICES else DEFAULTS[provider_key]
+        data[f"{kind}_model_{provider}"] = model
+
+
 def _seed_values() -> dict:
     """配置文件不存在时的初始值：默认值 + 环境变量回填。"""
     return {
@@ -220,6 +253,21 @@ def _seed_values() -> dict:
         "tts_dashscope_api_key": os.getenv("DASHSCOPE_API_KEY", "").strip(),
         "tavily_api_key": os.getenv("TAVILY_API_KEY", "").strip(),
     }
+
+
+def _apply_provider_models(values: dict, out: dict, provider_key: str, kind: str,
+                           default_dashscope: str) -> None:
+    """模型名按提供方分别保存，生效字段 <kind>_model 取当前提供方的槽位。
+
+    旧配置的迁移在 load_config 中完成（只有生效模型时按当时的提供方归位）。
+    """
+    eff_key = f"{kind}_model"
+    dash_key = f"{kind}_model_dashscope"
+    local_key = f"{kind}_model_local"
+    out[dash_key] = str(values.get(dash_key, "") or "").strip() or default_dashscope
+    out[local_key] = str(values.get(local_key, "") or "").strip()
+    is_local = out[provider_key] == "local"
+    out[eff_key] = (out[local_key] if is_local else out[dash_key]) or out[dash_key]
 
 
 def _coerce(values: dict) -> dict:
@@ -247,11 +295,6 @@ def _coerce(values: dict) -> dict:
         )
     except (TypeError, ValueError):
         out["chunk_overlap_ratio"] = DEFAULTS["chunk_overlap_ratio"]
-    # 模型名允许自定义，只做空值/空白兜底
-    llm = str(values.get("llm_model", "") or "").strip()
-    out["llm_model"] = llm or DEFAULTS["llm_model"]
-    emb = str(values.get("embedding_model", "") or "").strip()
-    out["embedding_model"] = emb or DEFAULTS["embedding_model"]
     # 提供方与本地连接信息
     for k in ("llm_provider", "embedding_provider"):
         p = str(values.get(k, "") or "").strip()
@@ -260,11 +303,14 @@ def _coerce(values: dict) -> dict:
               "embedding_local_base_url", "embedding_local_api_key",
               "vision_local_base_url", "vision_local_api_key"):
         out[k] = str(values.get(k, "") or "").strip()
-    # 视觉模型：提供方白名单 + 模型名允许自定义，只做空值/空白兜底
+    # 视觉模型提供方：白名单
     vp = str(values.get("vision_provider", "") or "").strip()
     out["vision_provider"] = vp if vp in PROVIDER_CHOICES else DEFAULTS["vision_provider"]
-    vm = str(values.get("vision_model", "") or "").strip()
-    out["vision_model"] = vm or DEFAULTS["vision_model"]
+    # 模型名按提供方分开保存，<kind>_model 只写入当前提供方的值
+    _apply_provider_models(values, out, "llm_provider", "llm", DEFAULTS["llm_model"])
+    _apply_provider_models(values, out, "embedding_provider", "embedding",
+                           DEFAULTS["embedding_model"])
+    _apply_provider_models(values, out, "vision_provider", "vision", DEFAULTS["vision_model"])
     # 图像生成模型：提供方固定 dashscope（本地部署暂不支持，非法值一律归一）
     # 模型名允许自定义（去空白、超 100 字符截断）；image_model 为空表示未启用，
     # image_edit_model 显式留空表示未设置图生图模型（不回退文生图模型），
@@ -415,6 +461,7 @@ def load_config(force: bool = False) -> dict:
                     data = {}
             except Exception:
                 data = {}
+            _migrate_legacy_models(data)
             merged = {**_seed_values(), **data}
         else:
             merged = _seed_values()
@@ -436,8 +483,18 @@ def save_config(partial: dict) -> dict:
     """合并保存配置到文件，并刷新内存缓存。返回保存后的生效配置。"""
     global _config
     with _lock:
+        partial = partial or {}
         current = load_config()
-        merged = {**current, **(partial or {})}
+        merged = {**current, **partial}
+        # 兼容只提交生效模型的旧调用方：按当前提供方写入对应槽位
+        for kind, provider_key in _MODEL_KINDS:
+            eff_key = f"{kind}_model"
+            if (eff_key in partial
+                    and f"{kind}_model_dashscope" not in partial
+                    and f"{kind}_model_local" not in partial):
+                provider = merged.get(provider_key)
+                provider = provider if provider in PROVIDER_CHOICES else "dashscope"
+                merged[f"{kind}_model_{provider}"] = str(partial.get(eff_key) or "").strip()
         coerced = _coerce(merged)
         CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp = CONFIG_FILE.with_suffix(".json.tmp")

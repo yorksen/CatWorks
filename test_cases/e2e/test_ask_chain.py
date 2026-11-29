@@ -71,9 +71,11 @@ def test_流式问答全链路(e2e_ws, helpers, agent_stub):
         "thinking_token", "tool_call", "tool_result", "finalize_answer", "done"]
 
     # 5) 首条问答触发自动命名（假 LLM 固定返回「智能标题」，后台线程执行），资产目录同步更名
+    # 以会话名落库为准：rename_session 先改目录后写 sessions.json，只看目录会读到旧名
     assert helpers.wait_until(
-        lambda: e2e_ws.assets.joinpath("智能标题").is_dir())
+        lambda: helpers.get_json(f"/api/sessions/{sid}").json["session"]["name"] == "智能标题")
     assert not assets_dir.exists()
+    assert (e2e_ws.assets / "智能标题").is_dir()
     h = helpers.get_json(f"/api/sessions/{sid}")
     assert h.json["session"]["name"] == "智能标题"
 

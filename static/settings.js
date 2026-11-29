@@ -89,6 +89,13 @@ function fillModelSelect(sel, custom, choices, current, allowEmpty, emptyLabel) 
 function getModelValue(sel, custom) {
   return sel.value === CUSTOM_OPT ? custom.value.trim() : sel.value;
 }
+// 按提供方取模型名：新配置分别保存 <kind>_model_dashscope / <kind>_model_local，
+// 切换提供方时互不覆盖；旧配置只有生效模型 <kind>_model，回退给当前提供方。
+function providerModel(c, kind, provider) {
+  const v = c[kind + '_model_' + provider];
+  if (v) return v;
+  return (c[kind + '_provider'] || 'dashscope') === provider ? (c[kind + '_model'] || '') : '';
+}
 // 纯档位下拉（无「自定义…」项）：用于最大对话轮数等固定候选
 // label 可选：把候选值格式化为显示文案（默认直接显示原值）
 function fillChoiceSelect(sel, choices, current, label) {
@@ -490,9 +497,9 @@ async function openSettings() {
     ov.value = String(c.chunk_overlap_ratio != null ? c.chunk_overlap_ratio : 0.1);
     document.getElementById('cfgThreshold').value = String(c.retrieval_threshold != null ? c.retrieval_threshold : 0.3);
     document.getElementById('cfgBm25Weight').value = String(c.hybrid_bm25_weight != null ? c.hybrid_bm25_weight : 0.5);
-    fillModelSelect(lm, lmc, j.llm_model_choices || [], c.llm_model || '');
-    fillModelSelect(em, emc, j.embedding_model_choices || [], c.embedding_model || '');
-    fillModelSelect(vm, vmc, j.vision_model_choices || [], c.vision_model || '');
+    fillModelSelect(lm, lmc, j.llm_model_choices || [], providerModel(c, 'llm', 'dashscope'));
+    fillModelSelect(em, emc, j.embedding_model_choices || [], providerModel(c, 'embedding', 'dashscope'));
+    fillModelSelect(vm, vmc, j.vision_model_choices || [], providerModel(c, 'vision', 'dashscope'));
     fillModelSelect(im, imc, j.image_model_choices || [], c.image_model || '', true);
     fillModelSelect(vdm, vdmc, j.video_model_choices || [], c.video_model || '', true);
     fillModelSelect(document.getElementById('cfgImgEditModel'),
@@ -535,14 +542,14 @@ async function openSettings() {
     // 提供方与本地连接信息
     document.getElementById('cfgLlmProvider').value = c.llm_provider || 'dashscope';
     document.getElementById('cfgEmbProvider').value = c.embedding_provider || 'dashscope';
-    document.getElementById('cfgLlmLocalModel').value = c.llm_provider === 'local' ? (c.llm_model || '') : '';
-    document.getElementById('cfgEmbLocalModel').value = c.embedding_provider === 'local' ? (c.embedding_model || '') : '';
+    document.getElementById('cfgLlmLocalModel').value = providerModel(c, 'llm', 'local');
+    document.getElementById('cfgEmbLocalModel').value = providerModel(c, 'embedding', 'local');
     document.getElementById('cfgLlmBaseUrl').value = c.llm_local_base_url || '';
     document.getElementById('cfgLlmLocalKey').value = c.llm_local_api_key || '';
     document.getElementById('cfgEmbBaseUrl').value = c.embedding_local_base_url || '';
     document.getElementById('cfgEmbLocalKey').value = c.embedding_local_api_key || '';
     document.getElementById('cfgVisionProvider').value = c.vision_provider || 'dashscope';
-    document.getElementById('cfgVisionLocalModel').value = c.vision_provider === 'local' ? (c.vision_model || '') : '';
+    document.getElementById('cfgVisionLocalModel').value = providerModel(c, 'vision', 'local');
     document.getElementById('cfgVisionBaseUrl').value = c.vision_local_base_url || '';
     document.getElementById('cfgVisionLocalKey').value = c.vision_local_api_key || '';
     document.getElementById('cfgImgProvider').value = 'dashscope';
@@ -582,17 +589,20 @@ async function openSettings() {
       chunk_overlap_ratio: c.chunk_overlap_ratio != null ? c.chunk_overlap_ratio : 0.1,
       llm_provider: c.llm_provider || 'dashscope',
       llm_model: c.llm_model || '',
+      llm_model_dashscope: providerModel(c, 'llm', 'dashscope'),
+      llm_model_local: providerModel(c, 'llm', 'local'),
       embedding_provider: c.embedding_provider || 'dashscope',
       embedding_model: c.embedding_model || '',
-      llm_local_model: c.llm_provider === 'local' ? (c.llm_model || '') : '',
-      embedding_local_model: c.embedding_provider === 'local' ? (c.embedding_model || '') : '',
+      embedding_model_dashscope: providerModel(c, 'embedding', 'dashscope'),
+      embedding_model_local: providerModel(c, 'embedding', 'local'),
       llm_local_base_url: c.llm_local_base_url || '',
       llm_local_api_key: '',
       embedding_local_base_url: c.embedding_local_base_url || '',
       embedding_local_api_key: '',
       vision_provider: c.vision_provider || 'dashscope',
       vision_model: c.vision_model || '',
-      vision_local_model: c.vision_provider === 'local' ? (c.vision_model || '') : '',
+      vision_model_dashscope: providerModel(c, 'vision', 'dashscope'),
+      vision_model_local: providerModel(c, 'vision', 'local'),
       vision_local_base_url: c.vision_local_base_url || '',
       vision_local_api_key: '',
       image_provider: 'dashscope',
@@ -664,9 +674,9 @@ async function resetToDefaultConfig() {
   document.getElementById('cfgTavilyKey').value = d.tavily_api_key;
   document.getElementById('cfgChunkSize').value = String(d.chunk_size);
   document.getElementById('cfgOverlap').value = String(d.chunk_overlap_ratio);
-  fillModelSelect(lm, lmc, d.llm_model_choices, d.llm_model);
-  fillModelSelect(em, emc, d.embedding_model_choices, d.embedding_model);
-  fillModelSelect(vm, vmc, d.vision_model_choices, d.vision_model);
+  fillModelSelect(lm, lmc, d.llm_model_choices, d.llm_model_dashscope);
+  fillModelSelect(em, emc, d.embedding_model_choices, d.embedding_model_dashscope);
+  fillModelSelect(vm, vmc, d.vision_model_choices, d.vision_model_dashscope);
   fillModelSelect(im, imc, d.image_model_choices, d.image_model, true);
   fillModelSelect(vdm, vdmc, d.video_model_choices, d.video_model, true);
   fillModelSelect(document.getElementById('cfgImgEditModel'),
@@ -699,14 +709,14 @@ async function resetToDefaultConfig() {
   document.getElementById('ossStatus').textContent = '';
   document.getElementById('cfgLlmProvider').value = d.llm_provider;
   document.getElementById('cfgEmbProvider').value = d.embedding_provider;
-  document.getElementById('cfgLlmLocalModel').value = d.llm_local_model;
-  document.getElementById('cfgEmbLocalModel').value = d.embedding_local_model;
+  document.getElementById('cfgLlmLocalModel').value = d.llm_model_local;
+  document.getElementById('cfgEmbLocalModel').value = d.embedding_model_local;
   document.getElementById('cfgLlmBaseUrl').value = d.llm_local_base_url;
   document.getElementById('cfgLlmLocalKey').value = d.llm_local_api_key;
   document.getElementById('cfgEmbBaseUrl').value = d.embedding_local_base_url;
   document.getElementById('cfgEmbLocalKey').value = d.embedding_local_api_key;
   document.getElementById('cfgVisionProvider').value = d.vision_provider;
-  document.getElementById('cfgVisionLocalModel').value = d.vision_local_model;
+  document.getElementById('cfgVisionLocalModel').value = d.vision_model_local;
   document.getElementById('cfgVisionBaseUrl').value = d.vision_local_base_url;
   document.getElementById('cfgVisionLocalKey').value = d.vision_local_api_key;
   document.getElementById('cfgImgProvider').value = 'dashscope';
@@ -862,9 +872,11 @@ document.getElementById('btnSettingsCancel').addEventListener('click', hideSetti
 // 恢复默认配置：将表单重置为打开设置时的快照（API Key 置空）
 document.getElementById('btnSettingsReset').addEventListener('click', resetToDefaultConfig);
 
-// 应用：保存到配置文件并让后端热生效，然后回到聊天页
-document.getElementById('btnSettingsApply').addEventListener('click', async () => {
-  const btn = document.getElementById('btnSettingsApply');
+// 应用/确定：保存到配置文件并让后端热生效。
+// 「应用」保存后留在设置页继续调整；「确定」保存后关闭设置页。
+async function saveSettings(btn, closeAfter) {
+  const otherBtn = document.getElementById(btn.id === 'btnSettingsApply'
+    ? 'btnSettingsConfirm' : 'btnSettingsApply');
   const workers = getWorkerValue();
   if (workers === null) {
     markFieldError(pickModelField('cfgWorkers', 'cfgWorkersCustom'));
@@ -883,6 +895,13 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
   const visionModel = visionProvider === 'local'
     ? document.getElementById('cfgVisionLocalModel').value.trim()
     : getModelValue(document.getElementById('cfgVisionModel'), document.getElementById('cfgVisionModelCustom'));
+  // 两种提供方的模型名分别收集、一并保存：切换提供方时不覆盖另一方的已填配置
+  const llmDashModel = getModelValue(document.getElementById('cfgLlmModel'), document.getElementById('cfgLlmModelCustom'));
+  const llmLocalModel = document.getElementById('cfgLlmLocalModel').value.trim();
+  const embDashModel = getModelValue(document.getElementById('cfgEmbModel'), document.getElementById('cfgEmbModelCustom'));
+  const embLocalModel = document.getElementById('cfgEmbLocalModel').value.trim();
+  const visionDashModel = getModelValue(document.getElementById('cfgVisionModel'), document.getElementById('cfgVisionModelCustom'));
+  const visionLocalModel = document.getElementById('cfgVisionLocalModel').value.trim();
   // 图像生成模型：允许留空（表示未启用），不做必填校验
   const imgModel = getModelValue(document.getElementById('cfgImgModel'), document.getElementById('cfgImgModelCustom'));
   const imgEditModel = getModelValue(document.getElementById('cfgImgEditModel'), document.getElementById('cfgImgEditModelCustom'));
@@ -986,7 +1005,11 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     chunk_size: Number(document.getElementById('cfgChunkSize').value),
     chunk_overlap_ratio: Number(document.getElementById('cfgOverlap').value),
     llm_model: llmModel,
+    llm_model_dashscope: llmDashModel,
+    llm_model_local: llmLocalModel,
     embedding_model: embModel,
+    embedding_model_dashscope: embDashModel,
+    embedding_model_local: embLocalModel,
     rebuild_max_workers: workers,
     agent_max_turns: Number(document.getElementById('cfgMaxTurns').value) || 50,
     llm_max_tokens: Number(document.getElementById('cfgMaxTokens').value) || 8192,
@@ -998,6 +1021,8 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     embedding_local_api_key: document.getElementById('cfgEmbLocalKey').value.trim(),
     vision_provider: visionProvider,
     vision_model: visionModel,
+    vision_model_dashscope: visionDashModel,
+    vision_model_local: visionLocalModel,
     vision_local_base_url: document.getElementById('cfgVisionBaseUrl').value.trim(),
     vision_local_api_key: document.getElementById('cfgVisionLocalKey').value.trim(),
     image_provider: 'dashscope',
@@ -1029,8 +1054,9 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     vision_temperature: Number(document.getElementById('cfgVisionTemperature').value),
   };
   btn.disabled = true;
+  otherBtn.disabled = true;
   const oldText = btn.textContent;
-  btn.textContent = '应用中…';
+  btn.textContent = closeAfter ? '确定中…' : '应用中…';
   try {
     const r = await fetch('/api/config', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1058,6 +1084,7 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
           { okText: '立即重建' }
         );
         if (goRebuild) {
+          // 重建进度在知识库页展示：无论点「应用」还是「确定」都离开设置页
           hideSettingsView();
           if (!rawFiles.length) await loadRawFiles();  // 兜底：设置页打开较早时文件列表可能未加载
           if (rawFiles.length) {
@@ -1091,12 +1118,12 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
               : '已关闭网络暴露：仅监听 127.0.0.1（本机访问）')
           : '设置已保存并生效');
         applyPendingFontSize();
-        hideSettingsView();
+        if (closeAfter) hideSettingsView();
       }
     } else if (j.ok) {
       showToast('已保存，但部分服务未能热生效', 'error');
       applyPendingFontSize();
-      hideSettingsView();
+      if (closeAfter) hideSettingsView();
     } else {
       showToast('保存失败', 'error');
     }
@@ -1104,8 +1131,16 @@ document.getElementById('btnSettingsApply').addEventListener('click', async () =
     showToast('保存失败：' + e.message, 'error');
   } finally {
     btn.disabled = false;
+    otherBtn.disabled = false;
     btn.textContent = oldText;
   }
+}
+
+document.getElementById('btnSettingsApply').addEventListener('click', (e) => {
+  saveSettings(e.currentTarget, false);
+});
+document.getElementById('btnSettingsConfirm').addEventListener('click', (e) => {
+  saveSettings(e.currentTarget, true);
 });
 
 // 清空知识库：弹框二次确认后调用后端执行 pipeline --clean（Raw 之外的派生产物全部删除）
