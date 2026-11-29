@@ -509,8 +509,10 @@
   .settings-actions button { padding: 9px 26px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
   .btn-settings-cancel { background: #fff; color: #4b5563; border-color: #d1d5db !important; }
   .btn-settings-cancel:hover { background: #f3f4f6; }
-  .btn-settings-apply { background: #667eea; color: #fff; }
-  .btn-settings-apply:hover { background: #5a6fd6; }
+  .btn-settings-apply { background: #fff; color: #667eea; border-color: #c7d2fe !important; }
+  .btn-settings-apply:hover { background: #eef2ff; }
+  .btn-settings-confirm { background: #667eea; color: #fff; }
+  .btn-settings-confirm:hover { background: #5a6fd6; }
   .btn-settings-reset { background: #fff; color: #6366f1; border-color: #c7d2fe !important; margin-right: auto; }
   .btn-settings-reset:hover { background: #eef2ff; }
   /* 语音阅读设置页「试听」按钮 */

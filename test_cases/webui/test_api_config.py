@@ -104,6 +104,20 @@ def cfg_mocks(monkeypatch, tmp_path):
     return {"saved": saved_configs, "config": fake_config}
 
 
+def test_post_config_keeps_both_providers_models(cfg_mocks):
+    """保存时两种提供方的模型名都要落库，生效值跟随当前提供方。"""
+    h = Handler("/api/config")
+    body = json.dumps({
+        "llm_provider": "local", "llm_model": "qwen3:35b",
+        "llm_model_dashscope": "qwen-max", "llm_model_local": "qwen3:35b",
+    }).encode("utf-8")
+    assert h._route_post_config("/api/config", body) is True
+    saved = cfg_mocks["saved"][-1]
+    assert saved["llm_model_dashscope"] == "qwen-max"
+    assert saved["llm_model_local"] == "qwen3:35b"
+    assert saved["llm_model"] == "qwen3:35b"
+
+
 # ---- GET /api/config ----
 
 def test_get_config_returns_all_fields(cfg_mocks):
@@ -123,6 +137,20 @@ def test_get_config_returns_all_fields(cfg_mocks):
     assert "agent_max_turns_choices" in obj
     assert "llm_max_tokens_choices" in obj
     assert "llm_model_choices" in obj
+
+
+def test_get_config_exposes_per_provider_models(cfg_mocks):
+    """GET /api/config 同时返回两种提供方各自保存的模型名。"""
+    cfg_mocks["config"].update({
+        "llm_model_dashscope": "qwen-max", "llm_model_local": "qwen3:35b",
+    })
+    h = Handler("/api/config")
+    assert h._route_get_config("/api/config") is True
+    cfg = h.responses[-1][0]["config"]
+    assert cfg["llm_model_dashscope"] == "qwen-max"
+    assert cfg["llm_model_local"] == "qwen3:35b"
+    assert cfg["embedding_model_dashscope"] == ""
+    assert cfg["vision_model_local"] == ""
 
 
 def test_get_config_unknown_path_not_handled(cfg_mocks):
