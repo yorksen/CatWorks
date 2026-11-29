@@ -1307,6 +1307,11 @@ _TOOL_ARTIFACT_DOMAINS = {
     "clip_audio": frozenset({"file"}),              # 音频片段文件
     "split_audio": frozenset({"file"}),             # 音频切片文件
     "extract_video_audio": frozenset({"file"}),     # 从视频中提取的音频文件
+    # 图片/视频落盘到资产目录：结果里是「已保存到资产：<路径>」，确实新建了文件。
+    # 只按 image/video 记账时，agent 如实说「已保存到 Emilia 目录」会被误判成未执行
+    # 文件操作而拦截（截图场景：图片落盘成功但回答被改成「没有检测到文件操作」）。
+    "save_image_to_assets": frozenset({"file"}),
+    "save_video_to_assets": frozenset({"file"}),
 }
 _EMPTY_DOMAINS = frozenset()
 
