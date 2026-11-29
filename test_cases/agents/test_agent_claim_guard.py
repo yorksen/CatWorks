@@ -427,6 +427,29 @@ def test_clip_audio_credits_file_claim(monkeypatch):
     assert "retract" not in types
 
 
+def test_save_image_to_assets_credits_file_claim(monkeypatch):
+    """图片落盘到资产目录后可如实说「已保存到 Emilia 目录」（记 file）。
+
+    回归：此前 save_image_to_assets 只记 image 域，回答里的文件完成声明被误判为
+    「本轮没有检测到文件/目录操作」而整段替换（截图场景）。
+    """
+    text, types = _run_one_tool(
+        monkeypatch, "save_image_to_assets",
+        "已保存到资产：Emilia/Emilia-未来少女战士-黑裙加长版.png"
+        "（来源临时图片 images/x.png，大小 3902778 字节）",
+        "已保存到 Emilia 目录：Emilia/Emilia-未来少女战士-黑裙加长版.png。")
+    assert "retract" not in types
+    assert "已保存到 Emilia 目录" in text
+
+
+def test_save_video_to_assets_credits_file_domain():
+    """视频落盘同样产生文件，成功时 file 与 video 两个域都要记账。"""
+    ok, failed = set(), {}
+    ra._record_tool_result(ok, failed, "save_video_to_assets",
+                           "已保存到资产：videos/x.mp4")
+    assert {"video", "file"} <= ok
+
+
 def test_split_audio_credits_file_claim(monkeypatch):
     text, types = _run_one_tool(
         monkeypatch, "split_audio",
