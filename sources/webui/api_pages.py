@@ -4,6 +4,7 @@ import mimetypes
 import os
 import re
 
+from email.utils import formatdate
 from urllib.parse import unquote
 
 from sources.docproc import doc_rebuilder
@@ -43,7 +44,8 @@ class PageApiMixin:
             self.send_header("Content-Type", media_io.media_mime(target.name))
             self.send_header("Content-Length", str(length))
             self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Cache-Control", "public, max-age=3600")
+            # 资产文件可被同名替换：no-cache 让播放器每次使用前复验，避免旧内容
+            self.send_header("Cache-Control", "no-cache")
             if partial:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.end_headers()
@@ -123,10 +125,24 @@ class PageApiMixin:
                             ".woff2": "font/woff2",
                         }
                         ctype = _EXTRA_CT.get(target.suffix.lower()) or (mimetypes.guess_type(target.name)[0] or "application/octet-stream")
+                        stat = target.stat()
+                        # 资产允许同名覆盖（如替换同名图片）。用 mtime+size 生成 ETag，
+                        # 并声明 no-cache：客户端每次使用前复验，文件没变回 304（省流量），
+                        # 变了立即拿到新内容，不会像 max-age 缓存那样继续显示旧图。
+                        etag = '"%x-%x"' % (stat.st_mtime_ns, stat.st_size)
+                        if self.headers.get("If-None-Match") == etag:
+                            self.send_response(304)
+                            self.send_header("ETag", etag)
+                            self.send_header("Cache-Control", "no-cache")
+                            self.end_headers()
+                            return True
                         self.send_response(200)
                         self.send_header("Content-Type", ctype)
-                        self.send_header("Content-Length", str(target.stat().st_size))
-                        self.send_header("Cache-Control", "public, max-age=3600")
+                        self.send_header("Content-Length", str(stat.st_size))
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("ETag", etag)
+                        self.send_header("Last-Modified",
+                                         formatdate(stat.st_mtime, usegmt=True))
                         self.end_headers()
                         with open(target, "rb") as f:
                             self.wfile.write(f.read())
