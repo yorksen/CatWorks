@@ -1,0 +1,642 @@
+#!/usr/bin/env python
+"""comfy_templates.py — ComfyUI 工作流模板管理
+
+职责单一：把内置模板播种到唯一运行目录，并提供列表、读取、导入、复制、
+恢复、删除与按任务解析。
+
+- 运行期只读 `Workspace/comfy_templates/`；应用资源中的 `sources/imggen/comfy_templates/`
+  只作为首次播种与「恢复内置模板」的来源。
+- 模板为包装结构：{id, name, media, task, description?, defaults?, limits?,
+  reference?, graph}，其中 graph 为 ComfyUI「Export (API)」导出的节点图。
+- 模板 ID 以**文件名**为准（只用 [A-Za-z0-9_-]，杜绝路径穿越）：资源管理器手工
+  拷贝进目录的模板，即使内部 id 与文件名不一致，也按文件名识别，保证列表展示的
+  模板与可删除的文件一一对应；文件名含其他字符时自动归一，重名自动加后缀。
+- 内置 / 用户身份由「文件名是否出现在播种源文件名中」运行时计算，不写入文件。
+"""
+
+import copy
+import hashlib
+import json
+import re
+from pathlib import Path
+
+from sources.core.paths import BASE, RESOURCE_DIR
+
+# 内置模板播种源：随应用分发，只读
+SEED_DIR = RESOURCE_DIR / "sources" / "imggen" / "comfy_templates"
+# 运行时唯一模板目录：内置模板播种到这里，用户模板也在这里
+USER_DIR = BASE / "Workspace" / "comfy_templates"
+
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_MEDIA_CHOICES = ("image", "video")
+# 转换工具导出的模板中，需用户补全的数值字段统一填这个占位值
+PLACEHOLDER = "[待用户填写，为数值无需双引号]"
+_TASKS_BY_MEDIA = {
+    "image": ("t2i", "i2i"),
+    "video": ("t2v", "i2v"),
+}
+# 同类任务的默认模板 ID（配置缺失或指向无效模板时回退）
+DEFAULT_BY_TASK = {
+    "t2i": "minimax_h3_image_t2i",
+    "i2i": "minimax_h3_image_edit",
+}
+
+
+def valid_id(template_id) -> bool:
+    """模板 ID 是否合法（同时作为文件名，禁止路径穿越）。"""
+    return bool(_ID_RE.match(str(template_id or "")))
+
+
+def _public(template) -> dict:
+    """去掉 graph 的轻量视图，供列表接口返回。"""
+    return {k: v for k, v in template.items() if k != "graph"}
+
+
+def _builtin_ids() -> set:
+    """内置模板 ID 集合：由播种源文件名计算。"""
+    try:
+        return {p.stem for p in SEED_DIR.glob("*.json") if p.is_file()}
+    except OSError:
+        return set()
+
+
+def ensure_builtin_templates() -> bool:
+    """把缺失的内置模板播种到 USER_DIR；已存在的不覆盖。
+
+    返回是否可写 USER_DIR；失败只记录日志，不阻塞应用启动。
+    """
+    try:
+        USER_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        print(f"[comfy_templates] 无法写入 {USER_DIR}：{e}")
+        return False
+    try:
+        seeds = sorted(SEED_DIR.glob("*.json"))
+    except OSError:
+        return True
+    for src in seeds:
+        dst = USER_DIR / src.name
+        if dst.exists():
+            continue
+        try:
+            dst.write_bytes(src.read_bytes())
+        except OSError as e:
+            print(f"[comfy_templates] 播种 {src.name} 失败：{e}")
+    return True
+
+
+def _normalize_reference(ref):
+    """校验并归一参考图能力描述；非法返回 (None, 错误文案)。
+
+    None 表示模板显式声明不支持参考图（合法）。
+    """
+    if ref is None:
+        return None, None
+    if not isinstance(ref, dict):
+        return None, "reference 必须是对象或 null"
+    max_refs = ref.get("max")
+    if max_refs is not None:
+        try:
+            max_refs = int(max_refs)
+        except (TypeError, ValueError):
+            return None, "reference.max 必须是整数"
+        if not (1 <= max_refs <= 100):
+            return None, "reference.max 必须在 1~100 之间"
+    out = {"max": max_refs}
+    for key in ("conditioning_node", "input_prefix", "text_node", "text_prefix"):
+        if ref.get(key) is not None:
+            out[key] = str(ref[key])
+    branch = ref.get("branch")
+    if isinstance(branch, dict):
+        load = str(branch.get("load") or "").strip()
+        chain = branch.get("chain") or []
+        if load and isinstance(chain, list):
+            out["branch"] = {"load": load,
+                             "chain": [str(x) for x in chain if str(x).strip()]}
+    return out, None
+
+
+def _normalize_limits(limits):
+    """只保留已知尺寸限制字段，非法值忽略。"""
+    if not isinstance(limits, dict):
+        return {}
+    out = {}
+    for key in ("min_pixels", "max_pixels", "min_side", "max_side", "step"):
+        try:
+            value = int(limits.get(key))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            out[key] = value
+    return out
+
+
+def _wrap(data, tid, source) -> dict | None:
+    """把包装结构或裸 API 图统一成模板字典；非法返回 None。
+
+    tid 为运行时模板 ID，由调用方按文件名确定（不使用文件内部的 id 字段，
+    避免手工拷贝的模板 id 与文件名不一致导致「列表可见但删不掉」）。
+    """
+    if not isinstance(data, dict):
+        return None
+    if isinstance(data.get("graph"), dict):
+        meta = dict(data)
+        graph = meta.pop("graph")
+    else:
+        meta = {}
+        graph = data
+    # UI 格式（nodes/links）不是 API 图，直接拒绝
+    if not graph or ("nodes" in graph and "links" in graph):
+        return None
+    tid = str(tid)
+    if not valid_id(tid):
+        return None
+    media = str(meta.get("media") or "image")
+    if media not in _MEDIA_CHOICES:
+        media = "image"
+    task = str(meta.get("task") or _TASKS_BY_MEDIA[media][0])
+    if task not in _TASKS_BY_MEDIA[media]:
+        return None
+    tpl = {
+        "id": tid,
+        "name": str(meta.get("name") or tid),
+        "media": media,
+        "task": task,
+        "description": str(meta.get("description") or ""),
+        "defaults": dict(meta.get("defaults") or {}),
+        "limits": _normalize_limits(meta.get("limits")),
+        "source": source,
+        "file": f"{tid}.json",
+        "graph": graph,
+    }
+    # 只有显式声明 reference 才写入；缺省表示「按 graph 已连接槽位回退」
+    if "reference" in meta:
+        reference, err = _normalize_reference(meta.get("reference"))
+        if err:
+            return None
+        tpl["reference"] = reference
+    return tpl
+
+
+def _load_file(path, source, rid=None) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    tpl = _wrap(data, rid or path.stem, source)
+    if tpl:
+        tpl["file"] = path.name
+    return tpl
+
+
+def _iter_dir(directory):
+    if not directory.is_dir():
+        return []
+    return sorted(directory.glob("*.json"))
+
+
+def _scan_templates() -> list:
+    """扫描运行时目录，返回 [(path, source, runtime_id)]。
+
+    运行时 ID 由文件名确定：合法文件名直接使用；含中文/空格等字符的文件名
+    归一为合法 ID；归一后重名自动追加 -2/-3。内置模板先占位，保证其 ID 恒等于
+    播种源文件名。
+    """
+    builtin = _builtin_ids()
+    entries = []
+    for path in _iter_dir(USER_DIR):
+        source = "builtin" if path.stem in builtin else "user"
+        entries.append((path, source))
+    entries.sort(key=lambda e: (0 if e[1] == "builtin" else 1, e[0].name))
+    taken, out = set(), []
+    for path, source in entries:
+        base = path.stem if valid_id(path.stem) else _slugify(path.stem)
+        rid = _unique_id(base, taken)
+        taken.add(rid)
+        out.append((path, source, rid))
+    return out
+
+
+def list_templates(media=None, task=None) -> list:
+    """列出运行时模板（不含 graph），按内置优先排序。"""
+    if not ensure_builtin_templates():
+        # 目录不可写：返回空列表，由接口层给出可读提示
+        return []
+    out = []
+    for path, source, rid in _scan_templates():
+        tpl = _load_file(path, source, rid)
+        if not tpl:
+            continue
+        if media and tpl["media"] != media:
+            continue
+        if task and tpl["task"] != task:
+            continue
+        out.append(_public(tpl))
+    out.sort(key=lambda t: (0 if t.get("source") == "builtin" else 1,
+                            str(t.get("name") or t["id"])))
+    return out
+
+
+def get_template(template_id) -> dict | None:
+    """按 ID 取完整模板（含 graph）；找不到返回 None。"""
+    if not valid_id(template_id):
+        return None
+    if not ensure_builtin_templates():
+        return None
+    for path, source, rid in _scan_templates():
+        if rid == template_id:
+            return _load_file(path, source, rid)
+    return None
+
+
+def resolve_template(task, preferred_id=None) -> dict | None:
+    """按任务解析模板：优先指定 ID，其次内置默认，最后同类第一个。"""
+    if preferred_id:
+        tpl = get_template(preferred_id)
+        if tpl and tpl["task"] == task:
+            return tpl
+    default_id = DEFAULT_BY_TASK.get(task)
+    if default_id:
+        tpl = get_template(default_id)
+        if tpl and tpl["task"] == task:
+            return tpl
+    candidates = list_templates(task=task)
+    if candidates:
+        return get_template(candidates[0]["id"])
+    return None
+
+
+def _slugify(name) -> str:
+    s = re.sub(r"[^A-Za-z0-9_-]+", "-", str(name or "").strip()).strip("-_").lower()
+    if not s:
+        # 纯中文/符号名：用名称哈希生成稳定 ID，保证列表与删除拿到同一个 ID
+        s = "tpl-" + hashlib.sha1(str(name or "").encode("utf-8")).hexdigest()[:10]
+    return s[:64]
+
+
+def _taken_ids() -> set:
+    return {t["id"] for t in list_templates()}
+
+
+def _unique_id(base_id, taken) -> str:
+    tid = base_id
+    suffix = 2
+    while tid in taken:
+        tail = f"-{suffix}"
+        tid = base_id[: 64 - len(tail)] + tail
+        suffix += 1
+    return tid
+
+
+def _save_user(tpl) -> str | None:
+    """把模板写入 USER_DIR（原子替换）；失败返回错误文案。"""
+    try:
+        USER_DIR.mkdir(parents=True, exist_ok=True)
+        path = USER_DIR / f"{tpl['id']}.json"
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(tpl, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as e:
+        return f"无法写入 Workspace/comfy_templates：{e}"
+    return None
+
+
+def _parse_payload(payload):
+    """从导入载荷取出 (meta, graph, 错误)。兼容包装结构 / 裸 API 图 / json_text。"""
+    if not isinstance(payload, dict):
+        return None, None, "导入内容格式不正确"
+    meta = dict(payload)
+    if isinstance(payload.get("graph"), dict):
+        return meta, payload["graph"], None
+    data = payload.get("data")
+    if not isinstance(data, dict) and payload.get("json_text"):
+        try:
+            data = json.loads(payload["json_text"])
+        except ValueError:
+            return None, None, "工作流 JSON 解析失败"
+    if not isinstance(data, dict):
+        return None, None, "缺少工作流内容"
+    if isinstance(data.get("graph"), dict):
+        merged = {**data, **meta}
+        return merged, data["graph"], None
+    return meta, data, None
+
+
+def import_template(payload) -> tuple:
+    """导入用户模板，返回 (模板轻量视图, 错误文案)。
+
+    名称 / 媒体 / 任务类型一律取自模板文件本身：media 必须为 image，task 必须为
+    t2i 或 i2i，name 必填；名称与现有模板重复时自动追加 (1)、(2)…… 校验失败
+    不落盘，目录中不会留下无效模板文件。
+    """
+    meta, graph, err = _parse_payload(payload)
+    if err:
+        return None, err
+    if not isinstance(graph, dict) or not graph:
+        return None, "工作流不能为空"
+    if "nodes" in graph and "links" in graph:
+        return None, "这是 UI 格式工作流，请在 ComfyUI 中导出 API 格式后再导入"
+
+    name = str(meta.get("name") or "").strip()
+    if not name:
+        return None, "模板缺少 name 字段，无法导入"
+    task = str(meta.get("task") or "").strip()
+    if task not in _TASKS_BY_MEDIA["image"]:
+        return None, "模板的 task 字段必须为 t2i 或 i2i"
+    media = str(meta.get("media") or "").strip()
+    if media != "image":
+        return None, '模板的 media 字段必须为 "image"'
+    if _has_placeholder(meta.get("defaults")) or _has_placeholder(meta.get("limits")):
+        return None, f"请先把 defaults / limits 中的 {PLACEHOLDER} 改成实际数值再导入"
+
+    has_reference = "reference" in meta
+    reference = None
+    if has_reference:
+        reference, ref_err = _normalize_reference(meta.get("reference"))
+        if ref_err:
+            return None, ref_err
+
+    name = _unique_name(name, {t["name"] for t in list_templates()})
+    raw_id = str(meta.get("id") or "").strip()
+    if raw_id and not valid_id(raw_id):
+        return None, "模板 ID 只能包含字母、数字、下划线或中划线，长度 1~64"
+    base_id = raw_id or _slugify(name)
+    tid = _unique_id(base_id, _taken_ids())
+
+    tpl = {
+        "id": tid,
+        "name": name,
+        "media": media,
+        "task": task,
+        "description": str(meta.get("description") or ""),
+        "defaults": dict(meta.get("defaults") or {}),
+        "limits": _normalize_limits(meta.get("limits")),
+        "graph": graph,
+    }
+    if has_reference:
+        tpl["reference"] = reference
+    save_err = _save_user(tpl)
+    if save_err:
+        return None, save_err
+    tpl["source"] = "user"
+    tpl["file"] = f"{tid}.json"
+    return _public(tpl), None
+
+
+def _unique_name(name, taken) -> str:
+    """名称冲突时追加 (1)、(2)……，保证列表中可区分。"""
+    if name not in taken:
+        return name
+    i = 1
+    while f"{name}({i})" in taken:
+        i += 1
+    return f"{name}({i})"
+
+
+def _has_placeholder(value) -> bool:
+    """递归判断字段里是否残留「待用户填写」占位值。"""
+    if isinstance(value, str):
+        return PLACEHOLDER in value
+    if isinstance(value, dict):
+        return any(_has_placeholder(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_placeholder(v) for v in value)
+    return False
+
+
+def _inject_placeholders(graph, reference) -> tuple:
+    """把常见节点的值替换为占位符，返回 (新图, 原始尺寸)。
+
+    只做「值恰好是字面量」的替换；识别不到的节点保留原值，由用户按需自行修改。
+    """
+    g = copy.deepcopy(graph)
+    sizes = {"WIDTH": None, "HEIGHT": None, "OUT_WIDTH": None, "OUT_HEIGHT": None}
+    _inject_prompt(g)
+    for node in g.values():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        if not isinstance(inputs, dict):
+            continue
+        for key in ("seed", "noise_seed"):
+            value = inputs.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                inputs[key] = "{{SEED}}"
+        cls = str(node.get("class_type", ""))
+        if cls.endswith("ImageScale"):
+            pairs = (("width", "OUT_WIDTH"), ("height", "OUT_HEIGHT"))
+        elif "Latent" in cls or "Conditioning" in cls:
+            pairs = (("width", "WIDTH"), ("height", "HEIGHT"))
+        else:
+            continue
+        for key, name in pairs:
+            value = inputs.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                inputs[key] = "{{" + name + "}}"
+                if sizes[name] is None:
+                    sizes[name] = value
+    branch = (reference or {}).get("branch") or {}
+    load = g.get(str(branch.get("load") or ""))
+    if isinstance(load, dict) and "image" in (load.get("inputs") or {}):
+        load["inputs"]["image"] = "{{IMAGE_1}}"
+    return g, sizes
+
+
+def _inject_prompt(graph) -> bool:
+    """从采样器的 positive 上游找文本节点，替换为 {{PROMPT}}。"""
+    for node in graph.values():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        link = (inputs or {}).get("positive")
+        if not (isinstance(link, list) and len(link) == 2):
+            continue
+        found = _find_text_node(graph, str(link[0]))
+        if found is not None:
+            target, key = found
+            target["inputs"][key] = "{{PROMPT}}"
+            return True
+    for node in graph.values():
+        cls = str(node.get("class_type", ""))
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        if cls.startswith("CLIPTextEncode") and isinstance(inputs, dict) and "text" in inputs:
+            inputs["text"] = "{{PROMPT}}"
+            return True
+    return False
+
+
+def _find_text_node(graph, start) -> tuple:
+    """沿链接向上游广度优先，返回最像提示词的 (节点, 键)。
+
+    优先 CLIPTextEncode.text 与标题含 user_prompt 的节点；跳过 system / negative
+    分支，避免把用户提示词写进系统提示词或负向提示词。
+    """
+    queue = [(start, 0)]
+    seen = {start}
+    candidates = []
+    while queue:
+        nid, depth = queue.pop(0)
+        node = graph.get(nid)
+        if not isinstance(node, dict) or depth > 6:
+            continue
+        inputs = node.get("inputs") or {}
+        cls = str(node.get("class_type", ""))
+        title = str((node.get("_meta") or {}).get("title") or "").lower()
+        system_like = "system" in title or "系统" in title
+        if not system_like:
+            if cls.startswith("CLIPTextEncode") and isinstance(inputs.get("text"), str):
+                return node, "text"
+            if ("user" in title or "用户" in title) and isinstance(inputs.get("value"), str):
+                return node, "value"
+            for key in ("text", "value"):
+                value = inputs.get(key)
+                if isinstance(value, str) and len(value) <= 400:
+                    candidates.append((len(value), node, key))
+        for key, value in inputs.items():
+            low = key.lower()
+            if system_like or "system" in low or "negative" in low:
+                continue
+            if isinstance(value, list) and len(value) == 2:
+                upstream = str(value[0])
+                if upstream in graph and upstream not in seen:
+                    seen.add(upstream)
+                    queue.append((upstream, depth + 1))
+    if candidates:
+        candidates.sort(key=lambda item: item[0])
+        _, node, key = candidates[0]
+        return node, key
+    return None
+
+
+def convert_api_graph(graph, filename="") -> tuple:
+    """把 ComfyUI API 工作流包装成应用模板，返回 (模板字典, 错误文案)。
+
+    仅补全元数据，不改动节点图；无法确定的字段写「待用户填写」，由用户导出后
+    补全，再通过「导入模板」导入。
+    """
+    if not isinstance(graph, dict) or not graph:
+        return None, "工作流不能为空"
+    if "nodes" in graph and "links" in graph:
+        return None, "这是 UI 格式工作流，请在 ComfyUI 中使用「导出 (API)」后再转换"
+    for nid, node in graph.items():
+        if not isinstance(node, dict) or "class_type" not in node:
+            return None, f"节点 {nid} 缺少 class_type，不是有效的 API 格式工作流"
+
+    stem = str(filename or "").strip()
+    if stem.lower().endswith(".json"):
+        stem = stem[:-5]
+    name = stem.strip() or "待用户填写"
+    reference = _infer_reference(graph)
+    task = "i2i" if (reference or _has_load_image(graph)) else "t2i"
+    graph, sizes = _inject_placeholders(graph, reference)
+    return {
+        "id": _slugify(name),
+        "name": name,
+        "media": "image",
+        "task": task,
+        "description": "由 ComfyUI 工作流转换生成：提示词/种子/尺寸/参考图已尽量替换为占位符；"
+                       f"请把 defaults、limits 里剩余的 {PLACEHOLDER} 改成实际数值后再通过"
+                       "「导入模板」导入。",
+        "defaults": {
+            "WIDTH": sizes["WIDTH"] if sizes["WIDTH"] is not None else PLACEHOLDER,
+            "HEIGHT": sizes["HEIGHT"] if sizes["HEIGHT"] is not None else PLACEHOLDER,
+            "OUT_WIDTH": sizes["OUT_WIDTH"] if sizes["OUT_WIDTH"] is not None else PLACEHOLDER,
+            "OUT_HEIGHT": sizes["OUT_HEIGHT"] if sizes["OUT_HEIGHT"] is not None else PLACEHOLDER,
+            "ENABLE_PE": False,
+        },
+        "limits": {
+            "min_pixels": PLACEHOLDER,
+            "max_pixels": PLACEHOLDER,
+            "min_side": PLACEHOLDER,
+            "max_side": PLACEHOLDER,
+            "step": PLACEHOLDER,
+        },
+        "reference": reference,
+        "graph": graph,
+    }, None
+
+
+def _has_load_image(graph) -> bool:
+    return any(str(n.get("class_type", "")).endswith("LoadImage")
+               for n in graph.values() if isinstance(n, dict))
+
+
+def _infer_reference(graph):
+    """按已连接的 images.image_n 槽位推断参考图能力；推不出来返回 None。"""
+    prefix = "images.image_"
+    cond_id, slots = None, 0
+    for nid, node in graph.items():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        if not isinstance(inputs, dict):
+            continue
+        n = sum(1 for k, v in inputs.items()
+                if str(k).startswith(prefix) and isinstance(v, list) and len(v) == 2)
+        if n > slots:
+            cond_id, slots = nid, n
+    if not cond_id:
+        return None
+    first = graph[cond_id]["inputs"].get(prefix + "1")
+    branch = _infer_branch(graph, first)
+    if not branch:
+        return None
+    return {
+        "conditioning_node": cond_id,
+        "input_prefix": prefix,
+        "max": min(slots, 100),
+        "branch": branch,
+    }
+
+
+def _infer_branch(graph, link):
+    """从第一个参考图槽位回溯到 LoadImage，返回 {"load", "chain"}。"""
+    chain, seen = [], set()
+    node_id = link[0] if isinstance(link, list) and link else None
+    while node_id and node_id not in seen:
+        seen.add(node_id)
+        node = graph.get(node_id)
+        if not isinstance(node, dict):
+            return None
+        if str(node.get("class_type", "")).endswith("LoadImage"):
+            return {"load": node_id, "chain": list(reversed(chain))}
+        chain.append(node_id)
+        nxt = None
+        for v in (node.get("inputs") or {}).values():
+            if isinstance(v, list) and len(v) == 2 and str(v[0]) in graph:
+                nxt = v[0]
+                break
+        node_id = nxt
+    return None
+
+
+def reset_builtin_template(template_id) -> tuple:
+    """用应用资源覆盖内置模板；返回 (轻量视图, 错误文案)。"""
+    if not valid_id(template_id) or template_id not in _builtin_ids():
+        return None, "只有内置模板可以恢复"
+    src = SEED_DIR / f"{template_id}.json"
+    if not src.is_file():
+        return None, "应用内置模板缺失，请重新安装应用"
+    try:
+        USER_DIR.mkdir(parents=True, exist_ok=True)
+        (USER_DIR / f"{template_id}.json").write_bytes(src.read_bytes())
+    except OSError as e:
+        return None, f"无法写入 Workspace/comfy_templates：{e}"
+    tpl = get_template(template_id)
+    if not tpl:
+        return None, "应用内置模板内容无效，请重新安装应用"
+    return _public(tpl), None
+
+
+def delete_template(template_id) -> tuple:
+    """删除用户模板；内置模板与不存在的模板返回失败。"""
+    if not valid_id(template_id):
+        return False, "模板 ID 非法"
+    # 内置 ID 一律拒绝（扫描时内置文件优先占位，用户文件不会占用内置 ID）
+    if template_id in _builtin_ids():
+        return False, "内置模板不可删除"
+    for path, source, rid in _scan_templates():
+        if rid != template_id:
+            continue
+        if source == "builtin":
+            return False, "内置模板不可删除"
+        try:
+            path.unlink()
+        except OSError as e:
+            return False, f"模板删除失败：{e}"
+        return True, "已删除"
+    return False, "模板不存在"

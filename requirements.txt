@@ -38,6 +38,10 @@ imageio-ffmpeg==0.6.0
 # 打包时需一并收集其依赖（见 launcher*.spec）。
 edge-tts==7.3.1
 
+# --- 局域网 ComfyUI 图像生成（实时进度 WebSocket） ---
+# 连接 ComfyUI /ws 获取执行进度；不可用时自动回退为 HTTP 轮询。
+websocket-client==1.9.2
+
 # --- 阿里云 OSS 媒体托管（可选功能：本地媒体临时转公网 URL） ---
 oss2==2.19.1
 

@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 from sources.core.asset_paths import session_temp_root
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
+from sources.imggen import progress as image_progress
 from sources.kb import pipeline
 from sources.video import progress
 
@@ -29,6 +30,10 @@ class MiscApiMixin:
             # 视频生成进度：按 sid 读取进程内注册表；无任务返回 {"active": false}
             sid = parse_qs(urlparse(self.path).query).get("sid", [""])[0]
             self._send_json(progress.snapshot(sid))
+        elif path == "/api/image/progress":
+            # 图像生成进度：与视频注册表隔离（key 为 <sid>#image）
+            sid = parse_qs(urlparse(self.path).query).get("sid", [""])[0]
+            self._send_json(image_progress.snapshot(sid))
         else:
             self.send_response(404)
             self.end_headers()

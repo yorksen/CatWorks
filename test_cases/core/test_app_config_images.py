@@ -67,11 +67,38 @@ def test_empty_image_model_allowed(config_module):
 
 # ---- 提供方归一 ----
 
-@pytest.mark.parametrize("value", ["local", "openai", "dashscope", "", None, 123])
-def test_image_provider_forced_dashscope(config_module, value):
-    """AC-2：image_provider 无论传入何值都归一为 dashscope。"""
+@pytest.mark.parametrize("value,expected", [
+    ("dashscope", "dashscope"),
+    ("comfyui", "comfyui"),
+    ("local", "dashscope"),
+    ("openai", "dashscope"),
+    ("", "dashscope"),
+    (None, "dashscope"),
+    (123, "dashscope"),
+])
+def test_image_provider_validated(config_module, value, expected):
+    """image_provider 仅接受 dashscope / comfyui，其余归一为 dashscope。"""
     cfg = config_module.save_config({"image_provider": value})
-    assert cfg["image_provider"] == "dashscope"
+    assert cfg["image_provider"] == expected
+
+
+def test_comfy_config_defaults_and_roundtrip(config_module):
+    """ComfyUI 地址与模板 ID 的默认值、去尾斜杠与非法 ID 归一。"""
+    cfg = config_module.load_config(force=True)
+    assert cfg["image_comfy_base_url"] == "http://127.0.0.1:8188"
+    assert cfg["image_comfy_template_t2i"] == "minimax_h3_image_t2i"
+    assert cfg["image_comfy_template_i2i"] == "minimax_h3_image_edit"
+
+    saved = config_module.save_config({
+        "image_provider": "comfyui",
+        "image_comfy_base_url": "http://192.168.1.10:8188/",
+        "image_comfy_template_t2i": "my tpl",
+        "image_comfy_template_i2i": "my_edit",
+    })
+    assert saved["image_provider"] == "comfyui"
+    assert saved["image_comfy_base_url"] == "http://192.168.1.10:8188"
+    assert saved["image_comfy_template_t2i"] == "minimax_h3_image_t2i"
+    assert saved["image_comfy_template_i2i"] == "my_edit"
 
 
 # ---- 保存与回读 ----
@@ -158,7 +185,7 @@ def test_get_dashscope_key_image_own_key(config_module):
 # ---- get_image_config 结构 ----
 
 def test_get_image_config_shape(config_module):
-    """get_image_config 返回 provider/model/edit_model/api_key/gen_timeout/edit_timeout；
+    """get_image_config 返回 provider/model/edit_model/api_key/timeout 与 comfy 字段；
     编辑模型留空即未设置（AC-19），超时默认 300 秒（AC-22）。"""
     from sources.core import app_core
 
@@ -168,7 +195,11 @@ def test_get_image_config_shape(config_module):
     cfg = app_core.get_image_config()
     assert cfg == {"provider": "dashscope", "model": "qwen-image-3.0-pro",
                    "edit_model": "", "api_key": "sk-img",
-                   "gen_timeout": 300, "edit_timeout": 300}
+                   "gen_timeout": 300, "edit_timeout": 300,
+                   "comfy_base_url": "http://127.0.0.1:8188",
+                   "comfy_template_t2i": "minimax_h3_image_t2i",
+                   "comfy_template_i2i": "minimax_h3_image_edit",
+                   "comfy_enable_pe": False}
 
 
 def test_image_timeout_defaults_and_choices(config_module):
@@ -187,6 +218,55 @@ def test_image_timeout_defaults_and_choices(config_module):
     saved = config_module.save_config({"image_gen_timeout": 123, "image_edit_timeout": "abc"})
     assert saved["image_gen_timeout"] == 300
     assert saved["image_edit_timeout"] == 300
+
+
+def test_comfy_pe_and_timeouts_defaults(config_module):
+    """ComfyUI PE 默认关闭；两组超时默认 300 且独立保存。"""
+    cfg = config_module.load_config(force=True)
+    assert cfg["image_comfy_enable_pe"] is False
+    assert cfg["image_comfy_gen_timeout"] == 300
+    assert cfg["image_comfy_edit_timeout"] == 300
+
+    saved = config_module.save_config({
+        "image_comfy_enable_pe": True,
+        "image_comfy_gen_timeout": 900,
+        "image_comfy_edit_timeout": 1800,
+    })
+    assert saved["image_comfy_enable_pe"] is True
+    assert saved["image_comfy_gen_timeout"] == 900
+    assert saved["image_comfy_edit_timeout"] == 1800
+    # 非法档位回退默认，且不影响 DashScope 组
+    saved = config_module.save_config({
+        "image_comfy_gen_timeout": 123,
+        "image_comfy_edit_timeout": "abc",
+    })
+    assert saved["image_comfy_gen_timeout"] == 300
+    assert saved["image_comfy_edit_timeout"] == 300
+    assert saved["image_gen_timeout"] == 300
+
+
+def test_get_image_config_timeouts_follow_provider(config_module):
+    """运行时按 provider 取对应的一组超时。"""
+    from sources.core import app_core
+
+    config_module.save_config({
+        "image_provider": "comfyui",
+        "image_gen_timeout": 600,
+        "image_edit_timeout": 900,
+        "image_comfy_gen_timeout": 1200,
+        "image_comfy_edit_timeout": 1500,
+        "image_comfy_enable_pe": True,
+    })
+    cfg = app_core.get_image_config()
+    assert cfg["provider"] == "comfyui"
+    assert cfg["gen_timeout"] == 1200
+    assert cfg["edit_timeout"] == 1500
+    assert cfg["comfy_enable_pe"] is True
+
+    config_module.save_config({"image_provider": "dashscope"})
+    cfg = app_core.get_image_config()
+    assert cfg["gen_timeout"] == 600
+    assert cfg["edit_timeout"] == 900
 
 
 def test_get_image_config_edit_model_independent(config_module):

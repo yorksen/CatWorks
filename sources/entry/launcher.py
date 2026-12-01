@@ -571,6 +571,14 @@ def main():
     global _port
     _port = find_free_port()
 
+    # 首次启动把内置 ComfyUI 模板播种到 Workspace/comfy_templates；
+    # 失败只记录日志，不阻塞应用启动
+    try:
+        from sources.imggen.comfy_templates import ensure_builtin_templates
+        ensure_builtin_templates()
+    except Exception as e:
+        print(f"初始化 ComfyUI 模板失败：{e}", file=sys.stderr)
+
     # 启动 Web 服务
     start_server(_port)
     if not wait_for_ready(_port):

@@ -19,7 +19,7 @@
   - rebuild_max_workers  重建文档时的并行文件数（1~100，默认 8）
   - agent_max_turns      允许的最大对话轮数（一问一答算一轮，25~100 步进 5，默认 50）
   - llm_provider / embedding_provider  提供方：dashscope | local（各自独立）
-  - image_provider / image_model / image_edit_model  图像生成（文生图/图生图）模型，仅 dashscope
+  - image_provider / image_model / image_edit_model  图像生成提供方与模型（dashscope | comfyui）
   - video_provider / video_model / video_gen_timeout  视频生成模型与最大等待时间，仅 dashscope
   - video_submit_timeout  视频生成任务提交阶段超时（秒），默认 600
   - audio_split_seconds  参考音频切分长度：0=跟随模型画像，5/10/15=手动指定
@@ -31,6 +31,7 @@
 
 import json
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -86,15 +87,24 @@ DEFAULTS = {
     "vision_model": "qwen3-vl-plus",
     "vision_local_base_url": "",
     "vision_local_api_key": "",
-    # 图像生成（文生图 / 图生图）：仅支持 DashScope 云端，暂不支持本地部署
+    # 图像生成（文生图 / 图生图）：DashScope 云端 或 局域网 ComfyUI，可切换
     # image_model 为空表示未启用文生图；image_edit_model 默认与文生图同款，
     # 用户可改为其他模型或清空（清空表示未设置图生图模型，不回退文生图模型）
     "image_provider": "dashscope",
     "image_model": "qwen-image-3.0-pro",
     "image_edit_model": "qwen-image-3.0-pro",
+    # ComfyUI（局域网）：地址 + 文生图/图生图选用的模板 ID（模板存 comfy_templates/）
+    "image_comfy_base_url": "http://127.0.0.1:8188",
+    "image_comfy_template_t2i": "minimax_h3_image_t2i",
+    "image_comfy_template_i2i": "minimax_h3_image_edit",
+    # 是否启用模板内的 Prompt Expander；默认关闭，保证提示词原样进入图像模型
+    "image_comfy_enable_pe": False,
     # 文生图 / 图生图单次最大等待时间（秒），默认 300 秒（5 分钟）
+    # 前一组归 DashScope，后一组归 ComfyUI，两组独立保存、互不影响
     "image_gen_timeout": 300,
     "image_edit_timeout": 300,
+    "image_comfy_gen_timeout": 300,
+    "image_comfy_edit_timeout": 300,
     # 视频生成：仅支持 DashScope 云端；单个模型即可，无需图生视频/编辑模型
     # video_model 为空表示未启用；video_gen_timeout 只约束「提交 → 任务成功」的轮询
     # video_submit_timeout 约束「提交 DashScope 生成任务」这一步的 HTTP 超时（秒），
@@ -133,6 +143,12 @@ DEFAULTS = {
 
 # 模型提供方取值
 PROVIDER_CHOICES = ("dashscope", "local")
+
+# 图像生成提供方取值：DashScope 云端 | 局域网 ComfyUI
+IMAGE_PROVIDER_CHOICES = ("dashscope", "comfyui")
+
+# ComfyUI 模板 ID 允许的字符（同时作为文件名，杜绝路径穿越）
+_TEMPLATE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # 允许的切片大小 / overlap 比例（与设置页下拉项保持一致）
 CHUNK_SIZE_CHOICES = (250, 500, 1000, 2000)
@@ -311,17 +327,31 @@ def _coerce(values: dict) -> dict:
     _apply_provider_models(values, out, "embedding_provider", "embedding",
                            DEFAULTS["embedding_model"])
     _apply_provider_models(values, out, "vision_provider", "vision", DEFAULTS["vision_model"])
-    # 图像生成模型：提供方固定 dashscope（本地部署暂不支持，非法值一律归一）
+    # 图像生成提供方：dashscope 云端 | comfyui 局域网；非法值归一为 dashscope
     # 模型名允许自定义（去空白、超 100 字符截断）；image_model 为空表示未启用，
     # image_edit_model 显式留空表示未设置图生图模型（不回退文生图模型），
     # 缺省（旧配置无此键）时取默认值
-    out["image_provider"] = "dashscope"
+    ip = str(values.get("image_provider", "") or "").strip()
+    out["image_provider"] = ip if ip in IMAGE_PROVIDER_CHOICES else DEFAULTS["image_provider"]
     im = str(values.get("image_model", DEFAULTS["image_model"]) or "").strip()[:100]
     out["image_model"] = im
     ie = str(values.get("image_edit_model", DEFAULTS["image_edit_model"]) or "").strip()[:100]
     out["image_edit_model"] = ie
+    # ComfyUI 地址与模板 ID：地址去尾部 /，空值回默认；
+    # 模板 ID 仅允许 [A-Za-z0-9_-] 且长度 1~64，非法值回默认，杜绝路径穿越
+    out["image_comfy_base_url"] = (
+        str(values.get("image_comfy_base_url", "") or "").strip().rstrip("/")
+        or DEFAULTS["image_comfy_base_url"]
+    )
+    for key in ("image_comfy_template_t2i", "image_comfy_template_i2i"):
+        tid = str(values.get(key, "") or "").strip()
+        out[key] = tid if _TEMPLATE_ID_RE.match(tid) else DEFAULTS[key]
+    # ComfyUI Prompt Expander：仅接受布尔真值，默认关闭
+    out["image_comfy_enable_pe"] = bool(values.get("image_comfy_enable_pe", False))
     # 文生图 / 图生图最大等待时间：仅接受下拉固定档位（5~30 分钟），非法值回退默认
-    for key in ("image_gen_timeout", "image_edit_timeout"):
+    # 两组独立：前一组归 DashScope，后一组归 ComfyUI
+    for key in ("image_gen_timeout", "image_edit_timeout",
+                "image_comfy_gen_timeout", "image_comfy_edit_timeout"):
         try:
             t = int(float(values.get(key, DEFAULTS[key])))
             out[key] = t if t in IMAGE_TIMEOUT_CHOICES else DEFAULTS[key]

@@ -16,6 +16,10 @@ _JOBS = {}
 _MAX_AGE = 3600
 
 
+# 显式清空哨兵：update(job_id, percent=CLEAR) 把字段置回 None
+CLEAR = object()
+
+
 def begin(session_id, tool, model):
     """登记一次新任务并覆盖该会话旧任务，返回 job_id。"""
     sid = str(session_id or "")
@@ -38,13 +42,19 @@ def begin(session_id, tool, model):
 
 
 def update(job_id, **fields):
-    """更新任务字段；job_id 已不存在（被新任务覆盖或已结束时）静默忽略。"""
+    """更新任务字段；job_id 已不存在（被新任务覆盖或已结束时）静默忽略。
+
+    普通值写为 None 会被忽略；显式传 CLEAR 表示把字段重置为 None
+    （图像进度用它把百分比退回不定态，视频调用不受影响）。
+    """
     with _LOCK:
         for job in _JOBS.values():
             if job.get("job_id") != job_id:
                 continue
             for k, v in fields.items():
-                if v is not None:
+                if v is CLEAR:
+                    job[k] = None
+                elif v is not None:
                     job[k] = v
             job["updated_at"] = int(time.time())
             return

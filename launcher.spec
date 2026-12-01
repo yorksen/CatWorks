@@ -97,6 +97,10 @@ project_modules = [
     # 语音阅读（TTS）模块
     "sources.tts", "sources.tts.voices", "sources.tts.service",
     "sources.tts.edge_engine", "sources.tts.qwen_engine", "sources.tts.system_engine",
+    # 图像生成（DashScope / 局域网 ComfyUI）
+    "sources.imggen", "sources.imggen.client", "sources.imggen.tools",
+    "sources.imggen.image_io", "sources.imggen.comfy_templates",
+    "sources.imggen.comfy_client", "sources.imggen.progress", "websocket",
     "sources.mediaops.ffmpeg", "sources.mediaops.naming",
     "sources.mediaops.resolve", "sources.mediaops.tools",
     "sources.osshost.client",
@@ -110,6 +114,8 @@ hiddenimports += project_modules
 datas += [
     ("static", "static"),
     ("zh_CN.lproj", "zh_CN.lproj"),
+    # ComfyUI 内置模板播种源（只读；运行期只写 Workspace/comfy_templates）
+    ("sources/imggen/comfy_templates", "sources/imggen/comfy_templates"),
 ]
 
 a = Analysis(

@@ -139,6 +139,8 @@ class Handler(
                 return
             if self._route_delete_history(path):
                 return
+            if self._route_delete_config(path):
+                return
             self.send_response(404)
             self.end_headers()
         except Exception:
