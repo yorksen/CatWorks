@@ -116,7 +116,7 @@ function fmtTokenChoice(v) {
 }
 // 图像/视频生成超时档位（秒）：300 -> "5 分钟"
 const IMAGE_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1500, 1800];
-const VIDEO_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1800, 2700, 3600];
+const VIDEO_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1800, 2700, 3600, 4500, 5400, 6300, 7200];
 const VIDEO_SUBMIT_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1800];
 function fmtImageTimeoutChoice(v) {
   return (Number(v) / 60) + ' 分钟';

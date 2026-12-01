@@ -79,6 +79,47 @@ def test_image_ops_guide_checks_existing_before_generate():
     assert "edit_image" in text  # edit_image 基于已有参考图修改，不受此限
 
 
+# ---- get_image_ops_guide：参考图上限动态注入、不硬编码 ----
+
+_FORBIDDEN_HARDCODED = (
+    "qwen-image 系列 3 张",
+    "wan2.7-image-pro 9 张",
+    "上限随模型",
+    "{ref_limit_hint}",
+)
+
+
+def test_image_ops_guide_no_hardcoded_model_limits():
+    """AC-21A：指南文案不得硬编码任何模型名对应的参考图张数，占位符必须被替换。"""
+    text = pe.get_image_ops_guide()
+    for bad in _FORBIDDEN_HARDCODED:
+        assert bad not in text, f"指南残留硬编码文案：{bad!r}"
+
+
+def test_image_ops_guide_injects_current_limit(monkeypatch):
+    """AC-21A：上限数字由 _current_image_ref_limit 动态注入，切换后再次查询得到新值。"""
+    monkeypatch.setattr(pe, "_current_image_ref_limit", lambda: 16)
+    text = pe.get_image_ops_guide()
+    assert "当前图生图参考图上限为 16 张" in text
+    assert "不要自行删减" in text
+
+    # 模拟切换到一个上限更小的模型/模板
+    monkeypatch.setattr(pe, "_current_image_ref_limit", lambda: 3)
+    text2 = pe.get_image_ops_guide()
+    assert "当前图生图参考图上限为 3 张" in text2
+    assert "16 张" not in text2
+
+
+def test_image_ops_guide_limit_unknown_fallback(monkeypatch):
+    """无法确定上限时回退到通用提示，仍不含硬编码模型名与残留占位符。"""
+    monkeypatch.setattr(pe, "_current_image_ref_limit", lambda: None)
+    text = pe.get_image_ops_guide()
+    assert "参考图上限由当前提供方" in text
+    assert "不要自行删减" in text
+    for bad in _FORBIDDEN_HARDCODED:
+        assert bad not in text
+
+
 # ---- get_file_ops_guide ----
 
 def test_file_ops_guide_covers_core_tools():

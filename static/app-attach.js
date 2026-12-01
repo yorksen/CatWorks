@@ -10,6 +10,8 @@ let refDocs = [];   // 引用型附件 [{name, orig, size?}]——只按名引�
 let parsingDocs = [];
 window.hasParsingAttach = function () { return parsingDocs.length > 0; };
 const extTextCache = {};   // name -> {text, size}：外部文件文本的页面级缓存（发送/移除后仍可双击查看）
+// 单次问答可携带的附件总数上限（文档与图片合计）
+const MAX_ATTACH = 20;
 // 图片资产/参考图扩展名（与后端 imggen.image_io.IMAGE_INPUT_SUFFIXES 保持一致）
 const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif|bmp)$/i;
 // 音频/视频扩展名（与后端 sources/media/media_io.py 保持一致）
@@ -125,7 +127,7 @@ function renderAttachedChips() {
     .concat(parsingDocs.map(d => parsingChipHtml(d))).join('');
   box.innerHTML = html;
 }
-// 占位 chip 计入附件总数（防止解析中突破 10 个上限）
+// 占位 chip 计入附件总数（防止解析中突破上限）
 function _attTotal() { return attachedFiles.length + externalDocs.length + refDocs.length + parsingDocs.length; }
 // 加入引用型附件（气泡卡片重新拖入时调用）。
 // 身份模型：去重/互斥只在「同一来源身份」内生效——
@@ -136,7 +138,7 @@ function addRef(items) {
   let added = 0;
   (items || []).forEach(it => {
     if (!it || !it.name) return;
-    if (_attTotal() >= 10) return;
+    if (_attTotal() >= MAX_ATTACH) return;
     const orig = it.orig || 'ext';
     const ident = _attIdent(it);
     if (refDocs.some(r => (r.orig || 'ext') === orig && _attIdent(r) === ident)) return;
@@ -169,7 +171,7 @@ function addAttached(names) {
         // 仅与无 key 的旧路径「外部临时附件」（ext，非资产）互斥；
         // 资产文件（kind asset/asset-folder，按相对路径识别）与带 key 外部文件是其他来源，允许共存
         && !externalDocs.some(d => !d.key && d.kind !== 'asset' && d.kind !== 'asset-folder' && d.name === n)
-        && _attTotal() < 10) {
+        && _attTotal() < MAX_ATTACH) {
       // 同名知识库引用升级为完整附件（仅 orig='in' 的引用）；不同来源的同名引用保留
       refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'in' && r.name === n));
       attachedFiles.push(n);
@@ -223,7 +225,7 @@ async function parseContextFiles(fileList) {
       showToast(`「${f.name}」正在解析中，请勿重复添加`, true);
       continue;
     }
-    if (_attTotal() >= 10) { showToast('上下文附件已达上限（10个）', true); break; }
+    if (_attTotal() >= MAX_ATTACH) { showToast('上下文附件已达上限（20个）', true); break; }
     _startContextParse(f);
     started++;
   }
@@ -528,7 +530,7 @@ async function dropAssetToChat(paths) {
         const files = j.files || [];
         if (!files.length) { showToast(`文件夹「${p}」为空`, true); continue; }
         if (externalDocs.some(x => x.kind === 'asset-folder' && x.name === p)) continue;
-        if (_attTotal() >= 10) { showToast('上下文附件已达上限（10个）', true); break; }
+        if (_attTotal() >= MAX_ATTACH) { showToast('上下文附件已达上限（20个）', true); break; }
         // 仅升级同路径的资产文件夹引用（orig='asset-folder'），不触碰同名其他来源引用
         refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'asset-folder' && r.name === p));
         // 图片条目（type='image'）不参与文本大小统计，仅作为图生图参考图一并带入
@@ -539,7 +541,7 @@ async function dropAssetToChat(paths) {
         // 资产音频/视频：只登记路径供播放与引用，不发正文
         const name = p;
         if (externalDocs.some(x => x.kind === 'asset' && x.name === name)) continue;
-        if (_attTotal() >= 10) { showToast('上下文附件已达上限（10个）', true); break; }
+        if (_attTotal() >= MAX_ATTACH) { showToast('上下文附件已达上限（20个）', true); break; }
         refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'asset' && r.name === name));
         externalDocs.push({ name: name, text: '', kind: 'asset', size: j.size, media: j.media });
         added++;
@@ -547,7 +549,7 @@ async function dropAssetToChat(paths) {
         // 资产图片：只登记路径作为参考图（不发正文），由 edit_image 在工具调用时读取
         const name = p;
         if (externalDocs.some(x => x.kind === 'asset' && x.name === name)) continue;
-        if (_attTotal() >= 10) { showToast('上下文附件已达上限（10个）', true); break; }
+        if (_attTotal() >= MAX_ATTACH) { showToast('上下文附件已达上限（20个）', true); break; }
         refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'asset' && r.name === name));
         externalDocs.push({ name: name, text: '', kind: 'asset', size: j.size, image: true });
         added++;
@@ -556,7 +558,7 @@ async function dropAssetToChat(paths) {
         const name = p;
         // 仅与同路径的资产文件附件去重；同名的知识库文件/带 key 外部临时文件是其他来源的独立文档，允许共存
         if (externalDocs.some(x => x.kind === 'asset' && x.name === name)) continue;
-        if (_attTotal() >= 10) { showToast('上下文附件已达上限（10个）', true); break; }
+        if (_attTotal() >= MAX_ATTACH) { showToast('上下文附件已达上限（20个）', true); break; }
         // 仅升级同路径的资产文件引用（orig='asset'），不触碰同名其他来源引用
         refDocs = refDocs.filter(r => !((r.orig || 'ext') === 'asset' && r.name === name));
         externalDocs.push({ name: name, text: j.md || '', kind: 'asset', size: new Blob([j.md || '']).size });

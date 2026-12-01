@@ -30,7 +30,8 @@ def _install_client(monkeypatch, tools, calls=None):
     data = build_png_bytes(64, 64)
     lock = threading.Lock()
 
-    def fake(prompt, *, model, api_key, references=None, size="", timeout=300):
+    def fake(prompt, *, model, api_key, references=None, size="", timeout=300,
+             sid=None):
         with lock:
             calls.append({"prompt": prompt, "model": model,
                           "references": list(references or [])})
@@ -182,9 +183,10 @@ def test_config_change_affects_only_new_calls(tmp_path, monkeypatch, clean_ctx):
     # 发起时读取配置（工具在调用开始时快照 cfg），随后配置变更
     original = tools.client.generate_images
 
-    def slow_fake(prompt, *, model, api_key, references=None, size="", timeout=300):
+    def slow_fake(prompt, *, model, api_key, references=None, size="", timeout=300,
+                  sid=None):
         result = original(prompt, model=model, api_key=api_key,
-                          references=references, size=size)
+                          references=references, size=size, sid=sid)
         cfg["model"] = "wan2.7-image-pro"   # 生成进行中改配置
         return result
 

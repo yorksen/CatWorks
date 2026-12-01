@@ -291,3 +291,89 @@ def test_request_json_retry_toggle(monkeypatch):
     with pytest.raises(client.ImageGenError, match="网络异常"):
         client._request_json("POST", "https://x", "sk", retry=False)
     assert len(calls) == 1
+
+
+# ---- 任务取消（删除气泡 / 停止本轮联动）----
+
+def test_cancel_task_posts_cancel_url(monkeypatch):
+    """cancel_task 请求 DashScope /tasks/{id}/cancel；空参数静默不发。"""
+    import requests as _rq
+
+    calls = []
+    monkeypatch.setattr(_rq, "post", lambda url, **kw: calls.append(url))
+    client.cancel_task("sk", "task-1")
+    assert calls == ["https://dashscope.aliyuncs.com/api/v1/tasks/task-1/cancel"]
+    client.cancel_task("", "task-1")  # 空 key 不发
+    client.cancel_task("sk", "")      # 空 task_id 不发
+    assert len(calls) == 1
+
+
+def test_poll_task_raises_when_cancelled(monkeypatch):
+    """cancel_token 置位时 _poll_task 立即远程取消并抛 ImageGenError。"""
+    import threading
+    import time
+
+    import requests as _rq
+
+    posted = []
+    monkeypatch.setattr(_rq, "post", lambda url, **kw: posted.append(url))
+    monkeypatch.setattr(client.time, "sleep", lambda s: None)
+    token = threading.Event()
+    token.set()
+    with pytest.raises(client.ImageGenError) as ei:
+        client._poll_task("task-1", "sk", time.monotonic() + 30,
+                          cancel_token=token)
+    assert "已取消" in str(ei.value)
+    assert any("/tasks/task-1/cancel" in u for u in posted)
+
+
+def test_generate_images_unregisters_after_success(env, monkeypatch):
+    """成功路径结束后，可取消注册表中该会话无残留任务。"""
+    import time
+
+    monkeypatch.setattr(client.time, "sleep", lambda s: None)
+    client._media_cancel.cancel("sReg")  # 清场
+    env({
+        ("POST", client.IMAGE_GEN_URL): (200, {"output": {"task_id": "t1"}}),
+        ("GET", client.TASKS_URL): (200, {"output": {
+            "task_status": "SUCCEEDED",
+            "results": [{"url": "https://example.com/a.png"}]}}),
+    })
+    client.generate_images("猫", model="wan2.7-image-pro", api_key="sk",
+                           sid="sReg")
+    assert client._media_cancel.active("sReg") == []
+
+
+def test_generate_images_unregisters_on_cancel(env, monkeypatch):
+    """轮询中被取消时，finally 仍注销注册表，不残留。"""
+    import threading
+    import time
+
+    import requests as _rq
+
+    monkeypatch.setattr(_rq, "post", lambda url, **kw: None)  # 吞掉远程取消请求
+    monkeypatch.setattr(client.time, "sleep", lambda s: None)
+    client._media_cancel.cancel("sCan")
+    # 第一次轮询返回 PENDING；在轮询间隙把 token 置位，模拟外部取消
+    fired = {"done": False}
+    real_poll = client._poll_task
+
+    def fake_poll(task_id, api_key, deadline, cancel_token=None, task_holder=None):
+        if not fired["done"]:
+            fired["done"] = True
+            if cancel_token is not None:
+                cancel_token.set()
+            return real_poll(task_id, api_key, deadline,
+                             cancel_token=cancel_token, task_holder=task_holder)
+        return real_poll(task_id, api_key, deadline,
+                         cancel_token=cancel_token, task_holder=task_holder)
+
+    monkeypatch.setattr(client, "_poll_task", fake_poll)
+    env({
+        ("POST", client.IMAGE_GEN_URL): (200, {"output": {"task_id": "t1"}}),
+        ("GET", client.TASKS_URL): (200, {"output": {"task_status": "PENDING"}}),
+    })
+    with pytest.raises(client.ImageGenError, match="已取消"):
+        client.generate_images("猫", model="wan2.7-image-pro", api_key="sk",
+                               sid="sCan")
+    assert client._media_cancel.active("sCan") == []

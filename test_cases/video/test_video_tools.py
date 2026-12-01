@@ -54,7 +54,8 @@ def _install(monkeypatch, tools, *, video_url="https://example.com/a.mp4",
 
     def fake_gen(prompt, *, model, profile, api_key, duration, resolution, ratio,
                  first_frame=None, last_frame=None, references=None,
-                 audio_url="", timeout=1800, submit_timeout=600, on_progress=None):
+                 audio_url="", timeout=1800, submit_timeout=600, on_progress=None,
+                 sid=None):
         calls.append({"prompt": prompt, "model": model, "api_key": api_key,
                       "duration": duration, "resolution": resolution, "ratio": ratio,
                       "first_frame": first_frame, "last_frame": last_frame,

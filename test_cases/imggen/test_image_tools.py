@@ -57,7 +57,8 @@ def _install_client(monkeypatch, tools, *, kind="png", exc=None):
     data = build_jpeg_bytes(64, 64) if kind == "jpeg" else build_png_bytes(64, 64)
     calls = []
 
-    def fake(prompt, *, model, api_key, references=None, size="", timeout=300):
+    def fake(prompt, *, model, api_key, references=None, size="", timeout=300,
+             sid=None):
         calls.append({"prompt": prompt, "model": model, "api_key": api_key,
                       "references": list(references or []), "size": size})
         if exc is not None:

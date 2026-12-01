@@ -423,7 +423,7 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
                 references=ref_uris, audio_url=audio,
                 timeout=cfg.get("timeout") or 1800,
                 submit_timeout=cfg.get("submit_timeout") or 600,
-                on_progress=on_progress)
+                on_progress=on_progress, sid=_get_session_id())
         except client.VideoGenError as e:
             return f"错误：{e}"
         progress.update(job, stage="downloading", download_received=0, download_total=0)
@@ -762,7 +762,7 @@ def _run_video_edit(mode, prompt, source_video, reference_images, path,
                 references=ref_uris, source_video=video_url,
                 timeout=cfg.get("timeout") or 1800,
                 submit_timeout=cfg.get("submit_timeout") or 600,
-                on_progress=on_progress)
+                on_progress=on_progress, sid=_get_session_id())
         except client.VideoGenError as e:
             return f"错误：{e}"
         progress.update(job, stage="downloading", download_received=0, download_total=0)

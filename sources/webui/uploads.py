@@ -149,7 +149,7 @@ def _parse_pinned_files(data):
 CONTEXT_EXTENSIONS = {".md", ".txt", ".doc", ".docx", ".pdf"}
 CONTEXT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024   # 单文件上传大小上限 20MB
 CONTEXT_MAX_TEXT_CHARS = 20000                # 单篇解析文本回传上限
-CONTEXT_MAX_DOCS = 10
+CONTEXT_MAX_DOCS = 20
 
 
 def _parse_external_docs(data):

@@ -46,7 +46,8 @@ def _install_gen(monkeypatch, tools, gen_exc=None):
 
     def fake_gen(prompt, *, model, profile, api_key, duration, resolution, ratio,
                  first_frame=None, last_frame=None, references=None,
-                 audio_url="", timeout=1800, submit_timeout=600, on_progress=None):
+                 audio_url="", timeout=1800, submit_timeout=600, on_progress=None,
+                 sid=None):
         calls.append(audio_url)
         durations.append(duration)
         if gen_exc is not None:

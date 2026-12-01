@@ -194,3 +194,51 @@ def test_extract_video_url_variants():
     assert client._extract_video_url(
         {"choices": [{"message": {"content": [{"video_url": "u3"}]}}]}) == "u3"
     assert client._extract_video_url({}) == ""
+
+
+# ---- 任务取消（删除气泡 / 停止本轮联动）----
+
+def test_cancel_task_posts_cancel_url(monkeypatch):
+    """cancel_task 请求 /tasks/{id}/cancel；空参静默不发。"""
+    calls = {"post": []}
+
+    def fake_post(url, **kw):
+        calls["post"].append(url)
+        return _Resp(200, {})
+
+    monkeypatch.setitem(sys.modules, "requests",
+                        types.SimpleNamespace(post=fake_post,
+                                              get=lambda *a, **k: _Resp()))
+    client.cancel_task("sk", "task-1")
+    assert calls["post"] == [
+        "https://dashscope.aliyuncs.com/api/v1/tasks/task-1/cancel"]
+    client.cancel_task("", "x")
+    client.cancel_task("sk", "")
+    assert len(calls["post"]) == 1
+
+
+def test_generate_video_exits_when_cancelled(monkeypatch):
+    """轮询中被外部取消时：请求远程取消、抛 VideoGenError、注册表注销。"""
+    calls = {"post": []}
+    triggered = {"n": 0}
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        calls["post"].append(url)
+        return _Resp(200, {"output": {"task_id": "task-1"}})
+
+    def fake_get(url, headers=None, timeout=None):
+        triggered["n"] += 1
+        if triggered["n"] == 1:
+            client._media_cancel.cancel("sVid")  # 模拟删气泡触发取消
+        return _Resp(200, {"output": {"task_status": "PENDING"}})
+
+    monkeypatch.setitem(sys.modules, "requests",
+                        types.SimpleNamespace(post=fake_post, get=fake_get))
+    monkeypatch.setattr(client.time, "sleep", lambda *_: None)
+    client._media_cancel.cancel("sVid")  # 清场
+    with pytest.raises(client.VideoGenError, match="已取消"):
+        client.generate_video("猫", model="wan3.0-video", profile=P30,
+                              api_key="sk", sid="sVid")
+    cancel_urls = [u for u in calls["post"] if "/cancel" in u]
+    assert cancel_urls and "task-1" in cancel_urls[0]
+    assert client._media_cancel.active("sVid") == []
