@@ -694,6 +694,14 @@ function delMsg(el) {
   const wrap = el.closest('.msg');
   if (!wrap) return;
   const mid = wrap.dataset.msgId;
+  // 若删除的是当前正在回答的轮次（气泡内可能有正在跑的生图/生视频进度），
+  // 先触发本轮停止：后端会置位停止事件并联动取消该会话的媒体任务——各 provider
+  // 差异（ComfyUI /interrupt、DashScope /tasks/{id}/cancel）由后端统一屏蔽，
+  // 任务轮询检测到取消后立即退出，不会继续跑到结束。删除历史气泡不触发取消。
+  const rec = curInflight();
+  if (rec && mid && String(rec.mid) === String(mid) && !rec.stopping) {
+    stopAsk();
+  }
   if (mid) {
     // msgId 与 chatHistory 索引绑定：删除时同步移除，不再提供给大模型
     chatHistory = chatHistory.filter(h => String(h.mid) !== String(mid));

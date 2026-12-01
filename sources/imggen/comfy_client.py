@@ -23,6 +23,7 @@ import requests
 
 from sources.imggen import image_io
 from sources.imggen.client import ImageGenError
+from sources.media import cancel as _media_cancel
 
 DEFAULT_TIMEOUT = 300
 POLL_INTERVAL = 1.0
@@ -60,6 +61,21 @@ def _request(method, url, **kwargs):
         raise ComfyError(
             f"无法连接 ComfyUI（{url}）：{type(e).__name__}，"
             "请检查 IP、端口、防火墙与 ComfyUI 是否以 --listen 启动")
+
+
+def interrupt(base_url, client_id=None) -> None:
+    """中断 ComfyUI 当前运行任务（POST /interrupt）。
+
+    ComfyUI 的 /interrupt 会停止指定 client_id 当前正在执行的 prompt；
+    无任务运行时返回 200 空体。幂等、失败静默（仅用于取消路径，不抛异常）。
+    """
+    base = _base_url(base_url)
+    body = {"client_id": client_id} if client_id else {}
+    try:
+        _request("POST", f"{base}/interrupt", json=body,
+                 timeout=(_CONNECT_TIMEOUT, 15))
+    except Exception:
+        pass
 
 
 def test_connection(base_url) -> tuple:
@@ -383,9 +399,20 @@ def _submit(base, graph, client_id) -> str:
     return str(prompt_id)
 
 
-def _poll(base, prompt_id, deadline) -> dict:
-    """轮询 /history/{prompt_id} 直到完成，返回 history 条目。"""
+def _poll(base, prompt_id, deadline, on_tick=None, cancel_token=None) -> dict:
+    """轮询 /history/{prompt_id} 直到完成，返回 history 条目。
+
+    on_tick 每轮调用一次（吞异常），用于轮询兜底等旁路逻辑。
+    cancel_token 置位时立即抛 ComfyError（已取消），不再等到超时。
+    """
     while True:
+        if _media_cancel.is_cancelled(cancel_token):
+            raise ComfyError("图像生成已取消（用户删除了该任务）")
+        if on_tick is not None:
+            try:
+                on_tick()
+            except Exception:
+                pass
         if time.monotonic() >= deadline:
             raise ComfyError(
                 "图像生成超时（可能仍在排队或生成），请稍后重试或调大超时设置")
@@ -451,10 +478,16 @@ def _download_outputs(base, entry, timeout) -> list:
 
 
 class _ProgressReporter:
-    """把 WebSocket 事件翻译成进度字段，失败静默回退到轮询。"""
+    """把 WebSocket 事件翻译成进度字段。
+
+    WS 不可用或漏事件时，由调用方的轮询兜底（见 _poll_fallback_running）把
+    「排队」切到「生成中」，避免界面卡死在排队态。
+    """
 
     def __init__(self, callback):
         self.callback = callback
+        self.started = False
+        self._lock = threading.Lock()
 
     def emit(self, **fields):
         if not self.callback:
@@ -464,11 +497,28 @@ class _ProgressReporter:
         except Exception:
             pass
 
-    def run(self, base, client_id, prompt_id, stop_event):
-        """在独立线程中监听 WebSocket；不可用时直接退出。"""
+    def notify_running(self):
+        """轮询兜底入口：任务已在运行但 WS 未上报 started 时，主动切到 sampling。"""
+        with self._lock:
+            if self.started:
+                return
+            self.started = True
+        self.emit(stage="sampling", percent=None)
+
+    def run(self, base, client_id, prompt_id, stop_event, ws=None):
+        """在独立线程中监听 WebSocket；不可用时直接退出。
+
+        若传入已连接的 ws（调用方在提交前预先建立），首轮回直接复用，避免
+        execution_start 在 WS 连接建立前发出而被遗漏。
+        """
         try:
             import websocket
         except ImportError:
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
             return
         if base.startswith("https://"):
             ws_base = "wss://" + base[len("https://"):]
@@ -476,15 +526,18 @@ class _ProgressReporter:
             ws_base = "ws://" + base[len("http://"):]
         url = f"{ws_base}/ws?clientId={client_id}"
 
+        first = True
         for _ in range(_WS_MAX_RETRIES):
             if stop_event.is_set():
                 return
-            try:
-                ws = websocket.create_connection(url, timeout=5)
-            except Exception:
-                return
+            if first and ws is not None:
+                first = False
+            else:
+                try:
+                    ws = websocket.create_connection(url, timeout=5)
+                except Exception:
+                    return
             ws.settimeout(1.0)
-            started = False
             silenced = False
             last_event = time.monotonic()
             try:
@@ -492,7 +545,7 @@ class _ProgressReporter:
                     try:
                         raw = ws.recv()
                     except websocket.WebSocketTimeoutException:
-                        if (started and not silenced
+                        if (self.started and not silenced
                                 and time.monotonic() - last_event > _WS_SILENCE):
                             # 3 秒无事件：界面先回到不定态环 + 秒数
                             self.emit(stage="sampling", percent=None)
@@ -514,7 +567,7 @@ class _ProgressReporter:
                     last_event = time.monotonic()
                     silenced = False
                     if kind == "execution_start":
-                        started = True
+                        self.started = True
                         self.emit(stage="sampling", percent=0)
                     elif kind == "progress":
                         try:
@@ -531,7 +584,7 @@ class _ProgressReporter:
                     elif kind == "status":
                         queue = (((data.get("status") or {}).get("exec_info") or {})
                                  .get("queue_remaining"))
-                        if queue is not None and not started:
+                        if queue is not None and not self.started:
                             self.emit(stage="queued", queue=int(queue))
                     elif kind in ("execution_error", "execution_interrupted"):
                         self.emit(stage="failed", percent=None)
@@ -546,13 +599,59 @@ class _ProgressReporter:
                     pass
 
 
+def _connect_ws(base, client_id):
+    """预先建立 WebSocket 连接（提交前）；失败返回 None，回退到轮询兜底。"""
+    try:
+        import websocket
+    except ImportError:
+        return None
+    if base.startswith("https://"):
+        ws_base = "wss://" + base[len("https://"):]
+    else:
+        ws_base = "ws://" + base[len("http://"):]
+    try:
+        ws = websocket.create_connection(
+            f"{ws_base}/ws?clientId={client_id}", timeout=5)
+        ws.settimeout(1.0)
+        return ws
+    except Exception:
+        return None
+
+
+def _is_prompt_running(base, prompt_id) -> bool:
+    """查询 /queue，判断 prompt_id 是否正在执行（仅运行队列，不含待执行）。"""
+    try:
+        resp = _request("GET", f"{base}/queue",
+                        timeout=(_CONNECT_TIMEOUT, 5))
+        if resp.status_code >= 400:
+            return False
+        data = resp.json()
+    except Exception:
+        return False
+    pid = str(prompt_id)
+    for item in data.get("queue_running") or []:
+        if isinstance(item, (list, tuple)) and item and str(item[0]) == pid:
+            return True
+    return False
+
+
+def _poll_fallback_running(base, prompt_id, reporter):
+    """轮询兜底：WS 未上报 started 但任务已在运行时，主动切到 sampling。"""
+    if reporter.started:
+        return
+    if _is_prompt_running(base, prompt_id):
+        reporter.notify_running()
+
+
 def generate_images(prompt, *, base_url, template, references=None, size="",
                     enable_pe=False, timeout=DEFAULT_TIMEOUT,
-                    on_progress=None) -> list:
+                    on_progress=None, sid=None) -> list:
     """按模板生成图片，返回 [{"url","width","height","bytes","kind"}]。
 
     template 为 comfy_templates 解析出的模板字典（含 graph）。
     失败抛 ComfyError（继承 ImageGenError），由 tools 层统一转文案。
+    sid 为会话 ID：传入后任务可被 ``sources.media.cancel`` 按会话取消
+    （删气泡 / 停止本轮时触发）；provider 差异封在 on_cancel 回调里。
     """
     base = _base_url(base_url)
     if not isinstance(template, dict) or not isinstance(template.get("graph"), dict):
@@ -582,18 +681,40 @@ def generate_images(prompt, *, base_url, template, references=None, size="",
     graph = _substitute(graph, values)
 
     client_id = str(uuid.uuid4())
-    reporter = _ProgressReporter(on_progress)
-    reporter.emit(stage="queued", percent=None)
-    prompt_id = _submit(base, graph, client_id)
-
-    stop_event = threading.Event()
-    thread = threading.Thread(
-        target=reporter.run, args=(base, client_id, prompt_id, stop_event),
-        daemon=True, name="comfy-ws")
-    thread.start()
+    # 注册可取消任务：on_cancel 调 ComfyUI 的 POST /interrupt 中断当前 prompt；
+    # 外部取消会置位 cancel_token，轮询循环检测到即抛「已取消」提前退出。
+    cancel_token = _media_cancel.register(
+        sid, "image", "comfyui", lambda: interrupt(base, client_id))
     try:
-        entry = _poll(base, prompt_id, time.monotonic() + max(1, int(timeout)))
+        reporter = _ProgressReporter(on_progress)
+        reporter.emit(stage="queued", percent=None)
+        # 先建立 WebSocket 再提交，避免 execution_start 在连接就绪前发出而被遗漏；
+        # 连接失败时 ws 为 None，由下方轮询兜底把「排队」切到「生成中」。
+        ws = _connect_ws(base, client_id)
+        try:
+            prompt_id = _submit(base, graph, client_id)
+        except Exception:
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+            raise
+
+        stop_event = threading.Event()
+        thread = threading.Thread(
+            target=reporter.run,
+            args=(base, client_id, prompt_id, stop_event, ws),
+            daemon=True, name="comfy-ws")
+        thread.start()
+        try:
+            entry = _poll(
+                base, prompt_id, time.monotonic() + max(1, int(timeout)),
+                on_tick=lambda: _poll_fallback_running(base, prompt_id, reporter),
+                cancel_token=cancel_token)
+        finally:
+            stop_event.set()
+        reporter.emit(stage="done", percent=100)
+        return _download_outputs(base, entry, timeout)
     finally:
-        stop_event.set()
-    reporter.emit(stage="done", percent=100)
-    return _download_outputs(base, entry, timeout)
+        _media_cancel.unregister(sid, "image", cancel_token)

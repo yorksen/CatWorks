@@ -13,6 +13,7 @@ from pathlib import Path
 from sources.core import chat_history
 from sources.agents import react_agent
 from sources.imggen import image_io
+from sources.media import cancel as media_cancel
 from sources.media.media_io import MEDIA_MAX_UPLOAD_BYTES, media_kind, validate_media
 
 from .assets import _assets_root
@@ -91,7 +92,8 @@ class AskApiMixin:
         """POST /api/context/parse | /api/context/parse/cancel | /api/ask | /api/ask/stream"""
         if path == "/api/ask/stream/cancel":
             # 协作式取消：置位该轮停止标记，由流式循环在下一个事件边界退出；
-            # 幂等（不存在/已结束/已取消一律 ok），不做持久化
+            # 同时联动取消该会话正在跑的生图/生视频任务——否则工具在阻塞轮询期间
+            # 无法响应本轮停止（前端注释已指出此问题）。幂等，不做持久化。
             try:
                 data = json.loads(body.decode("utf-8"))
                 turn_id = str(data.get("turn_id") or "")
@@ -100,12 +102,37 @@ class AskApiMixin:
                 turn_id, reason = "", "manual"
             if reason not in ("manual", "insert"):
                 reason = "manual"
+            sid = None
             with _ask_turns_lock:
                 turn = _ASK_TURNS.get(turn_id)
                 if turn is not None:
                     turn["reason"] = reason
                     turn["stop"].set()
+                    sid = turn.get("sid")
+            if sid:
+                media_cancel.cancel(sid)
             self._send_json({"ok": True})
+        elif path == "/api/media/cancel":
+            # 取消指定会话正在跑的生图/生视频任务（删除气泡时调用）。
+            # 各 provider 的中断差异封在 sources.media.cancel 注册表的 on_callback
+            # 里（ComfyUI → POST /interrupt；DashScope → POST /tasks/{id}/cancel）；
+            # 同时停止本轮问答，避免工具报错后继续向已删除的气泡流式输出。幂等。
+            try:
+                data = json.loads(body.decode("utf-8"))
+            except Exception:
+                data = {}
+            sid = str(data.get("sid") or "")
+            turn_id = str(data.get("turn_id") or "")
+            kind = data.get("kind")
+            if kind not in ("image", "video"):
+                kind = None
+            cancelled = media_cancel.cancel(sid, kind=kind) if sid else []
+            if turn_id:
+                with _ask_turns_lock:
+                    turn = _ASK_TURNS.get(turn_id)
+                    if turn is not None:
+                        turn["stop"].set()
+            self._send_json({"ok": True, "cancelled": cancelled})
         elif path == "/api/context/parse/cancel":
             # 取消解析任务：设置停止标记（幂等：不存在/已结束/已取消一律 ok）；
             # 已写入 SessionFiles 的半成品立即删除
@@ -446,10 +473,12 @@ class AskApiMixin:
                   + (f" 联网搜索: 开" if web_search else "")
                   + (f" 深度思考: {deep_think}" if deep_think != "off" else "")
                   + (f" 会话: {session_id}" if session_id else ""))
-            # 取消信号：必须在发送响应头前注册，避免前端极早取消时找不到 turn
+            # 取消信号：必须在发送响应头前注册，避免前端极早取消时找不到 turn；
+            # sid 用于「停止本轮 / 删除气泡」时联动取消该会话正在跑的生图/生视频任务
             _stop_evt = threading.Event()
             with _ask_turns_lock:
-                _ASK_TURNS[turn_id] = {"stop": _stop_evt, "reason": "manual"}
+                _ASK_TURNS[turn_id] = {"stop": _stop_evt, "reason": "manual",
+                                       "sid": session_id}
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")

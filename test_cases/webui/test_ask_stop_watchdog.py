@@ -26,3 +26,13 @@ def test_watchdog_cleared_on_turn_end():
     """轮次结束时清除看门狗，避免残留定时器影响下一轮。"""
     js = _js()
     assert "clearTimeout(rec.stopWatchdog)" in js
+
+
+def test_delmsg_cancels_inflight_turn_before_removing():
+    """删除当前进行中轮次的气泡时，先触发 stopAsk 取消后端任务，再删 DOM。"""
+    js = _js()
+    # 仅当删除的是当前 inflight 轮次（mid 匹配）才停止，删除历史气泡不取消
+    assert "const rec = curInflight()" in js
+    assert "String(rec.mid) === String(mid)" in js
+    assert "!rec.stopping" in js
+    assert "stopAsk()" in js

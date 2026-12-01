@@ -323,7 +323,7 @@ _IMAGE_OPS_GUIDE = """【图像生成工具指南】
 - 工具一览
 1) generate_image(prompt, path="", size="") —— 文生图：根据文字描述生成一张新图片。
 2) edit_image(prompt, references=[...], path="", size="") —— 图生图：以多张已有图片为参考，
-   按描述修改或生成新图片（参考图上限随模型：qwen-image 系列 3 张，wan2.7-image-pro 9 张）。
+   按描述修改或生成新图片。{ref_limit_hint}
 3) save_image_to_assets(path, target_path="") —— 图片已生成、用户事后才要求落盘/留档时，
    把会话临时目录里的图片复制到资产目录；不要重新生成。
 4) describe_image(reference, question="") —— 识图：调用视觉模型获取一张已有图片的
@@ -352,7 +352,9 @@ _IMAGE_OPS_GUIDE = """【图像生成工具指南】
 3. 用户询问图片内容（图里有什么、图上文字、看看这张图）→ describe_image，
    reference 传图片引用；需要聚焦某处时可带 question。
 4. 用户询问图片规格（尺寸、分辨率、格式、体积）→ get_image_info，不要调用 describe_image。
-5. 需要参考多张图时，按重要性顺序传入 references（数量不得超过当前图生图模型的上限）。
+5. 需要参考多张图时，把所有相关参考图按重要性顺序传入 references，**不要自行删减**
+   用户明确要求参考的图片；只有总数超过上方上限时才须告知用户并请其取舍，
+   不得擅自只选其中几张。
 6. 识图与生成互不影响：describe_image 只取文字描述，不会改动原图；需要改图仍走 edit_image。
 
 - 角色定妆图 / 多视角合成规则（重要）
@@ -419,9 +421,57 @@ _IMAGE_OPS_GUIDE = """【图像生成工具指南】
 """
 
 
+def _current_image_ref_limit():
+    """返回当前图生图参考图上限（张）；无法确定时返回 None。
+
+    运行时从当前配置与所选模板/模型动态读取，不在文案中硬编码任何模型名或张数：
+    - comfyui：取当前 i2i 模板声明的 reference.max（未声明则按 graph 已连槽位回退）；
+    - 其它提供方：按当前编辑模型查能力上限（未知模型回退默认值）。
+    任何异常都吞掉返回 None，避免指南查询影响主流程。
+    """
+    try:
+        from sources.core import app_core
+        cfg = app_core.get_image_config()
+    except Exception:
+        return None
+    provider = (cfg.get("provider") or "dashscope")
+    if provider == "comfyui":
+        try:
+            from sources.imggen import comfy_client, comfy_templates
+            template = comfy_templates.resolve_template(
+                "i2i", cfg.get("comfy_template_i2i"))
+            if template is None:
+                return None
+            limit, unsupported = comfy_client.reference_capacity(template)
+            if unsupported or not limit or limit <= 0:
+                return None
+            return int(limit)
+        except Exception:
+            return None
+    try:
+        from sources.imggen import tools
+        return int(tools._max_edit_refs(cfg.get("edit_model") or ""))
+    except Exception:
+        return None
+
+
 def get_image_ops_guide() -> str:
-    """返回图像生成 / 编辑工具指南。"""
-    return _IMAGE_OPS_GUIDE
+    """返回图像生成 / 编辑工具指南。参考图上限按当前配置动态注入，不写死模型与张数。"""
+    limit = _current_image_ref_limit()
+    if limit is not None:
+        hint = (
+            f"当前图生图参考图上限为 {limit} 张：超过会直接报错且不生成图片。"
+            f"用户上传了多张参考图并要求参考时，应把所有相关参考图都传入 references"
+            f"（只要总数不超过 {limit} 张），不要自行删减；若用户要求参考的图片超过"
+            f" {limit} 张，须如实告知上限并请用户取舍，不得擅自只选其中几张。"
+        )
+    else:
+        hint = (
+            "参考图上限由当前提供方与所选模型/模板决定（可再次调用本指南时获取）；"
+            "超过上限会直接报错。用户上传多张参考图并要求参考时，应把所有相关参考图"
+            "传入 references（不超过上限），不要自行删减。"
+        )
+    return _IMAGE_OPS_GUIDE.replace("{ref_limit_hint}", hint)
 
 
 # ---------------------------------------------------------------------------

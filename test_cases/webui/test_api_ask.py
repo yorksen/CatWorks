@@ -421,3 +421,55 @@ def test_mode_omitted_uses_session_saved_mode(ask_mocks, monkeypatch):
     h._route_post_ask("/api/ask/stream", body)
     # stream_query 收到的 mode 应是该会话保存的 "hybrid"，而非 "auto"
     assert ask_mocks["stream_query"]["mode"] == "hybrid"
+
+
+# ---- 媒体任务取消（删除气泡 / 停止本轮联动）----
+
+def test_post_media_cancel_cancels_active_task():
+    """/api/media/cancel 取消该会话活动的媒体任务并返回描述。"""
+    from sources.media import cancel as media_cancel
+
+    media_cancel.cancel("sRoute")  # 清场
+    media_cancel.register("sRoute", "image", "comfyui", lambda: None)
+    h = Handler()
+    body = json.dumps({"sid": "sRoute"}).encode("utf-8")
+    assert h._route_post_ask("/api/media/cancel", body) is True
+    obj, status = h.responses[-1]
+    assert status == 200 and obj["ok"] is True
+    assert [t["kind"] for t in obj["cancelled"]] == ["image"]
+    assert media_cancel.active("sRoute") == []
+
+
+def test_post_media_cancel_stops_associated_turn():
+    """/api/media/cancel 携带 turn_id 时同步停止本轮流式输出。"""
+    ev = threading.Event()
+    with mod._ask_turns_lock:
+        mod._ASK_TURNS["turn-x"] = {"stop": ev, "reason": "manual", "sid": "sRoute"}
+    try:
+        h = Handler()
+        body = json.dumps({"sid": "sRoute", "turn_id": "turn-x"}).encode("utf-8")
+        h._route_post_ask("/api/media/cancel", body)
+        assert ev.is_set()
+    finally:
+        with mod._ask_turns_lock:
+            mod._ASK_TURNS.pop("turn-x", None)
+
+
+def test_post_ask_stream_cancel_also_cancels_media():
+    """点「停止」(/api/ask/stream/cancel) 时联动取消该会话正在跑的媒体任务。"""
+    from sources.media import cancel as media_cancel
+
+    ev = threading.Event()
+    media_cancel.cancel("sStop")
+    media_cancel.register("sStop", "video", "dashscope", lambda: None)
+    with mod._ask_turns_lock:
+        mod._ASK_TURNS["turn-y"] = {"stop": ev, "reason": "manual", "sid": "sStop"}
+    try:
+        h = Handler()
+        body = json.dumps({"turn_id": "turn-y"}).encode("utf-8")
+        h._route_post_ask("/api/ask/stream/cancel", body)
+        assert ev.is_set()
+        assert media_cancel.active("sStop") == []  # 停止本轮联动取消了媒体任务
+    finally:
+        with mod._ask_turns_lock:
+            mod._ASK_TURNS.pop("turn-y", None)

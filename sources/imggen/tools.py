@@ -271,7 +271,8 @@ def generate_image(prompt: str, path: str = "", size: str = "") -> str:
                 text, base_url=cfg["comfy_base_url"], template=template,
                 references=None, size=size, timeout=timeout,
                 enable_pe=cfg.get("comfy_enable_pe", False),
-                on_progress=lambda p: image_progress.update(job_id, **p))
+                on_progress=lambda p: image_progress.update(job_id, **p),
+                sid=_get_session_id())
         except comfy_client.ComfyError as e:
             return f"错误：{e}"
         finally:
@@ -281,7 +282,7 @@ def generate_image(prompt: str, path: str = "", size: str = "") -> str:
         try:
             results = client.generate_images(
                 text, model=cfg["model"], api_key=cfg["api_key"], size=size,
-                timeout=timeout)
+                timeout=timeout, sid=_get_session_id())
         except client.ImageGenError as e:
             return f"错误：{e}"
     if not results:
@@ -297,8 +298,10 @@ def generate_image(prompt: str, path: str = "", size: str = "") -> str:
 
 @tool
 def edit_image(prompt: str, references: list[str], path: str = "", size: str = "") -> str:
-    """图生图：以 1~9 张已有图片为参考（上限随模型：qwen-image 系列 3 张，
-    wan2.7-image-pro 9 张），按提示生成一张新图片。
+    """图生图：以多张已有图片为参考，按提示生成一张新图片。
+
+    参考图上限由当前提供方与所选模型/模板动态决定（ComfyUI 取自当前 i2i 模板的
+    reference.max），调用前可先查 image_gen_guide 获取当前上限；超过上限会直接报错。
 
     参数：
       prompt      希望如何修改/生成图片的描述
@@ -378,7 +381,8 @@ def edit_image(prompt: str, references: list[str], path: str = "", size: str = "
                 text, base_url=cfg["comfy_base_url"], template=template,
                 references=paths, size=size, timeout=timeout,
                 enable_pe=cfg.get("comfy_enable_pe", False),
-                on_progress=lambda p: image_progress.update(job_id, **p))
+                on_progress=lambda p: image_progress.update(job_id, **p),
+                sid=_get_session_id())
         except comfy_client.ComfyError as e:
             return f"错误：{e}"
         finally:
@@ -388,7 +392,8 @@ def edit_image(prompt: str, references: list[str], path: str = "", size: str = "
         try:
             results = client.generate_images(
                 text, model=edit_model, api_key=cfg["api_key"],
-                references=resolved, size=size, timeout=timeout)
+                references=resolved, size=size, timeout=timeout,
+                sid=_get_session_id())
         except client.ImageGenError as e:
             return f"错误：{e}"
     if not results:

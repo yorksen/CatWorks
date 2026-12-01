@@ -185,7 +185,10 @@ def test_generate_images_flow(monkeypatch):
                         })())
     monkeypatch.setattr(cc, "_submit",
                         lambda base, graph, cid: seen.setdefault("graph", graph) and "pid")
-    monkeypatch.setattr(cc, "_poll", lambda base, pid, deadline: {"outputs": {}})
+    monkeypatch.setattr(cc, "_poll",
+                        lambda base, pid, deadline, on_tick=None,
+                        cancel_token=None: {"outputs": {}})
+    monkeypatch.setattr(cc, "_poll_fallback_running", lambda *a, **k: None)
     monkeypatch.setattr(cc, "_download_outputs",
                         lambda base, entry, timeout: [{"bytes": b"x"}])
     events = []
@@ -286,3 +289,163 @@ def test_download_outputs_empty_raises():
     with pytest.raises(ComfyError) as ei:
         cc._download_outputs("http://x:8188", {"outputs": {}}, 300)
     assert "未返回图片" in str(ei.value)
+
+
+# ---- 进度兜底：WS 漏事件时轮询把「排队」切到「生成中」----
+
+class _FakeResp:
+    def __init__(self, status_code, payload):
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+
+def test_notify_running_emits_sampling_once():
+    """notify_running 仅首次把 stage 切到 sampling 并标记 started，重复调用不再 emit。"""
+    events = []
+    reporter = cc._ProgressReporter(events.append)
+    assert reporter.started is False
+    reporter.notify_running()
+    reporter.notify_running()
+    assert reporter.started is True
+    stages = [e.get("stage") for e in events]
+    assert stages.count("sampling") == 1
+
+
+def test_is_prompt_running_parses_queue(monkeypatch):
+    """_is_prompt_running 只看 queue_running，命中返回 True，未命中/异常返回 False。"""
+    monkeypatch.setattr(cc, "_request", lambda *a, **k: _FakeResp(
+        200, {"queue_running": [["pid-1", {}]], "queue_pending": [["pid-2", {}]]}))
+    assert cc._is_prompt_running("http://x:8188", "pid-1") is True
+    assert cc._is_prompt_running("http://x:8188", "pid-2") is False  # pending 不算运行中
+    assert cc._is_prompt_running("http://x:8188", "pid-x") is False
+
+    monkeypatch.setattr(cc, "_request", lambda *a, **k: (_ for _ in ()).throw(Exception("x")))
+    assert cc._is_prompt_running("http://x:8188", "pid-1") is False
+
+
+def test_poll_fallback_only_when_not_started(monkeypatch):
+    """未 started 且任务在运行 → 触发 notify_running；已 started 则不查队列。"""
+    calls = {"queue": 0, "notify": 0}
+    monkeypatch.setattr(cc, "_is_prompt_running",
+                        lambda *a: calls.__setitem__("queue", calls["queue"] + 1) or True)
+    # emit 把字段字典作为单个位置参数传给回调（与生产 lambda p: ... 一致）
+    reporter = cc._ProgressReporter(lambda p: calls.__setitem__("notify", calls["notify"] + 1))
+    cc._poll_fallback_running("http://x:8188", "pid", reporter)
+    assert calls["queue"] == 1 and calls["notify"] == 1
+    # 已 started 后不再查队列
+    cc._poll_fallback_running("http://x:8188", "pid", reporter)
+    assert calls["queue"] == 1  # 未再次查询
+
+
+def test_poll_invokes_on_tick(monkeypatch):
+    """_poll 每轮调用 on_tick（吞异常），不影响主流程。"""
+    ticks = {"n": 0}
+
+    def on_tick():
+        ticks["n"] += 1
+        if ticks["n"] >= 2:
+            raise RuntimeError("boom")  # 异常应被吞掉
+
+    monkeypatch.setattr(cc, "_request",
+                        lambda *a, **k: _FakeResp(200, {"pid": {"outputs": {"x": {}}}}))
+    cc._poll("http://x:8188", "pid", time.monotonic() + 5, on_tick=on_tick)
+    assert ticks["n"] >= 1
+
+
+def test_generate_images_connects_ws_before_submit(monkeypatch):
+    """修复竞态：generate_images 必须先建立 WS 再提交，避免 execution_start 被遗漏。"""
+    tpl = _template()
+    order = []
+    monkeypatch.setattr(cc, "_connect_ws",
+                        lambda base, cid: order.append("connect") or None)
+    monkeypatch.setattr(cc, "_submit",
+                        lambda base, graph, cid: order.append("submit") or "pid")
+    monkeypatch.setattr(cc, "_ProgressReporter",
+                        lambda cb: type("P", (), {
+                            "started": False,
+                            "emit": staticmethod(lambda **kw: None),
+                            "run": lambda self, *a: None,
+                        })())
+    monkeypatch.setattr(cc, "_poll",
+                        lambda base, pid, deadline, on_tick=None,
+                        cancel_token=None: {"outputs": {}})
+    monkeypatch.setattr(cc, "_download_outputs",
+                        lambda base, entry, timeout: [{"bytes": b"x"}])
+    cc.generate_images("cat", base_url="http://x:8188", template=tpl, size="")
+    assert order == ["connect", "submit"]
+
+
+# ---- 任务取消（删除气泡 / 停止本轮联动）----
+
+def test_interrupt_posts_to_interrupt_endpoint(monkeypatch):
+    """interrupt 向 ComfyUI 发 POST /interrupt，携带 client_id；异常静默。"""
+    calls = []
+
+    def fake_request(method, url, **kw):
+        calls.append((method, url, kw.get("json")))
+        return type("R", (), {"status_code": 200})()
+
+    monkeypatch.setattr(cc, "_request", fake_request)
+    cc.interrupt("http://x:8188", "client-1")
+    assert calls[0][0] == "POST"
+    assert calls[0][1] == "http://x:8188/interrupt"
+    assert calls[0][2] == {"client_id": "client-1"}
+    # 无 client_id 时 body 为空 dict
+    calls.clear()
+    cc.interrupt("http://x:8188")
+    assert calls[0][2] == {}
+
+    def boom(*a, **k):
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(cc, "_request", boom)
+    cc.interrupt("http://x:8188", "c")  # 不得抛出（取消路径幂等静默）
+
+
+def test_poll_raises_when_cancelled():
+    """cancel_token 置位时 _poll 立即抛 ComfyError，不等超时也不查 history。"""
+    import threading
+
+    tok = threading.Event()
+    tok.set()
+    with pytest.raises(ComfyError) as ei:
+        cc._poll("http://x:8188", "pid", time.monotonic() + 30, cancel_token=tok)
+    assert "已取消" in str(ei.value)
+
+
+def test_generate_images_cancel_wires_interrupt_and_unregisters(monkeypatch):
+    """外部取消会话时，on_cancel 调 interrupt(client_id)，且结束后注册表无残留。"""
+    tpl = _template()
+    captured = {"calls": []}
+    monkeypatch.setattr(cc, "interrupt",
+                        lambda base, cid: captured["calls"].append((base, cid)))
+    monkeypatch.setattr(cc, "_upload_image", lambda base, path: "up.png")
+    monkeypatch.setattr(cc, "_ProgressReporter",
+                        lambda cb: type("P", (), {
+                            "emit": staticmethod(lambda **kw: None),
+                            "run": lambda self, *a: None,
+                        })())
+    monkeypatch.setattr(cc, "_connect_ws", lambda base, cid: None)
+    monkeypatch.setattr(cc, "_submit", lambda base, graph, cid: "pid")
+
+    def fake_poll(base, pid, deadline, on_tick=None, cancel_token=None):
+        # 模拟轮询间隙收到外部取消：置位 token 并触发注册表 cancel → 调 interrupt
+        cc._media_cancel.cancel("sComfy")
+        return {"outputs": {}}
+
+    monkeypatch.setattr(cc, "_poll", fake_poll)
+    monkeypatch.setattr(cc, "_poll_fallback_running", lambda *a, **k: None)
+    monkeypatch.setattr(cc, "_download_outputs",
+                        lambda base, entry, timeout: [{"bytes": b"x"}])
+    cc._media_cancel.cancel("sComfy")  # 清场
+    cc.generate_images("cat", base_url="http://x:8188", template=tpl,
+                       sid="sComfy", size="")
+    # on_cancel 回调确实调用了 interrupt，且 client_id 非空
+    assert captured["calls"]
+    assert captured["calls"][0][0] == "http://x:8188"
+    assert captured["calls"][0][1]
+    # 任务结束（含被取消路径）后注册表注销，不残留
+    assert cc._media_cancel.active("sComfy") == []

@@ -279,9 +279,10 @@
 4. 按参考图数量克隆分支并接线（见第 6 节）。
 5. `POST /prompt`，body `{"prompt": <graph>, "client_id": <uuid>}`，取 `prompt_id`；
    `node_errors` 非空即报工作流校验失败。
-6. 主线程轮询 `GET /history/{prompt_id}` 直到完成，受超时配置约束；同时用
-   `client_id` 连接 ComfyUI WebSocket 获取实时进度（见 7.1），WebSocket 不可用时
-   仅靠轮询，任务不受影响。
+6. 主线程轮询 `GET /history/{prompt_id}` 直到完成，受超时配置约束；**先用
+   `client_id` 建立 WebSocket 连接、再 `POST /prompt` 提交**（见 7.1），确保
+   `execution_start` 不会因连接时序竞态被遗漏；WebSocket 不可用时仅靠轮询，
+   任务不受影响。
 7. 遍历 `outputs.*.images`，以 `GET /view?filename=&subfolder=&type=` 下载；
    复用 `image_io` 的魔数校验与尺寸解析，返回统一结构
    `[{"url","width","height","bytes","kind"}]`。
@@ -311,9 +312,12 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 - **前端轮询**：新增 `GET /api/image/progress?sid=`，返回
   `{active, stage, percent, elapsed, queue}`；前端在图片工具执行期间每 500ms 轮询，
   `active:false` 或 `percent` 缺失时沿用现有「进度圈 + 本地秒数」。
-- **兜底**：WebSocket 握手失败或中断时，只记录日志并继续轮询 `/history`，不失败任务；
-  连接正常但 3 秒无事件时，界面先回到不定态环 + 秒数，WebSocket 继续监听，
-  收到 `progress` 后恢复百分比；运行中最多重连 3 次，之后不再重试。
+- **兜底**：WebSocket 握手失败或中断时不失败任务，主线程继续轮询 `/history`；
+  每轮轮询同时查一次 `GET /queue`，若发现当前 `prompt_id` 已在 `queue_running`
+  但 WS 尚未上报 `execution_start`（`started` 仍为 False，例如连接建立晚于事件、
+  或 WS 不可用），主动把 `stage` 从 `queued` 切到 `sampling`（不定态环 + 秒数），
+  避免界面卡死在「正在排队」；连接正常但 3 秒无事件时先显示不定态环，收到
+  `progress` 后恢复百分比；运行中最多重连 3 次，之后不再重试。
 - **生命周期**：每个任务一个 WebSocket 连接；完成、失败、超时或取消时关闭；
   不共享连接，不持久化进度。
 - **依赖**：新增 `websocket-client`（纯 Python、轻量）到 `requirements.txt`；
@@ -541,7 +545,8 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 - [ ] AC-33 应用升级时新增内置模板自动补齐，已有内置模板不自动覆盖，
       用户模板原样保留。
 - [ ] AC-34 参考图上限在运行时取自当前模板的 `reference.max`；切换模板后上限随之变化，
-      用户模板自定义的 `max` 生效。
+      用户模板自定义的 `max` 生效。`image_gen_guide` 返回给 LLM 的指南文案同步动态注入
+      该上限数字（不写死模型名/张数），切换模板后再次查询即得到新上限。
 - [ ] AC-35 图生图模板声明 `reference: null` 时返回「当前模板不支持参考图」；
       未声明 `reference` 时按已连接槽位数量回退。
 - [ ] AC-36 模板导入时 `reference.max` 非整数或不在 1~100 范围内被拒绝；
@@ -561,6 +566,11 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
       已用时秒数，不出现错误的百分比。
 - [ ] AC-43 WebSocket 不可用或中断时任务继续，自动回退到轮询 + 进度环/秒数；
       连接正常但 3 秒无事件时先显示不定态环，收到 `progress` 后恢复百分比。
+- [ ] AC-43A WebSocket 连接必须在 `POST /prompt` 提交**之前**建立，避免
+      `execution_start` 因连接时序竞态被遗漏导致界面卡死在「正在排队」；
+      当 WS 未上报 `execution_start`（`started=False`）但 `GET /queue` 显示
+      当前 `prompt_id` 已在 `queue_running` 时，轮询兜底须主动把 `stage`
+      从 `queued` 切到 `sampling`，不得持续显示「前面 N 个任务」。
 - [ ] AC-44 `GET /api/image/progress?sid=` 返回 `active/stage/percent/elapsed/queue`；
       任务结束、失败或超时后返回 `{active:false}`；DashScope 下仍为不定态环 + 秒数。
 - [ ] AC-45 用资源管理器把模板 JSON 拷入 `Workspace/comfy_templates/` 后，
@@ -583,6 +593,16 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
       选择为准；上传成功后显示文件名行与「删除」链接，点击删除后清空并禁用
       「转换并下载」；上传内容仅驻留内存，不写入 Workspace。
 - [ ] AC-53 转换工具拒绝非 API 节点图（UI 格式工作流、缺 `class_type` 等），并给出提示。
+- [ ] AC-54 ComfyUI 生图任务可被取消：任务提交前以 `kind="image"` 注册到统一取消表
+      （`sources/media/cancel.py`），每轮轮询顶部检查取消令牌；用户删除当前轮次气泡或
+      点停止触发取消时，置位令牌并向 `{base_url}/interrupt` 发 `POST`（body 带
+      `client_id`，无则空对象）请求 ComfyUI 中断当前 prompt，任务以「图像生成已取消」
+      报错退出、不产出结果；`interrupt` 的请求异常被吞以保证幂等静默，任务结束（成功
+      /失败/取消）后从注册表注销。
+- [ ] AC-55 为未来 ComfyUI 生视频预留取消兼容：`comfy_client.interrupt` 与 `kind`
+      解耦，后续接入 ComfyUI 视频生成时只需在生成函数中以 `kind="video"` 注册同一表
+      并在 `on_cancel` 复用 `interrupt`，即可被删除气泡/停止联动取消，无需改动注册表、
+      路由与前端逻辑。
 
 ## 三、涉及文件
 
@@ -602,7 +622,10 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 - `sources/core/app_core.py`（`get_image_config` 增加 comfy 字段）
 - `sources/core/paths.py`（`WORKSPACE_SUBDIRS` 增加 `comfy_templates`）
 - `sources/entry/launcher.py`（启动时播种内置模板，失败不阻塞）
-- `sources/imggen/tools.py`（按 provider 分派，图片任务写进度注册表）
+- `sources/imggen/tools.py`（按 provider 分派，图片任务写进度注册表；调用
+  `generate_images` 传 `sid` 以接入统一取消）
+- `sources/imggen/comfy_client.py`（新增 `interrupt`；`generate_images` 注册取消令牌、
+  `_poll` 检查令牌，接入统一取消表，为后续 ComfyUI 视频预留）
 - `sources/imggen/__init__.py`（模块说明补充 ComfyUI）
 - `sources/video/progress.py`（新增 CLEAR 哨兵，供图像进度把百分比重置为 None）
 - `sources/webui/api_config.py`（配置读写、模板管理、导入/还原/删除、连通性接口）
