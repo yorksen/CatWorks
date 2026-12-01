@@ -27,7 +27,8 @@ from sources.agents.agent_context import (
 from sources.core import asset_paths
 from sources.core import app_core
 from sources.core import prompt_enhancers
-from sources.imggen import client, image_io
+from sources.imggen import (client, comfy_client, comfy_templates, image_io,
+                            progress as image_progress)
 
 MAX_PROMPT_CHARS = 5000
 _EDIT_UNSUPPORTED_MODELS = {"z-image-turbo"}
@@ -51,10 +52,16 @@ def _max_edit_refs(model):
 def _config_or_error(need_edit_model=False):
     """读取当前图像配置；未配置时返回 (None, 错误文案)。
 
-    need_edit_model=True 时只要求「图生图模型」，用于 edit_image；
-    否则要求「文生图模型」。两类模型与 Key 均不回退到其他分组。
+    - provider=comfyui：只要求 ComfyUI 地址，不要求 DashScope Key 与模型名；
+    - provider=dashscope：need_edit_model=True 时只要求图生图模型，否则要求文生图模型；
+      两类模型与 Key 均不回退到其他分组。
     """
     cfg = app_core.get_image_config()
+    if cfg.get("provider") == "comfyui":
+        if not cfg.get("comfy_base_url"):
+            return None, ("错误：尚未配置 ComfyUI 地址，"
+                          "请在「设置 → 图像生成模型」中填写 ComfyUI 地址。")
+        return cfg, None
     if not cfg.get("api_key"):
         return None, ("错误：尚未配置图像生成的 DashScope API Key，"
                       "请在「设置 → 图像生成模型」中填写（不会复用大模型的 Key）。")
@@ -251,16 +258,36 @@ def generate_image(prompt: str, path: str = "", size: str = "") -> str:
         image_io.normalize_size(size)
     except ValueError as e:
         return f"错误：{e}"
-    try:
-        results = client.generate_images(
-            text, model=cfg["model"], api_key=cfg["api_key"], size=size,
-            timeout=cfg.get("gen_timeout") or client.IMAGE_JOB_TIMEOUT)
-    except client.ImageGenError as e:
-        return f"错误：{e}"
+    timeout = cfg.get("gen_timeout") or client.IMAGE_JOB_TIMEOUT
+    if cfg.get("provider") == "comfyui":
+        template = comfy_templates.resolve_template("t2i", cfg.get("comfy_template_t2i"))
+        if template is None:
+            return ("错误：未找到可用的 ComfyUI 文生图模板，"
+                    "请在「设置 → 图像生成模型」中导入或选择模板。")
+        model_label = template.get("name") or "ComfyUI"
+        job_id = image_progress.begin(_get_session_id(), "generate_image", model_label)
+        try:
+            results = comfy_client.generate_images(
+                text, base_url=cfg["comfy_base_url"], template=template,
+                references=None, size=size, timeout=timeout,
+                enable_pe=cfg.get("comfy_enable_pe", False),
+                on_progress=lambda p: image_progress.update(job_id, **p))
+        except comfy_client.ComfyError as e:
+            return f"错误：{e}"
+        finally:
+            image_progress.finish(job_id)
+    else:
+        model_label = cfg["model"]
+        try:
+            results = client.generate_images(
+                text, model=cfg["model"], api_key=cfg["api_key"], size=size,
+                timeout=timeout)
+        except client.ImageGenError as e:
+            return f"错误：{e}"
     if not results:
         return "错误：图像生成失败（服务端未返回图片）"
     result = results[0]
-    result["model"] = cfg["model"]
+    result["model"] = model_label
     target, err = _resolve_output_target(root, path, result.get("kind") or "png", text)
     if err:
         return err
@@ -289,8 +316,9 @@ def edit_image(prompt: str, references: list[str], path: str = "", size: str = "
     cfg, err = _config_or_error(need_edit_model=True)
     if err:
         return err
+    provider = cfg.get("provider") or "dashscope"
     edit_model = cfg.get("edit_model") or ""
-    if edit_model.lower() in _EDIT_UNSUPPORTED_MODELS:
+    if provider != "comfyui" and edit_model.lower() in _EDIT_UNSUPPORTED_MODELS:
         return (f"错误：模型 {edit_model} 不支持图生图，"
                 "请在「设置 → 图像生成模型」中更换编辑模型。")
     want_asset = bool((path or "").strip())
@@ -303,16 +331,30 @@ def edit_image(prompt: str, references: list[str], path: str = "", size: str = "
     refs = [str(r).strip() for r in (references or []) if str(r).strip()]
     if not refs:
         return "错误：图生图至少需要 1 张参考图。"
-    limit = _max_edit_refs(edit_model)
-    if len(refs) > limit:
-        return f"错误：模型 {edit_model} 最多支持 {limit} 张参考图（当前 {len(refs)} 张）。"
+    template = None
+    if provider == "comfyui":
+        template = comfy_templates.resolve_template(
+            "i2i", cfg.get("comfy_template_i2i"))
+        if template is None:
+            return ("错误：未找到可用的 ComfyUI 图生图模板，"
+                    "请在「设置 → 图像生成模型」中导入或选择模板。")
+        limit, unsupported = comfy_client.reference_capacity(template)
+        if unsupported:
+            return f"错误：{unsupported}。"
+        if len(refs) > limit:
+            return (f"错误：当前模板最多支持 {limit} 张参考图"
+                    f"（当前 {len(refs)} 张）。")
+    else:
+        limit = _max_edit_refs(edit_model)
+        if len(refs) > limit:
+            return f"错误：模型 {edit_model} 最多支持 {limit} 张参考图（当前 {len(refs)} 张）。"
     try:
         image_io.normalize_size(size)
     except ValueError as e:
         return f"错误：{e}"
     registry = _get_reference_images() or {}
     roots = _ref_roots()
-    resolved, names = [], []
+    resolved, paths, names = [], [], []
     for ref in refs:
         p, why = _resolve_reference(ref, roots, registry)
         if p is None:
@@ -320,22 +362,39 @@ def edit_image(prompt: str, references: list[str], path: str = "", size: str = "
         kind, reason = image_io.validate_reference(p)
         if reason:
             return f"错误：{reason}（{ref}）"
-        try:
-            resolved.append(image_io.to_data_uri(p))
-        except ValueError as e:
-            return f"错误：{e}"
+        paths.append(p)
         names.append(p.name)
-    try:
-        results = client.generate_images(
-            text, model=edit_model, api_key=cfg["api_key"],
-            references=resolved, size=size,
-            timeout=cfg.get("edit_timeout") or client.IMAGE_JOB_TIMEOUT)
-    except client.ImageGenError as e:
-        return f"错误：{e}"
+        if provider != "comfyui":
+            try:
+                resolved.append(image_io.to_data_uri(p))
+            except ValueError as e:
+                return f"错误：{e}"
+    timeout = cfg.get("edit_timeout") or client.IMAGE_JOB_TIMEOUT
+    if provider == "comfyui":
+        model_label = template.get("name") or "ComfyUI"
+        job_id = image_progress.begin(_get_session_id(), "edit_image", model_label)
+        try:
+            results = comfy_client.generate_images(
+                text, base_url=cfg["comfy_base_url"], template=template,
+                references=paths, size=size, timeout=timeout,
+                enable_pe=cfg.get("comfy_enable_pe", False),
+                on_progress=lambda p: image_progress.update(job_id, **p))
+        except comfy_client.ComfyError as e:
+            return f"错误：{e}"
+        finally:
+            image_progress.finish(job_id)
+    else:
+        model_label = edit_model
+        try:
+            results = client.generate_images(
+                text, model=edit_model, api_key=cfg["api_key"],
+                references=resolved, size=size, timeout=timeout)
+        except client.ImageGenError as e:
+            return f"错误：{e}"
     if not results:
         return "错误：图像生成失败（服务端未返回图片）"
     result = results[0]
-    result["model"] = edit_model
+    result["model"] = model_label
     target, err = _resolve_output_target(root, path, result.get("kind") or "png", text)
     if err:
         return err

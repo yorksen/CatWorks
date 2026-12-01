@@ -965,6 +965,8 @@ function cancelTurn(rec) {
 // 这两个工具的执行时间通常为数十秒，前端需要持续的进度反馈；
 // 工具结果 metadata.images 携带生成图片的资产相对路径，用于聊天窗卡片渲染与下载。
 const IMAGE_TOOL_NAMES = new Set(['generate_image', 'edit_image']);
+// 图像生成进度：轮询服务端注册表，同时展示百分比圆环与已用秒数
+const IMAGE_PROGRESS_MS = 500;
 
 // 历史里附带的工具调用记录：跨轮时模型看不到上一轮的工具轨迹，会把真实图片引用
 // 误判为编造并重复搜索（specs/done/真实图片搜索与百科配图.md §复用已有引用）。
@@ -1308,11 +1310,25 @@ function _finishVideoProgress(rec, ev) {
   entry.el.textContent = '视频生成' + (ok ? '完成' : '失败') + '（耗时 ' + elapsed + ' 秒）';
 }
 
-// 进度圈：图像工具调用期间在气泡内展示，按秒计时，回答结束后统一清理
-function _imgProgressText(tool, sec) {
+// 进度圈：图像工具调用期间在气泡内展示百分比圆环 + 已用秒数。
+// 百分比来自服务端注册表（ComfyUI WebSocket）；无事件时回落为不定态旋转环。
+function _imgProgressText(tool, sec, last) {
   const action = tool === 'edit_image' ? '正在编辑图片' : '正在生成图片';
+  const queue = last && last.stage === 'queued' ? Number(last.queue || 0) : 0;
+  const head = queue > 0 ? '正在排队（前面 ' + queue + ' 个任务）' : action;
   const extra = sec >= 30 ? '，图片生成通常需要数分钟' : '';
-  return action + '… 已用时 ' + sec + ' 秒' + extra;
+  return head + '… 已用时 ' + sec + ' 秒' + extra;
+}
+function _pollImageProgress(entry) {
+  if (!entry.alive || entry.sid == null) return;
+  fetch('/api/image/progress?sid=' + encodeURIComponent(entry.sid))
+    .then(r => r.json())
+    .then(j => {
+      if (!entry.alive) return;
+      entry.last = (j && j.active) ? j : null;
+      entry.render();
+    })
+    .catch(() => {});
 }
 // 完成后的静态耗时行（保留在聊天区，随事件持久化，恢复会话后仍可见）
 function _imgElapsedText(tool, sec, ok) {
@@ -1322,16 +1338,34 @@ function _imgElapsedText(tool, sec, ok) {
 function _startImageProgress(rec, tool, startAt) {
   const el = document.createElement('div');
   el.className = 'msg-image-progress';
-  el.innerHTML = '<span class="mip-spinner" aria-hidden="true"></span><span class="mip-text"></span>';
+  el.innerHTML = '<span class="mip-ring" aria-hidden="true"><b></b></span>' +
+    '<span class="mip-text"></span>';
+  const ringEl = el.querySelector('.mip-ring');
+  const pctEl = ringEl.querySelector('b');
   const textEl = el.querySelector('.mip-text');
   // 计时基于工具调用开始时间戳（存入事件对象，随事件缓冲/持久化）：
   // 切走再切回会话时按真实起始时间继续计时，不会从 0 重新计
   const t0 = startAt || Date.now();
-  const tick = () => { textEl.textContent = _imgProgressText(tool, Math.round((Date.now() - t0) / 1000)); };
-  tick();
-  el._timer = setInterval(tick, 1000);
+  const entry = { el, tool, t0, sid: rec.sid, alive: true, last: null, timer: null, poll: null };
+  entry.render = () => {
+    if (!entry.alive) return;
+    const sec = Math.max(0, Math.round((Date.now() - t0) / 1000));
+    const pct = entry.last && typeof entry.last.percent === 'number'
+      ? Math.max(0, Math.min(100, entry.last.percent)) : null;
+    ringEl.classList.toggle('indet', pct == null);
+    ringEl.style.setProperty('--p', (pct == null ? 25 : pct) * 3.6 + 'deg');
+    pctEl.textContent = pct == null ? '' : pct + '%';
+    textEl.textContent = _imgProgressText(tool, sec, entry.last);
+  };
+  entry.render();
+  entry.timer = setInterval(entry.render, 1000);
+  // 重放已完成的历史轮次时轮询无意义；切回「进行中」会话时恢复轮询
+  if (!rec.replaying || rec.resumeLive) {
+    entry.poll = setInterval(() => _pollImageProgress(entry), IMAGE_PROGRESS_MS);
+    _pollImageProgress(entry);
+  }
   rec.bubble.appendChild(el);
-  (rec.imgProg = rec.imgProg || []).push({ el, tool, t0 });
+  (rec.imgProg = rec.imgProg || []).push(entry);
 }
 // 图像工具返回（成功或失败）：撤掉进度圈，原地换成静态耗时行。
 // 耗时优先取服务端写入事件的 img_elapsed（随 turn_events 持久化，切走/恢复后仍在）；
@@ -1339,7 +1373,9 @@ function _startImageProgress(rec, tool, startAt) {
 function _finishImageProgress(rec, ev) {
   const entry = (rec.imgProg || []).shift();
   if (!entry) return;
-  if (entry.el._timer) { clearInterval(entry.el._timer); entry.el._timer = null; }
+  entry.alive = false;
+  if (entry.timer) { clearInterval(entry.timer); entry.timer = null; }
+  if (entry.poll) { clearInterval(entry.poll); entry.poll = null; }
   let elapsed = (typeof ev.img_elapsed === 'number') ? ev.img_elapsed
               : ((typeof ev.imgElapsed === 'number') ? ev.imgElapsed : null);
   if (elapsed == null && !rec.replaying) {
@@ -1355,6 +1391,9 @@ function _finishImageProgress(rec, ev) {
 function _stopImageProgress(rec) {
   (rec.imgProg || []).forEach(entry => {
     const el = entry.el || entry;  // 兼容旧调用方直接传元素的情况
+    entry.alive = false;
+    if (entry.timer) { clearInterval(entry.timer); entry.timer = null; }
+    if (entry.poll) { clearInterval(entry.poll); entry.poll = null; }
     if (el._timer) { clearInterval(el._timer); el._timer = null; }
     el.remove();
   });

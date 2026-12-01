@@ -27,6 +27,7 @@ WORKSPACE_SUBDIRS = (
     "Wiki/assets",
     "Wiki/images",
     "Wiki/.doc_converted",
+    "comfy_templates",
 )
 
 

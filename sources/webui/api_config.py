@@ -2,7 +2,7 @@
 
 import json
 
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from sources.core import app_config
 from sources.core import app_core
@@ -10,6 +10,9 @@ from sources.agents import react_agent
 
 from .network import _lan_ip, _schedule_rebind
 from .version import APP_VERSION
+
+# 模板转换工具的临时缓存：只保留一份上传的 ComfyUI 工作流，进程退出即丢失
+_COMFY_CONVERT_PENDING = {}
 
 
 class ConfigApiMixin:
@@ -22,6 +25,33 @@ class ConfigApiMixin:
                 "ok": True,
                 "regions": oss_client.region_choices(),  # [(endpoint, label), ...]
             })
+            return True
+        if path == "/api/image/comfy_templates":
+            from sources.imggen import comfy_templates
+            qs = parse_qs(urlsplit(self.path).query)
+            media = (qs.get("media") or [""])[0] or None
+            task = (qs.get("task") or [""])[0] or None
+            if not comfy_templates.ensure_builtin_templates():
+                self._send_json({
+                    "ok": False,
+                    "message": "无法写入 Workspace/comfy_templates，请检查目录权限",
+                    "templates": [],
+                }, 500)
+                return True
+            self._send_json({
+                "ok": True,
+                "templates": comfy_templates.list_templates(media=media, task=task),
+            })
+            return True
+        if path == "/api/image/comfy_template":
+            from sources.imggen import comfy_templates
+            qs = parse_qs(urlsplit(self.path).query)
+            tid = (qs.get("id") or [""])[0]
+            tpl = comfy_templates.get_template(tid)
+            if tpl is None:
+                self._send_json({"ok": False, "message": "模板不存在"}, 404)
+            else:
+                self._send_json({"ok": True, "template": tpl})
             return True
         if path == "/api/config":
             cfg = app_config.load_config(force=True)
@@ -63,11 +93,17 @@ class ConfigApiMixin:
                     "vision_model_local": cfg.get("vision_model_local", ""),
                     "vision_local_base_url": cfg.get("vision_local_base_url", ""),
                     "vision_local_api_key": cfg.get("vision_local_api_key", ""),
-                    "image_provider": "dashscope",
+                    "image_provider": cfg.get("image_provider", "dashscope"),
                     "image_model": cfg.get("image_model", ""),
                     "image_edit_model": cfg.get("image_edit_model", ""),
                     "image_gen_timeout": cfg.get("image_gen_timeout", 300),
                     "image_edit_timeout": cfg.get("image_edit_timeout", 300),
+                    "image_comfy_base_url": cfg.get("image_comfy_base_url", ""),
+                    "image_comfy_template_t2i": cfg.get("image_comfy_template_t2i", ""),
+                    "image_comfy_template_i2i": cfg.get("image_comfy_template_i2i", ""),
+                    "image_comfy_enable_pe": bool(cfg.get("image_comfy_enable_pe", False)),
+                    "image_comfy_gen_timeout": cfg.get("image_comfy_gen_timeout", 300),
+                    "image_comfy_edit_timeout": cfg.get("image_comfy_edit_timeout", 300),
                     "video_provider": "dashscope",
                     "video_model": cfg.get("video_model", ""),
                     "video_gen_timeout": cfg.get("video_gen_timeout", 1800),
@@ -104,6 +140,17 @@ class ConfigApiMixin:
         else:
             return False
         return True
+
+    def _route_delete_config(self, path):
+        """DELETE /api/image/comfy_template?id=：删除用户模板（内置模板拒绝）。"""
+        if path != "/api/image/comfy_template":
+            return False
+        from sources.imggen import comfy_templates
+        qs = parse_qs(urlsplit(self.path).query)
+        ok, msg = comfy_templates.delete_template((qs.get("id") or [""])[0])
+        self._send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+        return True
+
     def _route_post_config(self, path, body):
         """POST /api/config：保存设置并立即生效（必要时热切换监听地址）"""
         if path == "/api/config/apply_api_key":
@@ -191,6 +238,73 @@ class ConfigApiMixin:
                 ok, msg, _existed = oss_client.create_bucket(cfg)
             self._send_json({"ok": ok, "message": msg})
             return True
+        if path == "/api/image/comfy_test":
+            from sources.imggen import comfy_client
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                payload = {}
+            url = str((payload or {}).get("base_url") or "").strip()
+            if not url:
+                url = app_config.get("image_comfy_base_url")
+            ok, msg = comfy_client.test_connection(url)
+            self._send_json({"ok": ok, "message": msg})
+            return True
+        if path == "/api/image/comfy_convert/clear":
+            _COMFY_CONVERT_PENDING.clear()
+            self._send_json({"ok": True})
+            return True
+        if path in ("/api/image/comfy_convert/upload",
+                    "/api/image/comfy_convert/export"):
+            from sources.imggen import comfy_templates
+            if path.endswith("/export"):
+                if not _COMFY_CONVERT_PENDING:
+                    self._send_json({"ok": False, "message": "请先上传 ComfyUI 工作流"}, 400)
+                    return True
+                try:
+                    payload = json.loads(body.decode("utf-8")) if body else {}
+                except Exception:
+                    payload = {}
+                task = str((payload or {}).get("task") or "").strip()
+                tpl = dict(_COMFY_CONVERT_PENDING)
+                if task in ("t2i", "i2i"):
+                    tpl["task"] = task
+                self._send_json({"ok": True, "template": tpl})
+                return True
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            tpl, err = comfy_templates.convert_api_graph(
+                payload.get("data"), payload.get("filename"))
+            if err:
+                self._send_json({"ok": False, "message": err}, 400)
+            else:
+                _COMFY_CONVERT_PENDING.clear()
+                _COMFY_CONVERT_PENDING.update(tpl)
+                self._send_json({"ok": True, "name": tpl["name"], "task": tpl["task"],
+                                 "nodes": len(tpl["graph"])})
+            return True
+        if path in ("/api/image/comfy_templates/import",
+                    "/api/image/comfy_templates/reset"):
+            from sources.imggen import comfy_templates
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            if path.endswith("/import"):
+                tpl, err = comfy_templates.import_template(payload)
+            else:
+                tpl, err = comfy_templates.reset_builtin_template(payload.get("id"))
+            if err:
+                self._send_json({"ok": False, "message": err}, 400)
+            else:
+                self._send_json({"ok": True, "template": tpl})
+            return True
         if path == "/api/config":
             # 保存设置并立即生效（重建 LLM/Tavily 客户端、清向量库缓存）
             try:
@@ -259,6 +373,24 @@ class ConfigApiMixin:
                 "image_edit_model": _pick("image_edit_model", ""),
                 "image_gen_timeout": _pick("image_gen_timeout", 300),
                 "image_edit_timeout": _pick("image_edit_timeout", 300),
+                "image_comfy_base_url": _pick(
+                    "image_comfy_base_url",
+                    app_config.DEFAULTS["image_comfy_base_url"]),
+                "image_comfy_template_t2i": _pick(
+                    "image_comfy_template_t2i",
+                    app_config.DEFAULTS["image_comfy_template_t2i"]),
+                "image_comfy_template_i2i": _pick(
+                    "image_comfy_template_i2i",
+                    app_config.DEFAULTS["image_comfy_template_i2i"]),
+                "image_comfy_enable_pe": _pick(
+                    "image_comfy_enable_pe",
+                    app_config.DEFAULTS["image_comfy_enable_pe"]),
+                "image_comfy_gen_timeout": _pick(
+                    "image_comfy_gen_timeout",
+                    app_config.DEFAULTS["image_comfy_gen_timeout"]),
+                "image_comfy_edit_timeout": _pick(
+                    "image_comfy_edit_timeout",
+                    app_config.DEFAULTS["image_comfy_edit_timeout"]),
                 "video_provider": "dashscope",
                 "video_model": _pick("video_model", app_config.DEFAULTS["video_model"]),
                 "video_gen_timeout": _pick("video_gen_timeout",
@@ -359,6 +491,12 @@ class ConfigApiMixin:
                 "image_edit_model": saved["image_edit_model"],
                 "image_gen_timeout": saved["image_gen_timeout"],
                 "image_edit_timeout": saved["image_edit_timeout"],
+                "image_comfy_base_url": saved["image_comfy_base_url"],
+                "image_comfy_template_t2i": saved["image_comfy_template_t2i"],
+                "image_comfy_template_i2i": saved["image_comfy_template_i2i"],
+                "image_comfy_enable_pe": bool(saved["image_comfy_enable_pe"]),
+                "image_comfy_gen_timeout": saved["image_comfy_gen_timeout"],
+                "image_comfy_edit_timeout": saved["image_comfy_edit_timeout"],
                 "video_provider": saved["video_provider"],
                 "video_model": saved["video_model"],
                 "video_gen_timeout": saved["video_gen_timeout"],

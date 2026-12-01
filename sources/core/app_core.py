@@ -118,21 +118,33 @@ def get_vision_config() -> dict:
 
 
 def get_image_config() -> dict:
-    """当前生效的图像生成连接配置：provider / model / edit_model / api_key。
+    """当前生效的图像生成连接配置。
 
-    图像生成仅支持 DashScope 云端（暂不支持本地部署）。
-    model 为空表示未启用文生图；edit_model 为空表示未设置图生图模型（不回退文生图模型）；
-    api_key 只取图像分组自己的 Key，为空即未设置（不复用大模型 Key）。
+    支持两种提供方：dashscope（云端）与 comfyui（局域网），由 image_provider 决定。
+    - dashscope：model / edit_model 为空表示未启用；api_key 只取图像分组自己的 Key，
+      为空即未设置（不复用大模型 Key）；
+    - comfyui：使用 comfy_base_url 与两个工作流模板文件名，不依赖模型名与 Key。
     每次调用直接读取最新配置快照，不做进程级缓存，便于配置热生效。
     """
     cfg = app_config.load_config()
+    provider = cfg.get("image_provider", "dashscope")
+    if provider == "comfyui":
+        gen_timeout = cfg.get("image_comfy_gen_timeout", 300)
+        edit_timeout = cfg.get("image_comfy_edit_timeout", 300)
+    else:
+        gen_timeout = cfg.get("image_gen_timeout", 300)
+        edit_timeout = cfg.get("image_edit_timeout", 300)
     return {
-        "provider": "dashscope",
+        "provider": provider,
         "model": cfg.get("image_model", ""),
         "edit_model": cfg.get("image_edit_model", ""),
         "api_key": cfg.get("image_dashscope_api_key", ""),
-        "gen_timeout": cfg.get("image_gen_timeout", 300),
-        "edit_timeout": cfg.get("image_edit_timeout", 300),
+        "gen_timeout": gen_timeout,
+        "edit_timeout": edit_timeout,
+        "comfy_base_url": cfg.get("image_comfy_base_url", ""),
+        "comfy_template_t2i": cfg.get("image_comfy_template_t2i", ""),
+        "comfy_template_i2i": cfg.get("image_comfy_template_i2i", ""),
+        "comfy_enable_pe": bool(cfg.get("image_comfy_enable_pe", False)),
     }
 
 

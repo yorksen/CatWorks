@@ -515,6 +515,19 @@ async function openSettings() {
     fillChoiceSelect(document.getElementById('cfgImgEditTimeout'),
                      j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
                      c.image_edit_timeout || 300, fmtImageTimeoutChoice);
+    document.getElementById('cfgImgProvider').value =
+      c.image_provider === 'comfyui' ? 'comfyui' : 'dashscope';
+    document.getElementById('cfgComfyBaseUrl').value = c.image_comfy_base_url || '';
+    document.getElementById('cfgComfyPE').value = c.image_comfy_enable_pe ? 'true' : 'false';
+    fillChoiceSelect(document.getElementById('cfgComfyGenTimeout'),
+                     j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
+                     c.image_comfy_gen_timeout || 300, fmtImageTimeoutChoice);
+    fillChoiceSelect(document.getElementById('cfgComfyEditTimeout'),
+                     j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
+                     c.image_comfy_edit_timeout || 300, fmtImageTimeoutChoice);
+    await refreshComfyTemplates(c.image_comfy_template_t2i || '',
+                                c.image_comfy_template_i2i || '');
+    syncImageProviderUI(c.image_provider);
     fillChoiceSelect(document.getElementById('cfgVideoSubmitTimeout'),
                      j.video_submit_timeout_choices || VIDEO_SUBMIT_TIMEOUT_CHOICES,
                      c.video_submit_timeout || 600, fmtImageTimeoutChoice);
@@ -552,7 +565,6 @@ async function openSettings() {
     document.getElementById('cfgVisionLocalModel').value = providerModel(c, 'vision', 'local');
     document.getElementById('cfgVisionBaseUrl').value = c.vision_local_base_url || '';
     document.getElementById('cfgVisionLocalKey').value = c.vision_local_api_key || '';
-    document.getElementById('cfgImgProvider').value = 'dashscope';
     document.getElementById('cfgVideoProvider').value = 'dashscope';
     document.getElementById('cfgSystemPrompt').value = c.system_prompt || '';
     // 采样温度：LLM（主+辅助共用）、Vision（仅 local 端点）
@@ -611,6 +623,12 @@ async function openSettings() {
       image_dashscope_api_key: '',
       image_gen_timeout: 300,
       image_edit_timeout: 300,
+      image_comfy_base_url: 'http://127.0.0.1:8188',
+      image_comfy_template_t2i: 'minimax_h3_image_t2i',
+      image_comfy_template_i2i: 'minimax_h3_image_edit',
+      image_comfy_enable_pe: false,
+      image_comfy_gen_timeout: 300,
+      image_comfy_edit_timeout: 300,
       video_provider: 'dashscope',
       video_model: 'wan3.0-video',
       video_dashscope_api_key: '',
@@ -719,7 +737,15 @@ async function resetToDefaultConfig() {
   document.getElementById('cfgVisionLocalModel').value = d.vision_model_local;
   document.getElementById('cfgVisionBaseUrl').value = d.vision_local_base_url;
   document.getElementById('cfgVisionLocalKey').value = d.vision_local_api_key;
-  document.getElementById('cfgImgProvider').value = 'dashscope';
+  document.getElementById('cfgImgProvider').value = d.image_provider;
+  document.getElementById('cfgComfyBaseUrl').value = d.image_comfy_base_url;
+  document.getElementById('cfgComfyPE').value = d.image_comfy_enable_pe ? 'true' : 'false';
+  fillChoiceSelect(document.getElementById('cfgComfyGenTimeout'),
+                   d.image_timeout_choices, d.image_comfy_gen_timeout, fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgComfyEditTimeout'),
+                   d.image_timeout_choices, d.image_comfy_edit_timeout, fmtImageTimeoutChoice);
+  refreshComfyTemplates(d.image_comfy_template_t2i, d.image_comfy_template_i2i);
+  syncImageProviderUI(d.image_provider);
   document.getElementById('cfgVideoProvider').value = 'dashscope';
   document.getElementById('cfgSystemPrompt').value = d.system_prompt;
   document.getElementById('cfgExposeNetwork').checked = !!d.expose_network;
@@ -774,6 +800,288 @@ function _refillEditModelSelect(newList) {
                   true, '（未设置）');
 }
 
+// ===== 图像提供方：DashScope 与 ComfyUI 字段互斥显隐 =====
+function syncImageProviderUI(provider) {
+  const p = provider || document.getElementById('cfgImgProvider').value;
+  const isComfy = p === 'comfyui';
+  document.getElementById('imgDashFields').hidden = isComfy;
+  document.getElementById('imgComfyFields').hidden = !isComfy;
+  syncDashscopeRequired();
+}
+
+// ===== ComfyUI 工作流模板：列表 / 下拉 / 导入 / 复制 / 恢复 / 删除 =====
+let _comfyTemplates = [];
+
+function _fillComfyTemplateSelect(sel, list, current) {
+  const currentId = String(current || '');
+  const items = (list || []).slice();
+  if (currentId && !items.some(t => t.id === currentId)) {
+    items.unshift({ id: currentId, name: currentId + '（缺失）', task: '' });
+  }
+  sel.innerHTML = '';
+  if (!items.length) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '未找到可用的 ComfyUI 模板';
+    sel.appendChild(opt);
+    return;
+  }
+  items.forEach(t => {
+    const opt = document.createElement('option');
+    opt.value = t.id;
+    opt.textContent = t.name + (t.source === 'builtin' ? '（内置）' : '');
+    sel.appendChild(opt);
+  });
+  const ids = items.map(t => t.id);
+  sel.value = currentId && ids.includes(currentId) ? currentId : ids[0];
+}
+
+function _comfyRefText(t) {
+  if (!t) return '';
+  if (!('reference' in t)) return '参考图能力：按模板已连接槽位';
+  if (t.reference === null) return '参考图：当前模板不支持';
+  const max = t.reference && t.reference.max;
+  return max ? ('参考图：最多 ' + max + ' 张') : '参考图能力：按模板已连接槽位';
+}
+
+function _renderComfyTemplateList(list) {
+  const box = document.getElementById('comfyTplList');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!list || !list.length) {
+    const p = document.createElement('div');
+    p.className = 'form-hint';
+    p.textContent = '暂无模板。点击「导入模板」选择 JSON 文件。';
+    box.appendChild(p);
+    return;
+  }
+  list.forEach(t => {
+    const row = document.createElement('div');
+    row.className = 'comfy-tpl-row' + (t.source === 'builtin' ? ' builtin' : '');
+    const info = document.createElement('div');
+    info.className = 'comfy-tpl-info';
+    info.textContent = t.name + '  ·  ' + (t.task || '') +
+      (t.source === 'builtin' ? '  ·  内置' : '  ·  用户') +
+      '  ·  ' + _comfyRefText(t);
+    const actions = document.createElement('div');
+    const makeBtn = (label, action) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'comfy-mini-btn' + (action === 'reset' ? ' danger' : '');
+      b.textContent = label;
+      b.dataset.action = action;
+      b.dataset.id = t.id;
+      b.dataset.name = t.name;
+      actions.appendChild(b);
+    };
+    if (t.source === 'builtin') {
+      makeBtn('还原', 'reset');
+      makeBtn('下载', 'download');
+      makeBtn('下载ComfyUI(API)模板', 'api');
+    } else {
+      makeBtn('删除', 'delete');
+      makeBtn('下载', 'download');
+      makeBtn('下载ComfyUI(API)模板', 'api');
+    }
+    row.appendChild(info);
+    row.appendChild(actions);
+    box.appendChild(row);
+  });
+}
+
+async function refreshComfyTemplates(t2i, i2i) {
+  const t2iSel = document.getElementById('cfgComfyT2i');
+  const i2iSel = document.getElementById('cfgComfyI2i');
+  if (!t2iSel || !i2iSel) return [];
+  const curT2i = t2i != null ? t2i : t2iSel.value;
+  const curI2i = i2i != null ? i2i : i2iSel.value;
+  try {
+    const r = await fetch('/api/image/comfy_templates');
+    const j = await r.json();
+    _comfyTemplates = j.templates || [];
+  } catch (e) {
+    _comfyTemplates = [];
+  }
+  _fillComfyTemplateSelect(t2iSel, _comfyTemplates.filter(t => t.task === 't2i'), curT2i);
+  _fillComfyTemplateSelect(i2iSel, _comfyTemplates.filter(t => t.task === 'i2i'), curI2i);
+  _renderComfyTemplateList(_comfyTemplates);
+  return _comfyTemplates;
+}
+
+async function _postComfyTemplate(path, payload) {
+  try {
+    const r = await fetch(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok) {
+      showToast(j.message || '操作失败', true);
+      return null;
+    }
+    return j.template || true;
+  } catch (e) {
+    showToast('操作失败：' + e.message, true);
+    return null;
+  }
+}
+
+// 下载：导出应用模板（含元数据），可再次导入
+async function downloadComfyTemplate(id, name) {
+  const tpl = await _fetchComfyTemplate(id);
+  if (!tpl) return;
+  delete tpl.source;
+  delete tpl.file;
+  await _saveJsonText(JSON.stringify(tpl, null, 2), _safeFileName(name || id) + '.json');
+}
+
+// 下载 ComfyUI(API) 模板：只导出纯节点图，ComfyUI 可直接打开
+async function downloadComfyApiTemplate(id, name) {
+  const tpl = await _fetchComfyTemplate(id);
+  if (!tpl || !tpl.graph) return;
+  await _saveJsonText(JSON.stringify(tpl.graph, null, 2),
+                      _safeFileName(name || id) + ' (ComfyUI API).json');
+}
+
+async function _fetchComfyTemplate(id) {
+  try {
+    const r = await fetch('/api/image/comfy_template?id=' + encodeURIComponent(id));
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok || !j.template) { showToast(j.message || '读取模板失败', true); return null; }
+    return j.template;
+  } catch (e) {
+    showToast('读取模板失败：' + e.message, true);
+    return null;
+  }
+}
+
+function _safeFileName(name) {
+  return String(name || 'template').replace(/[\\/:*?"<>|]+/g, '_');
+}
+
+// 保存 JSON：优先让用户选择保存位置，浏览器不支持时回退为普通下载
+async function _saveJsonText(text, filename) {
+  if (window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description: 'JSON 文件', accept: { 'application/json': ['.json'] } }],
+      });
+      const w = await handle.createWritable();
+      await w.write(new Blob([text], { type: 'application/json' }));
+      await w.close();
+      showToast('已导出');
+      return true;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return false;
+    }
+  }
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast('已导出');
+  return true;
+}
+
+// 导入：name / task / media 取自文件本身，校验失败由后端拒绝（不落盘）
+async function importComfyTemplateFile(file) {
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch (e) {
+    showToast('JSON 解析失败：' + e.message, true);
+    return;
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    showToast('模板文件格式不正确', true);
+    return;
+  }
+  const tpl = await _postComfyTemplate('/api/image/comfy_templates/import', data);
+  if (!tpl) return;
+  showToast('模板已导入：' + (tpl.name || ''));
+  await refreshComfyTemplates();
+}
+
+// 工作流模板转换：上传 ComfyUI API 工作流 → 服务端补全元数据 → 导出应用模板
+let comfyConvertReady = false;
+
+function _setComfyConvertFile(name) {
+  const row = document.getElementById('comfyConvertFileRow');
+  const label = document.getElementById('comfyConvertFileName');
+  label.textContent = name || '';
+  row.hidden = !name;
+}
+
+async function uploadComfyConvertFile(file) {
+  const saveBtn = document.getElementById('btnComfyConvertSave');
+  comfyConvertReady = false;
+  saveBtn.disabled = true;
+  _setComfyConvertFile('');
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch (e) {
+    showToast('JSON 解析失败：' + e.message, true);
+    await clearComfyConvertFile();
+    return;
+  }
+  try {
+    const r = await fetch('/api/image/comfy_convert/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: file.name, data: data }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok) {
+      showToast(j.message || '上传失败', true);
+      await clearComfyConvertFile();
+      return;
+    }
+    comfyConvertReady = true;
+    saveBtn.disabled = false;
+    document.getElementById('cfgComfyConvertTask').value = j.task === 'i2i' ? 'i2i' : 't2i';
+    _setComfyConvertFile(file.name);
+  } catch (e) {
+    showToast('上传失败：' + e.message, true);
+    await clearComfyConvertFile();
+  }
+}
+
+async function clearComfyConvertFile() {
+  try {
+    await fetch('/api/image/comfy_convert/clear', { method: 'POST' });
+  } catch (e) {
+    // 服务端清空失败不影响界面重置
+  }
+  comfyConvertReady = false;
+  document.getElementById('btnComfyConvertSave').disabled = true;
+  document.getElementById('cfgComfyConvertFile').value = '';
+  _setComfyConvertFile('');
+}
+
+async function saveConvertedTemplate() {
+  if (!comfyConvertReady) return;
+  try {
+    const task = document.getElementById('cfgComfyConvertTask').value;
+    const r = await fetch('/api/image/comfy_convert/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task: task }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok || !j.template) { showToast(j.message || '导出失败', true); return; }
+    await _saveJsonText(JSON.stringify(j.template, null, 2),
+                        _safeFileName(j.template.name) + '.json');
+  } catch (e) {
+    showToast('导出失败：' + e.message, true);
+  }
+}
+
 async function refreshModelLists(category) {
   const m = _MODEL_REFRESH_MAP[category] || _MODEL_REFRESH_MAP.llm;
   const btns = ['btnRefreshLlm', 'btnRefreshEmb', 'btnRefreshVision', 'btnRefreshImg', 'btnRefreshVideo']
@@ -805,6 +1113,98 @@ document.getElementById('btnRefreshEmb').addEventListener('click', () => refresh
 document.getElementById('btnRefreshVision').addEventListener('click', () => refreshModelLists('vision'));
 document.getElementById('btnRefreshImg').addEventListener('click', () => refreshModelLists('image'));
 document.getElementById('btnRefreshVideo').addEventListener('click', () => refreshModelLists('video'));
+
+// 图像提供方切换：DashScope / ComfyUI 字段互斥显示
+document.getElementById('cfgImgProvider').addEventListener('change', () => syncImageProviderUI());
+document.getElementById('btnComfyTest').addEventListener('click', async () => {
+  const url = document.getElementById('cfgComfyBaseUrl').value.trim();
+  try {
+    const r = await fetch('/api/image/comfy_test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base_url: url }),
+    });
+    const j = await r.json().catch(() => ({}));
+    showToast(j.message || (j.ok ? '连接成功' : '连接失败'), !j.ok);
+  } catch (e) {
+    showToast('连接测试失败：' + e.message, true);
+  }
+});
+document.getElementById('btnComfyImport').addEventListener('click', () => {
+  document.getElementById('cfgComfyTplFile').click();
+});
+
+// 手动安装模板（资源管理器拷贝到 Workspace/comfy_templates）后刷新下拉列表
+async function refreshComfyTemplateLists(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const list = await refreshComfyTemplates();
+    if (list.length) {
+      showToast('模板列表已刷新（共 ' + list.length + ' 个）');
+    } else {
+      showToast('未找到模板，请确认 Workspace/comfy_templates 目录中有模板文件', true);
+    }
+  } catch (e) {
+    showToast('刷新模板失败：' + e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+document.getElementById('btnComfyT2iRefresh').addEventListener('click',
+  (e) => refreshComfyTemplateLists(e.currentTarget));
+document.getElementById('btnComfyI2iRefresh').addEventListener('click',
+  (e) => refreshComfyTemplateLists(e.currentTarget));
+document.getElementById('cfgComfyTplFile').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  await importComfyTemplateFile(file);
+});
+document.getElementById('btnComfyConvertPick').addEventListener('click', () => {
+  document.getElementById('cfgComfyConvertFile').click();
+});
+document.getElementById('cfgComfyConvertFile').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (file) await uploadComfyConvertFile(file);
+});
+document.getElementById('btnComfyConvertSave').addEventListener('click', saveConvertedTemplate);
+document.getElementById('btnComfyConvertClear').addEventListener('click', clearComfyConvertFile);
+document.getElementById('comfyTplList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-action]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  const action = btn.dataset.action;
+  if (action === 'delete') {
+    if (!(await appConfirm('确定删除模板「' + id + '」吗？'))) return;
+    try {
+      const r = await fetch('/api/image/comfy_template?id=' + encodeURIComponent(id),
+                            { method: 'DELETE' });
+      const j = await r.json().catch(() => ({}));
+      if (!j.ok) { showToast(j.message || '删除失败', true); return; }
+      showToast('模板已删除');
+      await refreshComfyTemplates();
+    } catch (err) {
+      showToast('删除失败：' + err.message, true);
+    }
+    return;
+  }
+  if (action === 'download') {
+    await downloadComfyTemplate(id, btn.dataset.name || id);
+    return;
+  }
+  if (action === 'api') {
+    await downloadComfyApiTemplate(id, btn.dataset.name || id);
+    return;
+  }
+  if (action === 'reset') {
+    if (!(await appConfirm('还原会用应用内置版本覆盖模板「' + id +
+                           '」，你在该模板上的修改将丢失，确定继续吗？'))) return;
+    const tpl = await _postComfyTemplate('/api/image/comfy_templates/reset', { id: id });
+    if (!tpl) return;
+    showToast('已还原为内置版本');
+    await refreshComfyTemplates();
+  }
+});
 
 document.getElementById('settingsGear').addEventListener('click', openSettings);
 document.getElementById('aboutBtn').addEventListener('click', showAboutView);
@@ -886,6 +1286,7 @@ async function saveSettings(btn, closeAfter) {
   const llmProvider = document.getElementById('cfgLlmProvider').value;
   const embProvider = document.getElementById('cfgEmbProvider').value;
   const visionProvider = document.getElementById('cfgVisionProvider').value;
+  const imgProvider = document.getElementById('cfgImgProvider').value;
   const llmModel = llmProvider === 'local'
     ? document.getElementById('cfgLlmLocalModel').value.trim()
     : getModelValue(document.getElementById('cfgLlmModel'), document.getElementById('cfgLlmModelCustom'));
@@ -917,6 +1318,21 @@ async function saveSettings(btn, closeAfter) {
     if (prov === 'dashscope' && !document.getElementById(keyId).value.trim()) {
       markFieldError(document.getElementById(keyId));
       showToast('使用 DashScope 模型时必须填写 DashScope API Key', true);
+      return;
+    }
+  }
+  // ComfyUI：地址必填且必须是 http(s)，两个模板都要有可用选项
+  if (imgProvider === 'comfyui') {
+    const comfyUrl = document.getElementById('cfgComfyBaseUrl').value.trim();
+    if (!/^https?:\/\//i.test(comfyUrl)) {
+      markFieldError(document.getElementById('cfgComfyBaseUrl'));
+      showToast('请填写 ComfyUI 地址，例如 http://192.168.1.10:8188', true);
+      return;
+    }
+    if (!document.getElementById('cfgComfyT2i').value ||
+        !document.getElementById('cfgComfyI2i').value) {
+      markFieldError(document.getElementById('cfgComfyT2i'));
+      showToast('请先为文生图与图生图选择可用的工作流模板', true);
       return;
     }
   }
@@ -1025,12 +1441,18 @@ async function saveSettings(btn, closeAfter) {
     vision_model_local: visionLocalModel,
     vision_local_base_url: document.getElementById('cfgVisionBaseUrl').value.trim(),
     vision_local_api_key: document.getElementById('cfgVisionLocalKey').value.trim(),
-    image_provider: 'dashscope',
+    image_provider: document.getElementById('cfgImgProvider').value,
     image_model: imgModel,
     image_edit_model: imgEditModel,
     image_dashscope_api_key: document.getElementById('cfgImgDashKey').value.trim(),
     image_gen_timeout: parseInt(document.getElementById('cfgImgGenTimeout').value, 10) || 300,
     image_edit_timeout: parseInt(document.getElementById('cfgImgEditTimeout').value, 10) || 300,
+    image_comfy_base_url: document.getElementById('cfgComfyBaseUrl').value.trim(),
+    image_comfy_template_t2i: document.getElementById('cfgComfyT2i').value,
+    image_comfy_template_i2i: document.getElementById('cfgComfyI2i').value,
+    image_comfy_enable_pe: document.getElementById('cfgComfyPE').value === 'true',
+    image_comfy_gen_timeout: parseInt(document.getElementById('cfgComfyGenTimeout').value, 10) || 300,
+    image_comfy_edit_timeout: parseInt(document.getElementById('cfgComfyEditTimeout').value, 10) || 300,
     video_provider: 'dashscope',
     video_model: videoModel,
     video_dashscope_api_key: document.getElementById('cfgVideoDashKey').value.trim(),
