@@ -12,6 +12,17 @@
   let fitScale = 1;        // 打开时适应窗口的初始比例（"还原"目标）
   let scale = 1, tx = 0, ty = 0;
 
+  // 资产静态直出地址追加版本参数：同名图片被外部工具替换后，WebView 仍可能按
+  // 同一 URL 命中内存缓存，导致预览一直显示旧图（重启才恢复）。打开预览时强制
+  // 换一个 URL 取新内容；force=false 时尊重文档渲染阶段已带上的版本参数。
+  function cacheBustUrl(src, force) {
+    const s = String(src || '');
+    if (!s.startsWith('/assets/')) return s;
+    if (!force && /[?&]v=/.test(s)) return s;
+    const base = s.replace(/([?&])v=[^&]*/g, '$1').replace(/[?&]$/, '');
+    return base + (base.indexOf('?') >= 0 ? '&' : '?') + 'v=' + Date.now();
+  }
+
   function applyTransform() {
     if (!content) return;
     // 平移边界约束：图片小于视口时强制居中；大于视口时边缘最多贴到视口边缘，
@@ -81,7 +92,9 @@
       if (!w || !h) return;  // 图片尚未加载完成
       natW = w; natH = h;
       node = new Image();
-      node.src = el.currentSrc || el.src;
+      // 离屏 probe（openImageViewer）已带一次性版本参数，避免重复取图
+      node.src = cacheBustUrl(el.currentSrc || el.src,
+        !(el.dataset && el.dataset.busted === '1'));
       node.alt = el.alt || '';
       node.draggable = false;
     } else {  // SVG（Mermaid 图表）：克隆节点，矢量缩放不糊
@@ -206,7 +219,8 @@
     probe.onload = function () { openViewer(probe); };
     probe.onerror = function () {};
     probe.alt = alt || '';
-    probe.src = src;
+    probe.dataset.busted = '1';
+    probe.src = cacheBustUrl(src, true);
   };
 
   // ===== 音频/视频播放遮罩（聊天附件与资产列表双击共用） =====

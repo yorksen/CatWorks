@@ -21,14 +21,20 @@ function renderMarkdown(src, baseDir) {
   // 资产路由 URL：逐段「先解码再编码」。md 引用可能已按 URL 规范编码（写入侧
   // 空格→%20、括号→%28/%29），也可能为历史裸空格/中文引用；统一解码后按段编码，
   // 服务端 unquote 一次即还原为磁盘路径。解码失败（孤立 % 等）按原段编码。
-  const assetUrl = path => {
+  const assetUrl = (path, bust) => {
     if (!currentSessionId) return path;
     const enc = seg => {
       try { seg = decodeURIComponent(seg); } catch (_e) { /* 原样 */ }
       return encodeURIComponent(seg);
     };
-    return '/assets/' + encodeURIComponent(currentSessionId) + '/'
+    const url = '/assets/' + encodeURIComponent(currentSessionId) + '/'
       + String(path).trim().split('/').map(enc).join('/');
+    // 图片追加当前资产 checksum 作为版本参数：外部工具同名替换后立即换 URL，
+    // 避免 WebView 复用内存缓存里的旧图（文档链接不需要，保持干净）。
+    if (!bust) return url;
+    const ver = (typeof window.assetCacheVersion === 'function')
+      ? window.assetCacheVersion() : '';
+    return ver ? url + '?v=' + encodeURIComponent(ver) : url;
   };
   // 把相对路径按 baseDir 解析成资产根内的相对路径（支持 ./ 与 ../）
   const resolvePath = p => {
@@ -52,8 +58,8 @@ function renderMarkdown(src, baseDir) {
       if (!isAssetPath(url)) return '<img src="' + url + '" alt="' + esc(alt) + '" loading="lazy">';
       // 主路径按 md 所在目录解析；文档未按该目录组织图片时（历史资产），
       // 由 data-fallback 回退到资产根相对路径，避免旧文档图片失效
-      const primary = assetUrl(resolvePath(url));
-      const fb = assetUrl(url);
+      const primary = assetUrl(resolvePath(url), true);
+      const fb = assetUrl(url, true);
       const attr = fb === primary ? '' : ' data-fallback="' + fb + '"';
       return '<img src="' + primary + '" alt="' + esc(alt) + '" loading="lazy"' + attr + '>';
     })

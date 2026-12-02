@@ -9,6 +9,7 @@ from io import BytesIO
 
 import pytest
 
+from sources.core.paths import STATIC_DIR
 from sources.webui import api_pages
 
 
@@ -73,6 +74,24 @@ def test_replaced_same_name_asset_returns_new_bytes(pages_env):
     assert second.status == 200
     assert second.body == b"NEW-IMAGE-CONTENT"
     assert second.headers_sent["ETag"] != old_etag
+
+
+def test_frontend_busts_asset_image_cache_on_open():
+    """双击资产图片打开预览时换版本 URL，避免 WebView 内存缓存一直显示旧图。"""
+    js = (STATIC_DIR / "imgviewer.js").read_text(encoding="utf-8")
+    assert "function cacheBustUrl(src, force)" in js
+    assert "probe.src = cacheBustUrl(src, true);" in js
+    assert "node.src = cacheBustUrl(el.currentSrc || el.src," in js
+
+
+def test_doc_view_versions_asset_images_by_checksum():
+    """文档内嵌图片按资产 checksum 追加版本参数，同名替换后立即换 URL。"""
+    view = (STATIC_DIR / "doc-view.js").read_text(encoding="utf-8")
+    assert "window.assetCacheVersion" in view
+    assert "assetUrl(resolvePath(url), true)" in view
+    assert "assetUrl(url, true)" in view
+    sidebar = (STATIC_DIR / "assets-sidebar.js").read_text(encoding="utf-8")
+    assert "window.assetCacheVersion = function" in sidebar
 
 
 def test_unchanged_asset_revalidates_with_304(pages_env):
