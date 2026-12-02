@@ -302,11 +302,11 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
   - `status`：队列剩余数量写入 `queue`，未开始时 `stage=queued`；
   - `execution_error` / `execution_interrupted`：立即结束并映射为失败。
   事件带 `prompt_id` 时按当前任务过滤，忽略其他任务。
-- **进度环 + 秒数**：进度元素始终显示圆环与「已用时 N 秒」。
+- **进度环 + 秒数**：进度元素始终显示圆环与「已用时 N 秒（M 分钟）」。
   - `percent` 非空：圆环按百分比推进，中心显示 `N%`，下方显示已用时；
   - `percent` 为空（排队、加载模型、非采样节点）：圆环不定态旋转，隐藏百分比，
     仍显示已用时；
-  - 完成后原地替换为「生成完成（耗时 N 秒）」，失败替换为错误文案。
+  - 完成后原地替换为「生成完成，耗时 N 秒（M 分钟）」，失败替换为错误文案。
 - **回传链路**：新增 `sources/imggen/progress.py`，复用
   `sources/video/progress.py` 的注册表实现，用 `<sid>#image` 作为隔离键，避免同会话
   视频/图片任务互相覆盖。`tools.py` 在调用前 `begin`、通过 `on_progress` 回调
