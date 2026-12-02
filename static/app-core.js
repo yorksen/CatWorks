@@ -1232,6 +1232,11 @@ function _videoProgressPercent(p) {
   return typeof p.percent === 'number'
     ? Math.max(0, Math.min(100, p.percent)) : null;
 }
+// 耗时统一格式：保留秒数并附换算分钟（1 位小数），便于直观判断长任务
+function _elapsedText(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  return s + ' 秒（' + (Math.round(s / 6) / 10) + ' 分钟）';
+}
 function _videoProgressText(p, localSec) {
   const stage = (p && p.stage) || '';
   const sec = (p && typeof p.elapsed === 'number' && p.elapsed > 0) ? p.elapsed : localSec;
@@ -1243,12 +1248,12 @@ function _videoProgressText(p, localSec) {
   }
   if (stage === 'sampling' || stage === 'polling') {
     return (p.task_status === 'PENDING' ? '视频任务排队中' : '正在生成视频')
-      + '… 已用时 ' + sec + ' 秒';
+      + '… 已用时 ' + _elapsedText(sec);
   }
   if (stage === 'queued') {
-    return '视频任务排队中… 已用时 ' + sec + ' 秒';
+    return '视频任务排队中… 已用时 ' + _elapsedText(sec);
   }
-  return '正在提交视频生成任务… 已用时 ' + sec + ' 秒';
+  return '正在提交视频生成任务… 已用时 ' + _elapsedText(sec);
 }
 function _videoProgressDetail(p) {
   if (!p || p.stage !== 'downloading') return '';
@@ -1337,7 +1342,8 @@ function _finishVideoProgress(rec, ev) {
   if (elapsed == null) { entry.el.remove(); return; }
   const ok = !!(ev.metadata && Array.isArray(ev.metadata.videos) && ev.metadata.videos.length);
   entry.el.className = 'msg-image-elapsed' + (ok ? '' : ' failed');
-  entry.el.textContent = '视频生成' + (ok ? '完成' : '失败') + '（耗时 ' + elapsed + ' 秒）';
+  entry.el.textContent = '视频生成' + (ok ? '完成' : '失败')
+    + '，耗时 ' + _elapsedText(elapsed);
 }
 
 // 进度圈：图像工具调用期间在气泡内展示百分比圆环 + 已用秒数。
@@ -1347,7 +1353,7 @@ function _imgProgressText(tool, sec, last) {
   const queue = last && last.stage === 'queued' ? Number(last.queue || 0) : 0;
   const head = queue > 0 ? '正在排队（前面 ' + queue + ' 个任务）' : action;
   const extra = sec >= 30 ? '，图片生成通常需要数分钟' : '';
-  return head + '… 已用时 ' + sec + ' 秒' + extra;
+  return head + '… 已用时 ' + _elapsedText(sec) + extra;
 }
 function _pollImageProgress(entry) {
   if (!entry.alive || entry.sid == null) return;
@@ -1363,7 +1369,7 @@ function _pollImageProgress(entry) {
 // 完成后的静态耗时行（保留在聊天区，随事件持久化，恢复会话后仍可见）
 function _imgElapsedText(tool, sec, ok) {
   const action = tool === 'edit_image' ? '图片编辑' : '图片生成';
-  return action + (ok ? '完成' : '失败') + '（耗时 ' + sec + ' 秒）';
+  return action + (ok ? '完成' : '失败') + '，耗时 ' + _elapsedText(sec);
 }
 function _startImageProgress(rec, tool, startAt) {
   const el = document.createElement('div');
