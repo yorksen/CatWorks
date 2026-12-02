@@ -151,19 +151,32 @@ def get_image_config() -> dict:
 def get_video_config() -> dict:
     """当前生效的视频生成连接配置：provider / model / api_key / timeout。
 
-    视频生成仅支持 DashScope 云端；model 为空表示未启用；api_key 只取视频分组
-    自己的 Key，为空即未设置（不复用大模型或图像 Key）。timeout 为「视频生成最大
-    等待时间」（秒），只约束提交到任务成功，不含下载耗时。
+    支持两种提供方：dashscope（云端）与 comfyui（局域网），由 video_provider 决定。
+    - dashscope：model 为空表示未启用；api_key 只取视频分组自己的 Key，为空即未设置
+      （不复用大模型或图像 Key）；timeout 为「视频生成最大等待时间」（秒），只约束
+      提交到任务成功，不含下载耗时。
+    - comfyui：使用 video_comfy_base_url 与三套视频模板，不依赖模型名与 Key；
+      超时取 ComfyUI 自己的档位。
     每次调用直接读取最新配置快照，不做进程级缓存，便于配置热生效。
     """
     cfg = app_config.load_config()
+    provider = cfg.get("video_provider", "dashscope")
+    if provider == "comfyui":
+        timeout = cfg.get("video_comfy_gen_timeout", 1800)
+        submit_timeout = cfg.get("video_comfy_submit_timeout", 60)
+    else:
+        timeout = cfg.get("video_gen_timeout", 1800)
+        submit_timeout = cfg.get("video_submit_timeout", 600)
     return {
-        "provider": "dashscope",
+        "provider": provider,
         "model": cfg.get("video_model", ""),
         "api_key": cfg.get("video_dashscope_api_key", ""),
-        "timeout": cfg.get("video_gen_timeout", 1800),
-        # 提交阶段 HTTP 超时（秒），默认 600；参考图多、payload 大时需适当调大
-        "submit_timeout": cfg.get("video_submit_timeout", 600),
+        "timeout": timeout,
+        "submit_timeout": submit_timeout,
+        "comfy_base_url": cfg.get("video_comfy_base_url", ""),
+        "comfy_template_t2v": cfg.get("video_comfy_template_t2v", ""),
+        "comfy_template_fl2v": cfg.get("video_comfy_template_fl2v", ""),
+        "comfy_template_ref2v": cfg.get("video_comfy_template_ref2v", ""),
         # 0 表示跟随当前模型画像的音频上限；5/10/15 为手动指定
         "audio_split_seconds": cfg.get("audio_split_seconds", 0),
     }

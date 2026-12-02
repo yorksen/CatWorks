@@ -257,12 +257,63 @@ def test_ws_reporter_parses_progress_events(monkeypatch):
 
 
 def test_poll_timeout_without_request(monkeypatch):
-    called = {"n": 0}
-    monkeypatch.setattr(cc, "_request", lambda *a, **k: called.__setitem__("n", 1))
+    called = {"request": 0, "terminate": 0}
+    monkeypatch.setattr(cc, "_request", lambda *a, **k: called.__setitem__("request", 1))
+    monkeypatch.setattr(cc, "_terminate_prompt",
+                        lambda *a, **k: called.__setitem__("terminate", 1))
     with pytest.raises(ComfyError) as ei:
         cc._poll("http://x:8188", "pid", time.monotonic() - 1)
     assert "超时" in str(ei.value)
-    assert called["n"] == 0
+    assert called["request"] == 0
+    assert called["terminate"] == 1  # 超时必须尝试终止远程任务
+
+
+def _queue_response(items_running=(), items_pending=()):
+    class _Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"queue_running": list(items_running),
+                    "queue_pending": list(items_pending)}
+    return _Resp()
+
+
+def test_terminate_prompt_deletes_pending(monkeypatch):
+    """排队中的超时任务：从 /queue 删除，不发送 interrupt。"""
+    calls = []
+    monkeypatch.setattr(cc, "_request", lambda m, url, **k: (
+        calls.append((m, url, k.get("json")))
+        or _queue_response(items_pending=[[1, "pid", {}, {}, []]])))
+    interrupted = []
+    monkeypatch.setattr(cc, "interrupt", lambda *a, **k: interrupted.append(a))
+    cc._terminate_prompt("http://x:8188", "pid")
+    assert calls[1][0] == "POST" and calls[1][1].endswith("/queue")
+    assert calls[1][2] == {"delete": ["pid"]}
+    assert interrupted == []
+
+
+def test_terminate_prompt_interrupts_running(monkeypatch):
+    """运行中的超时任务：确认命中后调用 interrupt。"""
+    monkeypatch.setattr(cc, "_request", lambda *a, **k: _queue_response(
+        items_running=[[3, "pid", {}, {}, []]]))
+    interrupted = []
+    monkeypatch.setattr(cc, "interrupt", lambda *a, **k: interrupted.append(a))
+    cc._terminate_prompt("http://x:8188", "pid")
+    assert len(interrupted) == 1
+
+
+def test_terminate_prompt_ignores_finished_or_foreign(monkeypatch):
+    """不在队列（已结束）或不是本任务时，不删除也不中断。"""
+    calls = []
+    monkeypatch.setattr(cc, "_request", lambda m, url, **k: (
+        calls.append((m, url)) or _queue_response(
+            items_running=[[1, "other", {}, {}, []]])))
+    interrupted = []
+    monkeypatch.setattr(cc, "interrupt", lambda *a, **k: interrupted.append(a))
+    cc._terminate_prompt("http://x:8188", "pid")
+    assert len(calls) == 1  # 只有 GET /queue
+    assert interrupted == []
 
 
 def _png(width, height):

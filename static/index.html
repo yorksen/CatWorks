@@ -632,42 +632,128 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         </div>
         <div class="settings-card">
           <h2>视频生成模型</h2>
-          <p class="card-sub">文生视频、图生视频与参考音频成片共用此模型配置，暂不支持本地部署。</p>
+          <p class="card-sub">可选择 DashScope 云端或局域网 ComfyUI；视频编辑/延长固定使用 DashScope。</p>
           <div class="form-row">
             <label for="cfgVideoProvider">提供方</label>
             <select id="cfgVideoProvider">
               <option value="dashscope">DashScope 云端</option>
+              <option value="comfyui">局域网 ComfyUI</option>
             </select>
           </div>
-          <div class="form-row" id="videoModelRow">
-            <div class="label-row">
-              <label for="cfgVideoModel">模型名称</label>
-              <button type="button" class="model-refresh-btn" id="btnRefreshVideo"
-                      title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
+          <div id="videoDashFields">
+            <div class="form-row" id="videoModelRow">
+              <div class="label-row">
+                <label for="cfgVideoModel">模型名称</label>
+                <button type="button" class="model-refresh-btn" id="btnRefreshVideo"
+                        title="从 DashScope 获取最新可用模型列表" aria-label="刷新模型列表">⟳</button>
+              </div>
+              <select id="cfgVideoModel"></select>
+              <input type="text" id="cfgVideoModelCustom" class="model-custom-input" autocomplete="off"
+                     placeholder="自定义模型名称，例如 wan3.0-video" style="display:none;">
             </div>
-            <select id="cfgVideoModel"></select>
-            <input type="text" id="cfgVideoModelCustom" class="model-custom-input" autocomplete="off"
-                   placeholder="自定义模型名称，例如 wan3.0-video" style="display:none;">
-          </div>
-          <div class="form-row" id="videoDashKeyRow">
-            <label for="cfgVideoDashKey" class="key-label">DashScope API Key</label>
-            <input type="password" id="cfgVideoDashKey" autocomplete="off" placeholder="sk-...">
-            <div class="form-hint">没有密钥？
-              <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+            <div class="form-row" id="videoDashKeyRow">
+              <label for="cfgVideoDashKey" class="key-label">DashScope API Key</label>
+              <input type="password" id="cfgVideoDashKey" autocomplete="off" placeholder="sk-...">
+              <div class="form-hint">没有密钥？
+                <a href="https://bailian.console.aliyun.com/?apiKey=1#/api-key" target="_blank" rel="noopener noreferrer">前往阿里云百炼申请 DashScope API Key ↗</a>
+              </div>
+            </div>
+            <div class="form-row">
+              <label for="cfgVideoSubmitTimeout">视频任务提交超时</label>
+              <select id="cfgVideoSubmitTimeout"></select>
+              <div class="form-hint">提交视频生成任务时的 HTTP 超时（参考图多、payload 大时需适当调大）。</div>
+            </div>
+            <div class="form-row">
+              <label for="cfgVideoTimeout">视频生成最大等待时间</label>
+              <select id="cfgVideoTimeout"></select>
+            </div>
+            <div class="form-row">
+              <label for="cfgAudioSplitSeconds">音频切分长度</label>
+              <select id="cfgAudioSplitSeconds"></select>
             </div>
           </div>
-          <div class="form-row">
-            <label for="cfgVideoSubmitTimeout">视频任务提交超时</label>
-            <select id="cfgVideoSubmitTimeout"></select>
-            <div class="form-hint">提交视频生成任务时的 HTTP 超时（参考图多、payload 大时需适当调大）。</div>
-          </div>
-          <div class="form-row">
-            <label for="cfgVideoTimeout">视频生成最大等待时间</label>
-            <select id="cfgVideoTimeout"></select>
-          </div>
-          <div class="form-row">
-            <label for="cfgAudioSplitSeconds">音频切分长度</label>
-            <select id="cfgAudioSplitSeconds"></select>
+          <div id="videoComfyFields" hidden>
+            <div class="form-row">
+              <label for="cfgVideoComfyBaseUrl">ComfyUI 地址</label>
+              <div class="comfy-url-row">
+                <input type="text" id="cfgVideoComfyBaseUrl" autocomplete="off"
+                       placeholder="http://192.168.1.10:8188">
+                <button type="button" class="comfy-mini-btn" id="btnVideoComfyTest">测试连接</button>
+              </div>
+              <div class="form-hint">视频 ComfyUI 地址独立于生图，默认端口 8188。</div>
+            </div>
+            <div class="form-row">
+              <div class="label-row">
+                <label for="cfgVideoComfyT2v">文生视频模板</label>
+                <button type="button" class="model-refresh-btn" id="btnVideoComfyT2vRefresh"
+                        title="重新扫描 Workspace/comfy_templates 目录" aria-label="刷新模板列表">⟳</button>
+              </div>
+              <select id="cfgVideoComfyT2v"></select>
+            </div>
+            <div class="form-row">
+              <div class="label-row">
+                <label for="cfgVideoComfyFl2v">首尾帧生视频模板</label>
+                <button type="button" class="model-refresh-btn" id="btnVideoComfyFl2vRefresh"
+                        title="重新扫描 Workspace/comfy_templates 目录" aria-label="刷新模板列表">⟳</button>
+              </div>
+              <select id="cfgVideoComfyFl2v"></select>
+            </div>
+            <div class="form-row">
+              <div class="label-row">
+                <label for="cfgVideoComfyRef2v">参考图生视频模板</label>
+                <button type="button" class="model-refresh-btn" id="btnVideoComfyRef2vRefresh"
+                        title="重新扫描 Workspace/comfy_templates 目录" aria-label="刷新模板列表">⟳</button>
+              </div>
+              <select id="cfgVideoComfyRef2v"></select>
+            </div>
+            <div class="form-row">
+              <label for="cfgVideoComfyGenTimeout">视频生成最大等待时间</label>
+              <select id="cfgVideoComfyGenTimeout"></select>
+            </div>
+            <div class="form-row">
+              <label for="cfgVideoComfySubmitTimeout">视频任务提交超时</label>
+              <select id="cfgVideoComfySubmitTimeout"></select>
+            </div>
+            <details class="comfy-tpl-manager">
+              <summary>视频工作流模板管理</summary>
+              <div id="videoComfyTplList" class="comfy-tpl-list"></div>
+              <div class="form-row">
+                <label></label>
+                <div>
+                  <button type="button" class="comfy-mini-btn" id="btnVideoComfyImport">导入模板</button>
+                  <input type="file" id="cfgVideoComfyTplFile" accept=".json,application/json" hidden>
+                </div>
+              </div>
+            </details>
+            <details class="comfy-tpl-manager">
+              <summary>视频工作流模板转换</summary>
+              <div class="form-hint comfy-convert-hint">
+                通过该工具可把 ComfyUI 导出的 API 格式视频工作流转换为应用模板。操作步骤如下：<br>
+                1. 通过“上传ComfyUI(API)模板”选择待导入的 ComfyUI(API) 标准工作流模板；<br>
+                2. 点击“转换并下载”按钮获取转换后的猫工坊专用视频模板；<br>
+                3. 补充专用模板内各“待用户填写”字段的取值后，通过工作流模板管理功能导入该专用模板。注意这些字段均为数值类型，请去掉取值前后的双引号。
+              </div>
+              <div class="form-row">
+                <label for="cfgVideoComfyConvertTask">任务类型</label>
+                <select id="cfgVideoComfyConvertTask">
+                  <option value="t2v">文生视频（t2v）</option>
+                  <option value="fl2v">首尾帧生视频（fl2v）</option>
+                  <option value="ref2v">参考图生视频（ref2v）</option>
+                </select>
+              </div>
+              <div class="comfy-convert-file" id="videoComfyConvertFileRow" hidden>
+                <span class="comfy-convert-file-label">上传文件</span>
+                <div class="comfy-convert-file-line">
+                  <span class="comfy-convert-file-name" id="videoComfyConvertFileName"></span>
+                  <button type="button" class="comfy-link" id="btnVideoComfyConvertClear">删除</button>
+                </div>
+              </div>
+              <div class="comfy-url-row">
+                <button type="button" class="comfy-mini-btn" id="btnVideoComfyConvertPick">上传ComfyUI(API)模板</button>
+                <button type="button" class="comfy-mini-btn" id="btnVideoComfyConvertSave" disabled>转换并下载</button>
+              </div>
+              <input type="file" id="cfgVideoComfyConvertFile" accept=".json,application/json" hidden>
+            </details>
           </div>
         </div>
       </div>

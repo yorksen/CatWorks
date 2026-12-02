@@ -118,6 +118,8 @@ function fmtTokenChoice(v) {
 const IMAGE_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1500, 1800];
 const VIDEO_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1800, 2700, 3600, 4500, 5400, 6300, 7200];
 const VIDEO_SUBMIT_TIMEOUT_CHOICES = [300, 600, 900, 1200, 1800];
+// ComfyUI 视频任务提交超时（秒）：上传素材 + 提交工作流，档位更短
+const VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES = [30, 60, 120, 300];
 function fmtImageTimeoutChoice(v) {
   return (Number(v) / 60) + ' 分钟';
 }
@@ -474,6 +476,8 @@ async function openSettings() {
   fillChoiceSelect(document.getElementById('cfgImgEditTimeout'), IMAGE_TIMEOUT_CHOICES, 300, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgVideoSubmitTimeout'), VIDEO_SUBMIT_TIMEOUT_CHOICES, 600, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgVideoTimeout'), VIDEO_TIMEOUT_CHOICES, 1800, fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgVideoComfyGenTimeout'), VIDEO_TIMEOUT_CHOICES, 1800, fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgVideoComfySubmitTimeout'), VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES, 60, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'), AUDIO_SPLIT_CHOICES, 0, fmtAudioSplitChoice);
   // 语音阅读：先置默认值，避免加载失败时残留旧输入
   document.getElementById('cfgTtsEngine').value = 'edge';
@@ -528,6 +532,20 @@ async function openSettings() {
     await refreshComfyTemplates(c.image_comfy_template_t2i || '',
                                 c.image_comfy_template_i2i || '');
     syncImageProviderUI(c.image_provider);
+    document.getElementById('cfgVideoProvider').value =
+      c.video_provider === 'comfyui' ? 'comfyui' : 'dashscope';
+    document.getElementById('cfgVideoComfyBaseUrl').value =
+      c.video_comfy_base_url || '';
+    fillChoiceSelect(document.getElementById('cfgVideoComfyGenTimeout'),
+                     j.video_comfy_gen_timeout_choices || VIDEO_TIMEOUT_CHOICES,
+                     c.video_comfy_gen_timeout || 1800, fmtImageTimeoutChoice);
+    fillChoiceSelect(document.getElementById('cfgVideoComfySubmitTimeout'),
+                     j.video_comfy_submit_timeout_choices || VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES,
+                     c.video_comfy_submit_timeout || 60, fmtImageTimeoutChoice);
+    await refreshVideoComfyTemplates(c.video_comfy_template_t2v || '',
+                                     c.video_comfy_template_fl2v || '',
+                                     c.video_comfy_template_ref2v || '');
+    syncVideoProviderUI(c.video_provider);
     fillChoiceSelect(document.getElementById('cfgVideoSubmitTimeout'),
                      j.video_submit_timeout_choices || VIDEO_SUBMIT_TIMEOUT_CHOICES,
                      c.video_submit_timeout || 600, fmtImageTimeoutChoice);
@@ -565,7 +583,6 @@ async function openSettings() {
     document.getElementById('cfgVisionLocalModel').value = providerModel(c, 'vision', 'local');
     document.getElementById('cfgVisionBaseUrl').value = c.vision_local_base_url || '';
     document.getElementById('cfgVisionLocalKey').value = c.vision_local_api_key || '';
-    document.getElementById('cfgVideoProvider').value = 'dashscope';
     document.getElementById('cfgSystemPrompt').value = c.system_prompt || '';
     // 采样温度：LLM（主+辅助共用）、Vision（仅 local 端点）
     fillChoiceSelect(document.getElementById('cfgLlmTemperature'),
@@ -634,6 +651,12 @@ async function openSettings() {
       video_dashscope_api_key: '',
       video_gen_timeout: 1800,
       video_submit_timeout: 600,
+      video_comfy_base_url: 'http://127.0.0.1:8188',
+      video_comfy_template_t2v: 'minimax_h3_video_t2v',
+      video_comfy_template_fl2v: 'minimax_h3_video_fl2v',
+      video_comfy_template_ref2v: 'minimax_h3_video_ref2v',
+      video_comfy_gen_timeout: 1800,
+      video_comfy_submit_timeout: 60,
       audio_split_seconds: 0,
       tts_engine: 'edge',
       tts_voice: 'zh-CN-XiaoxiaoNeural',
@@ -661,6 +684,8 @@ async function openSettings() {
       image_timeout_choices: j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
       video_timeout_choices: j.video_timeout_choices || VIDEO_TIMEOUT_CHOICES,
       video_submit_timeout_choices: j.video_submit_timeout_choices || VIDEO_SUBMIT_TIMEOUT_CHOICES,
+      video_comfy_gen_timeout_choices: j.video_comfy_gen_timeout_choices || VIDEO_TIMEOUT_CHOICES,
+      video_comfy_submit_timeout_choices: j.video_comfy_submit_timeout_choices || VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES,
       audio_split_seconds_choices: j.audio_split_seconds_choices || AUDIO_SPLIT_CHOICES,
       rebuild_worker_choices: j.rebuild_worker_choices || [],
       agent_max_turns_choices: j.agent_max_turns_choices || [],
@@ -711,6 +736,12 @@ async function resetToDefaultConfig() {
                    d.video_submit_timeout_choices, d.video_submit_timeout, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgVideoTimeout'),
                    d.video_timeout_choices, d.video_gen_timeout, fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgVideoComfyGenTimeout'),
+                   d.video_comfy_gen_timeout_choices, d.video_comfy_gen_timeout,
+                   fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgVideoComfySubmitTimeout'),
+                   d.video_comfy_submit_timeout_choices, d.video_comfy_submit_timeout,
+                   fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'),
                    d.audio_split_seconds_choices, d.audio_split_seconds, fmtAudioSplitChoice);
   document.getElementById('cfgTtsEngine').value = d.tts_engine;
@@ -746,7 +777,12 @@ async function resetToDefaultConfig() {
                    d.image_timeout_choices, d.image_comfy_edit_timeout, fmtImageTimeoutChoice);
   refreshComfyTemplates(d.image_comfy_template_t2i, d.image_comfy_template_i2i);
   syncImageProviderUI(d.image_provider);
-  document.getElementById('cfgVideoProvider').value = 'dashscope';
+  document.getElementById('cfgVideoProvider').value = d.video_provider;
+  document.getElementById('cfgVideoComfyBaseUrl').value = d.video_comfy_base_url;
+  refreshVideoComfyTemplates(d.video_comfy_template_t2v,
+                             d.video_comfy_template_fl2v,
+                             d.video_comfy_template_ref2v);
+  syncVideoProviderUI(d.video_provider);
   document.getElementById('cfgSystemPrompt').value = d.system_prompt;
   document.getElementById('cfgExposeNetwork').checked = !!d.expose_network;
   document.getElementById('cfgThreshold').value = String(d.retrieval_threshold != null ? d.retrieval_threshold : 0.3);
@@ -809,6 +845,15 @@ function syncImageProviderUI(provider) {
   syncDashscopeRequired();
 }
 
+// ===== 视频提供方：DashScope 与 ComfyUI 字段互斥显隐 =====
+function syncVideoProviderUI(provider) {
+  const p = provider || document.getElementById('cfgVideoProvider').value;
+  const isComfy = p === 'comfyui';
+  document.getElementById('videoDashFields').hidden = isComfy;
+  document.getElementById('videoComfyFields').hidden = !isComfy;
+  syncDashscopeRequired();
+}
+
 // ===== ComfyUI 工作流模板：列表 / 下拉 / 导入 / 复制 / 恢复 / 删除 =====
 let _comfyTemplates = [];
 
@@ -844,8 +889,15 @@ function _comfyRefText(t) {
   return max ? ('参考图：最多 ' + max + ' 张') : '参考图能力：按模板已连接槽位';
 }
 
-function _renderComfyTemplateList(list) {
-  const box = document.getElementById('comfyTplList');
+function _comfyAudioText(t) {
+  if (!t || t.media !== 'video') return '';
+  if (!('audio' in t) || t.audio === null) return '参考音频：不支持';
+  const max = t.audio && t.audio.max;
+  return max ? ('参考音频：最多 ' + max + ' 段') : '参考音频：按模板已连接槽位';
+}
+
+function _renderComfyTemplateList(list, boxId) {
+  const box = document.getElementById(boxId || 'comfyTplList');
   if (!box) return;
   box.innerHTML = '';
   if (!list || !list.length) {
@@ -862,7 +914,8 @@ function _renderComfyTemplateList(list) {
     info.className = 'comfy-tpl-info';
     info.textContent = t.name + '  ·  ' + (t.task || '') +
       (t.source === 'builtin' ? '  ·  内置' : '  ·  用户') +
-      '  ·  ' + _comfyRefText(t);
+      '  ·  ' + _comfyRefText(t) +
+      (_comfyAudioText(t) ? '  ·  ' + _comfyAudioText(t) : '');
     const actions = document.createElement('div');
     const makeBtn = (label, action) => {
       const b = document.createElement('button');
@@ -927,8 +980,8 @@ async function _postComfyTemplate(path, payload) {
 }
 
 // 下载：导出应用模板（含元数据），可再次导入
-async function downloadComfyTemplate(id, name) {
-  const tpl = await _fetchComfyTemplate(id);
+async function downloadComfyTemplate(id, name, prefix) {
+  const tpl = await _fetchComfyTemplate(id, prefix);
   if (!tpl) return;
   delete tpl.source;
   delete tpl.file;
@@ -936,16 +989,17 @@ async function downloadComfyTemplate(id, name) {
 }
 
 // 下载 ComfyUI(API) 模板：只导出纯节点图，ComfyUI 可直接打开
-async function downloadComfyApiTemplate(id, name) {
-  const tpl = await _fetchComfyTemplate(id);
+async function downloadComfyApiTemplate(id, name, prefix) {
+  const tpl = await _fetchComfyTemplate(id, prefix);
   if (!tpl || !tpl.graph) return;
   await _saveJsonText(JSON.stringify(tpl.graph, null, 2),
                       _safeFileName(name || id) + ' (ComfyUI API).json');
 }
 
-async function _fetchComfyTemplate(id) {
+async function _fetchComfyTemplate(id, prefix) {
   try {
-    const r = await fetch('/api/image/comfy_template?id=' + encodeURIComponent(id));
+    const base = prefix || '/api/image';
+    const r = await fetch(base + '/comfy_template?id=' + encodeURIComponent(id));
     const j = await r.json().catch(() => ({}));
     if (!j.ok || !j.template) { showToast(j.message || '读取模板失败', true); return null; }
     return j.template;
@@ -989,7 +1043,7 @@ async function _saveJsonText(text, filename) {
 }
 
 // 导入：name / task / media 取自文件本身，校验失败由后端拒绝（不落盘）
-async function importComfyTemplateFile(file) {
+async function importComfyTemplateFile(file, prefix) {
   let data;
   try {
     data = JSON.parse(await file.text());
@@ -1001,10 +1055,12 @@ async function importComfyTemplateFile(file) {
     showToast('模板文件格式不正确', true);
     return;
   }
-  const tpl = await _postComfyTemplate('/api/image/comfy_templates/import', data);
+  const base = prefix || '/api/image';
+  const tpl = await _postComfyTemplate(base + '/comfy_templates/import', data);
   if (!tpl) return;
   showToast('模板已导入：' + (tpl.name || ''));
-  await refreshComfyTemplates();
+  if (base === '/api/video') await refreshVideoComfyTemplates();
+  else await refreshComfyTemplates();
 }
 
 // 工作流模板转换：上传 ComfyUI API 工作流 → 服务端补全元数据 → 导出应用模板
@@ -1069,6 +1125,123 @@ async function saveConvertedTemplate() {
   try {
     const task = document.getElementById('cfgComfyConvertTask').value;
     const r = await fetch('/api/image/comfy_convert/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task: task }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok || !j.template) { showToast(j.message || '导出失败', true); return; }
+    await _saveJsonText(JSON.stringify(j.template, null, 2),
+                        _safeFileName(j.template.name) + '.json');
+  } catch (e) {
+    showToast('导出失败：' + e.message, true);
+  }
+}
+
+// ===== 视频模板列表（独立于生图模板） =====
+let _videoComfyTemplates = [];
+
+async function refreshVideoComfyTemplates(t2v, fl2v, ref2v) {
+  const t2vSel = document.getElementById('cfgVideoComfyT2v');
+  const fl2vSel = document.getElementById('cfgVideoComfyFl2v');
+  const ref2vSel = document.getElementById('cfgVideoComfyRef2v');
+  if (!t2vSel || !fl2vSel || !ref2vSel) return [];
+  const curT2v = t2v != null ? t2v : t2vSel.value;
+  const curFl2v = fl2v != null ? fl2v : fl2vSel.value;
+  const curRef2v = ref2v != null ? ref2v : ref2vSel.value;
+  try {
+    const r = await fetch('/api/video/comfy_templates');
+    const j = await r.json();
+    _videoComfyTemplates = j.templates || [];
+  } catch (e) {
+    _videoComfyTemplates = [];
+  }
+  _fillComfyTemplateSelect(t2vSel, _videoComfyTemplates.filter(t => t.task === 't2v'), curT2v);
+  _fillComfyTemplateSelect(fl2vSel, _videoComfyTemplates.filter(t => t.task === 'fl2v'), curFl2v);
+  _fillComfyTemplateSelect(ref2vSel, _videoComfyTemplates.filter(t => t.task === 'ref2v'), curRef2v);
+  _renderComfyTemplateList(_videoComfyTemplates, 'videoComfyTplList');
+  return _videoComfyTemplates;
+}
+
+async function refreshVideoComfyTemplateLists(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const list = await refreshVideoComfyTemplates();
+    if (list.length) {
+      showToast('视频模板列表已刷新（共 ' + list.length + ' 个）');
+    } else {
+      showToast('未找到视频模板，请确认 Workspace/comfy_templates 目录中有视频模板文件', true);
+    }
+  } catch (e) {
+    showToast('刷新视频模板失败：' + e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ===== 视频工作流模板转换 =====
+let videoComfyConvertReady = false;
+
+function _setVideoComfyConvertFile(name) {
+  const row = document.getElementById('videoComfyConvertFileRow');
+  const label = document.getElementById('videoComfyConvertFileName');
+  label.textContent = name || '';
+  row.hidden = !name;
+}
+
+async function uploadVideoComfyConvertFile(file) {
+  const saveBtn = document.getElementById('btnVideoComfyConvertSave');
+  videoComfyConvertReady = false;
+  saveBtn.disabled = true;
+  _setVideoComfyConvertFile('');
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch (e) {
+    showToast('JSON 解析失败：' + e.message, true);
+    await clearVideoComfyConvertFile();
+    return;
+  }
+  try {
+    const r = await fetch('/api/video/comfy_convert/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: file.name, data: data }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok) {
+      showToast(j.message || '上传失败', true);
+      await clearVideoComfyConvertFile();
+      return;
+    }
+    videoComfyConvertReady = true;
+    saveBtn.disabled = false;
+    const task = ['t2v', 'fl2v', 'ref2v'].includes(j.task) ? j.task : 't2v';
+    document.getElementById('cfgVideoComfyConvertTask').value = task;
+    _setVideoComfyConvertFile(file.name);
+  } catch (e) {
+    showToast('上传失败：' + e.message, true);
+    await clearVideoComfyConvertFile();
+  }
+}
+
+async function clearVideoComfyConvertFile() {
+  try {
+    await fetch('/api/video/comfy_convert/clear', { method: 'POST' });
+  } catch (e) {
+    // 服务端清空失败不影响界面重置
+  }
+  videoComfyConvertReady = false;
+  document.getElementById('btnVideoComfyConvertSave').disabled = true;
+  document.getElementById('cfgVideoComfyConvertFile').value = '';
+  _setVideoComfyConvertFile('');
+}
+
+async function saveVideoConvertedTemplate() {
+  if (!videoComfyConvertReady) return;
+  try {
+    const task = document.getElementById('cfgVideoComfyConvertTask').value;
+    const r = await fetch('/api/video/comfy_convert/export', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ task: task }),
@@ -1203,6 +1376,82 @@ document.getElementById('comfyTplList').addEventListener('click', async (e) => {
     if (!tpl) return;
     showToast('已还原为内置版本');
     await refreshComfyTemplates();
+  }
+});
+
+// ===== 视频 ComfyUI：字段切换、连接测试、模板管理/转换 =====
+document.getElementById('cfgVideoProvider').addEventListener('change', () => syncVideoProviderUI());
+document.getElementById('btnVideoComfyTest').addEventListener('click', async () => {
+  const url = document.getElementById('cfgVideoComfyBaseUrl').value.trim();
+  try {
+    const r = await fetch('/api/video/comfy_test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base_url: url }),
+    });
+    const j = await r.json().catch(() => ({}));
+    showToast(j.message || (j.ok ? '连接成功' : '连接失败'), !j.ok);
+  } catch (e) {
+    showToast('连接测试失败：' + e.message, true);
+  }
+});
+document.getElementById('btnVideoComfyImport').addEventListener('click', () => {
+  document.getElementById('cfgVideoComfyTplFile').click();
+});
+['btnVideoComfyT2vRefresh', 'btnVideoComfyFl2vRefresh', 'btnVideoComfyRef2vRefresh']
+  .forEach(id => document.getElementById(id).addEventListener('click',
+    (e) => refreshVideoComfyTemplateLists(e.currentTarget)));
+document.getElementById('cfgVideoComfyTplFile').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  await importComfyTemplateFile(file, '/api/video');
+});
+document.getElementById('btnVideoComfyConvertPick').addEventListener('click', () => {
+  document.getElementById('cfgVideoComfyConvertFile').click();
+});
+document.getElementById('cfgVideoComfyConvertFile').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (file) await uploadVideoComfyConvertFile(file);
+});
+document.getElementById('btnVideoComfyConvertSave').addEventListener('click',
+  saveVideoConvertedTemplate);
+document.getElementById('btnVideoComfyConvertClear').addEventListener('click',
+  clearVideoComfyConvertFile);
+document.getElementById('videoComfyTplList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-action]');
+  if (!btn) return;
+  const id = btn.dataset.id;
+  const action = btn.dataset.action;
+  if (action === 'delete') {
+    if (!(await appConfirm('确定删除视频模板「' + id + '」吗？'))) return;
+    try {
+      const r = await fetch('/api/video/comfy_template?id=' + encodeURIComponent(id),
+                            { method: 'DELETE' });
+      const j = await r.json().catch(() => ({}));
+      if (!j.ok) { showToast(j.message || '删除失败', true); return; }
+      showToast('模板已删除');
+      await refreshVideoComfyTemplates();
+    } catch (err) {
+      showToast('删除失败：' + err.message, true);
+    }
+    return;
+  }
+  if (action === 'download') {
+    await downloadComfyTemplate(id, btn.dataset.name || id, '/api/video');
+    return;
+  }
+  if (action === 'api') {
+    await downloadComfyApiTemplate(id, btn.dataset.name || id, '/api/video');
+    return;
+  }
+  if (action === 'reset') {
+    if (!(await appConfirm('还原会用应用内置版本覆盖视频模板「' + id +
+                           '」，你在该模板上的修改将丢失，确定继续吗？'))) return;
+    const tpl = await _postComfyTemplate('/api/video/comfy_templates/reset', { id: id });
+    if (!tpl) return;
+    showToast('已还原为内置版本');
+    await refreshVideoComfyTemplates();
   }
 });
 
@@ -1413,6 +1662,23 @@ async function saveSettings(btn, closeAfter) {
     showToast('请填写 DashScope API Key', true);
     return;
   }
+  // 视频 ComfyUI：地址与三套模板至少选择一个可用配置；地址必填
+  const videoProvider = document.getElementById('cfgVideoProvider').value;
+  if (videoProvider === 'comfyui') {
+    const vurl = document.getElementById('cfgVideoComfyBaseUrl').value.trim();
+    if (!vurl) {
+      markFieldError(document.getElementById('cfgVideoComfyBaseUrl'));
+      showToast('请填写视频 ComfyUI 地址', true);
+      return;
+    }
+    for (const id of ['cfgVideoComfyT2v', 'cfgVideoComfyFl2v', 'cfgVideoComfyRef2v']) {
+      if (!document.getElementById(id).value) {
+        markFieldError(document.getElementById(id));
+        showToast('请先选择可用的视频工作流模板', true);
+        return;
+      }
+    }
+  }
   const payload = {
     llm_dashscope_api_key: document.getElementById('cfgLlmDashKey').value.trim(),
     embedding_dashscope_api_key: document.getElementById('cfgEmbDashKey').value.trim(),
@@ -1453,11 +1719,17 @@ async function saveSettings(btn, closeAfter) {
     image_comfy_enable_pe: document.getElementById('cfgComfyPE').value === 'true',
     image_comfy_gen_timeout: parseInt(document.getElementById('cfgComfyGenTimeout').value, 10) || 300,
     image_comfy_edit_timeout: parseInt(document.getElementById('cfgComfyEditTimeout').value, 10) || 300,
-    video_provider: 'dashscope',
+    video_provider: videoProvider,
     video_model: videoModel,
     video_dashscope_api_key: document.getElementById('cfgVideoDashKey').value.trim(),
     video_gen_timeout: parseInt(document.getElementById('cfgVideoTimeout').value, 10) || 1800,
     video_submit_timeout: parseInt(document.getElementById('cfgVideoSubmitTimeout').value, 10) || 600,
+    video_comfy_base_url: document.getElementById('cfgVideoComfyBaseUrl').value.trim(),
+    video_comfy_template_t2v: document.getElementById('cfgVideoComfyT2v').value,
+    video_comfy_template_fl2v: document.getElementById('cfgVideoComfyFl2v').value,
+    video_comfy_template_ref2v: document.getElementById('cfgVideoComfyRef2v').value,
+    video_comfy_gen_timeout: parseInt(document.getElementById('cfgVideoComfyGenTimeout').value, 10) || 1800,
+    video_comfy_submit_timeout: parseInt(document.getElementById('cfgVideoComfySubmitTimeout').value, 10) || 60,
     audio_split_seconds: parseInt(document.getElementById('cfgAudioSplitSeconds').value, 10) || 0,
     tts_engine: ttsEngine,
     tts_voice: document.getElementById('cfgTtsVoice').value,

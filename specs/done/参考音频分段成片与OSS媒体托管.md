@@ -414,3 +414,10 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 12. **顺序由工具决定、模型只照抄**：新增 `sort_media` @tool，先生成机器可照抄的升序清单；提示词要求逐段引用与合并前必须先调用它。`merge_videos` 内部仍做自然排序兜底，不信任模型传入顺序。这样模型不承担任何排序判断。
 13. **ffmpeg 层按用途保留两个截取原语**：`clip_media` 走流复制（音频用，快且无损），`clip_video` 重编码视频轨（视频用，帧级精确、音频优先 copy 降级 aac）。原 `split_audio` 等长切分曾用 ffmpeg segment filter 一次性切完（`ffmpeg -i src -segment_time N -c copy output_%03d.wav`），现在改成 tools.py 层循环调 `ffmpeg.clip_media(src, out, start, dur)` 实现。好处是：① 避免两套独立实现漂移（修 bug / 加参数只需改一处）；② 音频截取与视频截取互不迁就——音频保持无损快路径，视频得到帧级精度（§3.8）。原 `split_audio` 工具名保留不变，内部实现对上游完全透明。
 14. **`clip_media` 的 `audio_codec` 参数**：默认空串用 `-c copy` 无损复制原流，输出后缀跟随源文件；`split_local_audio` 循环调用时传 `"pcm_s16le"` 强制输出 wav（决策 3 要求）。这样同一个原语既能无损截取音频，也能保证等长切分统一输出 wav（分段成片场景），互不妥协。
+
+## 五、补充：ComfyUI 视频提供方的参考音频差异
+
+- 当 `video_provider=comfyui` 时，参考音频**不经过 OSS**：本地 wav / mp3 直接上传到 ComfyUI 的 input 目录，任务结束即从应用侧遗忘（ComfyUI 无删除接口，文件可留存）。
+- ComfyUI 参考音频沿用 1~15 秒、≤15MB、wav / mp3 的校验；参考图生视频最多 3 段，按顺序映射到 `ref_audios.ref_audio_0..2`。
+- DashScope 的本地音频 → 切片 → OSS 暂存 → 即传即删链路保持不变。
+- 详见 `specs/done/ComfyUI生视频接入.md`。

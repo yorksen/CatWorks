@@ -282,7 +282,9 @@
 6. 主线程轮询 `GET /history/{prompt_id}` 直到完成，受超时配置约束；**先用
    `client_id` 建立 WebSocket 连接、再 `POST /prompt` 提交**（见 7.1），确保
    `execution_start` 不会因连接时序竞态被遗漏；WebSocket 不可用时仅靠轮询，
-   任务不受影响。
+   任务不受影响。轮询超时后先尽力终止该 prompt（排队中 `POST /queue {"delete"}`
+   删除，运行中 `POST /interrupt` 中断，先确认队列命中再中断以避免误杀），
+   再返回超时错误。
 7. 遍历 `outputs.*.images`，以 `GET /view?filename=&subfolder=&type=` 下载；
    复用 `image_io` 的魔数校验与尺寸解析，返回统一结构
    `[{"url","width","height","bytes","kind"}]`。
@@ -472,7 +474,7 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 | 请求尺寸超过 `max_pixels` / `max_side` | 返回明确的尺寸上限提示 |
 | 模板缺少 `defaults` 且 `size` 为空 | 返回「模板缺少默认尺寸，请填写尺寸或补充模板 defaults」 |
 | WebSocket 不可用 / 中断 / 3 秒无事件 | 不失败任务，自动回退为轮询 `/history` + 「进度环 + 已用时秒数」 |
-| 轮询超时 | 返回「图像生成超时（可能仍在排队或生成）」，不落盘 |
+| 轮询超时 | 返回「图像生成超时（可能仍在排队或生成）」，不落盘；同时尽力终止该 prompt（排队中删除、运行中中断），释放 ComfyUI 资源 |
 | 任务完成但无图片输出 | 返回「ComfyUI 未返回图片（请确认工作流包含 SaveImage 节点）」 |
 | 下载结果非图片 / 超 20MB | 复用 `image_io` 校验报错，不落盘 |
 | 切回 dashscope | 原有配置与行为完全不变 |
@@ -522,7 +524,7 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 - [ ] AC-19 `image_comfy_enable_pe` 默认 `false`；开启后模板内对应节点为 `true`。
 - [ ] AC-20 选用的模板 ID 不存在时回退同类内置默认模板；同类都无模板时报错。
 - [ ] AC-21 `POST /prompt` 返回 `node_errors` 非空时报工作流校验失败。
-- [ ] AC-22 轮询 `GET /history/{prompt_id}` 直到完成；超过配置超时返回超时错误。
+- [ ] AC-22 轮询 `GET /history/{prompt_id}` 直到完成；超过配置超时返回超时错误，并尽力从 `/queue` 删除或中断该 prompt（其它任务不受影响）。
 - [ ] AC-23 完成结果经 `GET /view` 下载，经魔数校验后按实际类型落盘并返回尺寸；
       非图片内容报错且不落盘。
 - [ ] AC-24 `image_provider=dashscope` 时的所有现有验收标准保持不变。

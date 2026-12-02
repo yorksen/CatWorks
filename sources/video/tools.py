@@ -13,8 +13,10 @@
 
 from pathlib import Path
 import shutil
+import uuid
 from urllib.parse import urlsplit
 
+import requests
 from langchain_core.tools import tool
 
 from sources.agents.agent_context import (
@@ -25,12 +27,12 @@ from sources.agents.agent_context import (
     _get_session_id,
 )
 from sources.core import asset_paths, app_core, prompt_enhancers
-from sources.imggen import image_io
+from sources.imggen import comfy_templates, image_io
 from sources.media import media_io
 from sources.mediaops import ffmpeg as media_ffmpeg
 from sources.mediaops.resolve import resolve_media_source
 from sources.osshost import client as oss_client
-from sources.video import capabilities, client, progress, video_io
+from sources.video import capabilities, client, comfy_client, progress, video_io
 
 MAX_PROMPT_CHARS = 5000
 # 视频参考图/首尾帧单张上限（wan3.0-video 官方 20MB，与图像编辑的 10MB 不同）
@@ -48,6 +50,11 @@ _BAD_NAME_CHARS = str.maketrans({c: "_" for c in '\\/:*?"<>|'})
 def _config_or_error():
     """读取视频配置；未配置时返回 (None, 错误文案)。视频 Key 不回退其他分组。"""
     cfg = app_core.get_video_config()
+    if cfg.get("provider") == "comfyui":
+        if not (cfg.get("comfy_base_url") or "").strip():
+            return None, ("错误：尚未配置视频 ComfyUI 地址，"
+                          "请在「设置 → 视频生成模型」中填写。")
+        return cfg, None
     if not cfg.get("api_key"):
         return None, ("错误：尚未配置视频生成的 DashScope API Key，"
                       "请在「设置 → 视频生成模型」中填写（不会复用大模型或图像分组的 Key）。")
@@ -204,6 +211,255 @@ def _resolve_images(refs, root, registry):
     return uris, None
 
 
+def _write_temp_input(root, suffix, data):
+    """把远程素材写入会话临时目录，供 ComfyUI 上传后删除。"""
+    folder = Path(root) / "_comfy_inputs"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{uuid.uuid4().hex}{suffix or ''}"
+    target.write_bytes(data)
+    return target
+
+
+def _resolve_image_files(refs, root, registry, temp_root):
+    """把首帧/尾帧/参考图解析为本地文件路径，返回 (路径列表, 错误文案)。"""
+    files = []
+    for ref in refs:
+        text = str(ref or "").strip()
+        if not text:
+            continue
+        if _is_https(text):
+            try:
+                data, kind = image_io.download_image(text, timeout=60)
+            except ValueError as e:
+                return None, f"错误：参考图下载失败：{e}（{text}）"
+            except requests.RequestException as e:
+                return None, f"错误：参考图下载失败：{type(e).__name__}（{text}）"
+            suffix = image_io.kind_suffix(kind)
+            if not suffix:
+                return None, f"错误：参考图格式不受支持（{text}）。"
+            files.append(str(_write_temp_input(temp_root, suffix, data)))
+            continue
+        p, why = asset_paths.resolve_reference(text, root, registry)
+        if p is None:
+            return None, (f"错误：{why}。\n"
+                          + asset_paths.available_refs(root, registry,
+                                                       image_io.IMAGE_INPUT_SUFFIXES,
+                                                       label="参考图"))
+        _kind, reason = image_io.validate_reference(p, max_bytes=VIDEO_IMAGE_MAX_BYTES)
+        if reason:
+            return None, f"错误：{reason}（{text}）"
+        files.append(str(p))
+    return files, None
+
+
+def _resolve_comfy_audios(refs, temp_root):
+    """解析 ComfyUI 参考音频为本地文件，返回 (文件列表, 总时长, 错误文案)。"""
+    files, total = [], 0.0
+    for ref in refs:
+        text = str(ref or "").strip()
+        if not text:
+            continue
+        try:
+            scheme = (urlsplit(text).scheme or "").lower()
+        except Exception:
+            scheme = ""
+        if scheme == "oss":
+            return None, 0.0, ("错误：ComfyUI 不支持 oss:// 参考音频，"
+                               "请改用本地音频或公网 https 链接。")
+        if scheme and scheme != "https":
+            return None, 0.0, ("错误：参考音频仅支持本地文件或公网 https 链接"
+                               "（ComfyUI 不支持 data: / file:// / oss://）。")
+        if scheme == "https":
+            suffix = Path(urlsplit(text).path).suffix.lower()
+            if suffix not in media_io.REF_AUDIO_SUFFIXES:
+                return None, 0.0, "错误：参考音频仅支持 wav / mp3。"
+            try:
+                resp = requests.get(text, timeout=(10, 60))
+                resp.raise_for_status()
+            except requests.RequestException as e:
+                return None, 0.0, f"错误：参考音频下载失败：{type(e).__name__}"
+            data = resp.content or b""
+            if len(data) > AUDIO_REF_MAX_BYTES:
+                return None, 0.0, "错误：参考音频文件超过 15MB，请改用更短的片段。"
+            path = _write_temp_input(temp_root, suffix, data)
+        else:
+            path, seconds, err = _resolve_local_audio(text)
+            if err:
+                return None, 0.0, err
+            if seconds < 0.95 or seconds > 15.05:
+                return None, 0.0, (f"错误：参考音频需为 1~15 秒"
+                                   f"（{text} 实际 {round(seconds, 2)} 秒）。")
+            files.append(str(path))
+            total += float(seconds or 0)
+            continue
+        try:
+            seconds = media_ffmpeg.probe_duration(path)
+        except media_ffmpeg.FFmpegError as e:
+            return None, 0.0, f"错误：无法读取参考音频时长：{e}"
+        if seconds < 0.95 or seconds > 15.05:
+            return None, 0.0, (f"错误：参考音频需为 1~15 秒"
+                               f"（{text} 实际 {round(seconds, 2)} 秒）。")
+        files.append(str(path))
+        total += float(seconds or 0)
+    return files, total, None
+
+
+def _comfy_template(cfg, task):
+    """按任务取当前配置的视频模板；缺失时返回 (None, 错误文案)。"""
+    key = {"t2v": "comfy_template_t2v", "fl2v": "comfy_template_fl2v",
+           "ref2v": "comfy_template_ref2v"}[task]
+    tid = (cfg.get(key) or "").strip()
+    tpl = comfy_templates.get_template(tid) if tid else None
+    if not tpl or tpl.get("media") != "video" or tpl.get("task") != task:
+        label = {"t2v": "文生视频", "fl2v": "首尾帧生视频",
+                 "ref2v": "参考图生视频"}[task]
+        return None, (f"错误：尚未选择可用的{label} ComfyUI 模板，"
+                      "请在「设置 → 视频生成模型 → 视频工作流模板」中配置。")
+    return tpl, None
+
+
+def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
+                        resolution, ratio, target, temp_root, asset_root,
+                        want_asset, tool_name):
+    """ComfyUI 视频生成分支：校验能力 → 上传素材 → 提交 → 落盘。"""
+    task = {"text": "t2v", "frames": "fl2v", "references": "ref2v"}[mode]
+    tpl, err = _comfy_template(cfg, task)
+    if err:
+        return err
+    if task == "t2v" and audios:
+        return "错误：ComfyUI 文生视频不支持参考音频。"
+    if task == "fl2v" and not first and not last:
+        return "错误：首帧和尾帧至少提供一个。"
+    if task == "ref2v":
+        limit, unsupported = comfy_client._reference_capacity(tpl)
+        if unsupported:
+            return f"错误：{unsupported}"
+        if len(refs) > limit:
+            return f"错误：当前视频模板最多支持 {limit} 张参考图（当前 {len(refs)} 张）。"
+        if audios:
+            audio_limit, audio_unsupported = comfy_client._audio_capacity(tpl)
+            if audio_unsupported:
+                return f"错误：{audio_unsupported}"
+            if len(audios) > audio_limit:
+                return f"错误：当前视频模板最多支持 {audio_limit} 段参考音频" \
+                       f"（当前 {len(audios)} 段）。"
+    try:
+        req_duration = int(duration or 0)
+    except (TypeError, ValueError):
+        return "错误：duration 必须为整数秒。"
+
+    registry = _get_reference_images() or {}
+    ref_root = asset_root if asset_root is not None else (_get_assets_root() or temp_root)
+    image_refs = [r for r in (first, last) if r] + refs
+    image_files, err = _resolve_image_files(image_refs, ref_root, registry, temp_root)
+    if err:
+        return err
+    pos = 0
+    first_file = last_file = None
+    if first:
+        first_file = image_files[pos]
+        pos += 1
+    if last:
+        last_file = image_files[pos]
+        pos += 1
+    ref_files = image_files[pos:]
+
+    audio_files, audio_seconds, err = _resolve_comfy_audios(audios, temp_root)
+    if err:
+        return err
+    if req_duration and audio_seconds > req_duration + 0.5:
+        return (f"错误：参考音频总时长 {round(audio_seconds, 2)} 秒超过视频时长 "
+                f"{req_duration} 秒；请缩短音频或加长视频。")
+
+    job = progress.begin(_get_session_id(), tool_name, "ComfyUI")
+
+    def on_progress(stage=None, task_status=None, elapsed=None, **extra):
+        progress.update(job, stage=stage, task_status=task_status,
+                        elapsed=elapsed, **extra)
+
+    temp_inputs = []
+    try:
+        result = comfy_client.generate_video(
+            text, base_url=cfg["comfy_base_url"], template=tpl,
+            duration=req_duration, resolution=resolution, ratio=ratio,
+            first_frame=first_file, last_frame=last_file,
+            references=ref_files, audios=audio_files,
+            timeout=cfg.get("timeout") or 1800,
+            submit_timeout=cfg.get("submit_timeout") or 60,
+            on_progress=on_progress, sid=_get_session_id())
+    except (client.VideoGenError, comfy_client.ComfyError) as e:
+        progress.finish(job)
+        return f"错误：{e}"
+    finally:
+        temp_inputs = list(Path(temp_root, "_comfy_inputs").glob("*"))
+        for p in temp_inputs:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+    progress.update(job, stage="downloading", download_received=0, download_total=0)
+    final, size_bytes, err = video_io.download_to_target(
+        result["video_url"], asset_root or temp_root, target,
+        on_chunk=lambda received, total: progress.update(
+            job, download_received=received, download_total=total))
+    if err:
+        progress.finish(job)
+        return err
+
+    root = asset_root if want_asset else temp_root
+    rel = asset_paths.rel_posix(root, final)
+    if want_asset:
+        _flag_file_ops({"tool": tool_name, "path": rel})
+    fps = int(result.get("fps") or 24)
+    frames = int(result.get("frames") or 0)
+    actual_seconds = round(frames / fps, 2) if frames and fps else 0
+    audio_note = ""
+    if audio_files:
+        audio_note = ("参考音频仅参与文本编码" if not (
+            (tpl.get("audio") or {}).get("audio_vae_node")) else "")
+    _append_metadata({
+        "tool": tool_name,
+        "videos": [{
+            "path": rel,
+            "storage": "asset" if want_asset else "temp",
+            "prompt": text,
+            "duration": actual_seconds,
+            "resolution": resolution,
+            "ratio": ratio,
+            "size_bytes": size_bytes,
+            "model": "ComfyUI",
+            "provider": "comfyui",
+            "template": result.get("template") or tpl.get("id") or "",
+            "frames": frames,
+            "fps": fps,
+            "seed": result.get("seed"),
+            "audio_note": audio_note,
+            "elapsed": int(result.get("elapsed") or 0),
+        }],
+    })
+    duration_text = f"{actual_seconds:g} 秒" if actual_seconds else "未知"
+    res_text = resolution or "默认"
+    ratio_text = ratio or "默认"
+    where = "已保存到资产" if want_asset else "临时"
+    ref_text = f"，参考图 {len(ref_files)} 张" if ref_files else ""
+    audio_text = f"，参考音频 {len(audio_files)} 段" if audio_files else ""
+    head = (f"已生成视频（{where}）：{rel}（时长 {duration_text}，"
+            f"{frames} 帧 / {fps}fps，分辨率 {res_text}，画幅 {ratio_text}，"
+            f"大小 {video_io.human_size(size_bytes)}，模板 {result.get('template') or tpl.get('id')}，"
+            f"种子 {result.get('seed')}，耗时 {int(result.get('elapsed') or 0)} 秒"
+            f"{ref_text}{audio_text}）")
+    notes = list(result.get("notes") or [])
+    if audio_note:
+        notes.append(audio_note)
+    if notes:
+        head += "\n提示：" + "；".join(notes) + "。"
+    if not want_asset:
+        head += "\n提示：这是本次会话的临时结果，随会话清理；如需长期保存，请要求保存到资产目录。"
+    progress.finish(job)
+    return head
+
+
 @tool
 def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: str = "",
                    ratio: str = "", audio_url: str = "", name: str = "") -> str:
@@ -219,7 +475,7 @@ def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: s
 
 
 @tool
-def generate_video_frames(prompt: str, first_frame: str, last_frame: str = "",
+def generate_video_frames(prompt: str, first_frame: str = "", last_frame: str = "",
                           path: str = "", duration: int = 0, resolution: str = "",
                           ratio: str = "", audio_url: str = "",
                           name: str = "") -> str:
@@ -227,9 +483,9 @@ def generate_video_frames(prompt: str, first_frame: str, last_frame: str = "",
 
     参数：
       prompt       视频描述（镜头、动作、风格）
-      first_frame  必填，首帧图片；资产相对路径、会话临时 key、外部拖入原名均可
-      last_frame   可选，尾帧图片；填写则必须与 first_frame 同时提供，
-                   且模型需支持首尾帧（名称含 kf2v 或画像有 last_frame 能力）
+      first_frame  可选，首帧图片；资产相对路径、会话临时 key、外部拖入原名均可
+      last_frame   可选，尾帧图片；首帧与尾帧至少提供一个。
+                   ComfyUI 支持只首帧、只尾帧、首尾都给；DashScope 不支持只尾帧。
 
     与 generate_video_references 互斥：本工具里**不能**传参考图列表。
     """
@@ -243,13 +499,15 @@ def generate_video_frames(prompt: str, first_frame: str, last_frame: str = "",
 def generate_video_references(prompt: str, references: list,
                               path: str = "", duration: int = 0, resolution: str = "",
                               ratio: str = "", audio_url: str = "",
-                              name: str = "") -> str:
+                              name: str = "", audio_urls: list = None) -> str:
     """参考图生视频：提供一张或多张图片作为主体/风格参考，生成的视频整体向参考图靠拢。
 
     参数：
       prompt       视频描述（镜头、动作、风格）；请写明与参考图的关系，
                    例如「角色外观参考第 1 张图、服装参考第 2 张图」。
-      references   必填，参考图列表；数量上限以当前模型画像为准。
+      references   必填，参考图列表；数量上限以当前模型/模板为准。
+      audio_urls   可选参考音频列表（ComfyUI 最多 3 段，每段 1~15 秒、≤15MB、
+                   wav/mp3）；与 audio_url 同时出现时合并，超出上限报错。
 
     与 generate_video_frames 互斥：本工具里**不能**传 first_frame / last_frame。
     只要用户没明确说「开场画面 / 从这张图开始」，即便是单张参考图也必须用本工具。
@@ -257,11 +515,13 @@ def generate_video_references(prompt: str, references: list,
     return _run_video_generate(
         mode="references", prompt=prompt, path=path, duration=duration,
         resolution=resolution, ratio=ratio, audio_url=audio_url, name=name,
-        first_frame="", last_frame="", references=references)
+        first_frame="", last_frame="", references=references,
+        audio_urls=audio_urls)
 
 
 def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
-                        audio_url, name, first_frame, last_frame, references):
+                        audio_url, name, first_frame, last_frame, references,
+                        audio_urls=None):
     """三个公开视频生成工具共用的内部实现。mode: text | frames | references。"""
     cfg, err = _config_or_error()
     if err:
@@ -290,6 +550,9 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
     first = (first_frame or "").strip()
     last = (last_frame or "").strip()
     refs = [str(r).strip() for r in (references or []) if str(r).strip()]
+    audio_list = [str(a).strip() for a in (audio_urls or []) if str(a).strip()]
+    if (audio_url or "").strip():
+        audio_list.insert(0, (audio_url or "").strip())
 
     # 模式专属校验（工具签名已保证，但运行时再防一次）
     if mode == "text":
@@ -298,17 +561,35 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
                     "需要首尾帧请改用 generate_video_frames；"
                     "需要参考图请改用 generate_video_references。")
     elif mode == "frames":
-        if not first:
-            return "错误：generate_video_frames 必须提供 first_frame。"
+        if not first and not last:
+            return "错误：首帧和尾帧至少提供一个。"
         if refs:
             return "错误：generate_video_frames 不接受 references；请改用 generate_video_references。"
-        if last and not first:
-            return "错误：使用尾帧时必须同时提供首帧。"
     elif mode == "references":
         if not refs:
             return "错误：generate_video_references 必须提供至少一张参考图。"
         if first or last:
             return "错误：generate_video_references 不接受 first_frame / last_frame；请改用 generate_video_frames。"
+
+    tool_name = {
+        "text": "generate_video",
+        "frames": "generate_video_frames",
+        "references": "generate_video_references",
+    }[mode]
+
+    if cfg.get("provider") == "comfyui":
+        return _run_comfy_generate(
+            cfg=cfg, mode=mode, text=text, first=first, last=last, refs=refs,
+            audios=audio_list, duration=duration, resolution=resolution,
+            ratio=ratio, target=target, temp_root=temp_root,
+            asset_root=asset_root, want_asset=want_asset, tool_name=tool_name)
+
+    if len(audio_list) > 1:
+        return "错误：当前 DashScope 视频模型最多支持 1 段参考音频。"
+    audio = audio_list[0] if audio_list else ""
+    if mode == "frames" and last and not first:
+        return ("错误：当前提供方不支持只给尾帧；请提供首帧，"
+                "或在设置中切换视频提供方为 ComfyUI。")
 
     profile = capabilities.profile_for(model)
     if last and not _supports_last_frame(model, profile):
@@ -320,7 +601,6 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
         if len(refs) > profile.ref_images_max:
             return (f"错误：模型 {model} 最多支持 {profile.ref_images_max} 张参考图"
                     f"（当前 {len(refs)} 张）。")
-    audio = (audio_url or "").strip()
     if audio and not profile.audio_input:
         return f"错误：当前模型 {model} 不支持参考音频，请更换支持音频的模型。"
     # 首帧/尾帧与参考音频互斥（wan3.0 服务端限制：first_frame 只能与 last_frame 共存）。
@@ -398,11 +678,6 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
         idx += 1
     ref_uris = uris[idx:]
 
-    tool_name = {
-        "text": "generate_video",
-        "frames": "generate_video_frames",
-        "references": "generate_video_references",
-    }[mode]
     job = progress.begin(_get_session_id(), tool_name, model)
 
     def on_progress(stage=None, task_status=None, elapsed=None):
@@ -684,6 +959,10 @@ def _run_video_edit(mode, prompt, source_video, reference_images, path,
     cfg, err = _config_or_error()
     if err:
         return err
+    if cfg.get("provider") == "comfyui":
+        return (f"错误：当前视频提供方为 ComfyUI，不支持视频{action}；"
+                "视频编辑/延长固定使用 DashScope，请在「设置 → 视频生成模型」"
+                "中切换提供方后重试。")
     model = cfg["model"]
     temp_root, err = _session_temp_root()
     if err:
