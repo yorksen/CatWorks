@@ -33,12 +33,15 @@ _MEDIA_CHOICES = ("image", "video")
 PLACEHOLDER = "[待用户填写，为数值无需双引号]"
 _TASKS_BY_MEDIA = {
     "image": ("t2i", "i2i"),
-    "video": ("t2v", "i2v"),
+    "video": ("t2v", "fl2v", "ref2v"),
 }
 # 同类任务的默认模板 ID（配置缺失或指向无效模板时回退）
 DEFAULT_BY_TASK = {
     "t2i": "minimax_h3_image_t2i",
     "i2i": "minimax_h3_image_edit",
+    "t2v": "minimax_h3_video_t2v",
+    "fl2v": "minimax_h3_video_fl2v",
+    "ref2v": "minimax_h3_video_ref2v",
 }
 
 
@@ -106,6 +109,14 @@ def _normalize_reference(ref):
     for key in ("conditioning_node", "input_prefix", "text_node", "text_prefix"):
         if ref.get(key) is not None:
             out[key] = str(ref[key])
+    if ref.get("index_base") is not None:
+        try:
+            index_base = int(ref["index_base"])
+        except (TypeError, ValueError):
+            return None, "reference.index_base 必须是 0 或 1"
+        if index_base not in (0, 1):
+            return None, "reference.index_base 必须是 0 或 1"
+        out["index_base"] = index_base
     branch = ref.get("branch")
     if isinstance(branch, dict):
         load = str(branch.get("load") or "").strip()
@@ -116,8 +127,62 @@ def _normalize_reference(ref):
     return out, None
 
 
-def _normalize_limits(limits):
-    """只保留已知尺寸限制字段，非法值忽略。"""
+def _normalize_audio(audio):
+    """校验并归一参考音频能力描述；None 表示模板显式不支持音频。"""
+    if audio is None:
+        return None, None
+    if not isinstance(audio, dict):
+        return None, "audio 必须是对象或 null"
+    out = {}
+    if audio.get("max") is not None:
+        try:
+            max_audios = int(audio["max"])
+        except (TypeError, ValueError):
+            return None, "audio.max 必须是整数"
+        if not (0 <= max_audios <= 100):
+            return None, "audio.max 必须在 0~100 之间"
+        out["max"] = max_audios
+    for key in ("conditioning_node", "input_prefix", "audio_vae_node"):
+        if audio.get(key) is not None:
+            out[key] = str(audio[key])
+    if audio.get("index_base") is not None:
+        try:
+            index_base = int(audio["index_base"])
+        except (TypeError, ValueError):
+            return None, "audio.index_base 必须是 0 或 1"
+        if index_base not in (0, 1):
+            return None, "audio.index_base 必须是 0 或 1"
+        out["index_base"] = index_base
+    branch = audio.get("branch")
+    if isinstance(branch, dict):
+        load = str(branch.get("load") or "").strip()
+        chain = branch.get("chain") or []
+        if load and isinstance(chain, list):
+            out["branch"] = {"load": load,
+                             "chain": [str(x) for x in chain if str(x).strip()]}
+    return out, None
+
+
+def _normalize_frames(frames):
+    """校验并归一 fl2v 的首/尾帧描述。"""
+    if frames is None:
+        return None, None
+    if not isinstance(frames, dict):
+        return None, "frames 必须是对象或 null"
+    out = {}
+    for key in ("conditioning_node", "first_input", "last_input",
+                "first_load", "last_load"):
+        if frames.get(key) is not None:
+            out[key] = str(frames[key])
+    return out, None
+
+
+def _normalize_limits(limits, media="image"):
+    """只保留已知限制字段，非法值忽略。
+
+    图片尺寸（min_pixels 等）与视频帧率/分辨率档位并存；视频模板的
+    min_frames / max_frames / frame_step 由导入层强制校验。
+    """
     if not isinstance(limits, dict):
         return {}
     out = {}
@@ -128,6 +193,19 @@ def _normalize_limits(limits):
             continue
         if value > 0:
             out[key] = value
+    for key in ("min_frames", "max_frames", "frame_step", "fps"):
+        try:
+            value = int(limits.get(key))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            out[key] = value
+    for key in ("resolutions", "ratios"):
+        values = limits.get(key)
+        if isinstance(values, list):
+            items = [str(v).strip() for v in values if str(v).strip()]
+            if items:
+                out[key] = items
     return out
 
 
@@ -164,7 +242,7 @@ def _wrap(data, tid, source) -> dict | None:
         "task": task,
         "description": str(meta.get("description") or ""),
         "defaults": dict(meta.get("defaults") or {}),
-        "limits": _normalize_limits(meta.get("limits")),
+        "limits": _normalize_limits(meta.get("limits"), media),
         "source": source,
         "file": f"{tid}.json",
         "graph": graph,
@@ -175,6 +253,16 @@ def _wrap(data, tid, source) -> dict | None:
         if err:
             return None
         tpl["reference"] = reference
+    if "audio" in meta:
+        audio, err = _normalize_audio(meta.get("audio"))
+        if err:
+            return None
+        tpl["audio"] = audio
+    if "frames" in meta:
+        frames, err = _normalize_frames(meta.get("frames"))
+        if err:
+            return None
+        tpl["frames"] = frames
     return tpl
 
 
@@ -325,9 +413,10 @@ def _parse_payload(payload):
 def import_template(payload) -> tuple:
     """导入用户模板，返回 (模板轻量视图, 错误文案)。
 
-    名称 / 媒体 / 任务类型一律取自模板文件本身：media 必须为 image，task 必须为
-    t2i 或 i2i，name 必填；名称与现有模板重复时自动追加 (1)、(2)…… 校验失败
-    不落盘，目录中不会留下无效模板文件。
+    名称 / 媒体 / 任务类型一律取自模板文件本身：media 必须为 image 或 video，
+    task 必须属于该媒体的任务集合（图片 t2i/i2i，视频 t2v/fl2v/ref2v），name 必填；
+    名称与现有模板重复时自动追加 (1)、(2)…… 校验失败不落盘，目录中不会留下
+    无效模板文件。
     """
     meta, graph, err = _parse_payload(payload)
     if err:
@@ -340,14 +429,16 @@ def import_template(payload) -> tuple:
     name = str(meta.get("name") or "").strip()
     if not name:
         return None, "模板缺少 name 字段，无法导入"
-    task = str(meta.get("task") or "").strip()
-    if task not in _TASKS_BY_MEDIA["image"]:
-        return None, "模板的 task 字段必须为 t2i 或 i2i"
     media = str(meta.get("media") or "").strip()
-    if media != "image":
-        return None, '模板的 media 字段必须为 "image"'
-    if _has_placeholder(meta.get("defaults")) or _has_placeholder(meta.get("limits")):
-        return None, f"请先把 defaults / limits 中的 {PLACEHOLDER} 改成实际数值再导入"
+    if media not in _MEDIA_CHOICES:
+        return None, '模板的 media 字段必须为 "image" 或 "video"'
+    task = str(meta.get("task") or "").strip()
+    if task not in _TASKS_BY_MEDIA[media]:
+        allowed = " / ".join(_TASKS_BY_MEDIA[media])
+        return None, f"模板的 task 字段必须为 {allowed}"
+    for key in ("defaults", "limits", "reference", "audio", "frames"):
+        if _has_placeholder(meta.get(key)):
+            return None, f"请先把 {key} 中的 {PLACEHOLDER} 改成实际数值再导入"
 
     has_reference = "reference" in meta
     reference = None
@@ -355,6 +446,41 @@ def import_template(payload) -> tuple:
         reference, ref_err = _normalize_reference(meta.get("reference"))
         if ref_err:
             return None, ref_err
+    has_audio = "audio" in meta
+    audio = None
+    if has_audio:
+        audio, audio_err = _normalize_audio(meta.get("audio"))
+        if audio_err:
+            return None, audio_err
+    has_frames = "frames" in meta
+    frames = None
+    if has_frames:
+        frames, frames_err = _normalize_frames(meta.get("frames"))
+        if frames_err:
+            return None, frames_err
+
+    raw_limits = meta.get("limits") if isinstance(meta.get("limits"), dict) else {}
+    limits = _normalize_limits(raw_limits, media)
+    if media == "video":
+        missing = [k for k in ("min_frames", "max_frames", "frame_step") if k not in limits]
+        if missing:
+            return None, ("视频模板的 limits 必须声明 " + " / ".join(missing)
+                          + "（最小帧数、最大帧数、帧步进）")
+        if limits["min_frames"] > limits["max_frames"]:
+            return None, "limits.min_frames 不能大于 max_frames"
+        if "fps" in raw_limits and "fps" not in limits:
+            return None, "limits.fps 必须为正整数"
+        for key in ("resolutions", "ratios"):
+            if key in raw_limits and key not in limits:
+                return None, f"limits.{key} 必须为非空字符串数组"
+        if task == "fl2v":
+            if not frames or not (frames.get("first_load") or frames.get("last_load")):
+                return None, ("首尾帧模板必须在 frames 中声明 first_load / last_load "
+                              "（至少一个首帧或尾帧 LoadImage 节点 ID）")
+        if task == "ref2v":
+            if not reference or not reference.get("branch"):
+                return None, ("参考图模板必须在 reference 中声明参考图分支"
+                              "（branch.load 至少包含一个 LoadImage 节点 ID）")
 
     name = _unique_name(name, {t["name"] for t in list_templates()})
     raw_id = str(meta.get("id") or "").strip()
@@ -370,11 +496,15 @@ def import_template(payload) -> tuple:
         "task": task,
         "description": str(meta.get("description") or ""),
         "defaults": dict(meta.get("defaults") or {}),
-        "limits": _normalize_limits(meta.get("limits")),
+        "limits": limits,
         "graph": graph,
     }
     if has_reference:
         tpl["reference"] = reference
+    if has_audio:
+        tpl["audio"] = audio
+    if has_frames:
+        tpl["frames"] = frames
     save_err = _save_user(tpl)
     if save_err:
         return None, save_err
@@ -504,11 +634,11 @@ def _find_text_node(graph, start) -> tuple:
     return None
 
 
-def convert_api_graph(graph, filename="") -> tuple:
+def convert_api_graph(graph, filename="", media="image") -> tuple:
     """把 ComfyUI API 工作流包装成应用模板，返回 (模板字典, 错误文案)。
 
     仅补全元数据，不改动节点图；无法确定的字段写「待用户填写」，由用户导出后
-    补全，再通过「导入模板」导入。
+    补全，再通过「导入模板」导入。media=video 时按视频任务推断并注入占位符。
     """
     if not isinstance(graph, dict) or not graph:
         return None, "工作流不能为空"
@@ -517,6 +647,8 @@ def convert_api_graph(graph, filename="") -> tuple:
     for nid, node in graph.items():
         if not isinstance(node, dict) or "class_type" not in node:
             return None, f"节点 {nid} 缺少 class_type，不是有效的 API 格式工作流"
+    if media == "video":
+        return _convert_video_graph(graph, filename)
 
     stem = str(filename or "").strip()
     if stem.lower().endswith(".json"):
@@ -602,6 +734,205 @@ def _infer_branch(graph, link):
                 break
         node_id = nxt
     return None
+
+
+def _find_load_node(graph, link, suffix="LoadImage"):
+    """沿链接向上游找到指定类型的加载节点，返回节点 ID 或 None。"""
+    node_id = link[0] if isinstance(link, list) and link else None
+    seen = set()
+    while node_id and node_id not in seen:
+        seen.add(node_id)
+        node = graph.get(str(node_id))
+        if not isinstance(node, dict):
+            return None
+        if str(node.get("class_type", "")).endswith(suffix):
+            return str(node_id)
+        node_id = None
+        for value in (node.get("inputs") or {}).values():
+            if isinstance(value, list) and len(value) == 2 and str(value[0]) in graph:
+                node_id = str(value[0])
+                break
+    return None
+
+
+def _video_conditioning_node(graph):
+    """找视频条件节点 ID：优先含 length / ref_images 槽位的节点。"""
+    for nid, node in graph.items():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        if not isinstance(inputs, dict):
+            continue
+        cls = str(node.get("class_type", ""))
+        if (cls.startswith("MiniMaxH3")
+                or "length" in inputs
+                or any(str(k).startswith("ref_images.ref_image_") for k in inputs)):
+            return str(nid)
+    return None
+
+
+def _inject_video_prompt(graph, cond_inputs):
+    """把视频节点的 prompt 或上游文本节点替换为 {{PROMPT}}。"""
+    prompt = cond_inputs.get("prompt")
+    if isinstance(prompt, str):
+        cond_inputs["prompt"] = "{{PROMPT}}"
+        return True
+    if isinstance(prompt, list) and len(prompt) == 2:
+        node = graph.get(str(prompt[0]))
+        if isinstance(node, dict):
+            inputs = node.get("inputs") or {}
+            if isinstance(inputs.get("value"), str):
+                inputs["value"] = "{{PROMPT}}"
+                return True
+            if isinstance(inputs.get("text"), str):
+                inputs["text"] = "{{PROMPT}}"
+                return True
+    return _inject_prompt(graph)
+
+
+def _convert_video_graph(graph, filename) -> tuple:
+    """视频工作流转换：推断 t2v/fl2v/ref2v 并注入视频占位符。"""
+    g = copy.deepcopy(graph)
+    cond_id = _video_conditioning_node(g)
+    if not cond_id:
+        return None, "未找到视频生成节点（含 length 或 ref_images 槽位的节点）"
+    cond_inputs = g[cond_id].setdefault("inputs", {})
+    _inject_video_prompt(g, cond_inputs)
+
+    for node in g.values():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        if not isinstance(inputs, dict):
+            continue
+        for key in ("seed", "noise_seed"):
+            if isinstance(inputs.get(key), int) and not isinstance(inputs.get(key), bool):
+                inputs[key] = "{{SEED}}"
+
+    if "length" in cond_inputs:
+        cond_inputs["length"] = "{{FRAMES}}"
+
+    has_selector = False
+    for node in g.values():
+        if not isinstance(node, dict):
+            continue
+        if str(node.get("class_type", "")).endswith("ResolutionSelector"):
+            inputs = node.setdefault("inputs", {})
+            if "aspect_ratio" in inputs:
+                inputs["aspect_ratio"] = "{{ASPECT_RATIO}}"
+                has_selector = True
+            if "megapixels" in inputs:
+                inputs["megapixels"] = "{{MEGAPIXELS}}"
+                has_selector = True
+            break
+    if not has_selector:
+        for key in ("width", "height"):
+            value = cond_inputs.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                cond_inputs[key] = "{{" + key.upper() + "}}"
+
+    first_load = last_load = None
+    for key, placeholder in (("first_frame", "{{FIRST_FRAME}}"),
+                             ("last_frame", "{{LAST_FRAME}}")):
+        link = cond_inputs.get(key)
+        if not isinstance(link, list) or len(link) != 2:
+            continue
+        load_id = _find_load_node(g, link)
+        if not load_id:
+            continue
+        g[load_id].setdefault("inputs", {})["image"] = placeholder
+        if key == "first_frame":
+            first_load = load_id
+        else:
+            last_load = load_id
+
+    ref_loads = []
+    prefix = "ref_images.ref_image_"
+    for key in sorted((k for k in cond_inputs if str(k).startswith(prefix)),
+                      key=lambda k: str(k)):
+        link = cond_inputs.get(key)
+        if not isinstance(link, list) or len(link) != 2:
+            continue
+        load_id = _find_load_node(g, link)
+        if not load_id:
+            continue
+        index = len(ref_loads) + 1
+        g[load_id].setdefault("inputs", {})["image"] = "{{REF_IMAGE_%d}}" % index
+        ref_loads.append(load_id)
+
+    audio_loads = []
+    audio_prefix = "ref_audios.ref_audio_"
+    for key in sorted((k for k in cond_inputs if str(k).startswith(audio_prefix)),
+                      key=lambda k: str(k)):
+        link = cond_inputs.get(key)
+        if not isinstance(link, list) or len(link) != 2:
+            continue
+        load_id = _find_load_node(g, link, suffix="LoadAudio")
+        if not load_id:
+            continue
+        index = len(audio_loads) + 1
+        g[load_id].setdefault("inputs", {})["audio"] = "{{REF_AUDIO_%d}}" % index
+        audio_loads.append(load_id)
+
+    if ref_loads:
+        task = "ref2v"
+    elif first_load or last_load:
+        task = "fl2v"
+    else:
+        task = "t2v"
+
+    stem = str(filename or "").strip()
+    if stem.lower().endswith(".json"):
+        stem = stem[:-5]
+    name = stem.strip() or "待用户填写"
+
+    tpl = {
+        "id": _slugify(name),
+        "name": name,
+        "media": "video",
+        "task": task,
+        "description": "由 ComfyUI 视频工作流转换生成：提示词/种子/帧数/分辨率/参考素材已尽量"
+                       "替换为占位符；请把 defaults、limits 中剩余的 "
+                       f"{PLACEHOLDER} 改成实际数值后再通过「导入模板」导入。",
+        "defaults": {
+            "FRAMES": PLACEHOLDER,
+            "SEED": 0,
+        },
+        "limits": {
+            "min_frames": PLACEHOLDER,
+            "max_frames": PLACEHOLDER,
+            "frame_step": PLACEHOLDER,
+            "fps": 24,
+        },
+        "graph": g,
+    }
+    if has_selector:
+        tpl["defaults"]["ASPECT_RATIO"] = PLACEHOLDER
+        tpl["defaults"]["MEGAPIXELS"] = PLACEHOLDER
+    else:
+        tpl["defaults"]["WIDTH"] = PLACEHOLDER
+        tpl["defaults"]["HEIGHT"] = PLACEHOLDER
+    if ref_loads:
+        tpl["reference"] = {
+            "conditioning_node": cond_id,
+            "input_prefix": "ref_images.ref_image_",
+            "index_base": 0,
+            "max": min(len(ref_loads), 100),
+            "branch": {"load": ref_loads[0], "chain": []},
+        }
+    if audio_loads:
+        tpl["audio"] = {
+            "conditioning_node": cond_id,
+            "input_prefix": "ref_audios.ref_audio_",
+            "index_base": 0,
+            "max": min(len(audio_loads), 100),
+            "branch": {"load": audio_loads[0], "chain": []},
+        }
+    if task == "fl2v":
+        frames = {"conditioning_node": cond_id,
+                  "first_input": "first_frame", "last_input": "last_frame"}
+        if first_load:
+            frames["first_load"] = first_load
+        if last_load:
+            frames["last_load"] = last_load
+        tpl["frames"] = frames
+    return tpl, None
 
 
 def reset_builtin_template(template_id) -> tuple:

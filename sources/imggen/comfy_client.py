@@ -399,23 +399,29 @@ def _submit(base, graph, client_id) -> str:
     return str(prompt_id)
 
 
-def _poll(base, prompt_id, deadline, on_tick=None, cancel_token=None) -> dict:
+def _poll(base, prompt_id, deadline, on_tick=None, cancel_token=None,
+          cancel_message=None, timeout_message=None) -> dict:
     """轮询 /history/{prompt_id} 直到完成，返回 history 条目。
 
     on_tick 每轮调用一次（吞异常），用于轮询兜底等旁路逻辑。
     cancel_token 置位时立即抛 ComfyError（已取消），不再等到超时。
+    生图 / 生视频共用本函数，取消与超时文案可由调用方覆盖，默认按生图措辞。
     """
+    cancel_message = cancel_message or "图像生成已取消（用户删除了该任务）"
+    timeout_message = timeout_message or (
+        "图像生成超时（可能仍在排队或生成），请稍后重试或调大超时设置")
     while True:
         if _media_cancel.is_cancelled(cancel_token):
-            raise ComfyError("图像生成已取消（用户删除了该任务）")
+            raise ComfyError(cancel_message)
         if on_tick is not None:
             try:
                 on_tick()
             except Exception:
                 pass
         if time.monotonic() >= deadline:
-            raise ComfyError(
-                "图像生成超时（可能仍在排队或生成），请稍后重试或调大超时设置")
+            # 超时后释放 ComfyUI 资源：排队中删除、运行中中断，避免任务继续占用 GPU
+            _terminate_prompt(base, prompt_id)
+            raise ComfyError(timeout_message)
         resp = _request(
             "GET", f"{base}/history/{prompt_id}",
             timeout=(_CONNECT_TIMEOUT, _POLL_TIMEOUT),
@@ -618,6 +624,13 @@ def _connect_ws(base, client_id):
         return None
 
 
+def _queue_has(item, prompt_id: str) -> bool:
+    """队列项是否属于 prompt_id（兼容 [序号, prompt_id, ...] 与 [prompt_id, ...]）。"""
+    if not isinstance(item, (list, tuple)):
+        return False
+    return any(str(part) == prompt_id for part in item[:2])
+
+
 def _is_prompt_running(base, prompt_id) -> bool:
     """查询 /queue，判断 prompt_id 是否正在执行（仅运行队列，不含待执行）。"""
     try:
@@ -629,10 +642,33 @@ def _is_prompt_running(base, prompt_id) -> bool:
     except Exception:
         return False
     pid = str(prompt_id)
-    for item in data.get("queue_running") or []:
-        if isinstance(item, (list, tuple)) and item and str(item[0]) == pid:
-            return True
-    return False
+    return any(_queue_has(item, pid) for item in data.get("queue_running") or [])
+
+
+def _terminate_prompt(base, prompt_id) -> None:
+    """超时后尽力终止远程任务：排队中从队列删除，运行中中断；失败静默。
+
+    先确认该 prompt 仍在队列中，避免误杀其它任务；确认与中断之间存在极短竞态，
+    对本机 / 单用户 ComfyUI 可接受。
+    """
+    pid = str(prompt_id)
+    try:
+        resp = _request("GET", f"{base}/queue",
+                        timeout=(_CONNECT_TIMEOUT, 5))
+        if resp.status_code >= 400:
+            return
+        data = resp.json()
+    except Exception:
+        return
+    if any(_queue_has(item, pid) for item in data.get("queue_pending") or []):
+        try:
+            _request("POST", f"{base}/queue", json={"delete": [pid]},
+                     timeout=(_CONNECT_TIMEOUT, 15))
+        except Exception:
+            pass
+        return
+    if any(_queue_has(item, pid) for item in data.get("queue_running") or []):
+        interrupt(base)
 
 
 def _poll_fallback_running(base, prompt_id, reporter):

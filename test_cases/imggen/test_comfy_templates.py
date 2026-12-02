@@ -134,7 +134,7 @@ def test_import_requires_name_task_media(dirs):
     assert "t2i" in err and "i2i" in err
     _, err = ct.import_template({
         "name": "模板", "task": "t2i", "media": "video", "graph": _graph()})
-    assert "image" in err
+    assert "t2v" in err and "fl2v" in err
     assert not (user.exists() and list(user.glob("*.json")))
 
 

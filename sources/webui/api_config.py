@@ -11,8 +11,14 @@ from sources.agents import react_agent
 from .network import _lan_ip, _schedule_rebind
 from .version import APP_VERSION
 
-# 模板转换工具的临时缓存：只保留一份上传的 ComfyUI 工作流，进程退出即丢失
-_COMFY_CONVERT_PENDING = {}
+# 模板转换工具的临时缓存：图片 / 视频各保留一份上传的 ComfyUI 工作流，
+# 互相隔离；进程退出即丢失
+_COMFY_CONVERT_PENDING = {"image": {}, "video": {}}
+
+
+def _pending_bucket(is_video):
+    """返回对应媒体的待转换缓存字典。"""
+    return _COMFY_CONVERT_PENDING["video" if is_video else "image"]
 
 
 class ConfigApiMixin:
@@ -26,11 +32,13 @@ class ConfigApiMixin:
                 "regions": oss_client.region_choices(),  # [(endpoint, label), ...]
             })
             return True
-        if path == "/api/image/comfy_templates":
+        if path in ("/api/image/comfy_templates", "/api/video/comfy_templates"):
             from sources.imggen import comfy_templates
             qs = parse_qs(urlsplit(self.path).query)
             media = (qs.get("media") or [""])[0] or None
             task = (qs.get("task") or [""])[0] or None
+            if path.startswith("/api/video/"):
+                media = "video"
             if not comfy_templates.ensure_builtin_templates():
                 self._send_json({
                     "ok": False,
@@ -43,12 +51,14 @@ class ConfigApiMixin:
                 "templates": comfy_templates.list_templates(media=media, task=task),
             })
             return True
-        if path == "/api/image/comfy_template":
+        if path in ("/api/image/comfy_template", "/api/video/comfy_template"):
             from sources.imggen import comfy_templates
             qs = parse_qs(urlsplit(self.path).query)
             tid = (qs.get("id") or [""])[0]
             tpl = comfy_templates.get_template(tid)
             if tpl is None:
+                self._send_json({"ok": False, "message": "模板不存在"}, 404)
+            elif path.startswith("/api/video/") and tpl.get("media") != "video":
                 self._send_json({"ok": False, "message": "模板不存在"}, 404)
             else:
                 self._send_json({"ok": True, "template": tpl})
@@ -104,10 +114,16 @@ class ConfigApiMixin:
                     "image_comfy_enable_pe": bool(cfg.get("image_comfy_enable_pe", False)),
                     "image_comfy_gen_timeout": cfg.get("image_comfy_gen_timeout", 300),
                     "image_comfy_edit_timeout": cfg.get("image_comfy_edit_timeout", 300),
-                    "video_provider": "dashscope",
+                    "video_provider": cfg.get("video_provider", "dashscope"),
                     "video_model": cfg.get("video_model", ""),
                     "video_gen_timeout": cfg.get("video_gen_timeout", 1800),
                     "video_submit_timeout": cfg.get("video_submit_timeout", 600),
+                    "video_comfy_base_url": cfg.get("video_comfy_base_url", ""),
+                    "video_comfy_template_t2v": cfg.get("video_comfy_template_t2v", ""),
+                    "video_comfy_template_fl2v": cfg.get("video_comfy_template_fl2v", ""),
+                    "video_comfy_template_ref2v": cfg.get("video_comfy_template_ref2v", ""),
+                    "video_comfy_gen_timeout": cfg.get("video_comfy_gen_timeout", 1800),
+                    "video_comfy_submit_timeout": cfg.get("video_comfy_submit_timeout", 60),
                     "audio_split_seconds": cfg.get("audio_split_seconds", 0),
                     "oss_access_key_id": cfg.get("oss_access_key_id", ""),
                     "oss_access_key_secret": cfg.get("oss_access_key_secret", ""),
@@ -132,6 +148,9 @@ class ConfigApiMixin:
                 "image_timeout_choices": list(app_config.IMAGE_TIMEOUT_CHOICES),
                 "video_timeout_choices": list(app_config.VIDEO_TIMEOUT_CHOICES),
                 "video_submit_timeout_choices": list(app_config.VIDEO_SUBMIT_TIMEOUT_CHOICES),
+                "video_comfy_gen_timeout_choices": list(app_config.VIDEO_TIMEOUT_CHOICES),
+                "video_comfy_submit_timeout_choices": list(
+                    app_config.VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES),
                 "audio_split_seconds_choices": list(app_config.AUDIO_SPLIT_SECONDS_CHOICES),
                 "rebuild_worker_choices": list(app_config.REBUILD_WORKER_CHOICES),
                 "agent_max_turns_choices": list(app_config.AGENT_MAX_TURNS_CHOICES),
@@ -142,12 +161,17 @@ class ConfigApiMixin:
         return True
 
     def _route_delete_config(self, path):
-        """DELETE /api/image/comfy_template?id=：删除用户模板（内置模板拒绝）。"""
-        if path != "/api/image/comfy_template":
+        """DELETE /api/image|video/comfy_template?id=：删除用户模板（内置模板拒绝）。"""
+        if path not in ("/api/image/comfy_template", "/api/video/comfy_template"):
             return False
         from sources.imggen import comfy_templates
         qs = parse_qs(urlsplit(self.path).query)
-        ok, msg = comfy_templates.delete_template((qs.get("id") or [""])[0])
+        tid = (qs.get("id") or [""])[0]
+        tpl = comfy_templates.get_template(tid)
+        if path.startswith("/api/video/") and (tpl or {}).get("media") != "video":
+            self._send_json({"ok": False, "message": "视频模板不存在"}, 404)
+            return True
+        ok, msg = comfy_templates.delete_template(tid)
         self._send_json({"ok": ok, "message": msg}, 200 if ok else 400)
         return True
 
@@ -238,7 +262,7 @@ class ConfigApiMixin:
                 ok, msg, _existed = oss_client.create_bucket(cfg)
             self._send_json({"ok": ok, "message": msg})
             return True
-        if path == "/api/image/comfy_test":
+        if path in ("/api/image/comfy_test", "/api/video/comfy_test"):
             from sources.imggen import comfy_client
             try:
                 payload = json.loads(body.decode("utf-8")) if body else {}
@@ -246,19 +270,25 @@ class ConfigApiMixin:
                 payload = {}
             url = str((payload or {}).get("base_url") or "").strip()
             if not url:
-                url = app_config.get("image_comfy_base_url")
+                url = app_config.get("video_comfy_base_url"
+                                     if path.startswith("/api/video/")
+                                     else "image_comfy_base_url")
             ok, msg = comfy_client.test_connection(url)
             self._send_json({"ok": ok, "message": msg})
             return True
-        if path == "/api/image/comfy_convert/clear":
-            _COMFY_CONVERT_PENDING.clear()
+        if path in ("/api/image/comfy_convert/clear", "/api/video/comfy_convert/clear"):
+            _pending_bucket(path.startswith("/api/video/")).clear()
             self._send_json({"ok": True})
             return True
         if path in ("/api/image/comfy_convert/upload",
-                    "/api/image/comfy_convert/export"):
+                    "/api/image/comfy_convert/export",
+                    "/api/video/comfy_convert/upload",
+                    "/api/video/comfy_convert/export"):
             from sources.imggen import comfy_templates
+            is_video = path.startswith("/api/video/")
+            pending = _pending_bucket(is_video)
             if path.endswith("/export"):
-                if not _COMFY_CONVERT_PENDING:
+                if not pending:
                     self._send_json({"ok": False, "message": "请先上传 ComfyUI 工作流"}, 400)
                     return True
                 try:
@@ -266,9 +296,13 @@ class ConfigApiMixin:
                 except Exception:
                     payload = {}
                 task = str((payload or {}).get("task") or "").strip()
-                tpl = dict(_COMFY_CONVERT_PENDING)
-                if task in ("t2i", "i2i"):
+                tpl = dict(pending)
+                allowed = ("t2v", "fl2v", "ref2v") if is_video else ("t2i", "i2i")
+                if task in allowed:
                     tpl["task"] = task
+                elif is_video:
+                    self._send_json({"ok": False, "message": "请选择视频任务类型"}, 400)
+                    return True
                 self._send_json({"ok": True, "template": tpl})
                 return True
             try:
@@ -278,17 +312,20 @@ class ConfigApiMixin:
             if not isinstance(payload, dict):
                 payload = {}
             tpl, err = comfy_templates.convert_api_graph(
-                payload.get("data"), payload.get("filename"))
+                payload.get("data"), payload.get("filename"),
+                media="video" if is_video else "image")
             if err:
                 self._send_json({"ok": False, "message": err}, 400)
             else:
-                _COMFY_CONVERT_PENDING.clear()
-                _COMFY_CONVERT_PENDING.update(tpl)
+                pending.clear()
+                pending.update(tpl)
                 self._send_json({"ok": True, "name": tpl["name"], "task": tpl["task"],
                                  "nodes": len(tpl["graph"])})
             return True
         if path in ("/api/image/comfy_templates/import",
-                    "/api/image/comfy_templates/reset"):
+                    "/api/image/comfy_templates/reset",
+                    "/api/video/comfy_templates/import",
+                    "/api/video/comfy_templates/reset"):
             from sources.imggen import comfy_templates
             try:
                 payload = json.loads(body.decode("utf-8")) if body else {}
@@ -296,6 +333,16 @@ class ConfigApiMixin:
                 payload = {}
             if not isinstance(payload, dict):
                 payload = {}
+            is_video = path.startswith("/api/video/")
+            if is_video and path.endswith("/import") and payload.get("media") != "video":
+                self._send_json({"ok": False,
+                                 "message": '视频模板的 media 字段必须为 "video"'}, 400)
+                return True
+            if is_video and path.endswith("/reset"):
+                cur = comfy_templates.get_template(payload.get("id"))
+                if cur is None or cur.get("media") != "video":
+                    self._send_json({"ok": False, "message": "模板不存在"}, 404)
+                    return True
             if path.endswith("/import"):
                 tpl, err = comfy_templates.import_template(payload)
             else:
@@ -391,12 +438,31 @@ class ConfigApiMixin:
                 "image_comfy_edit_timeout": _pick(
                     "image_comfy_edit_timeout",
                     app_config.DEFAULTS["image_comfy_edit_timeout"]),
-                "video_provider": "dashscope",
+                "video_provider": _pick("video_provider",
+                                        app_config.DEFAULTS["video_provider"]),
                 "video_model": _pick("video_model", app_config.DEFAULTS["video_model"]),
                 "video_gen_timeout": _pick("video_gen_timeout",
                                            app_config.DEFAULTS["video_gen_timeout"]),
                 "video_submit_timeout": _pick("video_submit_timeout",
                                               app_config.DEFAULTS["video_submit_timeout"]),
+                "video_comfy_base_url": _pick(
+                    "video_comfy_base_url",
+                    app_config.DEFAULTS["video_comfy_base_url"]),
+                "video_comfy_template_t2v": _pick(
+                    "video_comfy_template_t2v",
+                    app_config.DEFAULTS["video_comfy_template_t2v"]),
+                "video_comfy_template_fl2v": _pick(
+                    "video_comfy_template_fl2v",
+                    app_config.DEFAULTS["video_comfy_template_fl2v"]),
+                "video_comfy_template_ref2v": _pick(
+                    "video_comfy_template_ref2v",
+                    app_config.DEFAULTS["video_comfy_template_ref2v"]),
+                "video_comfy_gen_timeout": _pick(
+                    "video_comfy_gen_timeout",
+                    app_config.DEFAULTS["video_comfy_gen_timeout"]),
+                "video_comfy_submit_timeout": _pick(
+                    "video_comfy_submit_timeout",
+                    app_config.DEFAULTS["video_comfy_submit_timeout"]),
                 "audio_split_seconds": _pick("audio_split_seconds",
                                              app_config.DEFAULTS["audio_split_seconds"]),
                 "oss_access_key_id": _pick("oss_access_key_id", ""),
@@ -501,6 +567,12 @@ class ConfigApiMixin:
                 "video_model": saved["video_model"],
                 "video_gen_timeout": saved["video_gen_timeout"],
                 "video_submit_timeout": saved["video_submit_timeout"],
+                "video_comfy_base_url": saved["video_comfy_base_url"],
+                "video_comfy_template_t2v": saved["video_comfy_template_t2v"],
+                "video_comfy_template_fl2v": saved["video_comfy_template_fl2v"],
+                "video_comfy_template_ref2v": saved["video_comfy_template_ref2v"],
+                "video_comfy_gen_timeout": saved["video_comfy_gen_timeout"],
+                "video_comfy_submit_timeout": saved["video_comfy_submit_timeout"],
                 "expose_network": bool(saved["expose_network"]),
                 "retrieval_threshold": saved["retrieval_threshold"],
                 "hybrid_bm25_weight": saved["hybrid_bm25_weight"],

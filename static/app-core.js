@@ -1219,6 +1219,19 @@ function renderAudioCards(meta, sid) {
 
 // 进度行正文：优先使用服务端快照（阶段 / 任务状态 / 已用时 / 下载进度），
 // 注册表不可用时退回本地计时，保证始终有可见反馈
+// 进度圈百分比：下载阶段按已下载字节计算，其余阶段用后端采样百分比；
+// 无可用百分比时返回 null，由调用方回落为不定态旋转环。
+function _videoProgressPercent(p) {
+  if (!p) return null;
+  if (p.stage === 'downloading') {
+    const total = Number(p.download_total || 0);
+    const received = Number(p.download_received || 0);
+    if (total > 0) return Math.max(0, Math.min(100, Math.round(received * 100 / total)));
+    return null;
+  }
+  return typeof p.percent === 'number'
+    ? Math.max(0, Math.min(100, p.percent)) : null;
+}
 function _videoProgressText(p, localSec) {
   const stage = (p && p.stage) || '';
   const sec = (p && typeof p.elapsed === 'number' && p.elapsed > 0) ? p.elapsed : localSec;
@@ -1228,9 +1241,12 @@ function _videoProgressText(p, localSec) {
     const pct = total > 0 ? Math.min(100, Math.round(received * 100 / total)) : 0;
     return '正在下载视频… ' + pct + '%';
   }
-  if (stage === 'polling') {
+  if (stage === 'sampling' || stage === 'polling') {
     return (p.task_status === 'PENDING' ? '视频任务排队中' : '正在生成视频')
       + '… 已用时 ' + sec + ' 秒';
+  }
+  if (stage === 'queued') {
+    return '视频任务排队中… 已用时 ' + sec + ' 秒';
   }
   return '正在提交视频生成任务… 已用时 ' + sec + ' 秒';
 }
@@ -1258,9 +1274,11 @@ function _pollVideoProgress(entry) {
 function _startVideoProgress(rec, tool, startAt) {
   const el = document.createElement('div');
   el.className = 'msg-image-progress';
-  el.innerHTML = '<span class="mip-spinner" aria-hidden="true"></span>' +
+  el.innerHTML = '<span class="mip-ring" aria-hidden="true"><b></b></span>' +
     '<span class="mip-body"><span class="mip-text"></span>' +
     '<span class="mip-detail"></span><span class="mip-bar"><i></i></span></span>';
+  const ringEl = el.querySelector('.mip-ring');
+  const pctEl = ringEl.querySelector('b');
   const textEl = el.querySelector('.mip-text');
   const detailEl = el.querySelector('.mip-detail');
   const barEl = el.querySelector('.mip-bar');
@@ -1272,6 +1290,10 @@ function _startVideoProgress(rec, tool, startAt) {
     if (!entry.alive) return;
     const sec = Math.max(0, Math.round((Date.now() - t0) / 1000));
     textEl.textContent = _videoProgressText(entry.last, sec);
+    const pct = _videoProgressPercent(entry.last);
+    ringEl.classList.toggle('indet', pct == null);
+    ringEl.style.setProperty('--p', (pct == null ? 25 : pct) * 3.6 + 'deg');
+    pctEl.textContent = pct == null ? '' : pct + '%';
     const downloading = !!entry.last && entry.last.stage === 'downloading';
     barEl.classList.toggle('show', downloading);
     const total = downloading ? Number(entry.last.download_total || 0) : 0;

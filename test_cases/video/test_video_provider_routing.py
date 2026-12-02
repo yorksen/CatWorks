@@ -1,0 +1,172 @@
+"""视频提供方路由与 ComfyUI 工具分支测试。
+
+覆盖 AC-1、AC-2、AC-4~AC-7、AC-12~AC-19、AC-32、AC-33 中工具层可见的行为：
+provider 分派、首尾帧三种组合、参考图/音频上限、编辑/延长固定 DashScope。
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from sources.imggen import comfy_templates as ct
+
+_TEMPLATE_DIR = (Path(__file__).resolve().parents[2]
+                 / "sources" / "imggen" / "comfy_templates")
+_MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+
+
+def _builtin(name):
+    data = json.loads((_TEMPLATE_DIR / f"{name}.json").read_text(encoding="utf-8"))
+    return ct._wrap(data, name, "builtin")
+
+
+COMFY_CONFIG = {
+    "provider": "comfyui", "model": "", "api_key": "",
+    "timeout": 1800, "submit_timeout": 60,
+    "comfy_base_url": "http://127.0.0.1:8188",
+    "comfy_template_t2v": "minimax_h3_video_t2v",
+    "comfy_template_fl2v": "minimax_h3_video_fl2v",
+    "comfy_template_ref2v": "minimax_h3_video_ref2v",
+}
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    from sources.agents import agent_context as ctx
+    from sources.core import app_core, asset_paths
+    from sources.video import comfy_client, tools, video_io
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    session_files = tmp_path / "SessionFiles"
+    session_files.mkdir()
+    ctx._set_assets_root(assets)
+    ctx._set_session_id("s1")
+    ctx._reset_file_ops_ctx()
+    ctx._reset_metadata_ctx()
+    ctx._set_reference_images(None)
+    monkeypatch.setattr(asset_paths, "SESSION_FILES_DIR", session_files)
+    monkeypatch.setattr(app_core, "get_video_config", lambda: dict(COMFY_CONFIG))
+
+    templates = {
+        "minimax_h3_video_t2v": _builtin("minimax_h3_video_t2v"),
+        "minimax_h3_video_fl2v": _builtin("minimax_h3_video_fl2v"),
+        "minimax_h3_video_ref2v": _builtin("minimax_h3_video_ref2v"),
+    }
+    monkeypatch.setattr(ct, "get_template", lambda tid: templates.get(tid))
+
+    calls = []
+
+    def fake_generate(prompt, **kwargs):
+        calls.append({"prompt": prompt, **kwargs})
+        return {"video_url": "http://127.0.0.1:8188/view?a.mp4", "elapsed": 9,
+                "frames": 175, "fps": 24, "seed": 42, "width": 1280,
+                "height": 720, "provider": "comfyui",
+                "template": kwargs["template"]["id"], "audio_note": False,
+                "notes": []}
+
+    def fake_download(url, root, target, on_chunk=None):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(_MP4)
+        return target, len(_MP4), None
+
+    monkeypatch.setattr(comfy_client, "generate_video", fake_generate)
+    monkeypatch.setattr(video_io, "download_to_target", fake_download)
+    monkeypatch.setattr(tools, "_resolve_image_files",
+                        lambda refs, root, registry, temp_root: ([f"/tmp/{i}.png"
+                                                                  for i, _ in enumerate(refs)], None))
+    monkeypatch.setattr(tools, "_resolve_comfy_audios",
+                        lambda refs, temp_root: (["/tmp/a.wav"] * len(refs),
+                                                 2.0 * len(refs), None))
+    yield tools, ctx, calls
+    ctx._set_assets_root(None)
+    ctx._set_session_id(None)
+    ctx._reset_file_ops_ctx()
+    ctx._reset_metadata_ctx()
+    ctx._set_reference_images(None)
+
+
+def test_frames_last_only_routes_to_comfy(env):
+    tools, _ctx, calls = env
+    out = tools.generate_video_frames.invoke(
+        {"prompt": "镜头推进", "last_frame": "尾帧.png", "duration": 5})
+    assert "已生成视频" in out
+    assert calls[0]["first_frame"] is None
+    assert calls[0]["last_frame"] == "/tmp/0.png"
+    assert calls[0]["duration"] == 5
+
+
+def test_frames_both_and_first_only(env):
+    tools, _ctx, calls = env
+    tools.generate_video_frames.invoke(
+        {"prompt": "x", "first_frame": "a.png", "last_frame": "b.png"})
+    assert calls[0]["first_frame"] == "/tmp/0.png"
+    assert calls[0]["last_frame"] == "/tmp/1.png"
+    tools.generate_video_frames.invoke({"prompt": "x", "first_frame": "a.png"})
+    assert calls[1]["last_frame"] is None
+
+
+def test_frames_require_at_least_one(env):
+    tools, _ctx, calls = env
+    out = tools.generate_video_frames.invoke({"prompt": "x"})
+    assert "至少提供" in out
+    assert not calls
+
+
+def test_t2v_rejects_audio(env):
+    tools, _ctx, calls = env
+    out = tools.generate_video.invoke({"prompt": "x", "audio_url": "https://a.com/a.wav"})
+    assert "不支持参考音频" in out
+    assert not calls
+
+
+def test_reference_image_limit(env):
+    tools, _ctx, calls = env
+    out = tools.generate_video_references.invoke(
+        {"prompt": "x", "references": [f"{i}.png" for i in range(10)]})
+    assert "最多支持 9 张" in out
+    assert not calls
+
+
+def test_reference_audio_limit(env):
+    tools, _ctx, calls = env
+    out = tools.generate_video_references.invoke(
+        {"prompt": "x", "references": ["a.png"],
+         "audio_urls": ["a", "b", "c", "d"]})
+    assert "最多支持 3 段" in out
+    assert not calls
+
+
+def test_reference_metadata_contains_comfy_fields(env):
+    tools, ctx, calls = env
+    out = tools.generate_video_references.invoke(
+        {"prompt": "x", "references": ["a.png"], "duration": 7,
+         "resolution": "720P", "ratio": "16:9"})
+    assert "已生成视频" in out
+    meta = ctx._metadata_list()[0]
+    item = meta["videos"][0]
+    assert item["provider"] == "comfyui"
+    assert item["template"] == "minimax_h3_video_ref2v"
+    assert item["frames"] == 175
+    assert item["seed"] == 42
+    assert item["model"] == "ComfyUI"
+
+
+def test_edit_extend_under_comfy_rejected(env):
+    tools, _ctx, calls = env
+    out = tools.edit_video.invoke({"prompt": "x", "source_video": "/tmp/a.mp4"})
+    assert "不支持视频编辑" in out
+    out = tools.extend_video.invoke({"prompt": "x", "source_video": "/tmp/a.mp4"})
+    assert "不支持视频延长" in out
+    assert not calls
+
+
+def test_comfy_config_requires_base_url(env, monkeypatch):
+    from sources.core import app_core
+    tools, _ctx, _calls = env
+    cfg = dict(COMFY_CONFIG)
+    cfg["comfy_base_url"] = ""
+    monkeypatch.setattr(app_core, "get_video_config", lambda: dict(cfg))
+    out = tools.generate_video.invoke({"prompt": "x"})
+    assert "ComfyUI 地址" in out

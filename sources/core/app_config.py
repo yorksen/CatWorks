@@ -20,8 +20,9 @@
   - agent_max_turns      允许的最大对话轮数（一问一答算一轮，25~100 步进 5，默认 50）
   - llm_provider / embedding_provider  提供方：dashscope | local（各自独立）
   - image_provider / image_model / image_edit_model  图像生成提供方与模型（dashscope | comfyui）
-  - video_provider / video_model / video_gen_timeout  视频生成模型与最大等待时间，仅 dashscope
+  - video_provider / video_model / video_gen_timeout  视频生成提供方（dashscope | comfyui）、模型与最大等待时间
   - video_submit_timeout  视频生成任务提交阶段超时（秒），默认 600
+  - video_comfy_*  视频 ComfyUI 地址、三套视频模板 ID 与超时（独立于生图 ComfyUI）
   - audio_split_seconds  参考音频切分长度：0=跟随模型画像，5/10/15=手动指定
   - tts_*                语音阅读：引擎、音色、语速、音量与 qwen 专用 DashScope Key
   - oss_*                阿里云 OSS 媒体托管四项配置（可选，本地媒体转公网 URL 用）
@@ -105,14 +106,20 @@ DEFAULTS = {
     "image_edit_timeout": 300,
     "image_comfy_gen_timeout": 300,
     "image_comfy_edit_timeout": 300,
-    # 视频生成：仅支持 DashScope 云端；单个模型即可，无需图生视频/编辑模型
-    # video_model 为空表示未启用；video_gen_timeout 只约束「提交 → 任务成功」的轮询
-    # video_submit_timeout 约束「提交 DashScope 生成任务」这一步的 HTTP 超时（秒），
-    # 默认 600 秒（10 分钟），避免参考图多、payload 大时提交阶段过早超时
+    # 视频生成：DashScope 云端 或 局域网 ComfyUI，可切换
+    # DashScope：video_model 为空表示未启用；video_gen_timeout 只约束「提交 → 任务成功」的轮询
+    # video_submit_timeout 约束「提交生成任务」这一步的 HTTP 超时（秒），默认 600 秒
+    # ComfyUI：使用独立的地址与三套模板，超时归 ComfyUI 自己的档位，互不影响
     "video_provider": "dashscope",
     "video_model": "wan3.0-video",
     "video_gen_timeout": 1800,
     "video_submit_timeout": 600,
+    "video_comfy_base_url": "http://127.0.0.1:8188",
+    "video_comfy_template_t2v": "minimax_h3_video_t2v",
+    "video_comfy_template_fl2v": "minimax_h3_video_fl2v",
+    "video_comfy_template_ref2v": "minimax_h3_video_ref2v",
+    "video_comfy_gen_timeout": 1800,
+    "video_comfy_submit_timeout": 60,
     # 参考音频切分长度（秒）：0 = 跟随当前视频模型画像的音频上限；
     # 5/10/15 = 用户手动指定（超过画像上限时工具直接报错，不静默提交）
     "audio_split_seconds": 0,
@@ -147,6 +154,9 @@ PROVIDER_CHOICES = ("dashscope", "local")
 # 图像生成提供方取值：DashScope 云端 | 局域网 ComfyUI
 IMAGE_PROVIDER_CHOICES = ("dashscope", "comfyui")
 
+# 视频生成提供方取值：DashScope 云端 | 局域网 ComfyUI
+VIDEO_PROVIDER_CHOICES = ("dashscope", "comfyui")
+
 # ComfyUI 模板 ID 允许的字符（同时作为文件名，杜绝路径穿越）
 _TEMPLATE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -166,6 +176,9 @@ VIDEO_TIMEOUT_CHOICES = (300, 600, 900, 1200, 1800, 2700, 3600, 4500, 5400, 6300
 
 # 视频生成任务提交超时（秒）：固定档位 5/10/15/20/30 分钟，与设置页下拉一致
 VIDEO_SUBMIT_TIMEOUT_CHOICES = (300, 600, 900, 1200, 1800)
+
+# ComfyUI 视频任务提交超时（秒）：上传素材 + 提交工作流，档位更短
+VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES = (30, 60, 120, 300)
 
 # 参考音频切分长度（秒）：0 表示跟随当前视频模型画像的音频上限，其余为手动档位
 AUDIO_SPLIT_SECONDS_CHOICES = (0, 5, 10, 15)
@@ -357,9 +370,10 @@ def _coerce(values: dict) -> dict:
             out[key] = t if t in IMAGE_TIMEOUT_CHOICES else DEFAULTS[key]
         except (TypeError, ValueError):
             out[key] = DEFAULTS[key]
-    # 视频生成：提供方固定 dashscope；模型名允许自定义（去空白、超 100 字符截断）；
-    # 最大等待时间只接受下拉固定档位（5~60 分钟），非法值回退默认 30 分钟
-    out["video_provider"] = "dashscope"
+    # 视频生成：提供方 dashscope 云端 | comfyui 局域网；模型名允许自定义
+    # （去空白、超 100 字符截断）；最大等待时间只接受下拉固定档位（5~120 分钟）
+    vp = str(values.get("video_provider", "") or "").strip()
+    out["video_provider"] = vp if vp in VIDEO_PROVIDER_CHOICES else DEFAULTS["video_provider"]
     vmodel = str(values.get("video_model", DEFAULTS["video_model"]) or "").strip()[:100]
     out["video_model"] = vmodel
     try:
@@ -367,6 +381,32 @@ def _coerce(values: dict) -> dict:
         out["video_gen_timeout"] = vt if vt in VIDEO_TIMEOUT_CHOICES else DEFAULTS["video_gen_timeout"]
     except (TypeError, ValueError):
         out["video_gen_timeout"] = DEFAULTS["video_gen_timeout"]
+    # 视频 ComfyUI：独立地址、三套模板 ID 与超时；模板 ID 规则与生图一致
+    out["video_comfy_base_url"] = (
+        str(values.get("video_comfy_base_url", "") or "").strip().rstrip("/")
+        or DEFAULTS["video_comfy_base_url"]
+    )
+    for key in ("video_comfy_template_t2v", "video_comfy_template_fl2v",
+                "video_comfy_template_ref2v"):
+        tid = str(values.get(key, "") or "").strip()
+        out[key] = tid if _TEMPLATE_ID_RE.match(tid) else DEFAULTS[key]
+    try:
+        ct = int(float(values.get("video_comfy_gen_timeout",
+                                  DEFAULTS["video_comfy_gen_timeout"])))
+        out["video_comfy_gen_timeout"] = (
+            ct if ct in VIDEO_TIMEOUT_CHOICES else DEFAULTS["video_comfy_gen_timeout"]
+        )
+    except (TypeError, ValueError):
+        out["video_comfy_gen_timeout"] = DEFAULTS["video_comfy_gen_timeout"]
+    try:
+        cst = int(float(values.get("video_comfy_submit_timeout",
+                                   DEFAULTS["video_comfy_submit_timeout"])))
+        out["video_comfy_submit_timeout"] = (
+            cst if cst in VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES
+            else DEFAULTS["video_comfy_submit_timeout"]
+        )
+    except (TypeError, ValueError):
+        out["video_comfy_submit_timeout"] = DEFAULTS["video_comfy_submit_timeout"]
     # 视频提交超时：仅接受下拉固定档位（5~30 分钟），非法值回退默认 10 分钟
     try:
         st = int(float(values.get("video_submit_timeout", DEFAULTS["video_submit_timeout"])))
