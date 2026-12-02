@@ -100,6 +100,23 @@ def test_none_prompt_append_web(monkeypatch):
 
 # ---- 图片引用复用（specs/done/真实图片搜索与百科配图.md） ----
 
+def test_drawing_requests_must_call_image_tools():
+    """画图/改图请求必须真实调用图像工具，禁止用文字描述或「临时预览」冒充结果。"""
+    p = prompts.SYSTEM_PROMPT_BASE
+    assert "## 绘画与改图（必须真实调用图像工具，最高优先级）" in p
+    assert "generate_image" in p and "edit_image" in p
+    assert "不得用文字描述代替" in p
+    assert "临时预览" in p
+    assert "image_gen_guide" in p
+    assert "分别多次调用" in p
+
+
+def test_drawing_prompt_kept_when_kb_disabled():
+    """禁用知识库派生版同样保留绘画/改图必须调用工具的小节。"""
+    text = prompts.build_system_prompt(kb_enabled=False)
+    assert "## 绘画与改图（必须真实调用图像工具，最高优先级）" in text
+
+
 def test_self_intro_lists_drawing_and_video_capabilities():
     """自我介绍需覆盖绘画与生成视频能力，并与 Mermaid 画图表区分。"""
     p = prompts.SYSTEM_PROMPT_BASE

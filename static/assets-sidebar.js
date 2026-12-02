@@ -10,6 +10,10 @@ let _assetsCtxParent = ''; // 右键菜单操作的父目录路径
 
 let _assetsChecksum = null;  // 当前资产目录 checksum，用于变更检测
 let _assetsChecksumTimer = null;
+
+// 供 doc-view 等模块给资产图片 URL 追加版本参数：图片被外部工具同名替换后
+// checksum 会变化，URL 随之变化，避免 WebView 直接命中旧图缓存。
+window.assetCacheVersion = function () { return _assetsChecksum || ''; };
 let _assetsSearchQuery = '';     // 搜索关键词（保留通配符原文，空=未搜索）
 let _assetsSearchMatches = [];   // 当前匹配结果 [{name, path}]
 

@@ -234,6 +234,9 @@ def _resolve_reference(ref, roots, registry):
 def generate_image(prompt: str, path: str = "", size: str = "") -> str:
     """文生图：根据文字提示生成一张图片。
 
+    用户要求画图 / 生成图片 / 出图时必须调用本工具真正生成，禁止用文字描述或
+    Markdown 图片占位冒充结果。
+
     参数：
       prompt  图片描述（中文或英文均可，越具体越好）；不要超过 5000 字符
       path    可选。留空（默认）= 只生成到本次会话的临时目录，随会话清理；
@@ -299,6 +302,9 @@ def generate_image(prompt: str, path: str = "", size: str = "") -> str:
 @tool
 def edit_image(prompt: str, references: list[str], path: str = "", size: str = "") -> str:
     """图生图：以多张已有图片为参考，按提示生成一张新图片。
+
+    用户要求基于已有图片修改 / 换风格 / 合成时必须调用本工具真正生成，
+    禁止用文字描述冒充结果。
 
     参考图上限由当前提供方与所选模型/模板动态决定（ComfyUI 取自当前 i2i 模板的
     reference.max），调用前可先查 image_gen_guide 获取当前上限；超过上限会直接报错。

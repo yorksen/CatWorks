@@ -69,6 +69,15 @@ def test_unknown_topic_returns_hint():
 
 # ---- get_image_ops_guide：生成前先检查已有图片 ----
 
+def test_image_ops_guide_requires_direct_tool_call():
+    """指南顶部说明触发规则：画图/改图必须直接调用工具，禁止文字占位。"""
+    text = pe.get_image_ops_guide()
+    assert "触发规则（必须先执行）" in text
+    assert "禁止用文字描述画面" in text
+    assert "临时预览" in text
+    assert "分别调用" in text
+
+
 def test_image_ops_guide_checks_existing_before_generate():
     """调用 generate_image 前必须先检查会话临时目录与资产目录，已有则复用、不重复生成。"""
     text = pe.get_image_ops_guide()
