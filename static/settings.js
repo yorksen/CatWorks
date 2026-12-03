@@ -542,9 +542,16 @@ async function openSettings() {
     fillChoiceSelect(document.getElementById('cfgVideoComfySubmitTimeout'),
                      j.video_comfy_submit_timeout_choices || VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES,
                      c.video_comfy_submit_timeout || 60, fmtImageTimeoutChoice);
+    fillChoiceSelect(document.getElementById('cfgVideoUpscaleGenTimeout'),
+                     j.video_upscale_gen_timeout_choices || VIDEO_TIMEOUT_CHOICES,
+                     c.video_upscale_gen_timeout || 3600, fmtImageTimeoutChoice);
+    fillChoiceSelect(document.getElementById('cfgVideoUpscaleSubmitTimeout'),
+                     j.video_upscale_submit_timeout_choices || VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES,
+                     c.video_upscale_submit_timeout || 60, fmtImageTimeoutChoice);
     await refreshVideoComfyTemplates(c.video_comfy_template_t2v || '',
                                      c.video_comfy_template_fl2v || '',
-                                     c.video_comfy_template_ref2v || '');
+                                     c.video_comfy_template_ref2v || '',
+                                     c.video_comfy_template_upscale || '');
     syncVideoProviderUI(c.video_provider);
     fillChoiceSelect(document.getElementById('cfgVideoSubmitTimeout'),
                      j.video_submit_timeout_choices || VIDEO_SUBMIT_TIMEOUT_CHOICES,
@@ -657,6 +664,9 @@ async function openSettings() {
       video_comfy_template_ref2v: 'minimax_h3_video_ref2v',
       video_comfy_gen_timeout: 1800,
       video_comfy_submit_timeout: 60,
+      video_comfy_template_upscale: 'seedvr2_video_upscale',
+      video_upscale_gen_timeout: 3600,
+      video_upscale_submit_timeout: 60,
       audio_split_seconds: 0,
       tts_engine: 'edge',
       tts_voice: 'zh-CN-XiaoxiaoNeural',
@@ -742,6 +752,12 @@ async function resetToDefaultConfig() {
   fillChoiceSelect(document.getElementById('cfgVideoComfySubmitTimeout'),
                    d.video_comfy_submit_timeout_choices, d.video_comfy_submit_timeout,
                    fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgVideoUpscaleGenTimeout'),
+                   d.video_upscale_gen_timeout_choices, d.video_upscale_gen_timeout,
+                   fmtImageTimeoutChoice);
+  fillChoiceSelect(document.getElementById('cfgVideoUpscaleSubmitTimeout'),
+                   d.video_upscale_submit_timeout_choices, d.video_upscale_submit_timeout,
+                   fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'),
                    d.audio_split_seconds_choices, d.audio_split_seconds, fmtAudioSplitChoice);
   document.getElementById('cfgTtsEngine').value = d.tts_engine;
@@ -781,7 +797,8 @@ async function resetToDefaultConfig() {
   document.getElementById('cfgVideoComfyBaseUrl').value = d.video_comfy_base_url;
   refreshVideoComfyTemplates(d.video_comfy_template_t2v,
                              d.video_comfy_template_fl2v,
-                             d.video_comfy_template_ref2v);
+                             d.video_comfy_template_ref2v,
+                             d.video_comfy_template_upscale);
   syncVideoProviderUI(d.video_provider);
   document.getElementById('cfgSystemPrompt').value = d.system_prompt;
   document.getElementById('cfgExposeNetwork').checked = !!d.expose_network;
@@ -896,6 +913,14 @@ function _comfyAudioText(t) {
   return max ? ('参考音频：最多 ' + max + ' 段') : '参考音频：按模板已连接槽位';
 }
 
+function _comfyTaskText(task) {
+  const labels = {
+    t2v: '文生视频', fl2v: '首尾帧生视频', ref2v: '参考图生视频',
+    upscale: '视频超分', t2i: '文生图', i2i: '图像编辑',
+  };
+  return labels[task] || task || '未知任务';
+}
+
 function _renderComfyTemplateList(list, boxId) {
   const box = document.getElementById(boxId || 'comfyTplList');
   if (!box) return;
@@ -912,7 +937,7 @@ function _renderComfyTemplateList(list, boxId) {
     row.className = 'comfy-tpl-row' + (t.source === 'builtin' ? ' builtin' : '');
     const info = document.createElement('div');
     info.className = 'comfy-tpl-info';
-    info.textContent = t.name + '  ·  ' + (t.task || '') +
+    info.textContent = t.name + '  ·  ' + _comfyTaskText(t.task) +
       (t.source === 'builtin' ? '  ·  内置' : '  ·  用户') +
       '  ·  ' + _comfyRefText(t) +
       (_comfyAudioText(t) ? '  ·  ' + _comfyAudioText(t) : '');
@@ -1141,14 +1166,16 @@ async function saveConvertedTemplate() {
 // ===== 视频模板列表（独立于生图模板） =====
 let _videoComfyTemplates = [];
 
-async function refreshVideoComfyTemplates(t2v, fl2v, ref2v) {
+async function refreshVideoComfyTemplates(t2v, fl2v, ref2v, upscale) {
   const t2vSel = document.getElementById('cfgVideoComfyT2v');
   const fl2vSel = document.getElementById('cfgVideoComfyFl2v');
   const ref2vSel = document.getElementById('cfgVideoComfyRef2v');
+  const upscaleSel = document.getElementById('cfgVideoComfyUpscale');
   if (!t2vSel || !fl2vSel || !ref2vSel) return [];
   const curT2v = t2v != null ? t2v : t2vSel.value;
   const curFl2v = fl2v != null ? fl2v : fl2vSel.value;
   const curRef2v = ref2v != null ? ref2v : ref2vSel.value;
+  const curUpscale = upscale != null ? upscale : (upscaleSel ? upscaleSel.value : '');
   try {
     const r = await fetch('/api/video/comfy_templates');
     const j = await r.json();
@@ -1159,6 +1186,10 @@ async function refreshVideoComfyTemplates(t2v, fl2v, ref2v) {
   _fillComfyTemplateSelect(t2vSel, _videoComfyTemplates.filter(t => t.task === 't2v'), curT2v);
   _fillComfyTemplateSelect(fl2vSel, _videoComfyTemplates.filter(t => t.task === 'fl2v'), curFl2v);
   _fillComfyTemplateSelect(ref2vSel, _videoComfyTemplates.filter(t => t.task === 'ref2v'), curRef2v);
+  if (upscaleSel) {
+    _fillComfyTemplateSelect(
+      upscaleSel, _videoComfyTemplates.filter(t => t.task === 'upscale'), curUpscale);
+  }
   _renderComfyTemplateList(_videoComfyTemplates, 'videoComfyTplList');
   return _videoComfyTemplates;
 }
@@ -1216,7 +1247,7 @@ async function uploadVideoComfyConvertFile(file) {
     }
     videoComfyConvertReady = true;
     saveBtn.disabled = false;
-    const task = ['t2v', 'fl2v', 'ref2v'].includes(j.task) ? j.task : 't2v';
+    const task = ['t2v', 'fl2v', 'ref2v', 'upscale'].includes(j.task) ? j.task : 't2v';
     document.getElementById('cfgVideoComfyConvertTask').value = task;
     _setVideoComfyConvertFile(file.name);
   } catch (e) {
@@ -1397,7 +1428,8 @@ document.getElementById('btnVideoComfyTest').addEventListener('click', async () 
 document.getElementById('btnVideoComfyImport').addEventListener('click', () => {
   document.getElementById('cfgVideoComfyTplFile').click();
 });
-['btnVideoComfyT2vRefresh', 'btnVideoComfyFl2vRefresh', 'btnVideoComfyRef2vRefresh']
+['btnVideoComfyT2vRefresh', 'btnVideoComfyFl2vRefresh',
+ 'btnVideoComfyRef2vRefresh', 'btnVideoComfyUpscaleRefresh']
   .forEach(id => document.getElementById(id).addEventListener('click',
     (e) => refreshVideoComfyTemplateLists(e.currentTarget)));
 document.getElementById('cfgVideoComfyTplFile').addEventListener('change', async (e) => {
@@ -1730,6 +1762,9 @@ async function saveSettings(btn, closeAfter) {
     video_comfy_template_ref2v: document.getElementById('cfgVideoComfyRef2v').value,
     video_comfy_gen_timeout: parseInt(document.getElementById('cfgVideoComfyGenTimeout').value, 10) || 1800,
     video_comfy_submit_timeout: parseInt(document.getElementById('cfgVideoComfySubmitTimeout').value, 10) || 60,
+    video_comfy_template_upscale: document.getElementById('cfgVideoComfyUpscale').value,
+    video_upscale_gen_timeout: parseInt(document.getElementById('cfgVideoUpscaleGenTimeout').value, 10) || 3600,
+    video_upscale_submit_timeout: parseInt(document.getElementById('cfgVideoUpscaleSubmitTimeout').value, 10) || 60,
     audio_split_seconds: parseInt(document.getElementById('cfgAudioSplitSeconds').value, 10) || 0,
     tts_engine: ttsEngine,
     tts_voice: document.getElementById('cfgTtsVoice').value,

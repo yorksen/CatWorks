@@ -122,6 +122,46 @@ def test_convert_video_ref2v_graph():
     assert tpl["audio"]["max"] == 1
 
 
+def test_convert_video_upscale_graph(dirs):
+    """AC-33：超分工作流可转换为 upscale 模板，且转换结果可直接导入。"""
+    graph = {
+        "1": {"class_type": "LoadVideo", "inputs": {"file": "a.mp4"}},
+        "2": {"class_type": "GetVideoComponents", "inputs": {"video": ["1", 0]}},
+        "3": {"class_type": "ResizeImageMaskNode",
+              "inputs": {"input": ["2", 0], "resize_type": "scale by multiplier",
+                         "resize_type.multiplier": 2.0}},
+        "4": {"class_type": "KSampler", "inputs": {"seed": 123, "latent_image": ["3", 0]}},
+        "5": {"class_type": "SaveVideo",
+              "inputs": {"filename_prefix": "out", "video": ["4", 0]}},
+    }
+    tpl, err = ct.convert_api_graph(graph, "my upscale.json", media="video")
+    assert err is None
+    assert tpl["task"] == "upscale" and tpl["media"] == "video"
+    assert tpl["graph"]["1"]["inputs"]["file"] == "{{VIDEO}}"
+    assert tpl["graph"]["3"]["inputs"]["resize_type.multiplier"] == "{{UPSCALE_FACTOR}}"
+    assert tpl["graph"]["4"]["inputs"]["seed"] == "{{SEED}}"
+    assert tpl["graph"]["5"]["inputs"]["filename_prefix"] == "{{OUTPUT_PREFIX}}"
+    assert tpl["upscale"] == {"targets": ["720P", "1080P"],
+                              "default": "720P", "max_factor": 4.0}
+    saved, err = ct.import_template(tpl)
+    assert err is None and saved["task"] == "upscale"
+
+
+def test_convert_video_upscale_requires_save_video():
+    """AC-33：缺 SaveVideo 的超分图转换失败并给出中文原因。"""
+    graph = {"1": {"class_type": "LoadVideo", "inputs": {"file": "a.mp4"}}}
+    _, err = ct.convert_api_graph(graph, "x.json", media="video")
+    assert "SaveVideo" in err
+
+
+def test_video_task_set_includes_upscale(dirs):
+    """AC-2/AC-27：视频任务枚举包含 upscale；缺 upscale 元数据时拒绝导入。"""
+    assert "upscale" in ct._TASKS_BY_MEDIA["video"]
+    tpl, err = ct.import_template(_video_tpl("v1", task="upscale"))
+    assert tpl is None
+    assert "必须声明 upscale" in err
+
+
 def test_convert_rejects_ui_format():
     _, err = ct.convert_api_graph({"nodes": [], "links": []}, "x.json", media="video")
     assert "API" in err

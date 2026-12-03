@@ -118,11 +118,13 @@ def test_drawing_prompt_kept_when_kb_disabled():
 
 
 def test_self_intro_lists_drawing_and_video_capabilities():
-    """自我介绍需覆盖绘画与生成视频能力，并与 Mermaid 画图表区分。"""
+    """自我介绍需覆盖绘画与视频能力（生成/编辑/延长/超分），并与 Mermaid 画图表区分。"""
     p = prompts.SYSTEM_PROMPT_BASE
     assert "画图表" in p and "Mermaid" in p
     assert "绘画：AI 文生图与改图" in p
-    assert "生成视频" in p
+    assert "生成短视频" in p
+    assert "编辑、延长已有视频" in p
+    assert "超分到 720P / 1080P" in p
     assert "不是 Mermaid 图表" in p
 
 

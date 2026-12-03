@@ -40,6 +40,8 @@ _SYSTEM_RATIOS = ("16:9", "9:16", "1:1")
 _AUDIO_SUFFIXES = (".wav", ".mp3")
 _AUDIO_MAX_BYTES = 15 * 1024 * 1024
 _VIDEO_SUFFIXES = (".mp4", ".webm", ".mov", ".mkv", ".gif")
+# 优先从这些节点取视频产物，避免误取 LoadVideo 的输入预览
+_VIDEO_OUTPUT_CLASSES = ("SaveVideo", "VHS_VideoCombine", "SaveVideoWebp")
 
 
 ComfyError = _ci.ComfyError
@@ -284,10 +286,29 @@ def _prune_graph(graph):
             graph.pop(nid, None)
 
 
+def _video_output_nodes(entry) -> set:
+    """从 history 的提交图中找出 SaveVideo 类产物节点 ID。
+
+    ComfyUI 的 LoadVideo 也会在 outputs 留下输入文件预览；若按字典顺序盲取，
+    会下载到原视频而不是超分/生成产物，因此需要先筛出真正的产物节点。
+    """
+    prompt = entry.get("prompt") if isinstance(entry, dict) else None
+    graph = (prompt[2] if isinstance(prompt, (list, tuple)) and len(prompt) > 2
+             else None)
+    if not isinstance(graph, dict):
+        return set()
+    return {str(nid) for nid, node in graph.items()
+            if isinstance(node, dict)
+            and node.get("class_type") in _VIDEO_OUTPUT_CLASSES}
+
+
 def _find_video_url(base, entry):
-    """从 history.outputs 中找第一个视频产物，返回 /view 下载地址。"""
+    """从 history.outputs 中找视频产物，优先取 SaveVideo 节点的结果。"""
     outputs = entry.get("outputs") if isinstance(entry, dict) else None
-    for node_output in (outputs or {}).values():
+    preferred = _video_output_nodes(entry)
+    ordered = sorted((outputs or {}).items(),
+                     key=lambda kv: 0 if str(kv[0]) in preferred else 1)
+    for _, node_output in ordered:
         if not isinstance(node_output, dict):
             continue
         for key in ("videos", "gifs", "files", "images"):

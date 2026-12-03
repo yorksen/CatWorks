@@ -7,7 +7,18 @@
 import io
 import json
 
-from sources.webui import handler
+import pytest
+
+from sources.webui import handler, sessions, uploads
+
+
+@pytest.fixture(autouse=True)
+def _isolate_sessions(tmp_path, monkeypatch):
+    """路由分发测试会真实创建会话，必须隔离落盘位置，避免污染真实 Workspace。"""
+    monkeypatch.setattr(sessions, "_SESSIONS_FILE", tmp_path / "sessions.json")
+    monkeypatch.setattr(sessions, "ASSETS_DIR", tmp_path / "Wiki" / "assets")
+    monkeypatch.setattr(sessions, "SESSION_LOGS_DIR", tmp_path / "session_logs")
+    monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
 
 
 class FakeHandler(handler.Handler):

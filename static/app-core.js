@@ -771,6 +771,7 @@ const TOOL_LABELS = {
   generate_video_references: '参考图生视频',
   edit_video: '视频编辑',
   extend_video: '视频延长',
+  upscale_video: '视频超分',
   save_video_to_assets: '视频落盘',
   // 媒体操作
   split_audio: '切分音频',
@@ -1091,7 +1092,7 @@ function renderImageCards(meta, sid) {
 // ===== 视频生成：进度行、耗时行与视频卡片 =====
 // 视频任务执行时间常达数分钟到数十分钟，进度由后端进程内注册表提供，
 // 前端每 500ms 轮询 /api/video/progress；tool_result 的 metadata.videos 用于渲染播放卡片。
-const VIDEO_TOOL_NAMES = new Set(['generate_video', 'generate_video_frames', 'generate_video_references', 'edit_video', 'extend_video']);
+const VIDEO_TOOL_NAMES = new Set(['generate_video', 'generate_video_frames', 'generate_video_references', 'edit_video', 'extend_video', 'upscale_video']);
 const VIDEO_PROGRESS_MS = 500;
 
 // 媒体播放地址（音频/视频通用）：落盘结果走资产静态直出，临时结果走会话临时媒体接口（均支持 Range）
@@ -1150,6 +1151,8 @@ function renderVideoCards(meta, sid) {
       const name = rel.split('/').pop() || 'video.mp4';
       const specs = [];
       if (it.duration) specs.push('时长 ' + it.duration + ' 秒');
+      if (it.target_resolution) specs.push('目标 ' + it.target_resolution);
+      if (it.width && it.height) specs.push(it.width + 'x' + it.height);
       if (it.resolution) specs.push(it.resolution);
       if (it.ratio) specs.push('画幅 ' + it.ratio);
       if (typeof it.size_bytes === 'number' && it.size_bytes > 0 && typeof fmtSize === 'function') {
@@ -1161,6 +1164,7 @@ function renderVideoCards(meta, sid) {
       if (isTemp) card.dataset.tempKey = rel;
       card.innerHTML = '<div class="mvc-head">' +
           '<span class="mvc-name">' + escapeHtml(name) + '</span>' +
+          (it.upscaled ? '<span class="media-temp-badge">超分</span>' : '') +
           (isTemp ? '<span class="media-temp-badge" title="临时结果，随会话清理；需要长期保存请要求保存到资产">临时</span>' : '') +
           '<span class="mvc-dl" role="button" tabindex="0" title="下载视频">下载</span>' +
         '</div>' +
@@ -1240,20 +1244,24 @@ function _elapsedText(sec) {
 function _videoProgressText(p, localSec) {
   const stage = (p && p.stage) || '';
   const sec = (p && typeof p.elapsed === 'number' && p.elapsed > 0) ? p.elapsed : localSec;
+  const isUpscale = !!(p && p.tool === 'upscale_video');
   if (stage === 'downloading') {
     const total = Number(p.download_total || 0);
     const received = Number(p.download_received || 0);
     const pct = total > 0 ? Math.min(100, Math.round(received * 100 / total)) : 0;
-    return '正在下载视频… ' + pct + '%';
+    return (isUpscale ? '正在下载超分视频… ' : '正在下载视频… ') + pct + '%';
   }
   if (stage === 'sampling' || stage === 'polling') {
+    if (isUpscale) return '视频超分生成中… 已用时 ' + _elapsedText(sec);
     return (p.task_status === 'PENDING' ? '视频任务排队中' : '正在生成视频')
       + '… 已用时 ' + _elapsedText(sec);
   }
   if (stage === 'queued') {
-    return '视频任务排队中… 已用时 ' + _elapsedText(sec);
+    return (isUpscale ? '视频超分任务排队中' : '视频任务排队中')
+      + '… 已用时 ' + _elapsedText(sec);
   }
-  return '正在提交视频生成任务… 已用时 ' + _elapsedText(sec);
+  return (isUpscale ? '正在准备并提交视频超分任务' : '正在提交视频生成任务')
+    + '… 已用时 ' + _elapsedText(sec);
 }
 function _videoProgressDetail(p) {
   if (!p || p.stage !== 'downloading') return '';
@@ -1342,7 +1350,8 @@ function _finishVideoProgress(rec, ev) {
   if (elapsed == null) { entry.el.remove(); return; }
   const ok = !!(ev.metadata && Array.isArray(ev.metadata.videos) && ev.metadata.videos.length);
   entry.el.className = 'msg-image-elapsed' + (ok ? '' : ' failed');
-  entry.el.textContent = '视频生成' + (ok ? '完成' : '失败')
+  const label = ev.tool === 'upscale_video' ? '视频超分' : '视频生成';
+  entry.el.textContent = label + (ok ? '完成' : '失败')
     + '，耗时 ' + _elapsedText(elapsed);
 }
 
@@ -1452,6 +1461,7 @@ function _renderToolCallDetails(tool, label, summary, full) {
   // 剩余字段按固定顺序展示
   const order = {
     duration: '时长', resolution: '分辨率', ratio: '画幅',
+    source_video: '源视频', name: '输出名',
     first_frame: '首帧', last_frame: '尾帧',
     audio_url: '参考音频', path: '输出路径',
   };
@@ -1463,7 +1473,9 @@ function _renderToolCallDetails(tool, label, summary, full) {
     items.push('<div class="tcd-row"><span class="tcd-lbl">参考图（' + full.references.length + '）：</span>'
       + full.references.map(r => esc(String(r))).join('；') + '</div>');
   }
-  const summaryText = '调用工具：' + label + '…';
+  // 超分工具把「源视频 → 目标档位」直接放进折叠标题，聊天窗口一眼可见
+  const argText = (tool === 'upscale_video' && summary) ? '（' + summary + '）' : '';
+  const summaryText = '调用工具：' + label + argText + '…';
   return '<details class="tool-call-details">'
     + '<summary>' + esc(summaryText) + '</summary>'
     + '<div class="tcd-body">'
