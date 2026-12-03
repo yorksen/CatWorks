@@ -1,6 +1,6 @@
 # ST 测试清单 — 视频超分
 
-对应规格：`specs/doing/视频超分工具.md`（AC-1~AC-28）。
+对应规格：`specs/done/视频超分工具.md`（AC-1~AC-33）。
 执行环境：Windows / macOS 各一轮；项目虚拟环境启动应用；
 ComfyUI 节点需具备 `SeedVR2Preprocess` / `SeedVR2Conditioning` /
 `SeedVR2PostProcessing` / `SeedVR2TemporalChunk` / `SeedVR2TemporalMerge` /

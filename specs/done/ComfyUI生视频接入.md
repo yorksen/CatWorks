@@ -446,7 +446,7 @@
 
 ## 7. 相关能力：视频超分
 
-- 视频超分是独立的 ComfyUI 工作流与工具，规格见 `specs/doing/视频超分工具.md`。
+- 视频超分是独立的 ComfyUI 工作流与工具，规格见 `specs/done/视频超分工具.md`。
 - 超分使用独立模板 `seedvr2_video_upscale`（`media=video`、`task=upscale`），不复用本文的 t2v / fl2v / ref2v 模板。
 - 超分工具 `upscale_video` 只依赖 `video_comfy_base_url`，不受 `video_provider` 影响；本文的生视频、视频编辑、视频延长行为与配置保持不变。
 - 超分配置键独立：`video_comfy_template_upscale`、`video_upscale_gen_timeout`、`video_upscale_submit_timeout`。
