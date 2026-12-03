@@ -335,7 +335,7 @@ _IMAGE_TOOL_NAMES = {"generate_image", "edit_image"}
 # full_input 字段、错误熔断等通用逻辑，覆盖所有视频生成工具。
 _VIDEO_TOOL_NAMES = {
     "generate_video", "generate_video_frames", "generate_video_references",
-    "edit_video", "extend_video",
+    "edit_video", "extend_video", "upscale_video",
 }
 # 媒体操作工具：提帧返回图片卡片，合并/截取返回视频或音频卡片，均按新增 metadata 下发
 _MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos", "clip_video",
@@ -382,6 +382,11 @@ def _tool_input_summary(inp) -> str:
     def add(seg):
         nonlocal q
         q = f"{q} {seg}" if q else seg
+
+    # 视频超分等工具的目标档位属于关键参数，直接放进气泡摘要（如「→ 720P」）
+    resolution = inp.get("resolution")
+    if isinstance(resolution, str) and resolution:
+        add(f"→ {resolution}")
 
     if inp.get("offset"):
         add(f"offset={inp['offset']}")
@@ -1287,7 +1292,8 @@ _WRITE_TOOL_DOMAINS = {
     # 视频
     "generate_video": "video", "generate_video_frames": "video",
     "generate_video_references": "video", "edit_video": "video",
-    "extend_video": "video", "save_video_to_assets": "video",
+    "extend_video": "video", "upscale_video": "video",
+    "save_video_to_assets": "video",
     # 音视频处理
     "split_audio": "media", "clip_audio": "media", "clip_video": "media",
     "extract_video_audio": "media", "extract_video_frames": "media",
@@ -1805,7 +1811,8 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                         # 精简成前端需要的字段：prompt、尺寸、画幅、时长、模型等
                         ev["full_input"] = {k: v for k, v in inp.items()
                                             if k in ("prompt", "duration", "resolution", "ratio",
-                                                     "path", "first_frame", "last_frame",
+                                                     "path", "source_video", "name",
+                                                     "first_frame", "last_frame",
                                                      "references", "audio_url")}
                     elif name == "patch_file":
                         # 批量编辑：前端展开后可逐条查看 op 类型与具体改动

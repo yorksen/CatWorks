@@ -1,0 +1,149 @@
+"""视频超分内置模板与导入校验测试（AC-1、AC-2、AC-15、AC-16、AC-27）。
+
+覆盖：
+- 内置 seedvr2_video_upscale 播种、任务标签与 upscale 元数据；
+- 已存在的用户文件不被覆盖；
+- 导入 task=upscale 模板时的 upscale / 占位符 / 节点 / 格式校验。
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from sources.imggen import comfy_templates as ct
+
+_TEMPLATE_DIR = (Path(__file__).resolve().parents[2]
+                 / "sources" / "imggen" / "comfy_templates")
+
+
+@pytest.fixture()
+def dirs(tmp_path, monkeypatch):
+    user = tmp_path / "user"
+    monkeypatch.setattr(ct, "SEED_DIR", _TEMPLATE_DIR)
+    monkeypatch.setattr(ct, "USER_DIR", user)
+    return user
+
+
+def _payload(**extra):
+    data = {
+        "id": "my_upscale", "name": "我的超分", "media": "video",
+        "task": "upscale",
+        "defaults": {"TEMPORAL_CHUNK": True},
+        "limits": {"resolutions": ["720P", "1080P"]},
+        "upscale": {"targets": ["720P", "1080P"], "default": "720P",
+                    "max_factor": 4.0},
+        "graph": {
+            "1": {"class_type": "LoadVideo", "inputs": {"file": "{{VIDEO}}"}},
+            "2": {"class_type": "SaveVideo", "inputs": {"video": ["1", 0]}},
+        },
+    }
+    data.update(extra)
+    return data
+
+
+def test_builtin_upscale_seeded(dirs):
+    """AC-1/AC-2：内置模板播种、可列出、元数据与节点齐全。"""
+    assert ct.ensure_builtin_templates()
+    assert (dirs / "seedvr2_video_upscale.json").is_file()
+    items = ct.list_templates(media="video", task="upscale")
+    assert [t["id"] for t in items] == ["seedvr2_video_upscale"]
+    assert items[0]["source"] == "builtin"
+
+    tpl = ct.get_template("seedvr2_video_upscale")
+    assert tpl["task"] == "upscale" and tpl["media"] == "video"
+    assert tpl["upscale"] == {"targets": ["720P", "1080P"],
+                              "default": "720P", "max_factor": 4.0}
+    assert tpl["defaults"]["TEMPORAL_CHUNK"] is True
+    assert tpl["graph"]["73"]["inputs"]["file"] == "{{VIDEO}}"
+
+    classes = {n["class_type"] for n in tpl["graph"].values()}
+    for name in ("LoadVideo", "GetVideoComponents", "SeedVR2Preprocess",
+                 "VAEEncodeTiled", "SeedVR2TemporalChunk",
+                 "SeedVR2Conditioning", "KSampler", "SeedVR2TemporalMerge",
+                 "VAEDecodeTiled", "SeedVR2PostProcessing", "CreateVideo",
+                 "SaveVideo"):
+        assert name in classes
+
+
+def test_builtin_not_overwritten(dirs):
+    dirs.mkdir(parents=True, exist_ok=True)
+    custom = dirs / "seedvr2_video_upscale.json"
+    custom.write_text('{"name": "用户自定义"}', encoding="utf-8")
+    ct.ensure_builtin_templates()
+    assert custom.read_text(encoding="utf-8") == '{"name": "用户自定义"}'
+
+
+def test_upscale_task_registered():
+    assert "upscale" in ct._TASKS_BY_MEDIA["video"]
+    assert ct.DEFAULT_BY_TASK["upscale"] == "seedvr2_video_upscale"
+
+
+def test_import_valid_upscale_template(dirs):
+    tpl, err = ct.import_template(_payload())
+    assert err is None, err
+    assert tpl["task"] == "upscale" and tpl["media"] == "video"
+    assert tpl["upscale"]["default"] == "720P"
+    assert ct.get_template("my_upscale") is not None
+
+
+def test_import_upscale_normalizes_targets(dirs):
+    data = _payload(upscale={"targets": ["720p", "1080P", "720P"],
+                             "default": "1080p", "max_factor": 3.5})
+    tpl, err = ct.import_template(data)
+    assert err is None, err
+    assert tpl["upscale"] == {"targets": ["720P", "1080P"],
+                              "default": "1080P", "max_factor": 3.5}
+
+
+def test_import_upscale_requires_metadata(dirs):
+    data = _payload()
+    data.pop("upscale")
+    _, err = ct.import_template(data)
+    assert "必须声明 upscale" in err
+
+
+@pytest.mark.parametrize("upscale,needle", [
+    ({"targets": ["4K"], "default": "4K"}, "720P / 1080P"),
+    ({"targets": [], "default": "720P"}, "不能为空"),
+    ({"targets": ["720P"], "default": "1080P"}, "必须属于"),
+    ({"targets": ["720P"], "max_factor": 9.0}, "1.01~8.0"),
+    ({"targets": ["720P"], "max_factor": "fast"}, "必须是数字"),
+    ("720P", "必须是对象"),
+])
+def test_import_upscale_rejects_bad_metadata(dirs, upscale, needle):
+    _, err = ct.import_template(_payload(upscale=upscale))
+    assert err and needle in err
+
+
+def test_import_upscale_requires_video_placeholder(dirs):
+    graph = _payload()["graph"]
+    graph["1"]["inputs"]["file"] = "fixed.mp4"
+    _, err = ct.import_template(_payload(graph=graph))
+    assert "{{VIDEO}}" in err
+
+
+@pytest.mark.parametrize("graph,needle", [
+    ({"2": {"class_type": "SaveVideo", "inputs": {}}}, "LoadVideo"),
+    ({"1": {"class_type": "LoadVideo", "inputs": {"file": "{{VIDEO}}"}}},
+     "SaveVideo"),
+])
+def test_import_upscale_requires_video_nodes(dirs, graph, needle):
+    _, err = ct.import_template(_payload(graph=graph))
+    assert needle in err
+
+
+def test_import_upscale_rejects_ui_format(dirs):
+    _, err = ct.import_template({
+        "name": "超分", "media": "video", "task": "upscale",
+        "graph": {"nodes": [], "links": []},
+    })
+    assert "API" in err
+
+
+def test_import_upscale_saved_file_is_api_graph(dirs):
+    tpl, err = ct.import_template(_payload())
+    assert err is None, err
+    saved = json.loads((dirs / f"{tpl['id']}.json").read_text(encoding="utf-8"))
+    assert saved["task"] == "upscale"
+    assert saved["upscale"]["targets"] == ["720P", "1080P"]

@@ -707,12 +707,28 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
               <select id="cfgVideoComfyRef2v"></select>
             </div>
             <div class="form-row">
+              <div class="label-row">
+                <label for="cfgVideoComfyUpscale">视频超分模板</label>
+                <button type="button" class="model-refresh-btn" id="btnVideoComfyUpscaleRefresh"
+                        title="重新扫描 Workspace/comfy_templates 目录" aria-label="刷新模板列表">⟳</button>
+              </div>
+              <select id="cfgVideoComfyUpscale"></select>
+            </div>
+            <div class="form-row">
               <label for="cfgVideoComfyGenTimeout">视频生成最大等待时间</label>
               <select id="cfgVideoComfyGenTimeout"></select>
             </div>
             <div class="form-row">
               <label for="cfgVideoComfySubmitTimeout">视频任务提交超时</label>
               <select id="cfgVideoComfySubmitTimeout"></select>
+            </div>
+            <div class="form-row">
+              <label for="cfgVideoUpscaleGenTimeout">视频超分最大等待时间</label>
+              <select id="cfgVideoUpscaleGenTimeout"></select>
+            </div>
+            <div class="form-row">
+              <label for="cfgVideoUpscaleSubmitTimeout">视频超分提交超时</label>
+              <select id="cfgVideoUpscaleSubmitTimeout"></select>
             </div>
             <details class="comfy-tpl-manager">
               <summary>视频工作流模板管理</summary>
@@ -739,6 +755,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
                   <option value="t2v">文生视频（t2v）</option>
                   <option value="fl2v">首尾帧生视频（fl2v）</option>
                   <option value="ref2v">参考图生视频（ref2v）</option>
+                  <option value="upscale">视频超分（upscale）</option>
                 </select>
               </div>
               <div class="comfy-convert-file" id="videoComfyConvertFileRow" hidden>

@@ -32,7 +32,7 @@ from sources.media import media_io
 from sources.mediaops import ffmpeg as media_ffmpeg
 from sources.mediaops.resolve import resolve_media_source
 from sources.osshost import client as oss_client
-from sources.video import capabilities, client, comfy_client, progress, video_io
+from sources.video import capabilities, client, comfy_client, progress, upscale, video_io
 
 MAX_PROMPT_CHARS = 5000
 # 视频参考图/首尾帧单张上限（wan3.0-video 官方 20MB，与图像编辑的 10MB 不同）
@@ -44,6 +44,10 @@ _EDIT_REF_IMAGES_MAX = 10
 _AUDIO_SCHEMES = ("https", "oss")
 # 参考音频单段上限（wan3.0-video 官方：1~15 秒、≤15MB）
 AUDIO_REF_MAX_BYTES = 15 * 1024 * 1024
+# 视频超分：单次输入上限 60 秒，超长先分段
+MAX_UPSCALE_SECONDS = 60
+# 超分输入不接受这些协议；本地路径 / 附件名走 resolve_media_source
+_UPSCALE_REJECT_SCHEMES = ("http", "https", "oss", "data", "file", "ftp")
 _BAD_NAME_CHARS = str.maketrans({c: "_" for c in '\\/:*?"<>|'})
 
 
@@ -106,6 +110,62 @@ def _resolve_asset_target(root, path, stem_hint=""):
     return asset_paths.resolve_output_target(
         root, path,
         default_dir="", default_prefix="视频", suffix=".mp4",
+        allowed_suffixes=_MP4_SUFFIXES, families={".m4v": ".mp4"},
+        default_stem=stem_hint,
+    )
+
+
+def _upscale_config_or_error():
+    """读取视频 ComfyUI 配置；超分只依赖视频 ComfyUI 地址，不看 provider。"""
+    cfg = app_core.get_video_config()
+    if not (cfg.get("comfy_base_url") or "").strip():
+        return None, ("错误：尚未配置视频 ComfyUI 地址，"
+                      "请在「设置 → 视频生成模型」中填写。")
+    return cfg, None
+
+
+def _upscale_template(cfg):
+    """解析超分模板：配置模板 → 内置默认；返回 (模板, 错误文案)。"""
+    wanted = (cfg.get("comfy_template_upscale") or "").strip()
+    candidates = [wanted, comfy_templates.DEFAULT_BY_TASK["upscale"]]
+    for tid in candidates:
+        if not tid:
+            continue
+        tpl = comfy_templates.get_template(tid)
+        if tpl and tpl.get("media") == "video" and tpl.get("task") == "upscale":
+            return tpl, None
+    return None, ("错误：尚未找到可用的视频超分 ComfyUI 模板，"
+                  "请在「设置 → 视频生成模型 → 视频工作流模板」中配置，"
+                  "或恢复内置模板 seedvr2_video_upscale。")
+
+
+def _upscale_targets(template):
+    """模板声明的目标档位；缺失时回退 720P / 1080P。"""
+    data = template.get("upscale") if isinstance(template, dict) else None
+    raw = (data or {}).get("targets") or ["720P", "1080P"]
+    targets = []
+    for item in raw:
+        value = str(item or "").strip().upper()
+        if value in ("720P", "1080P") and value not in targets:
+            targets.append(value)
+    return targets or ["720P", "1080P"]
+
+
+def _resolve_upscale_temp_target(root, stem_hint=""):
+    """超分临时目标：<sid>/videos/超分-<源主名>-<时间戳>.mp4。"""
+    return asset_paths.resolve_output_target(
+        root, "",
+        default_dir="videos", default_prefix="超分", suffix=".mp4",
+        allowed_suffixes=_MP4_SUFFIXES, families={".m4v": ".mp4"},
+        default_stem=stem_hint,
+    )
+
+
+def _resolve_upscale_asset_target(root, path, stem_hint=""):
+    """超分资产目标：按用户资产相对路径解析；传目录时自动命名。"""
+    return asset_paths.resolve_output_target(
+        root, path,
+        default_dir="", default_prefix="超分", suffix=".mp4",
         allowed_suffixes=_MP4_SUFFIXES, families={".m4v": ".mp4"},
         default_stem=stem_hint,
     )
@@ -1154,6 +1214,185 @@ def save_video_to_assets(path: str, target_path: str = "") -> str:
 
 
 @tool
+def upscale_video(source_video: str, resolution: str = "720P",
+                  path: str = "", name: str = "") -> str:
+    """视频超分：把已有视频提升到 720P / 1080P（SeedVR2，ComfyUI）。
+
+    只用于「已有视频提升分辨率」，不是重新生成、不是编辑、不是补帧：
+      - source_video 支持会话临时视频 key（videos/…）、资产相对路径、聊天附件显示名；
+        不支持 http(s)://、oss://、data:、file:// 等远程地址；
+      - resolution 只接受 720P / 1080P，短边为目标值，保持原画幅；
+      - 源短边已达到目标、或需要放大超过模板上限（默认 4 倍）时不执行；
+      - 默认输出到会话临时目录，传 path 时写入资产目录，name 可指定文件名主干；
+      - 单次输入上限 60 秒 / 1GB，超长先用 clip_video 分段，再逐段超分、merge_videos 合并。
+
+    调用的前置建议：需要先知道源视频规格时可调用 get_video_info(source_video)；
+    本工具内部会再次探测并校验，超限会直接返回中文提示。
+    """
+    cfg, err = _upscale_config_or_error()
+    if err:
+        return err
+    template, err = _upscale_template(cfg)
+    if err:
+        return err
+    targets = _upscale_targets(template)
+    configured = (template.get("upscale") or {}).get("default")
+    target = (str(resolution or "").strip().upper()
+              or str(configured or targets[0]).strip().upper())
+    if target not in targets:
+        return f"错误：目标分辨率仅支持 {' / '.join(targets)}。"
+
+    text = str(source_video or "").strip()
+    if not text:
+        return "错误：请提供要超分的源视频。"
+    try:
+        scheme = (urlsplit(text).scheme or "").lower()
+    except Exception:
+        scheme = ""
+    if scheme in _UPSCALE_REJECT_SCHEMES or "://" in text:
+        return ("错误：视频超分仅支持会话临时文件或资产目录中的本地视频，"
+                "不支持公网 URL；请先把视频下载 / 上传到会话。")
+
+    media, err = resolve_media_source(text, upscale.VIDEO_SUFFIXES, "源视频")
+    if err:
+        return err
+    src = media["path"]
+    try:
+        size_bytes = src.stat().st_size
+    except OSError:
+        return "错误：无法读取源视频文件。"
+    if size_bytes > upscale.MAX_INPUT_BYTES:
+        return "错误：源视频超过 1GB，请先用 clip_video 分段后再超分。"
+
+    try:
+        info = media_ffmpeg.probe_video_info(src)
+    except media_ffmpeg.FFmpegError as e:
+        return f"错误：无法读取源视频信息：{e}"
+    width, height = info.get("width"), info.get("height")
+    seconds = info.get("duration")
+    if not width or not height:
+        return "错误：无法读取视频分辨率，请确认源文件包含视频流。"
+    if not seconds or seconds <= 0:
+        return "错误：无法读取视频时长。"
+    if seconds > MAX_UPSCALE_SECONDS:
+        return (f"错误：源视频时长 {seconds:.1f} 秒，超过单次超分上限 "
+                f"{MAX_UPSCALE_SECONDS} 秒；请先用 clip_video 分段，"
+                "逐段超分后再 merge_videos 合并。")
+
+    max_factor = (template.get("upscale") or {}).get("max_factor", 4.0)
+    factor, expected_w, expected_h, err = upscale.plan_scale(
+        width, height, target, max_factor)
+    if err:
+        return err
+
+    temp_root, err = _session_temp_root()
+    if err:
+        return err
+    want_asset = bool((path or "").strip())
+    if want_asset:
+        asset_root, err = _asset_root_or_error()
+        if err:
+            return err
+        target_path, err = _resolve_upscale_asset_target(
+            asset_root, path, f"{src.stem}-超分")
+    else:
+        asset_root = None
+        target_path, err = _resolve_upscale_temp_target(
+            temp_root, f"{src.stem}-超分")
+    if err:
+        return err
+    target_path = _apply_output_name(target_path, name)
+
+    sid = _get_session_id()
+    job = progress.begin(sid, "upscale_video", "seedvr2")
+
+    def on_progress(stage=None, percent=None, **_):
+        progress.update(job, stage=stage, percent=percent)
+
+    try:
+        result = upscale.upscale_video(
+            src, base_url=cfg["comfy_base_url"], template=template,
+            target=target, width=width, height=height,
+            timeout=cfg.get("upscale_gen_timeout") or 3600,
+            submit_timeout=cfg.get("upscale_submit_timeout") or 60,
+            on_progress=on_progress, sid=sid)
+    except (client.VideoGenError, comfy_client.ComfyError) as e:
+        progress.finish(job)
+        return f"错误：{e}"
+
+    progress.update(job, stage="downloading",
+                    download_received=0, download_total=0)
+    final, size_bytes, err = video_io.download_to_target(
+        result["video_url"], asset_root or temp_root, target_path,
+        on_chunk=lambda received, total: progress.update(
+            job, download_received=received, download_total=total))
+    if err:
+        progress.finish(job)
+        return err
+
+    root = asset_root if want_asset else temp_root
+    rel = asset_paths.rel_posix(root, final)
+    if want_asset:
+        _flag_file_ops({"tool": "upscale_video", "path": rel})
+
+    try:
+        out_info = media_ffmpeg.probe_video_info(final)
+    except media_ffmpeg.FFmpegError:
+        out_info = {}
+    actual_w = out_info.get("width") or expected_w
+    actual_h = out_info.get("height") or expected_h
+    actual_seconds = out_info.get("duration") or seconds
+    actual_fps = out_info.get("fps") or info.get("fps")
+    warnings = []
+    target_short = int(target[:-1])
+    if min(actual_w, actual_h) and abs(min(actual_w, actual_h) - target_short) > 2:
+        warnings.append(f"实际短边 {min(actual_w, actual_h)} 与目标 "
+                        f"{target_short} 有偏差")
+    if seconds and actual_seconds and abs(actual_seconds - seconds) > 0.2:
+        warnings.append(f"输出时长 {actual_seconds:.1f} 秒与源 "
+                        f"{seconds:.1f} 秒不一致")
+
+    _append_metadata({
+        "tool": "upscale_video",
+        "videos": [{
+            "path": rel,
+            "storage": "asset" if want_asset else "temp",
+            "source": media.get("ref") or text,
+            "target_resolution": target,
+            "width": actual_w,
+            "height": actual_h,
+            "duration": actual_seconds,
+            "fps": actual_fps,
+            "size_bytes": size_bytes,
+            "elapsed": result.get("elapsed"),
+            "factor": result.get("factor") or factor,
+            "seed": result.get("seed"),
+            "template": result.get("template"),
+            "upscaled": True,
+        }],
+    })
+    progress.finish(job)
+
+    storage = "资产" if want_asset else "临时"
+    fps_text = f"{actual_fps:g}fps" if isinstance(actual_fps, (int, float)) else ""
+    lines = [
+        f"已完成视频超分（{storage}）：{rel}",
+        (f"（源 {media.get('ref') or text}，目标 {target}，"
+         f"实际 {actual_w}x{actual_h}，时长 {actual_seconds:.1f} 秒"
+         + (f"，{fps_text}" if fps_text else "")
+         + f"，大小 {video_io.human_size(size_bytes)}，"
+         f"耗时 {result.get('elapsed')} 秒，模板 {result.get('template')}，"
+         f"种子 {result.get('seed')}）"),
+    ]
+    for item in warnings:
+        lines.append(f"提示：{item}。")
+    if not want_asset:
+        lines.append("提示：这是本次会话的临时结果，随会话清理；"
+                     "如需长期保存，请要求保存到资产目录。")
+    return "\n".join(lines)
+
+
+@tool
 def video_gen_guide() -> str:
     """视频生成指南：在首次生成视频前先调用，了解参数格式、模型能力差异、存储规则与限制。"""
     return prompt_enhancers.get_video_ops_guide()
@@ -1161,4 +1400,4 @@ def video_gen_guide() -> str:
 
 VIDEO_TOOLS = [video_gen_guide, generate_video, generate_video_frames,
                generate_video_references, edit_video, extend_video,
-               save_video_to_assets]
+               upscale_video, save_video_to_assets]

@@ -177,6 +177,10 @@ def get_video_config() -> dict:
         "comfy_template_t2v": cfg.get("video_comfy_template_t2v", ""),
         "comfy_template_fl2v": cfg.get("video_comfy_template_fl2v", ""),
         "comfy_template_ref2v": cfg.get("video_comfy_template_ref2v", ""),
+        # 视频超分：独立模板与超时，复用同一个 ComfyUI 地址
+        "comfy_template_upscale": cfg.get("video_comfy_template_upscale", ""),
+        "upscale_gen_timeout": cfg.get("video_upscale_gen_timeout", 3600),
+        "upscale_submit_timeout": cfg.get("video_upscale_submit_timeout", 60),
         # 0 表示跟随当前模型画像的音频上限；5/10/15 为手动指定
         "audio_split_seconds": cfg.get("audio_split_seconds", 0),
     }

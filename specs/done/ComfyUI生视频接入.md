@@ -443,3 +443,11 @@
 - ComfyUI 需具备 `MiniMaxH3ImageToVideo`、`MiniMaxH3ReferenceToVideo`、`LoadAudio`、`SaveVideo`、`ResolutionSelector`、`ComfyMathExpression` 等节点；当前局域网节点 `http://192.168.110.74:8188`（0.46.2）已满足。
 - 模型文件：FL2VA、Ref2VA、Qwen3VL CLIP、视频 VAE、音频 VAE，文件名校验以上表为准。
 - 参考音频上传使用 ComfyUI `/upload/image`，不使用 OSS；ComfyUI 无删除接口，上传文件以内容哈希命名并覆盖同名文件，允许在 input 目录留存。
+
+## 7. 相关能力：视频超分
+
+- 视频超分是独立的 ComfyUI 工作流与工具，规格见 `specs/doing/视频超分工具.md`。
+- 超分使用独立模板 `seedvr2_video_upscale`（`media=video`、`task=upscale`），不复用本文的 t2v / fl2v / ref2v 模板。
+- 超分工具 `upscale_video` 只依赖 `video_comfy_base_url`，不受 `video_provider` 影响；本文的生视频、视频编辑、视频延长行为与配置保持不变。
+- 超分配置键独立：`video_comfy_template_upscale`、`video_upscale_gen_timeout`、`video_upscale_submit_timeout`。
+

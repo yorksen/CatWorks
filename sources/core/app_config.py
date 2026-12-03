@@ -120,6 +120,10 @@ DEFAULTS = {
     "video_comfy_template_ref2v": "minimax_h3_video_ref2v",
     "video_comfy_gen_timeout": 1800,
     "video_comfy_submit_timeout": 60,
+    # 视频超分：独立模板与超时，默认目标 720P（由模板 upscale.default 决定）
+    "video_comfy_template_upscale": "seedvr2_video_upscale",
+    "video_upscale_gen_timeout": 3600,
+    "video_upscale_submit_timeout": 60,
     # 参考音频切分长度（秒）：0 = 跟随当前视频模型画像的音频上限；
     # 5/10/15 = 用户手动指定（超过画像上限时工具直接报错，不静默提交）
     "audio_split_seconds": 0,
@@ -387,7 +391,7 @@ def _coerce(values: dict) -> dict:
         or DEFAULTS["video_comfy_base_url"]
     )
     for key in ("video_comfy_template_t2v", "video_comfy_template_fl2v",
-                "video_comfy_template_ref2v"):
+                "video_comfy_template_ref2v", "video_comfy_template_upscale"):
         tid = str(values.get(key, "") or "").strip()
         out[key] = tid if _TEMPLATE_ID_RE.match(tid) else DEFAULTS[key]
     try:
@@ -407,6 +411,24 @@ def _coerce(values: dict) -> dict:
         )
     except (TypeError, ValueError):
         out["video_comfy_submit_timeout"] = DEFAULTS["video_comfy_submit_timeout"]
+    # 视频超分：整体等待时间沿用视频档位；提交超时沿用 ComfyUI 视频短档位
+    try:
+        ut = int(float(values.get("video_upscale_gen_timeout",
+                                  DEFAULTS["video_upscale_gen_timeout"])))
+        out["video_upscale_gen_timeout"] = (
+            ut if ut in VIDEO_TIMEOUT_CHOICES else DEFAULTS["video_upscale_gen_timeout"]
+        )
+    except (TypeError, ValueError):
+        out["video_upscale_gen_timeout"] = DEFAULTS["video_upscale_gen_timeout"]
+    try:
+        ust = int(float(values.get("video_upscale_submit_timeout",
+                                   DEFAULTS["video_upscale_submit_timeout"])))
+        out["video_upscale_submit_timeout"] = (
+            ust if ust in VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES
+            else DEFAULTS["video_upscale_submit_timeout"]
+        )
+    except (TypeError, ValueError):
+        out["video_upscale_submit_timeout"] = DEFAULTS["video_upscale_submit_timeout"]
     # 视频提交超时：仅接受下拉固定档位（5~30 分钟），非法值回退默认 10 分钟
     try:
         st = int(float(values.get("video_submit_timeout", DEFAULTS["video_submit_timeout"])))

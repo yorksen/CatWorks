@@ -33,7 +33,7 @@ _MEDIA_CHOICES = ("image", "video")
 PLACEHOLDER = "[待用户填写，为数值无需双引号]"
 _TASKS_BY_MEDIA = {
     "image": ("t2i", "i2i"),
-    "video": ("t2v", "fl2v", "ref2v"),
+    "video": ("t2v", "fl2v", "ref2v", "upscale"),
 }
 # 同类任务的默认模板 ID（配置缺失或指向无效模板时回退）
 DEFAULT_BY_TASK = {
@@ -42,7 +42,10 @@ DEFAULT_BY_TASK = {
     "t2v": "minimax_h3_video_t2v",
     "fl2v": "minimax_h3_video_fl2v",
     "ref2v": "minimax_h3_video_ref2v",
+    "upscale": "seedvr2_video_upscale",
 }
+# 超分模板支持的目标分辨率档位
+_UPSCALE_TARGETS = ("720P", "1080P")
 
 
 def valid_id(template_id) -> bool:
@@ -177,6 +180,57 @@ def _normalize_frames(frames):
     return out, None
 
 
+def _normalize_upscale(upscale):
+    """校验并归一视频超分能力描述；非法返回 (None, 错误文案)。"""
+    if not isinstance(upscale, dict):
+        return None, "upscale 必须是对象"
+    raw_targets = upscale.get("targets")
+    if not isinstance(raw_targets, list):
+        return None, "upscale.targets 必须是非空数组"
+    targets = []
+    for item in raw_targets:
+        value = str(item or "").strip().upper()
+        if value not in _UPSCALE_TARGETS:
+            return None, "upscale.targets 只能包含 720P / 1080P"
+        if value not in targets:
+            targets.append(value)
+    if not targets:
+        return None, "upscale.targets 不能为空"
+    default = str(upscale.get("default") or targets[0]).strip().upper()
+    if default not in targets:
+        return None, "upscale.default 必须属于 upscale.targets"
+    try:
+        max_factor = float(upscale.get("max_factor", 4.0))
+    except (TypeError, ValueError):
+        return None, "upscale.max_factor 必须是数字"
+    if not (1.01 <= max_factor <= 8.0):
+        return None, "upscale.max_factor 必须在 1.01~8.0 之间"
+    return {"targets": targets, "default": default,
+            "max_factor": round(max_factor, 2)}, None
+
+
+def _graph_has_class(graph, names) -> bool:
+    """判断 API 图中是否包含指定 class_type。"""
+    wanted = {str(n) for n in names}
+    return any(isinstance(node, dict)
+               and str(node.get("class_type") or "") in wanted
+               for node in (graph or {}).values())
+
+
+def _graph_uses_placeholder(graph, placeholder) -> bool:
+    """判断 API 图中是否存在与占位符完全相等的字符串值。"""
+    target = str(placeholder)
+
+    def walk(node):
+        if isinstance(node, dict):
+            return any(walk(v) for v in node.values())
+        if isinstance(node, list):
+            return any(walk(v) for v in node)
+        return isinstance(node, str) and node.strip() == target
+
+    return walk(graph)
+
+
 def _normalize_limits(limits, media="image"):
     """只保留已知限制字段，非法值忽略。
 
@@ -263,6 +317,11 @@ def _wrap(data, tid, source) -> dict | None:
         if err:
             return None
         tpl["frames"] = frames
+    if "upscale" in meta:
+        upscale, err = _normalize_upscale(meta.get("upscale"))
+        if err:
+            return None
+        tpl["upscale"] = upscale
     return tpl
 
 
@@ -414,7 +473,7 @@ def import_template(payload) -> tuple:
     """导入用户模板，返回 (模板轻量视图, 错误文案)。
 
     名称 / 媒体 / 任务类型一律取自模板文件本身：media 必须为 image 或 video，
-    task 必须属于该媒体的任务集合（图片 t2i/i2i，视频 t2v/fl2v/ref2v），name 必填；
+    task 必须属于该媒体的任务集合（图片 t2i/i2i，视频 t2v/fl2v/ref2v/upscale），name 必填；
     名称与现有模板重复时自动追加 (1)、(2)…… 校验失败不落盘，目录中不会留下
     无效模板文件。
     """
@@ -436,7 +495,7 @@ def import_template(payload) -> tuple:
     if task not in _TASKS_BY_MEDIA[media]:
         allowed = " / ".join(_TASKS_BY_MEDIA[media])
         return None, f"模板的 task 字段必须为 {allowed}"
-    for key in ("defaults", "limits", "reference", "audio", "frames"):
+    for key in ("defaults", "limits", "reference", "audio", "frames", "upscale"):
         if _has_placeholder(meta.get(key)):
             return None, f"请先把 {key} 中的 {PLACEHOLDER} 改成实际数值再导入"
 
@@ -458,10 +517,26 @@ def import_template(payload) -> tuple:
         frames, frames_err = _normalize_frames(meta.get("frames"))
         if frames_err:
             return None, frames_err
+    has_upscale = "upscale" in meta
+    upscale = None
+    if has_upscale:
+        upscale, upscale_err = _normalize_upscale(meta.get("upscale"))
+        if upscale_err:
+            return None, upscale_err
 
     raw_limits = meta.get("limits") if isinstance(meta.get("limits"), dict) else {}
     limits = _normalize_limits(raw_limits, media)
-    if media == "video":
+    if task == "upscale":
+        if not has_upscale:
+            return None, ("视频超分模板必须声明 upscale"
+                          "（targets / default / max_factor）")
+        if not _graph_has_class(graph, ("LoadVideo",)):
+            return None, "视频超分模板必须包含 LoadVideo 节点"
+        if not _graph_has_class(graph, ("SaveVideo",)):
+            return None, "视频超分模板必须包含 SaveVideo 节点"
+        if not _graph_uses_placeholder(graph, "{{VIDEO}}"):
+            return None, "视频超分模板的 LoadVideo.file 必须使用 {{VIDEO}} 占位符"
+    elif media == "video":
         missing = [k for k in ("min_frames", "max_frames", "frame_step") if k not in limits]
         if missing:
             return None, ("视频模板的 limits 必须声明 " + " / ".join(missing)
@@ -505,6 +580,8 @@ def import_template(payload) -> tuple:
         tpl["audio"] = audio
     if has_frames:
         tpl["frames"] = frames
+    if has_upscale:
+        tpl["upscale"] = upscale
     save_err = _save_user(tpl)
     if save_err:
         return None, save_err
@@ -789,10 +866,13 @@ def _inject_video_prompt(graph, cond_inputs):
 
 
 def _convert_video_graph(graph, filename) -> tuple:
-    """视频工作流转换：推断 t2v/fl2v/ref2v 并注入视频占位符。"""
+    """视频工作流转换：推断 t2v/fl2v/ref2v/upscale 并注入视频占位符。"""
     g = copy.deepcopy(graph)
     cond_id = _video_conditioning_node(g)
     if not cond_id:
+        # 超分工作流没有视频生成节点，按 LoadVideo / SaveVideo 结构单独转换
+        if _graph_has_class(g, ("LoadVideo",)):
+            return _convert_upscale_graph(graph, filename)
         return None, "未找到视频生成节点（含 length 或 ref_images 槽位的节点）"
     cond_inputs = g[cond_id].setdefault("inputs", {})
     _inject_video_prompt(g, cond_inputs)
@@ -933,6 +1013,81 @@ def _convert_video_graph(graph, filename) -> tuple:
             frames["last_load"] = last_load
         tpl["frames"] = frames
     return tpl, None
+
+
+def _convert_upscale_graph(graph, filename) -> tuple:
+    """视频超分工作流转换：注入 {{VIDEO}} 等占位符并写入 upscale 元数据。
+
+    超分图没有提示词 / 帧数 / 参考素材，只有「载入视频 → 放大 → 保存」，
+    因此不套用生成模板的 defaults / limits，而是给出目标档位与最大倍数。
+    """
+    g = copy.deepcopy(graph)
+    load_ids = [str(nid) for nid, node in g.items()
+                if isinstance(node, dict)
+                and str(node.get("class_type") or "") == "LoadVideo"]
+    save_ids = [str(nid) for nid, node in g.items()
+                if isinstance(node, dict)
+                and str(node.get("class_type") or "") == "SaveVideo"]
+    if not load_ids:
+        return None, "视频超分工作流必须包含 LoadVideo 节点"
+    if not save_ids:
+        return None, "视频超分工作流必须包含 SaveVideo 节点"
+
+    for nid in load_ids:
+        inputs = g[nid].setdefault("inputs", {})
+        # ComfyUI 不同版本的 LoadVideo 输入名可能是 file 或 video
+        key = "file" if "file" in inputs or "video" not in inputs else "video"
+        inputs[key] = "{{VIDEO}}"
+
+    has_factor = False
+    for node in g.values():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for key in ("seed", "noise_seed"):
+            if isinstance(inputs.get(key), int) and not isinstance(inputs.get(key), bool):
+                inputs[key] = "{{SEED}}"
+        for key in ("resize_type.multiplier", "scale_by"):
+            value = inputs.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                inputs[key] = "{{UPSCALE_FACTOR}}"
+                has_factor = True
+        if (str(node.get("class_type") or "") == "SaveVideo"
+                and isinstance(inputs.get("filename_prefix"), str)):
+            inputs["filename_prefix"] = "{{OUTPUT_PREFIX}}"
+
+    stem = str(filename or "").strip()
+    if stem.lower().endswith(".json"):
+        stem = stem[:-5]
+    name = stem.strip() or "待用户填写"
+    description = ("由 ComfyUI 视频超分工作流转换生成：已把 {{VIDEO}} / {{UPSCALE_FACTOR}} / "
+                   "{{SEED}} / {{OUTPUT_PREFIX}} 写入对应节点；目标档位默认 720P / 1080P、"
+                   "最大倍数 4 倍，可按需修改后再通过「导入模板」导入。")
+    if not has_factor:
+        description += ("注意：未识别到缩放倍数输入（resize_type.multiplier / scale_by），"
+                        "请确认该工作流确实会按目标分辨率放大。")
+    return {
+        "id": _slugify(name),
+        "name": name,
+        "media": "video",
+        "task": "upscale",
+        "description": description,
+        "defaults": {
+            "TARGET": "720P",
+            "TEMPORAL_CHUNK": True,
+            "UPSCALE_FACTOR": 2.0,
+            "SEED": 0,
+        },
+        "limits": {"resolutions": ["720P", "1080P"]},
+        "upscale": {
+            "targets": ["720P", "1080P"],
+            "default": "720P",
+            "max_factor": 4.0,
+        },
+        "graph": g,
+    }, None
 
 
 def reset_builtin_template(template_id) -> tuple:

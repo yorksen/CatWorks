@@ -547,7 +547,8 @@ def test_persist_session_messages_stores_turn_options(sess_env, monkeypatch):
     sess = sess_env.create_session()
     monkeypatch.setattr(sess_env.app_core, "call_llm", lambda *a, **k: "标题")
     opts = {"mode": "vector", "web_search": True, "deep_think": "high"}
-    sess_env._persist_session_messages(sess["id"], "带配置的问题", "答", options=opts)
+    sess_env._persist_session_messages(sess["id"], "带配置的问题", "答", options=opts,
+                                       auto_name=False)
     msgs = sess_env.get_session(sess["id"])["messages"]
     assert msgs[0]["role"] == "user"
     assert msgs[0]["options"] == opts

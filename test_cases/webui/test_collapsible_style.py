@@ -48,7 +48,8 @@ def test_summary_rules_shared_and_triangle_fixed_width():
 def test_expandable_tool_summary_has_no_wrench_emoji():
     """可展开工具调用摘要只保留「调用工具：<中文名>…」，不带扳手 emoji。"""
     core = _core()
-    assert "const summaryText = '调用工具：' + label + '…';" in core
+    assert "const summaryText = '调用工具：' + label + argText + '…';" in core
+    assert "argText = (tool === 'upscale_video' && summary)" in core
     assert "🔧 调用工具：" not in core.split("_renderToolCallDetails", 1)[1].split("function ", 1)[0]
 
 

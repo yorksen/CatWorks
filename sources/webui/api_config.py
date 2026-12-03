@@ -124,6 +124,12 @@ class ConfigApiMixin:
                     "video_comfy_template_ref2v": cfg.get("video_comfy_template_ref2v", ""),
                     "video_comfy_gen_timeout": cfg.get("video_comfy_gen_timeout", 1800),
                     "video_comfy_submit_timeout": cfg.get("video_comfy_submit_timeout", 60),
+                    "video_comfy_template_upscale":
+                        cfg.get("video_comfy_template_upscale", ""),
+                    "video_upscale_gen_timeout":
+                        cfg.get("video_upscale_gen_timeout", 3600),
+                    "video_upscale_submit_timeout":
+                        cfg.get("video_upscale_submit_timeout", 60),
                     "audio_split_seconds": cfg.get("audio_split_seconds", 0),
                     "oss_access_key_id": cfg.get("oss_access_key_id", ""),
                     "oss_access_key_secret": cfg.get("oss_access_key_secret", ""),
@@ -150,6 +156,10 @@ class ConfigApiMixin:
                 "video_submit_timeout_choices": list(app_config.VIDEO_SUBMIT_TIMEOUT_CHOICES),
                 "video_comfy_gen_timeout_choices": list(app_config.VIDEO_TIMEOUT_CHOICES),
                 "video_comfy_submit_timeout_choices": list(
+                    app_config.VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES),
+                "video_upscale_gen_timeout_choices": list(
+                    app_config.VIDEO_TIMEOUT_CHOICES),
+                "video_upscale_submit_timeout_choices": list(
                     app_config.VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES),
                 "audio_split_seconds_choices": list(app_config.AUDIO_SPLIT_SECONDS_CHOICES),
                 "rebuild_worker_choices": list(app_config.REBUILD_WORKER_CHOICES),
@@ -297,11 +307,18 @@ class ConfigApiMixin:
                     payload = {}
                 task = str((payload or {}).get("task") or "").strip()
                 tpl = dict(pending)
-                allowed = ("t2v", "fl2v", "ref2v") if is_video else ("t2i", "i2i")
+                allowed = (("t2v", "fl2v", "ref2v", "upscale")
+                           if is_video else ("t2i", "i2i"))
                 if task in allowed:
                     tpl["task"] = task
                 elif is_video:
                     self._send_json({"ok": False, "message": "请选择视频任务类型"}, 400)
+                    return True
+                if is_video and task == "upscale" and "upscale" not in tpl:
+                    self._send_json({
+                        "ok": False,
+                        "message": "当前工作流不是视频超分工作流（缺少 LoadVideo / SaveVideo），请重新上传"
+                    }, 400)
                     return True
                 self._send_json({"ok": True, "template": tpl})
                 return True
@@ -463,6 +480,15 @@ class ConfigApiMixin:
                 "video_comfy_submit_timeout": _pick(
                     "video_comfy_submit_timeout",
                     app_config.DEFAULTS["video_comfy_submit_timeout"]),
+                "video_comfy_template_upscale": _pick(
+                    "video_comfy_template_upscale",
+                    app_config.DEFAULTS["video_comfy_template_upscale"]),
+                "video_upscale_gen_timeout": _pick(
+                    "video_upscale_gen_timeout",
+                    app_config.DEFAULTS["video_upscale_gen_timeout"]),
+                "video_upscale_submit_timeout": _pick(
+                    "video_upscale_submit_timeout",
+                    app_config.DEFAULTS["video_upscale_submit_timeout"]),
                 "audio_split_seconds": _pick("audio_split_seconds",
                                              app_config.DEFAULTS["audio_split_seconds"]),
                 "oss_access_key_id": _pick("oss_access_key_id", ""),

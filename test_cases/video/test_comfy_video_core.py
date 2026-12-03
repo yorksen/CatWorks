@@ -140,3 +140,21 @@ def test_find_video_url_and_missing_output():
     assert "/view?" in url and "a.mp4" in url
     with pytest.raises(comfy_client.VideoComfyError):
         comfy_client._find_video_url("http://127.0.0.1:8188", {"outputs": {}})
+
+
+def test_find_video_url_prefers_save_node():
+    """超分图里 LoadVideo 会留下输入预览，必须优先取 SaveVideo 的产物。"""
+    entry = {
+        "prompt": [0, "pid", {
+            "73": {"class_type": "LoadVideo", "inputs": {}},
+            "76": {"class_type": "SaveVideo", "inputs": {}},
+        }],
+        "outputs": {
+            "73": {"images": [{"filename": "upload_480.mp4",
+                               "subfolder": "", "type": "input"}]},
+            "76": {"images": [{"filename": "upscaled_720.mp4",
+                               "subfolder": "video", "type": "output"}]},
+        },
+    }
+    url = comfy_client._find_video_url("http://127.0.0.1:8188", entry)
+    assert "upscaled_720.mp4" in url and "upload_480.mp4" not in url

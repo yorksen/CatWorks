@@ -63,6 +63,33 @@ def test_convert_cache_isolated_by_media():
     assert code == 200 and body["template"]["media"] == "image"
 
 
+_UPSCALE_GRAPH = {
+    "1": {"class_type": "LoadVideo", "inputs": {"file": "a.mp4"}},
+    "2": {"class_type": "SaveVideo", "inputs": {"video": ["1", 0]}},
+}
+
+
+def test_video_export_upscale_task():
+    """AC-33：超分工作流可选中 upscale 导出，且带完整 upscale 元数据。"""
+    h = _Handler()
+    code, _ = h.post("/api/video/comfy_convert/upload",
+                     {"filename": "up.json", "data": _UPSCALE_GRAPH})
+    assert code == 200
+    code, body = h.post("/api/video/comfy_convert/export", {"task": "upscale"})
+    assert code == 200
+    assert body["template"]["task"] == "upscale"
+    assert body["template"]["upscale"]["targets"] == ["720P", "1080P"]
+
+
+def test_video_export_upscale_rejects_generate_graph():
+    """AC-33：把生成工作流导成超分模板会被拒绝，避免产出无法使用的模板。"""
+    h = _Handler()
+    h.post("/api/video/comfy_convert/upload",
+           {"filename": "v.json", "data": _VIDEO_GRAPH})
+    code, body = h.post("/api/video/comfy_convert/export", {"task": "upscale"})
+    assert code == 400 and "LoadVideo" in body["message"]
+
+
 def test_video_import_requires_video_media():
     h = _Handler()
     code, body = h.post("/api/video/comfy_templates/import",
