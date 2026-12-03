@@ -1,7 +1,7 @@
 # 参考音频分段成片与 OSS 媒体托管
 
 > 状态：done（已实现并验证，全量测试通过）
-> 关联：`specs/done/视频生成.md`、`specs/done/图片默认临时落盘与气泡删除清理.md`
+> 关联：`specs/done/视频生成.md`、`specs/done/图片默认临时落盘与气泡删除清理.md`、`specs/done/视频音轨编辑工具与MTV音频一致性.md`
 
 ## 一、功能描述
 
@@ -9,7 +9,7 @@
 
 wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / `oss://` URL，且单段限 1~15 秒、≤15MB；模型单次生成上限 15 秒。本地音频（聊天上传或资产文件）无法直接作为参考，长音频也无法一次成片。
 
-本期目标：打通「本地音频 → 切片 → 临时上传 OSS → 逐段参考生成 → 首尾帧衔接 → OSS 即删」的完整链路：
+本期目标：打通「本地音频 → 切片 → 临时上传 OSS → 逐段参考生成 → 首尾帧衔接 → 音乐类按需逐段写回同号原音频 → 排序合并 → OSS 即删」的完整链路：
 
 1. 设置页新增阿里云 OSS 配置（可选），作为本地媒体转公网 URL 的通用托管通道（后续参考视频、视频编辑复用同一通道）；
 2. 新增**音频切分工具**，把本地音频按生效切分长度（默认「跟随模型」，取当前模型画像的音频上限，wan3.0-video=15s）切成编号的子音频，供 LLM 依次参考生成多个编号子视频；
@@ -19,6 +19,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 6. OSS 对象**即传即删**：仅在提交某段生成任务前上传对应切片，该段任务结束（成功或失败）后立即删除，控制存储成本；
 7. 资产面板右键菜单新增「切分音频」「合并视频」，支持对选中的 1..N 个资产文件手动处理；
 8. 删除联动：会话临时音频被删除时其子音频一并删除；资产音频删除不联动。
+9. 音乐类 / MTV 视频需要成片声音与原音频一致时，每段生成后调用 `replace_video_audio` 写回同号原音频片段；全部替换成功后先 `sort_media`，再将返回顺序传给 `merge_videos`。音轨替换直接处理会话本地文件，不经过 OSS。
 
 ### 2. 设置页改动
 
@@ -134,7 +135,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 
 **3.5 编号与命名规则（子音频 + 子视频，重要）**
 
-整条分段链路（切分 → 逐段参考生成 → 合并）的正确性完全依赖编号，必须全链路统一：
+整条分段链路（切分 → 逐段参考生成 → 音乐类按需同号写回原音轨 → 排序合并）的正确性完全依赖编号，必须全链路统一：
 
 - **子音频编号**：`split_audio` 输出统一命名为 `seg_NNN.wav`：
   - 编号**三位补零**起步（`seg_001`、`seg_002`、…）；段数超过 999 时位数自然扩展（`seg_1000`），不截断、不报错；
@@ -205,31 +206,36 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
   它输出的是视频，不能直接当 `audio_url` 使用（需要音频参考时用 `clip_audio`）。
 - 失败返回「错误：」开头中文说明，不留半成品。临时产出随会话清理，资产产出触发 `file_ops`。
 
-**3.8b `extract_video_audio(source, start_second, duration, path="")`（@tool，从视频提取音频）**
+**3.8b `extract_video_audio(source, start_second=0, duration=0, path="")`（@tool，从视频提取音频）**
 
-- 用途：从指定视频的指定位置截取指定长度的音频，丢弃画面，输出独立音频文件；
-  用于把成片里的 BGM、台词、歌声单独取出复用（可直接作为 `generate_video` 的 `audio_url`）。
-  只需要画面片段时用 `clip_video`（§3.8），不要拿视频文件当音频引用。
-- 参数与 §3.8 一致（`source` / `start_second` / `duration` / `path`），差异在于：
+- 用途：从指定视频提取第一条音轨并丢弃画面，输出独立音频文件；用于把成片里的 BGM、台词、歌声
+  单独取出复用（可直接作为 `generate_video` 的 `audio_url`）。只需要画面片段时用 `clip_video`
+  （§3.8），不要拿视频文件当音频引用。
+- 参数与 §3.8 使用相同的 `source` / `start_second` / `duration` / `path` 名称，但时间语义如下：
   - `source` 只接受 `VIDEO_SUFFIXES`（.mp4/.m4v），传音频返回「错误：」且不调用 ffmpeg；
+  - `start_second` 默认 `0`，必须为非负数字，支持小数；`duration` 默认 `0`，表示从 `start_second`
+    一直提取到音轨结尾。`start_second=0, duration=0` 即提取整条音轨，`start_second>0, duration=0`
+    即去掉开头后提取到结尾；`duration>0` 时保持原有指定长度片段提取行为；
+  - 整轨 / 到结尾模式不向 ffmpeg 传 `-t`，只有正数 `duration` 才传；请求片段超过结尾时允许在
+    实际结尾停止，返回与元数据使用产物实际探测时长，不把 `duration=0` 或请求值冒充实际时长；
   - 输出后缀由 `path` 决定：`.mp3`（默认）/ `.wav` / `.m4a` / `.aac`；`path` 后缀不是音频后缀
     （如 `a.mp4`）或没有后缀时，按默认 `.mp3` 归一；
-  - `path` 留空 → 输出到会话临时目录 `SessionFiles/<sid>/clips/<源文件名>_<时间戳>.<后缀>`；
-    传资产相对路径 → 落盘到资产目录（`file_ops` 刷新资产树），同名自动避让。
-- 底层：调 `ffmpeg.extract_audio`，`-ss` 前置定位 + `-map 0:a:0 -vn`，丢弃视频轨：
+  - `path` 留空 → 输出到会话临时目录 `SessionFiles/<sid>/clips/`，文件名保留源视频主名并带
+    「音轨」标识与时间戳；传资产相对路径 → 落盘到资产目录（`file_ops` 刷新资产树），同名自动避让。
+- 底层：调 `ffmpeg.extract_audio`，`-ss` 前置定位 + `-map 0:a:0 -vn`，只取第一条音频流并丢弃视频轨：
   - `.m4a` 优先 `-c:a copy` 无损复制，容器/编码不兼容时自动降级 `-c:a aac -b:a 192k`；
   - `.wav` 转 `pcm_s16le`；`.mp3` 转 `libmp3lame 192k`；`.aac`（ADTS 裸流）统一转码
     （复制后 ffmpeg 会把时长估错，实测 1.5 秒读成 2.51 秒）；
   - 不加 `-avoid_negative_ts make_zero`：与「`-ss` 前置 + 流复制」同用会把输出时长撑长；
   - 视频没有音频轨时返回「错误：该视频没有音频轨，无法提取音频。」，不留半成品。
-- 返回正文以「已提取音频片段（临时/已保存到资产）」开头，含源、时间段、请求时长与实际时长、
-  输出相对路径，并附「已丢弃视频轨，仅保留音频；输出格式按路径后缀（.mp3 默认 / .wav / .m4a / .aac）」。
-- `metadata.tool == "extract_video_audio"`，`metadata.clip` 结构不变，并写入 `metadata.audios`
-  卡片（`path/storage/duration/size_bytes`）；已纳入 `react_agent._MEDIA_TOOL_NAMES`，
+- 返回正文按模式写明「已提取视频音轨」或片段实际起止时间，含源、实际时长、输出相对路径与
+  临时 / 资产存储位置，并附「已丢弃视频轨，仅保留音频；输出格式按路径后缀（.mp3 默认 / .wav / .m4a / .aac）」。
+- `metadata.tool == "extract_video_audio"`，`metadata.clip` 结构不变，其中 `start_second` 为请求起点、
+  `duration` 为产物实际探测时长；同时写入 `metadata.audios` 卡片（`path/storage/duration/size_bytes`），
   聊天窗口直接渲染可播放的音频卡片（临时结果带「临时」标记）。
-- 典型使用流程（视频取音频）：用户要求「把这个视频第 3 秒开始的 5 秒音乐取出来做参考音频」→
-  调 `extract_video_audio(source="videos/xxx.mp4", start_second=3, duration=5)`，
-  需要落盘时再传 `path="audio/xxx.mp3"`；不确定视频时长时先调 `get_video_info`。
+- 典型使用流程（视频取音频）：默认调用 `extract_video_audio(source="videos/xxx.mp4")` 提取整轨；
+  只传 `start_second=3` 表示从第 3 秒提取到结尾；用户要求「把第 3 秒开始的 5 秒音乐取出来」时传
+  `start_second=3, duration=5`。需要落盘时再传 `path="audio/xxx.mp3"`，无需为提取到结尾预先查询总时长。
 
 **3.9 提示词引导**
 
@@ -239,7 +245,9 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
   3. 拿到时间戳后，**用 `clip_audio`（§3.8）先截出要让模型对齐的那段**，再把截出的片段作为 `audio_url`；片段开头即歌词第一字，模型自然从视频第 0 秒开始对齐唱歌，不会错位。
   4. 如果用户明确要「整段音频做背景配乐」，直接用完整音频 + 在 prompt 里写清楚时序（如「前奏阶段角色不开口、歌词从第 N 秒开始张嘴唱歌」）。
   5. 需要从视频取画面片段（裁片头片尾、截某个镜头）时用 `clip_video`（§3.8），起点按帧对齐、音频轨保留；它输出视频，不能直接当 `audio_url`。
-  6. 只想从视频里取声音（BGM / 台词 / 歌声）时用 `extract_video_audio`（§3.8b），输出 mp3（默认）或按 `path` 后缀输出 wav/m4a/aac，取出的音频可直接作为 `audio_url`。
+  6. 只想从视频里取声音（BGM / 台词 / 歌声）时用 `extract_video_audio`（§3.8b），默认提取整条音轨；
+     只传 `start_second` 时从该起点提取到结尾，传正数 `duration` 时提取指定长度片段。输出 mp3（默认）
+     或按 `path` 后缀输出 wav/m4a/aac，取出的音频可直接作为 `audio_url`。
 - `video_gen_guide` 新增「长音频分段成片流程」：
   1. 用户要求按本地音频（聊天上传/资产文件）生成视频时，先 `split_audio` 切分（长度默认跟随当前视频模型画像的音频上限，用户在设置页选了具体秒数则按该值）；
   2. **需要逐段引用或合并前，先调用 `sort_media` 对相关子音频/子视频排序**，以工具返回的顺序清单为准，不得自行推断顺序；
@@ -249,8 +257,8 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
   6. 每段生成完成/失败后 OSS 切片自动删除，无需手动清理；
   7. 未配置 OSS 时如实告知用户去设置页配置或改用公网 URL；
   8. 各子视频一律 `path` 留空生成到会话临时目录（沿用「默认临时、按需落盘」）；仅当用户直接或间接要求保存时，才在生成时传 `path` 落盘，或对已生成的临时子视频调用 `save_video_to_assets` 拷贝到资产目录；禁止用通用文件工具搬运视频；
-  9. 用户要求合成完整长视频（或分段全部完成后用户明确表示要合并）时，**先 `sort_media` 排序，再把排序后的清单传给 `merge_videos`**；合并结果默认临时，落盘规则同上。
-- `SYSTEM_PROMPT_VIDEO` 同步补一条：本地音频参考必须先切分再逐段生成，禁止把整段长音频直接提交；每段 `duration` 设为该段音频实际时长，单次时长不得超过本次音频片段长度（18 秒成片须 15s+3s 两段再合并）；逐段引用与合并前必须先调用 `sort_media` 获取编号顺序；分段产物默认临时存储，子视频命名必须带三位编号。
+  9. 对 MTV / MV、歌词演唱、舞蹈踩点、音乐短片等需要声音内容与原音频一致的音乐类视频，**每段生成后立即调用 `replace_video_audio(source=<该段生成视频>, audio_source=<同号 seg_NNN 原音频片段>)`**，不得错配完整歌曲或其他编号；以工具实际返回路径为准。全部片段替换成功后，**先对替换结果调用 `sort_media`，再把返回顺序传给 `merge_videos`**，不得混入替换前版本。替换始终保留源视频完整时长，原音频超长则截断、较短则末尾补静音；本地替换不调用生成模型、不经过 OSS。用户接受模型生成声音或只要无声画面时不强制替换。用户要求合成完整长视频（或分段全部完成后用户明确表示要合并）时同样遵守上述先排序、再合并规则；合并结果默认临时，落盘规则同上。
+- `SYSTEM_PROMPT_VIDEO` 同步补一条：本地音频参考必须先切分再逐段生成，禁止把整段长音频直接提交；每段 `duration` 设为该段音频实际时长，单次时长不得超过本次音频片段长度（18 秒成片须 15s+3s 两段再合并）；逐段引用与合并前必须先调用 `sort_media` 获取编号顺序；分段产物默认临时存储，子视频命名必须带三位编号。音乐类视频需要原音轨一致性时，每段生成后必须先用 `replace_video_audio` 写回同号原音频，再对替换结果排序合并；未成功替换不得声称音轨已与原音频一致，本地替换不使用 OSS。
 - 切片/提帧结果均为临时产物，只有用户要求落盘时才写资产，禁止用通用文件工具搬运。
 
 ### 4. 资产面板右键菜单「切分音频」与「合并视频」
@@ -328,8 +336,9 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - [x] AC-12i `get_audio_info(source)`：返回时长、编码、采样率、声道（含声道数）、码率、文件大小；非音频/时长无法解析 → 「错误：」开头。
 - [x] AC-12j 媒体引用按显示名兜底（所有媒体工具共用 `resolve_media_source`：`split_audio`、`clip_audio`、`clip_video`、`extract_video_frames`、`get_video_info`、`get_audio_info`、`sort_media`、`merge_videos`、视频生成的参考音频）：聊天附件（落盘为 `<stem>.<hash8><ext>`）与 `videos/` 等子目录下的临时文件，传显示文件名即可解析；同名文件多处存在时报「匹配到多个文件」并列出候选，要求传完整相对路径。
 - [x] AC-12h 类型互斥：`clip_audio` 传视频 / `clip_video` 传音频 → 「错误：」开头，不调用 ffmpeg；`start_second < 0`、`duration ≤ 0` → 同样报错且不产生文件。
-- [x] AC-12j `extract_video_audio`：只接受视频后缀（.mp4/.m4v），调 `ffmpeg.extract_audio` 丢弃视频轨提取音频；`path` 留空时产出 `SessionFiles/<sid>/clips/<源文件名>_<时间戳>.mp3`，`path` 后缀为 .wav/.m4a/.aac 时按该格式输出、非音频后缀或无名后缀归一为 .mp3；返回正文以「已提取音频片段（临时/已保存到资产）」开头并含「已丢弃视频轨」，`metadata.tool == "extract_video_audio"`，`metadata.audios[0]` 带 `path/storage/duration` 并随 `tool_result` 下发；资产落盘刷新 `file_ops`，传音频源/非法时间参数 → 「错误：」且不调用 ffmpeg。
+- [x] AC-12j `extract_video_audio` 的**显式正数 `duration` 片段调用**：只接受视频后缀（.mp4/.m4v），调 `ffmpeg.extract_audio` 丢弃视频轨提取音频；`path` 留空时产出 `SessionFiles/<sid>/clips/` 下的新 MP3，`path` 后缀为 .wav/.m4a/.aac 时按该格式输出、非音频后缀或无名后缀归一为 .mp3；片段模式返回正文写明实际起止时间与「已丢弃视频轨」，`metadata.tool == "extract_video_audio"`，`metadata.audios[0]` 带 `path/storage/duration` 并随 `tool_result` 下发；资产落盘刷新 `file_ops`，传音频源/非法时间参数 → 「错误：」且不调用 ffmpeg。
 - [x] AC-12k `ffmpeg.extract_audio` 编码策略：`.m4a` 先 `-c:a copy`、失败降级 `aac 192k`；`.wav` 转 `pcm_s16le`；`.mp3` 转 `libmp3lame 192k`；`.aac` 统一转码（复制会把时长估错）；视频无音频轨 → 「错误：该视频没有音频轨，无法提取音频。」且不留半成品。
+- [x] AC-12l `extract_video_audio(source)` 默认从第一条音轨提取整条音频；`start_second>0, duration=0` 从指定起点提取到结尾，均不传 `-t`；`duration>0` 的既有片段提取不变。返回正文与 `metadata.clip.duration` 使用实际探测时长，整轨模式明确写「已提取视频音轨」。
 
 **OSS 即传即删链路**
 
@@ -374,6 +383,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - [x] AC-35 分段成片默认临时：各子视频 `metadata.videos[].storage == "temp"`，文件落在 `SessionFiles/<sid>/videos/`，资产目录无新增；用户要求落盘后调用 `save_video_to_assets` 拷贝，资产树刷新且原临时文件保留。
 - [x] AC-36 `sort_media` 对乱序传入的音频/视频混合列表返回按编号升序的清单（`seg_2` 在 `seg_010` 前），正文可被 LLM 直接照抄；传入顺序已正确时不标注「已重排」，乱序时标注。
 - [x] AC-37 `sort_media` 任一项不可读/后缀非音频视频 → 「错误：」开头列出失败项，不返回顺序；工具不移动/复制/删除任何文件（mock 断言无写操作）。
+- [x] AC-38 音乐类视频要求原音轨一致时，每段生成后逐段调用 `replace_video_audio` 写回同号 `seg_NNN` 原音频；全部替换成功后只对替换结果 `sort_media` → `merge_videos`，不混入生成版本。替换直接读取本地会话文件、不经过 OSS，未替换成功不得声称声音已与原音频一致。
 
 ## 三、涉及文件
 

@@ -79,7 +79,8 @@ def probe_video_info(path):
     """
     code, out = _run(["-i", str(path)], timeout=60)
     info = {"duration": None, "width": None, "height": None,
-            "fps": None, "bitrate_kbps": None, "total_frames_estimated": None}
+            "fps": None, "bitrate_kbps": None, "total_frames_estimated": None,
+            "video_streams": 0, "audio_streams": 0}
 
     match = _DURATION_RE.search(out)
     if match:
@@ -90,12 +91,14 @@ def probe_video_info(path):
     if bm:
         info["bitrate_kbps"] = int(bm.group(1))
 
+    # 只统计真实 Stream 行，避免把容器标题或附带的描述文字误算为流
+    stream_lines = [line for line in out.splitlines() if "Stream" in line]
+    video_lines = [line for line in stream_lines if "Video:" in line]
+    info["video_streams"] = len(video_lines)
+    info["audio_streams"] = sum("Audio:" in line for line in stream_lines)
+
     # 找到视频流行再在其中解析分辨率与帧率，避免误匹配音频流或其他 x 分隔符
-    video_line = None
-    for line in out.splitlines():
-        if "Video:" in line:
-            video_line = line
-            break
+    video_line = video_lines[0] if video_lines else None
     if video_line:
         rm = _RESOLUTION_RE.search(video_line)
         if rm:
@@ -121,7 +124,8 @@ def probe_audio_info(path):
     """
     code, out = _run(["-i", str(path)], timeout=60)
     info = {"duration": None, "codec": None, "sample_rate": None,
-            "channel_layout": None, "channels": None, "bitrate_kbps": None}
+            "channel_layout": None, "channels": None, "bitrate_kbps": None,
+            "audio_streams": 0}
 
     match = _DURATION_RE.search(out)
     if match:
@@ -133,11 +137,10 @@ def probe_audio_info(path):
         info["bitrate_kbps"] = int(bm.group(1))
 
     # 定位音频流行再解析，避免误匹配视频流的帧率/分辨率
-    audio_line = None
-    for line in out.splitlines():
-        if "Audio:" in line:
-            audio_line = line
-            break
+    audio_lines = [line for line in out.splitlines()
+                   if "Stream" in line and "Audio:" in line]
+    info["audio_streams"] = len(audio_lines)
+    audio_line = audio_lines[0] if audio_lines else None
     if audio_line:
         cm = _AUDIO_CODEC_RE.search(audio_line)
         if cm:
@@ -345,14 +348,14 @@ def extract_audio(src, out_path, start_second, duration):
     """从视频中提取指定时间段的音频（丢弃视频轨），输出为独立音频文件。
 
     m4a 容器与源音频编码兼容时优先 `-c:a copy` 无损复制，不兼容自动降级 AAC 192k；
-    wav 统一转 PCM，mp3 / aac 统一转 AAC 192k。`-ss` 放在 `-i` 之前由索引层定位，
+    wav 统一转 PCM，mp3 转 libmp3lame 192k，aac 统一转 AAC 192k。`-ss` 放在 `-i` 之前由索引层定位，
     音频帧粒度小，起点误差可忽略。
 
     Args:
         src: 输入视频路径
         out_path: 输出音频路径（后缀决定编码：.wav / .mp3 / .m4a / .aac）
         start_second: 起始秒数（含）；支持小数
-        duration: 截取时长（秒）；必须 > 0
+        duration: 截取时长（秒）；0 表示从起点提取到结尾，正数表示指定长度
 
     Returns:
         输出文件 Path
@@ -360,7 +363,15 @@ def extract_audio(src, out_path, start_second, duration):
     Raises:
         FFmpegError: 参数非法、视频无音频轨或 ffmpeg 执行失败；失败时清理半成品
     """
-    start, dur = _clip_time_range(start_second, duration)
+    try:
+        start = float(start_second)
+        dur = float(duration)
+    except (TypeError, ValueError) as e:
+        raise FFmpegError(f"起始时间或时长必须是数字秒：{e}")
+    if start < 0:
+        raise FFmpegError(f"起始时间不能为负数：{start_second}")
+    if dur < 0:
+        raise FFmpegError(f"提取时长不能为负数：{duration}")
 
     src = Path(src)
     out_path = Path(out_path)
@@ -371,8 +382,10 @@ def extract_audio(src, out_path, start_second, duration):
     suffix = out_path.suffix.lower()
     # 不加 -avoid_negative_ts make_zero：与「-ss 前置 + 流复制」同时使用时会把
     # 输出时长撑长（实测请求 1.5s 产出 2.51s），前置定位本身已重置时间戳
-    base = ["-y", "-ss", f"{start:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
-            "-map", "0:a:0", "-vn"]
+    base = ["-y", "-ss", f"{start:.3f}", "-i", str(src)]
+    if dur > 0:
+        base += ["-t", f"{dur:.3f}"]
+    base += ["-map", "0:a:0", "-vn"]
     # 只有 m4a 容器能从流复制中读出正确时长；.aac（ADTS 裸流）复制后时长会被
     # 错误估算（实测 1.5s 读成 2.51s），统一转码
     if suffix == ".m4a":
@@ -394,6 +407,67 @@ def extract_audio(src, out_path, start_second, duration):
         if "matches no streams" in out or "does not contain any stream" in out:
             raise FFmpegError("该视频没有音频轨，无法提取音频。")
     raise FFmpegError(f"音频提取失败：{last_error}")
+
+
+def remove_audio(src, out_path):
+    """无损复制第一条视频流并移除全部音轨，输出 MP4；失败不留半成品。"""
+    src = Path(src)
+    out_path = Path(out_path)
+    if not src.is_file():
+        raise FFmpegError(f"源视频不存在：{src}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    args = ["-y", "-i", str(src), "-map", "0:v:0", "-an",
+            "-c:v", "copy", "-movflags", "+faststart", str(out_path)]
+    code, out = _run(args, timeout=1800)
+    if code != 0 or not out_path.is_file():
+        try:
+            out_path.unlink()
+        except OSError:
+            pass
+        raise FFmpegError(f"视频消音失败：{_last_error_line(out)}")
+    return out_path
+
+
+def replace_audio(src, audio_src, out_path):
+    """复制源视频画面并用指定音频替换全部旧音轨，输出 MP4。
+
+    新音频统一转 AAC 192k；音频较短时用 apad 在末尾补静音，再以源视频实际
+    时长限制输出。音频较长时自然在视频结尾截断，不循环、不裁短画面。
+    """
+    src = Path(src)
+    audio_src = Path(audio_src)
+    out_path = Path(out_path)
+    if not src.is_file():
+        raise FFmpegError(f"源视频不存在：{src}")
+    if not audio_src.is_file():
+        raise FFmpegError(f"源音频不存在：{audio_src}")
+
+    # 在创建输出目录/文件前完成双方可解码性校验。
+    video_info = probe_video_info(src)
+    if not video_info.get("video_streams"):
+        raise FFmpegError("源文件没有视频流，无法替换音轨。")
+    video_duration = float(video_info.get("duration") or 0)
+    if video_duration <= 0:
+        raise FFmpegError("源视频时长为 0 或无法解码。")
+    audio_info = probe_audio_info(audio_src)
+    if not audio_info.get("audio_streams"):
+        raise FFmpegError("指定文件没有音频流，无法替换视频音轨。")
+    if float(audio_info.get("duration") or 0) <= 0:
+        raise FFmpegError("源音频时长为 0 或无法解码。")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    args = ["-y", "-i", str(src), "-i", str(audio_src),
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+            "-af", "apad", "-c:a", "aac", "-b:a", "192k",
+            "-t", f"{video_duration:.3f}", "-movflags", "+faststart", str(out_path)]
+    code, out = _run(args, timeout=1800)
+    if code != 0 or not out_path.is_file():
+        try:
+            out_path.unlink()
+        except OSError:
+            pass
+        raise FFmpegError(f"视频音轨替换失败：{_last_error_line(out)}")
+    return out_path
 
 
 def merge_videos(paths, out_path):

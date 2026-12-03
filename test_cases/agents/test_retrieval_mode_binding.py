@@ -44,8 +44,9 @@ _VIDEO_TOOL_NAMES = {"video_gen_guide", "generate_video", "generate_video_frames
                      "generate_video_references", "edit_video", "extend_video",
                      "upscale_video", "save_video_to_assets"}
 _MEDIA_TOOL_NAMES = {"split_audio", "clip_audio", "clip_video", "extract_video_audio",
-                     "sort_media", "extract_video_frames", "get_video_info",
-                     "get_audio_info", "merge_videos"}
+                     "remove_video_audio", "replace_video_audio", "sort_media",
+                     "extract_video_frames", "get_video_info", "get_audio_info",
+                     "merge_videos"}
 _ALWAYS_TOOLS = ({"get_current_datetime", "mermaid_syntax"}
                  | _FILEOPS_TOOL_NAMES | _IMAGE_TOOL_NAMES | _VIDEO_TOOL_NAMES
                  | _MEDIA_TOOL_NAMES)

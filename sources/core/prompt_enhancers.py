@@ -510,26 +510,31 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 7) clip_video(source, start_second, duration, path="", max_duration=0, max_size_mb=0)
    —— 从视频中截取指定时间段，起点与时长按帧对齐、音频轨保留（起点误差 ≤ 1 帧）；
    用于裁掉片头片尾、截取某个镜头单独复用，或为视频编辑 / 延长准备合规素材。
-8) extract_video_audio(source, start_second, duration, path="") —— 从视频中提取指定
-   时间段的音频、丢弃画面，输出独立音频文件（.mp3 默认 / .wav / .m4a / .aac）；
-   用于把成片里的 BGM、台词或歌声单独取出复用。
-9) sort_media(sources) —— 按文件名编号自然排序，返回可照抄的升序清单（引用/合并前必须先调用）。
-10) extract_video_frames(source, which="both", path="") —— 提取视频帧 PNG。
+8) extract_video_audio(source, start_second=0, duration=0, path="") —— 从视频中提取音频、
+   丢弃画面；默认提取整条音轨，start_second>0 且 duration=0 时从起点提取到结尾，
+   duration>0 时提取指定片段。输出独立音频文件（.mp3 默认 / .wav / .m4a / .aac）。
+9) remove_video_audio(source, path="") —— 另存不含任何音轨的无声 MP4；视频流无损复制，
+   源视频不变；源视频没有音轨时返回「无操作」，不复制文件。
+10) replace_video_audio(source, audio_source, path="") —— 保留源视频画面，用指定音频完整
+    替换全部旧音轨并另存 MP4；视频流无损复制，新音频为 AAC 192k。音频超长则截断、
+    较短则末尾补静音，不循环、不混音、不裁短画面，源视频与源音频均不变。
+11) sort_media(sources) —— 按文件名编号自然排序，返回可照抄的升序清单（引用/合并前必须先调用）。
+12) extract_video_frames(source, which="both", path="") —— 提取视频帧 PNG。
    which 取值：first / last / both（默认）/ at:<秒>（如 at:2.5，支持小数）
    / frame:<N>（0-based 帧序号，如 frame:0 即首帧）。
    返回正文含视频时长，便于选择 at:<秒> 的合法范围。
-11) merge_videos(sources, path="") —— 把编号子视频按文件名升序合并为长视频。
-12) get_video_info(source) —— 读取视频时长、分辨率、帧率、码率、估算总帧数，
+13) merge_videos(sources, path="") —— 把编号子视频按文件名升序合并为长视频。
+14) get_video_info(source) —— 读取视频时长、分辨率、帧率、码率、估算总帧数，
     clip_video / extract_video_audio / 抽帧前调用可了解画面规格与合法时间范围。
-13) get_audio_info(source) —— 读取音频时长、编码、采样率、声道、码率、文件大小，
+15) get_audio_info(source) —— 读取音频时长、编码、采样率、声道、码率、文件大小，
     split_audio / clip_audio 前调用可确认总时长与编码规格。
-14) video_gen_guide() —— 本指南。
-15) edit_video(prompt, source_video, reference_images=None, path="", duration=-1,
+16) video_gen_guide() —— 本指南。
+17) edit_video(prompt, source_video, reference_images=None, path="", duration=-1,
     resolution="", name="") —— **视频编辑**：用自然语言指令修改已有视频，
     未被点名的部分保持不变；可增删改元素、换风格 / 光线、改台词。
-16) extend_video(prompt, source_video, reference_images=None, path="", duration=-1,
+18) extend_video(prompt, source_video, reference_images=None, path="", duration=-1,
     resolution="", name="") —— **视频延长**：在已有视频基础上向前 / 向后 / 双向延长。
-17) upscale_video(source_video, resolution="720P", path="", name="") —— **视频超分**：
+19) upscale_video(source_video, resolution="720P", path="", name="") —— **视频超分**：
     把已有视频提升到 720P / 1080P（SeedVR2），只提升分辨率与细节，不改内容。
 
 - 何时生成视频而不是图片
@@ -672,8 +677,9 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    角色张嘴唱歌」——wan3.0 不保证精确，但能大幅缓解错位。
 5. 需要从视频里取画面片段（裁片头片尾、截某个镜头）用 clip_video：起点与时长按帧
    对齐、音频轨保留；它输出的是视频，不能直接当 audio_url 使用。
-   只想从视频里取声音（BGM / 台词 / 歌声）用 extract_video_audio：指定起点与时长，
-   输出 mp3（默认）或按 path 后缀输出 wav/m4a/aac；取出的音频可直接作为 audio_url。
+   只想从视频里取声音（BGM / 台词 / 歌声）用 extract_video_audio：默认提取整条音轨，
+   也可指定起点，duration=0 提到结尾或传正数提取片段；输出 mp3（默认）或按 path 后缀
+   输出 wav/m4a/aac。要无声画面用 remove_video_audio，要完整换声音用 replace_video_audio。
 6. **首帧/尾帧与参考音频互斥（wan3.0 服务端限制）**：first_frame 只能与 last_frame 共存，
    不能同时携带 reference_audio，否则服务端直接报
    「InvalidParameter: first_frame cannot be combined with other media types except last_frame」。
@@ -708,8 +714,30 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    - 总时长 = 各段子视频时长之和，段数由「总时长 ÷ 单段上限」向上取整决定。
 5. 每段生成完成或失败后 OSS 切片自动删除，无需手动清理；未配置 OSS 时如实告知
    用户去设置页配置，或改用公网音频 URL。
-6. 用户要求合成完整长视频时：先 sort_media 排序，再把排序后的清单传给 merge_videos；
-   合并结果默认临时，按需落盘。禁止用通用文件工具搬运视频。
+6. 用户要求合成完整长视频时：若属于需要原音轨一致性的音乐类视频，先按下方
+   「音乐类 / MTV 音频一致性」逐段替换；随后先 sort_media 排序，再把排序后的清单传给
+   merge_videos。合并结果默认临时，按需落盘。禁止用通用文件工具搬运视频。
+
+- 音乐类 / MTV 音频一致性（推荐后处理技巧）
+1. **分段依据不变**：先按现有规则取得歌曲段落结构，用 split_audio 或 clip_audio 准备
+   原音频片段；用户未提供前奏、主歌、副歌等时间戳时先询问，不得猜测。
+2. **逐段参考生成**：把 seg_NNN 原音频片段作为同号视频生成调用的 audio_url，视频 duration
+   与该片段实际时长一致，name="<主题>_seg_NNN"，编号一一对应。
+3. **逐段写回原音轨**：MTV / MV、歌词演唱、舞蹈踩点、音乐短片等需要声音内容与原音频
+   一致的场景，每段生成后调用
+   replace_video_audio(source=<该段生成视频>, audio_source=<同号原音频片段>)。
+4. **同源同号**：seg_001 生成的视频只能配 seg_001 原音频，不得把完整歌曲或其他编号片段
+   填入；source 与 audio_source 必须使用两个工具实际返回的路径，不猜测路径。
+5. **替换后再合并**：所有片段替换成功后，先对替换结果调用 sort_media，再把返回顺序传给
+   merge_videos；不得凭记忆排序，也不得把替换前的生成版本混入成片。
+6. **时长差异交给专用工具**：轻微时长差由 replace_video_audio 截断或末尾补静音，保留完整
+   画面时间轴；不得循环音频、使用 -shortest 裁短画面，或通过再次生成来「修复音轨」。
+7. **如实说明一致性边界**：参考生成只表示模型参考了音频，不保证模型自行生成的音轨与
+   原音频相同；只有本轮 replace_video_audio 成功后，才能声明对应片段已使用原音轨内容。
+   替换后声音内容来自原音频，但 AAC 转码不保证文件字节、编码或码率与源音频一致。
+8. **按需使用**：用户明确接受模型生成声音，或只要求无声画面时，不强制增加替换步骤。
+9. **本地替换不经过 OSS**：replace_video_audio 直接读取会话本地文件；OSS 只可能在前面的
+   本地参考音频提交给生成模型阶段使用，两者不得混淆。
 
 - 查看视频画面（抽帧）
 1. 想了解视频内容或某个时间点的画面时调用 extract_video_frames，不要试图让生成模型

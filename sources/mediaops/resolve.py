@@ -69,12 +69,16 @@ def resolve_media_source(ref, suffixes, label):
 
     返回 (dict{path, storage, ref, root}, 错误文案)。storage 为 "asset" 或 "temp"。
     """
-    token = str(ref or "").strip().strip("/")
-    if not token:
+    raw = str(ref or "").strip()
+    if not raw:
         return None, f"错误：{label}引用为空。"
-    parts, err = asset_paths.normalize_rel(token)
+    # 必须在去掉首尾斜杠前校验，否则 /absolute/path 会被误当成会话相对路径。
+    if re.match(r"(?i)^(?:https?|oss|data|file):", raw):
+        return None, f"错误：仅支持当前会话临时 / 资产中的本地{label}文件，不接受 URL 或 OSS 地址。"
+    parts, err = asset_paths.normalize_rel(raw)
     if err or not parts:
         return None, f"错误：{label}路径不合法或越界（{ref}）。"
+    token = "/".join(parts)
     suffix = Path(parts[-1]).suffix.lower()
     if suffix not in suffixes:
         allowed = " / ".join(s.lstrip(".") for s in suffixes)

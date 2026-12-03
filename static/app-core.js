@@ -778,6 +778,8 @@ const TOOL_LABELS = {
   clip_audio: '截取音频片段',
   clip_video: '截取视频片段',
   extract_video_audio: '提取视频音频',
+  remove_video_audio: '消除视频音轨',
+  replace_video_audio: '替换视频音轨',
   sort_media: '媒体排序',
   extract_video_frames: '提取视频帧',
   get_video_info: '视频信息',
