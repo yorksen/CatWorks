@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""tools.py — 媒体操作 @tool：切分音频、截取音频/视频、提取视频帧、取视频信息、排序、合并视频
+"""tools.py — 媒体操作 @tool：切分、截取、音轨编辑、抽帧、信息查询、排序与合并
 
 职责单一：把「本地音频 → 编号切片 → 逐段参考生成 → 按编号合并」链路以及与
 视频片段处理相关的工具集中一处；实际编解码与路径规则分别复用
@@ -309,15 +309,34 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
     media, err = resolve_media_source(source, suffixes, kind)
     if err:
         return err
+    is_extract = tool_name == "extract_video_audio"
     try:
         start_s = float(start_second)
         dur = float(duration)
     except (TypeError, ValueError):
         return "错误：start_second 与 duration 必须是数字秒。"
+    if not math.isfinite(start_s) or not math.isfinite(dur):
+        return "错误：start_second 与 duration 必须是有限数字秒。"
     if start_s < 0:
         return f"错误：start_second 不能为负数，收到 {start_second}。"
-    if dur <= 0:
-        return f"错误：duration 必须大于 0，收到 {duration}。"
+    if dur < 0 or (dur == 0 and not is_extract):
+        requirement = "大于或等于 0" if is_extract else "大于 0"
+        return f"错误：duration 必须{requirement}，收到 {duration}。"
+
+    if is_extract:
+        # 在创建输出前先确认源视频、音轨与起点有效，避免产生空音频。
+        try:
+            source_info = ffmpeg.probe_video_info(media["path"])
+        except ffmpeg.FFmpegError as e:
+            return f"错误：{e}"
+        if not source_info.get("video_streams"):
+            return "错误：源文件没有视频流，无法提取视频音轨。"
+        if not source_info.get("audio_streams"):
+            return "错误：该视频没有音频轨，无法提取音频。"
+        source_duration = float(source_info.get("duration") or 0)
+        if start_s >= source_duration:
+            return (f"错误：起始秒数 {start_s:g} 超出可解码范围，"
+                    f"源视频实际时长为 {round(source_duration, 2)} 秒。")
     try:
         max_dur = float(max_duration or 0)
         max_mb = float(max_size_mb or 0)
@@ -349,8 +368,9 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
             return err
         # 后缀跟随源文件（避免改封装格式引发额外转码）；提取音频时按输出格式白名单
         suffix = _output_suffix()
+        default_prefix = f"{media['path'].stem}_音轨" if is_extract else "片段"
         target, err = asset_paths.resolve_output_target(
-            asset_root, path, default_dir="clips", default_prefix="片段",
+            asset_root, path, default_dir="clips", default_prefix=default_prefix,
             suffix=suffix, allowed_suffixes=output_suffixes or suffixes)
         if err:
             return err
@@ -362,8 +382,9 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
         suffix = _output_suffix()
         stem = media["path"].stem
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        operation = "音轨_" if is_extract else ""
         target = _unique_path(
-            temp_root / "clips" / f"{stem}_{stamp}{suffix}")
+            temp_root / "clips" / f"{stem}_{operation}{stamp}{suffix}")
 
     clipped, err = clip_fn(media["path"], target, start_s, dur)
     if err:
@@ -398,12 +419,24 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
 
     root = asset_root if want_asset else temp_root
     rel = asset_paths.rel_posix(root, clipped)
+    try:
+        if is_extract:
+            audio_info = ffmpeg.probe_audio_info(clipped)
+            if not audio_info.get("audio_streams"):
+                raise ValueError("输出没有音频流")
+            real_dur = round(float(audio_info.get("duration") or 0), 2)
+            if real_dur <= 0:
+                raise ValueError("输出音频时长为 0")
+        else:
+            real_dur = round(ffmpeg.probe_duration(clipped), 2)
+    except Exception as e:
+        if is_extract:
+            _unlink_quietly(clipped)
+            return f"错误：提取结果校验失败：{type(e).__name__}: {e}"
+        real_dur = round(dur, 2)
+
     if want_asset:
         _flag_file_ops({"tool": tool_name, "path": rel})
-    try:
-        real_dur = round(ffmpeg.probe_duration(clipped), 2)
-    except Exception:
-        real_dur = round(dur, 2)
 
     clip_meta = {
         "path": rel,
@@ -436,12 +469,28 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
         meta["audios"] = [dict(card)]
     _append_metadata(meta)
 
-    lines = [
-        f"已{action}{kind}片段（{'已保存到资产' if want_asset else '临时'}）：",
-        f"  源：{source}",
-        f"  时间段：{round(start_s, 2)}s–{round(start_s + dur, 2)}s（请求时长 {round(dur, 2)}s，实际 {real_dur}s）",
-        f"  输出：{rel}",
-    ]
+    if is_extract:
+        heading = "已提取视频音轨" if start_s == 0 and dur == 0 else "已提取音频片段"
+        if dur == 0:
+            time_text = (f"{round(start_s, 2)}s–音轨结尾" if start_s else "整条音轨")
+            time_text += f"（实际时长 {real_dur}s）"
+        else:
+            time_text = (f"{round(start_s, 2)}s–{round(start_s + real_dur, 2)}s"
+                         f"（请求时长 {round(dur, 2)}s，实际 {real_dur}s）")
+        lines = [
+            f"{heading}（{'已保存到资产' if want_asset else '会话临时'}）：",
+            f"  源：{source}",
+            f"  时间段：{time_text}",
+            f"  输出：{rel}",
+            f"  文件大小：{size_bytes} 字节",
+        ]
+    else:
+        lines = [
+            f"已{action}{kind}片段（{'已保存到资产' if want_asset else '临时'}）：",
+            f"  源：{source}",
+            f"  时间段：{round(start_s, 2)}s–{round(start_s + dur, 2)}s（请求时长 {round(dur, 2)}s，实际 {real_dur}s）",
+            f"  输出：{rel}",
+        ]
     if trimmed_by_duration:
         lines.append(f"  已按时长上限从 {requested_dur:g} 秒缩到 {dur:g} 秒")
     if trimmed_by_size:
@@ -531,15 +580,16 @@ def clip_video(source: str, start_second: float, duration: float, path: str = ""
 
 
 @tool
-def extract_video_audio(source: str, start_second: float, duration: float,
+def extract_video_audio(source: str, start_second: float = 0, duration: float = 0,
                         path: str = "") -> str:
-    """从视频中提取指定时间段的音频（丢弃画面），输出为独立音频文件。
+    """从视频中提取整条或指定时间段的音频（丢弃画面），输出为独立音频文件。
 
     参数：
       source       视频引用：会话临时 key（如 "videos/xxx.mp4"）、聊天附件显示名
                    或资产相对路径；支持 .mp4 / .m4v
-      start_second 起始秒数（含）；支持小数秒（如 2.5），≥ 0
-      duration     截取时长（秒）；必须 > 0
+      start_second 起始秒数（含），默认 0；支持小数秒（如 2.5），≥ 0
+      duration     提取时长（秒），默认 0 = 从起点一直提取到音轨结尾；
+                   正数表示提取指定长度，请求超过结尾时在实际结尾停止
       path         可选。留空（默认）= 输出到会话临时目录 clips/；
                    用户明确要求保存时传资产相对路径，后缀决定格式：
                    .mp3（默认，192k）/ .wav（PCM 无损）/ .m4a / .aac
@@ -555,6 +605,213 @@ def extract_video_audio(source: str, start_second: float, duration: float,
         clip_fn=extract_local_video_audio, action="提取",
         output_suffixes=AUDIO_SUFFIXES, default_output_suffix=".mp3",
         extra_note="说明：已丢弃视频轨，仅保留音频；输出格式按路径后缀（.mp3 默认 / .wav / .m4a / .aac）。")
+
+
+# ===== 本地视频音轨编辑 =====
+
+def _video_audio_output(media, path, operation):
+    """解析消音/替换的 MP4 输出位置，返回 (目标, 归属根, 存储类型, 错误)。"""
+    want_asset = bool((path or "").strip())
+    default_prefix = f"{media['path'].stem}_{operation}"
+    if want_asset:
+        root, err = _asset_root_or_error()
+        if err:
+            return None, None, None, err
+        target, err = asset_paths.resolve_output_target(
+            root, path, default_dir="clips", default_prefix=default_prefix,
+            suffix=".mp4", allowed_suffixes=(".mp4",))
+        if err:
+            return None, None, None, err
+        storage = "asset"
+    else:
+        root, err = _session_root_or_error()
+        if err:
+            return None, None, None, err
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = root / "clips" / f"{default_prefix}_{stamp}.mp4"
+        storage = "temp"
+    return _unique_path(target), root, storage, None
+
+
+def _validate_audio_edit_result(output, source_info, expected_audio_streams):
+    """校验音轨编辑产物的流、画面规格、时长与大小，返回 (视频信息, 字节数)。"""
+    info = ffmpeg.probe_video_info(output)
+    if info.get("video_streams") != 1:
+        raise ValueError("输出应当只包含一条视频流")
+    if info.get("audio_streams") != expected_audio_streams:
+        raise ValueError(f"输出音轨数量应为 {expected_audio_streams}，"
+                         f"实际为 {info.get('audio_streams') or 0}")
+    duration = float(info.get("duration") or 0)
+    source_duration = float(source_info.get("duration") or 0)
+    if duration <= 0:
+        raise ValueError("输出视频时长为 0")
+    if abs(duration - source_duration) > 0.1:
+        raise ValueError(f"输出时长 {duration:.3f} 秒与源视频 {source_duration:.3f} 秒不一致")
+    for field, label in (("width", "宽度"), ("height", "高度"), ("fps", "帧率")):
+        expected = source_info.get(field)
+        actual = info.get(field)
+        if expected is not None and (actual is None or not math.isclose(
+                float(actual), float(expected), rel_tol=0, abs_tol=0.001)):
+            raise ValueError(f"输出{label}与源视频不一致")
+    size_bytes = Path(output).stat().st_size
+    if size_bytes <= 0:
+        raise ValueError("输出视频为空文件")
+    return info, size_bytes
+
+
+def _audio_edit_success(tool_name, source, output, root, storage, duration,
+                        size_bytes, prompt, extra=None):
+    """写入音轨编辑的视频卡片与资产刷新，并返回统一正文行。"""
+    rel = asset_paths.rel_posix(root, output)
+    card = {
+        "path": rel,
+        "storage": storage,
+        "source": source,
+        "duration": round(duration, 2),
+        "size_bytes": size_bytes,
+        "prompt": prompt,
+    }
+    if extra:
+        card.update(extra)
+    if storage == "asset":
+        _flag_file_ops({"tool": tool_name, "path": rel})
+    _append_metadata({"tool": tool_name, "videos": [card]})
+    lines = [
+        f"  源视频：{source}",
+        f"  输出：{rel}",
+        f"  实际时长：{round(duration, 2)} 秒",
+        f"  文件大小：{size_bytes} 字节",
+    ]
+    if storage == "temp":
+        lines.append("提示：这是本次会话的临时结果，随会话清理；如需长期保存，请要求保存到资产目录。")
+    return rel, lines
+
+
+@tool
+def remove_video_audio(source: str, path: str = "") -> str:
+    """另存一份不含任何音轨的 MP4 视频，源视频保持不变。
+
+    参数：
+      source  视频引用：会话临时 key、聊天附件显示名或资产相对路径；支持 .mp4 / .m4v
+      path    可选。留空（默认）= 输出到会话临时目录 clips/；
+              用户明确要求保存时传资产相对文件或目录，输出后缀统一归一为 .mp4
+
+    视频流无损复制，不重编码，不改变分辨率、帧率、画幅或播放速度；源视频的全部
+    音轨都会被移除。源视频原本没有音轨时返回「无操作」，不复制文件。
+    失败返回「错误：」开头的中文说明，不留半成品。
+    """
+    media, err = resolve_media_source(source, VIDEO_SUFFIXES, "视频")
+    if err:
+        return err
+    try:
+        source_info = ffmpeg.probe_video_info(media["path"])
+    except ffmpeg.FFmpegError as e:
+        return f"错误：{e}"
+    if not source_info.get("video_streams"):
+        return "错误：源文件没有视频流，无法消除视频音轨。"
+    if float(source_info.get("duration") or 0) <= 0:
+        return "错误：源视频时长为 0 或无法解码。"
+    if not source_info.get("audio_streams"):
+        return "无操作：源视频没有音轨，无需消除。"
+
+    target, root, storage, err = _video_audio_output(media, path, "无声")
+    if err:
+        return err
+    try:
+        output = ffmpeg.remove_audio(media["path"], target)
+    except ffmpeg.FFmpegError as e:
+        return f"错误：{e}"
+    except Exception as e:
+        _unlink_quietly(target)
+        return f"错误：视频消音失败：{type(e).__name__}: {e}"
+    try:
+        output_info, size_bytes = _validate_audio_edit_result(output, source_info, 0)
+    except Exception as e:
+        _unlink_quietly(output)
+        return f"错误：消音结果校验失败：{type(e).__name__}: {e}"
+
+    where = "已保存到资产" if storage == "asset" else "会话临时"
+    _, lines = _audio_edit_success(
+        "remove_video_audio", source, output, root, storage,
+        output_info["duration"], size_bytes, "消除音轨")
+    return "\n".join([f"已消除视频音轨（{where}）："] + lines)
+
+
+@tool
+def replace_video_audio(source: str, audio_source: str, path: str = "") -> str:
+    """保留源视频画面，用指定音频完整替换全部原有音轨，另存为 MP4。
+
+    参数：
+      source        视频引用：会话临时 key、聊天附件显示名或资产相对路径；支持 .mp4 / .m4v
+      audio_source  音频引用：会话临时 key、聊天附件显示名或资产相对路径；
+                    支持 .wav / .mp3 / .m4a / .aac
+      path          可选。留空（默认）= 输出到会话临时目录 clips/；
+                    用户明确要求保存时传资产相对文件或目录，输出后缀统一为 .mp4
+
+    源视频有无音轨都可处理；视频流无损复制，新音频统一为 AAC 192k。音频长于视频
+    时截到视频结尾，短于视频时只播放一次并在末尾补静音，不循环、不混音、不裁短画面。
+    典型用途：MTV / MV 分段参考原音频生成后，对每段调用
+    replace_video_audio(source=<该段生成视频>, audio_source=<同号原音频片段>)，
+    写回同号原音轨，再排序合并，确保成片声音内容来自原音频。
+    失败返回「错误：」开头的中文说明，不留半成品；源视频与源音频均不变。
+    """
+    media, err = resolve_media_source(source, VIDEO_SUFFIXES, "视频")
+    if err:
+        return err
+    audio_media, err = resolve_media_source(audio_source, AUDIO_SUFFIXES, "音频")
+    if err:
+        return err
+    try:
+        source_info = ffmpeg.probe_video_info(media["path"])
+        if not source_info.get("video_streams"):
+            return "错误：源文件没有视频流，无法替换视频音轨。"
+        source_duration = float(source_info.get("duration") or 0)
+        if source_duration <= 0:
+            return "错误：源视频时长为 0 或无法解码。"
+        audio_info = ffmpeg.probe_audio_info(audio_media["path"])
+        if not audio_info.get("audio_streams"):
+            return "错误：指定文件没有音频流，无法替换视频音轨。"
+        audio_duration = float(audio_info.get("duration") or 0)
+        if audio_duration <= 0:
+            return "错误：源音频时长为 0 或无法解码。"
+    except ffmpeg.FFmpegError as e:
+        return f"错误：{e}"
+
+    target, root, storage, err = _video_audio_output(media, path, "替换音轨")
+    if err:
+        return err
+    try:
+        output = ffmpeg.replace_audio(media["path"], audio_media["path"], target)
+    except ffmpeg.FFmpegError as e:
+        return f"错误：{e}"
+    except Exception as e:
+        _unlink_quietly(target)
+        return f"错误：视频音轨替换失败：{type(e).__name__}: {e}"
+    try:
+        output_info, size_bytes = _validate_audio_edit_result(output, source_info, 1)
+    except Exception as e:
+        _unlink_quietly(output)
+        return f"错误：替换结果校验失败：{type(e).__name__}: {e}"
+
+    if audio_duration > source_duration:
+        handling = "原音频超长，已截到视频时长"
+    elif audio_duration < source_duration:
+        handling = "原音频较短，末尾已补静音"
+    else:
+        handling = "原音频与视频等长，无需截断或补静音"
+    where = "已保存到资产" if storage == "asset" else "会话临时"
+    _, lines = _audio_edit_success(
+        "replace_video_audio", source, output, root, storage,
+        output_info["duration"], size_bytes, "替换音轨",
+        extra={
+            "audio_source": audio_source,
+            "source_duration": round(source_duration, 2),
+            "audio_duration": round(audio_duration, 2),
+            "duration_handling": handling,
+        })
+    lines.insert(1, f"  源音频：{audio_source}")
+    lines.insert(4, f"  时长处理：{handling}")
+    return "\n".join([f"已替换视频音轨（{where}）："] + lines)
 
 
 # ===== 首尾帧提取 =====
@@ -956,5 +1213,6 @@ def merge_videos(sources: list[str], path: str = "") -> str:
 
 
 MEDIA_TOOLS = [split_audio, clip_audio, clip_video, extract_video_audio,
+               remove_video_audio, replace_video_audio,
                extract_video_frames, get_video_info, get_audio_info,
                sort_media, merge_videos]

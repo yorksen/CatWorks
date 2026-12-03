@@ -339,12 +339,13 @@ _VIDEO_TOOL_NAMES = {
 }
 # 媒体操作工具：提帧返回图片卡片，合并/截取返回视频或音频卡片，均按新增 metadata 下发
 _MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos", "clip_video",
-                     "clip_audio", "extract_video_audio"}
+                     "clip_audio", "extract_video_audio", "remove_video_audio",
+                     "replace_video_audio"}
 
 # 媒体类工具的关键入参：工具气泡只显示提示词摘要，会话日志另存这些字段，
 # 便于事后核对本次到底走了首帧模式还是参考图模式、引用了哪些素材、产物如何命名。
 _MEDIA_LOG_FIELDS = (
-    "source", "source_video", "sources", "start_second", "duration",
+    "source", "source_video", "audio_source", "sources", "start_second", "duration",
     "max_duration", "max_size_mb", "resolution", "ratio",
     "first_frame", "last_frame", "references", "audio_url", "name",
     "segment_seconds", "which", "target_path", "path",
@@ -404,6 +405,9 @@ def _tool_input_summary(inp) -> str:
     out_path = inp.get("path")
     if isinstance(out_path, str) and out_path and out_path != primary:
         add(f"→ {out_path}")
+    audio_source = inp.get("audio_source")
+    if isinstance(audio_source, str) and audio_source:
+        add(f"音源={audio_source}")
     if prompt and prompt[:60] not in q:
         add(f"prompt={prompt[:30]}")
     for k, label in (("sources", "素材"), ("references", "参考图"),
@@ -1053,7 +1057,7 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
             "  规则：这些文件仅用于让用户播放/下载/引用，不要声称已理解其画面或声音；\n"
             "  需要查询时长/编码等规格或切分/截取时，调用媒体工具（get_video_info / "
             "get_audio_info / split_audio / clip_audio / clip_video / "
-            "extract_video_audio），source 直接传附件名"
+            "extract_video_audio / remove_video_audio / replace_video_audio），source 直接传附件名"
             "（或落盘 key / 完整相对路径）；\n"
             "  作为视频生成的参考音频时，只有公网 https:// 或 oss:// 的 wav/mp3 可直接使用，"
             "本地附件不能直接作为参考。\n】\n"
@@ -1296,7 +1300,8 @@ _WRITE_TOOL_DOMAINS = {
     "save_video_to_assets": "video",
     # 音视频处理
     "split_audio": "media", "clip_audio": "media", "clip_video": "media",
-    "extract_video_audio": "media", "extract_video_frames": "media",
+    "extract_video_audio": "media", "remove_video_audio": "media",
+    "replace_video_audio": "media", "extract_video_frames": "media",
     "merge_videos": "media",
 }
 
@@ -1313,6 +1318,8 @@ _TOOL_ARTIFACT_DOMAINS = {
     "clip_audio": frozenset({"file"}),              # 音频片段文件
     "split_audio": frozenset({"file"}),             # 音频切片文件
     "extract_video_audio": frozenset({"file"}),     # 从视频中提取的音频文件
+    "remove_video_audio": frozenset({"video"}),     # 无声视频
+    "replace_video_audio": frozenset({"video"}),    # 替换音轨后的视频
     # 图片/视频落盘到资产目录：结果里是「已保存到资产：<路径>」，确实新建了文件。
     # 只按 image/video 记账时，agent 如实说「已保存到 Emilia 目录」会被误判成未执行
     # 文件操作而拦截（截图场景：图片落盘成功但回答被改成「没有检测到文件操作」）。
@@ -1366,7 +1373,7 @@ _CLAIM_PATTERNS = {
         r"|视频[^。！？\n音]{0,10}?(?:已|已经)(?!的)[^。！？\n]{0,8}?(?:生成|剪辑|延长|合成|保存)"
     ),
     "media": re.compile(
-        r"(?:已|已经|刚刚|刚|成功)[^。！？\n]{0,12}?(?:切分|截取|提取|合并|排序)(?!的)"
+        r"(?:已|已经|刚刚|刚|成功)[^。！？\n]{0,12}?(?:切分|截取|提取|合并|排序|消除|消音|替换)(?!的)"
         r"[^。！？\n]{0,12}?(?:音频|视频|帧)"
     ),
     "file": re.compile(

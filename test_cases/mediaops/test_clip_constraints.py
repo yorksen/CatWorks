@@ -197,6 +197,10 @@ def test_extract_video_audio_metadata_unchanged(env, monkeypatch):
     tools, ctx, _, session_files = env
     _seed(session_files)
     _fake_clip(monkeypatch, tools)
+    monkeypatch.setattr(tools.ffmpeg, "probe_video_info", lambda p: {
+        "duration": 30.0, "video_streams": 1, "audio_streams": 1})
+    monkeypatch.setattr(tools.ffmpeg, "probe_audio_info", lambda p: {
+        "duration": 5.0, "audio_streams": 1})
     assert "max_duration" not in tools.extract_video_audio.args
     assert "max_size_mb" not in tools.extract_video_audio.args
     out = tools.extract_video_audio.invoke({"source": "videos/src.mp4",

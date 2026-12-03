@@ -676,6 +676,10 @@ def _patch_extract(monkeypatch, tools, payload=b"ID3" + b"\x00" * 20):
 
     monkeypatch.setattr(tools, "extract_local_video_audio", fake)
     monkeypatch.setattr(tools.ffmpeg, "probe_duration", lambda p: 2.5)
+    monkeypatch.setattr(tools.ffmpeg, "probe_video_info", lambda p: {
+        "duration": 10.0, "video_streams": 1, "audio_streams": 1})
+    monkeypatch.setattr(tools.ffmpeg, "probe_audio_info", lambda p: {
+        "duration": 2.5, "audio_streams": 1})
     return calls
 
 
@@ -687,7 +691,7 @@ def test_extract_video_audio_temp_defaults_mp3(env, monkeypatch):
     calls = _patch_extract(monkeypatch, tools)
     out = tools.extract_video_audio.invoke({
         "source": "videos/clip.mp4", "start_second": 2.5, "duration": 3})
-    assert "已提取音频片段（临时）" in out
+    assert "已提取音频片段（会话临时）" in out
     assert "已丢弃视频轨" in out
     assert calls == [("clip.mp4", 2.5, 3.0)]
     clip_file = next((session_files / "s1" / "clips").glob("clip_*.mp3"))
@@ -751,7 +755,8 @@ def test_extract_video_audio_invalid_time_args(env, monkeypatch):
     v.parent.mkdir(parents=True)
     v.write_bytes(MP4_BYTES)
     calls = _patch_extract(monkeypatch, tools)
-    for start, dur in ((-1, 1), (0, 0), (0, -2)):
+    # (0, 0) 现在是合法的整轨提取，不再属于非法参数。
+    for start, dur in ((-1, 1), (0, -2), (0, float("nan")), (0, float("inf"))):
         out = tools.extract_video_audio.invoke({
             "source": "videos/clip.mp4", "start_second": start, "duration": dur})
         assert out.startswith("错误"), (start, dur)

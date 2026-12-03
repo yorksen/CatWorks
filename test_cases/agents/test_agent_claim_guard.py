@@ -486,6 +486,36 @@ def test_record_tool_result_adds_cross_domain_on_success():
     assert not failed
 
 
+@pytest.mark.parametrize("tool,answer", [
+    ("remove_video_audio", "已消除视频音轨，视频已保存到资产。"),
+    ("replace_video_audio", "已替换视频音轨，视频已保存到资产。"),
+])
+def test_audio_edit_success_credits_media_and_video(monkeypatch, tool, answer):
+    text, types = _run_one_tool(
+        monkeypatch, tool, "已处理视频音轨（已保存到资产）：videos/new.mp4", answer)
+    assert "retract" not in types
+    assert text == answer
+
+
+@pytest.mark.parametrize("tool,result", [
+    ("remove_video_audio", "无操作：源视频没有音轨，无需消除。"),
+    ("replace_video_audio", "错误：视频音轨替换失败：音频损坏。"),
+])
+def test_audio_edit_failure_or_noop_does_not_credit_claim(monkeypatch, tool, result):
+    text, types = _run_one_tool(monkeypatch, tool, result, "已替换视频音轨。")
+    assert "retract" in types
+    assert "不能确认已完成" in text
+
+
+def test_audio_edit_summary_contains_video_and_audio_sources():
+    summary = ra._tool_input_summary({
+        "source": "videos/mv_seg_001.mp4", "audio_source": "audio/seg_001.wav",
+        "path": "edited/mv_seg_001.mp4"})
+    assert "videos/mv_seg_001.mp4" in summary
+    assert "音源=audio/seg_001.wav" in summary
+    assert "→ edited/mv_seg_001.mp4" in summary
+
+
 def test_record_tool_result_no_cross_domain_on_failure():
     """失败结果不补记跨域产出域。"""
     ok, failed = set(), {}

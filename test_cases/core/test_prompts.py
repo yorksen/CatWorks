@@ -79,8 +79,33 @@ def test_video_prompt_always_appended():
     # AC-33b：分段时长规则必须进入系统提示词，避免把总时长塞给单段
     assert "clip_audio" in p and "clip_video" in p
     assert "extract_video_audio" in p
+    assert "remove_video_audio" in p and "replace_video_audio" in p
+    assert "本地视频音轨后处理" in p and "不经过生成模型" in p
+    assert "参考生成不等于音轨一致" in p
+    assert "同号原音频片段" in p and "sort_media" in p
     assert "单次时长不得超过本次传入的音频片段长度" in p
     assert "18 秒" in p and "merge_videos" in p
+
+
+def test_video_guide_contains_mtv_audio_consistency_workflow():
+    """视频指南包含同号写回、替换后排序合并、一致性边界与按需使用规则。"""
+    from sources.core import prompt_enhancers
+    from sources.mediaops import tools
+
+    guide = prompt_enhancers.get_video_ops_guide()
+    assert "extract_video_audio(source, start_second=0, duration=0" in guide
+    assert "remove_video_audio(source" in guide
+    assert "replace_video_audio(source, audio_source" in guide
+    assert "音乐类 / MTV 音频一致性" in guide
+    assert "逐段参考生成" in guide and "逐段写回原音轨" in guide
+    assert "同源同号" in guide and "完整歌曲" in guide
+    assert "替换后再合并" in guide and "sort_media" in guide and "merge_videos" in guide
+    assert "参考生成只表示模型参考了音频" in guide
+    assert "只有本轮 replace_video_audio 成功后" in guide
+    assert "AAC 转码不保证文件字节" in guide
+    assert "本地替换不经过 OSS" in guide
+    assert "不强制增加替换步骤" in guide
+    assert "同号原音频片段" in tools.replace_video_audio.description
 
 
 # ---- build_none_system_prompt 兜底 ----
@@ -117,15 +142,22 @@ def test_drawing_prompt_kept_when_kb_disabled():
     assert "## 绘画与改图（必须真实调用图像工具，最高优先级）" in text
 
 
-def test_self_intro_lists_drawing_and_video_capabilities():
-    """自我介绍需覆盖绘画与视频能力（生成/编辑/延长/超分），并与 Mermaid 画图表区分。"""
+def test_self_intro_lists_drawing_video_and_audio_edit_capabilities():
+    """自我介绍覆盖绘画、视频生成与本地音轨后处理，禁用知识库时同样保留。"""
     p = prompts.SYSTEM_PROMPT_BASE
     assert "画图表" in p and "Mermaid" in p
     assert "绘画：AI 文生图与改图" in p
     assert "生成短视频" in p
     assert "编辑、延长已有视频" in p
     assert "超分到 720P / 1080P" in p
+    assert "从视频提取音轨" in p
+    assert "消除视频声音" in p
+    assert "用指定音频替换视频音轨" in p
     assert "不是 Mermaid 图表" in p
+
+    derived = prompts.build_none_system_prompt()
+    for text in ("从视频提取音轨", "消除视频声音", "用指定音频替换视频音轨"):
+        assert text in derived
 
 
 def test_image_search_prompt_allows_reusing_history_refs():
