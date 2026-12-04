@@ -861,6 +861,10 @@
     .deep-think-btn { flex: none; }
   }
 
+  /* 工作指南（AGENTS.md）：气泡最前面的灰色小字提示 */
+  .msg-work-guide { margin: 0 0 6px; font-size: 12px; line-height: 1.6; color: #99a0b3;
+                    white-space: pre-wrap; word-break: break-word; user-select: text; }
+
   /* 深度思考 / 工具调用：可折叠块，无边框无底色，与聊天窗口融为一体 */
   .msg-deep-thinking,
   .tool-call-details { margin: 0 0 6px 0; border: 0; border-radius: 0; background: transparent; }

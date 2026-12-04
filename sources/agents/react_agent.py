@@ -723,6 +723,59 @@ def _build_system_prompt(web_search: bool = False, kb_enabled: bool = True) -> s
     )
 
 
+# ============================== 工作指南（AGENTS.md） ==============================
+# 每次请求读取当前会话资产目录根目录下的 AGENTS.md，作为工作指南注入当次 user 消息。
+# 不做跨请求缓存：用户修改文件后，下一条消息立即生效。
+AGENTS_MD_FILENAME = "AGENTS.md"
+AGENTS_MD_MAX_CHARS = MAX_TOTAL_CONTEXT
+
+
+def load_work_guide(assets_root: Path = None) -> dict | None:
+    """读取 AGENTS.md 工作指南；未启用 / 不存在 / 为空 / 异常时返回 None。
+
+    返回 {"path": "AGENTS.md", "text": str, "truncated": bool}。
+    path 为相对当前会话资产目录根的路径，气泡提示只展示该相对路径。
+    """
+    if not assets_root:
+        return None
+    if not app_config.get("agents_md_enabled"):
+        return None
+    try:
+        root = Path(assets_root).resolve()
+        target = (root / AGENTS_MD_FILENAME).resolve()
+        # 防符号链接越出会话资产目录
+        target.relative_to(root)
+        if not target.is_file():
+            return None
+        text = target.read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError) as e:
+        _safe_print(f"[react_agent] 读取 AGENTS.md 失败，已跳过工作指南：{e}")
+        return None
+    text = text.lstrip("\ufeff").strip()
+    if not text:
+        return None
+    truncated = len(text) > AGENTS_MD_MAX_CHARS
+    if truncated:
+        text = text[:AGENTS_MD_MAX_CHARS]
+    return {"path": AGENTS_MD_FILENAME, "text": text, "truncated": truncated}
+
+
+def _work_guide_block(work_guide: dict = None) -> str:
+    """把工作指南格式化为当前 user 消息最前面的上下文块。"""
+    text = (work_guide or {}).get("text") if isinstance(work_guide, dict) else ""
+    if not text:
+        return ""
+    block = (
+        "【工作指南 · AGENTS.md】\n"
+        "以下是本会话资产目录根目录下的 AGENTS.md 内容，是本会话的长期工作约定。\n"
+        "请在本次及后续回答中遵守；若与用户本次提问冲突，以用户本次提问为准。\n\n"
+        + text
+    )
+    if work_guide.get("truncated"):
+        block += f"\n\n（内容过长已截断，仅注入前 {AGENTS_MD_MAX_CHARS} 字符）"
+    return block + "\n【工作指南结束】"
+
+
 # 检索模式 -> 允许暴露给大模型的检索工具名集合。
 # 用户在菜单里指定了具体检索方式时只注册对应的检索工具（硬性约束，
 # 不依赖提示词软约束，杜绝模型无视指令调用其他检索工具）；
@@ -1085,10 +1138,14 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
     return "\n".join(parts)
 
 
-def _build_user_msg(query: str, mode: str, pinned_context: str = "") -> str:
+def _build_user_msg(query: str, mode: str, pinned_context: str = "",
+                    work_guide: dict = None) -> str:
     # 用户已显式提供文档全文时，强制工具的模式指令不再适用（文档已在手）
     instruction = "" if pinned_context else MODE_INSTRUCTION.get(mode, "")
     parts = []
+    wg_block = _work_guide_block(work_guide)
+    if wg_block:
+        parts.append(wg_block)
     if pinned_context:
         parts.append(
             "以下是用户在提问时明确指定的参考文档内容，请优先严格基于这些文档作答；"
@@ -1102,7 +1159,8 @@ def _build_user_msg(query: str, mode: str, pinned_context: str = "") -> str:
     return msg
 
 
-def _build_messages(query: str, mode: str, history: list, pinned_context: str = ""):
+def _build_messages(query: str, mode: str, history: list, pinned_context: str = "",
+                    work_guide: dict = None):
     """构建传给 agent 的消息列表：历史对话 + 当前用户问题（可含指定文档上下文）。
 
     与模型/提供方无关的统一角色约束：下发给模型的列表里，system 只允许出现在首位
@@ -1134,7 +1192,7 @@ def _build_messages(query: str, mode: str, history: list, pinned_context: str = 
         elif role == "system":
             # 跨轮工具结果附注：缓存到下一个 user 消息里一并下发
             pending_notes.append(content.strip())
-    current = _build_user_msg(query, mode, pinned_context)
+    current = _build_user_msg(query, mode, pinned_context, work_guide)
     if pending_notes:
         current = "\n\n".join(pending_notes + [current])
     msgs.append(("user", current))
@@ -1494,7 +1552,7 @@ def _honest_claim_text(domain: str, failed: dict) -> str:
 def _run_once(query: str, mode: str = "auto", history: list = None, files: list = None,
               external_docs: list = None, web_search: bool = False, assets_root: Path = None,
               session_id: str = None, deep_think: str = LEVEL_OFF,
-              extra_body: dict = None):
+              extra_body: dict = None, work_guide: dict = None):
     """执行一次同步问答（单次尝试）；参数被拒时抛 _ParamRejection 交由上层重试。"""
     if mode not in MODE_INSTRUCTION:
         mode = "auto"
@@ -1508,7 +1566,7 @@ def _run_once(query: str, mode: str = "auto", history: list = None, files: list 
     pinned = build_pinned_context(files, external_docs)
     try:
         result = agent.invoke(
-            {"messages": _build_messages(query, mode, history, pinned)},
+            {"messages": _build_messages(query, mode, history, pinned, work_guide)},
             config={"recursion_limit": _recursion_limit()},
         )
     except GraphRecursionError:
@@ -1570,7 +1628,8 @@ def _run_once(query: str, mode: str = "auto", history: list = None, files: list 
 
 def run_query(query: str, mode: str = "auto", history: list = None, files: list = None,
               external_docs: list = None, web_search: bool = False, assets_root: Path = None,
-              session_id: str = None, deep_think: str = LEVEL_OFF):
+              session_id: str = None, deep_think: str = LEVEL_OFF,
+              work_guide: dict = None):
     """执行一次问答（同步），返回 {answer, tool_calls, metadata}。
 
     深度思考参数按当前模型自适应：理想参数被接口拒绝时，自动去参/降档重试。
@@ -1583,7 +1642,7 @@ def run_query(query: str, mode: str = "auto", history: list = None, files: list 
             return _run_once(query, mode=mode, history=history, files=files,
                              external_docs=external_docs, web_search=web_search,
                              assets_root=assets_root, session_id=session_id,
-                             deep_think=level, extra_body=body)
+                             deep_think=level, extra_body=body, work_guide=work_guide)
         except _ParamRejection as rj:
             _safe_print(f"[react_agent] 深度思考参数 {body} 不被当前模型支持，"
                         f"已自适应降级为 {rj.new_body} 后重试")
@@ -1592,7 +1651,7 @@ def run_query(query: str, mode: str = "auto", history: list = None, files: list 
     return _run_once(query, mode=mode, history=history, files=files,
                      external_docs=external_docs, web_search=web_search,
                      assets_root=assets_root, session_id=session_id,
-                     deep_think=level, extra_body={})
+                     deep_think=level, extra_body={}, work_guide=work_guide)
 
 
 # 写入会话交互日志时，单个工具返回结果保留的最大字符数（超出截断，避免日志膨胀）
@@ -1656,7 +1715,7 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                        external_docs: list = None, web_search: bool = False,
                        assets_root: Path = None, session_id: str = None,
                        deep_think: str = LEVEL_OFF, extra_body: dict = None,
-                       should_stop=None):
+                       should_stop=None, work_guide: dict = None):
     """流式执行问答，逐条 yield 事件字典。
 
     事件类型：
@@ -1722,7 +1781,7 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
 
     try:
         _events = agent.astream_events(
-            {"messages": _build_messages(query, mode, history, pinned)},
+            {"messages": _build_messages(query, mode, history, pinned, work_guide)},
             version="v2",
             config={"recursion_limit": _recursion_limit()},
         )
@@ -1961,7 +2020,8 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
 async def stream_query(query: str, mode: str = "auto", history: list = None, files: list = None,
                        external_docs: list = None, web_search: bool = False,
                        assets_root: Path = None, session_id: str = None,
-                       deep_think: str = LEVEL_OFF, should_stop=None):
+                       deep_think: str = LEVEL_OFF, should_stop=None,
+                       work_guide: dict = None):
     """流式执行问答（自适应包装）。
 
     按当前模型生成理想思考参数；若接口明确拒绝其中某个参数/取值，
@@ -1976,7 +2036,8 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
                     query, mode=mode, history=history, files=files,
                     external_docs=external_docs, web_search=web_search,
                     assets_root=assets_root, session_id=session_id,
-                    deep_think=level, extra_body=body, should_stop=should_stop):
+                    deep_think=level, extra_body=body, should_stop=should_stop,
+                    work_guide=work_guide):
                 yield ev
             return
         except _ParamRejection as rj:
@@ -1988,5 +2049,6 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
             query, mode=mode, history=history, files=files,
             external_docs=external_docs, web_search=web_search,
             assets_root=assets_root, session_id=session_id,
-            deep_think=level, extra_body={}, should_stop=should_stop):
+            deep_think=level, extra_body={}, should_stop=should_stop,
+            work_guide=work_guide):
         yield ev

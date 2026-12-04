@@ -136,6 +136,7 @@ class ConfigApiMixin:
                     "oss_bucket": cfg.get("oss_bucket", ""),
                     "oss_endpoint": cfg.get("oss_endpoint", ""),
                     "system_prompt": cfg.get("system_prompt", ""),
+                    "agents_md_enabled": bool(cfg.get("agents_md_enabled", False)),
                     "expose_network": bool(cfg.get("expose_network", False)),
                     "retrieval_threshold": cfg.get("retrieval_threshold", 0.3),
                     "hybrid_bm25_weight": cfg.get("hybrid_bm25_weight", 0.5),
@@ -496,6 +497,9 @@ class ConfigApiMixin:
                 "oss_bucket": _pick("oss_bucket", ""),
                 "oss_endpoint": _pick("oss_endpoint", ""),
                 "system_prompt": _pick("system_prompt", ""),
+                "agents_md_enabled": bool(_pick(
+                    "agents_md_enabled",
+                    old_cfg.get("agents_md_enabled", False))),
                 "expose_network": bool(expose_network),
                 "retrieval_threshold": _pick("retrieval_threshold", 0.3),
                 "hybrid_bm25_weight": _pick("hybrid_bm25_weight", 0.5),

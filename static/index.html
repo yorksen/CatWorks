@@ -360,6 +360,18 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
             <textarea id="cfgSystemPrompt" rows="7" placeholder="在此输入将追加到内置提示词之后的自定义内容（留空则仅使用内置提示词）…" style="width:100%;font-family:monospace;font-size:12px;line-height:1.5;padding:10px;border:1px solid #d1d5db;border-radius:8px;resize:vertical;box-sizing:border-box;"></textarea>
             <div class="form-hint">提示：清空文本框并应用，可恢复为仅使用内置提示词。</div>
           </div>
+          <div class="card-sub" style="margin:16px 0 4px;font-weight:600;color:#374151;">工作指南</div>
+          <p class="card-sub">开启后，每次发送消息时会读取当前会话资产目录根目录下的 AGENTS.md，并作为工作指南附加到本条消息；文件不存在时不附加，也不会报错。</p>
+          <div class="form-row switch-row">
+            <div class="switch-text">
+              <label for="cfgAgentsMdEnabled">开启 AGENTS.md</label>
+              <div class="form-hint">仅读取资产目录根目录下的 AGENTS.md，不递归子目录；文件由用户在资产面板自行创建或上传。</div>
+            </div>
+            <label class="switch" title="开启/关闭 AGENTS.md 工作指南">
+              <input type="checkbox" id="cfgAgentsMdEnabled">
+              <span class="slider"></span>
+            </label>
+          </div>
         </div>
       </div>
       <div class="settings-pane" data-settings-pane="knowledge" hidden>
