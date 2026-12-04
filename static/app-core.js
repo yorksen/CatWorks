@@ -1537,6 +1537,19 @@ function applyStreamEvent(rec, ev) {
   // 仅当该记录属于当前显示的会话时才跟随滚动
   const scroll = () => { if (rec.sid === currentSessionId) scrollToBottom(list, false); };
   switch (ev.type) {
+    case 'work_guide': {
+      // 工作指南提示：灰色小字，固定放在气泡最前面（工具调用 / 思考 / 回答之前）。
+      // 用 DOM 查询判重：切换会话时气泡会重建，不能依赖挂在 rec 上的旧元素引用。
+      if (!rec.bubble.querySelector('.msg-work-guide')) {
+        const el = document.createElement('div');
+        el.className = 'msg-work-guide';
+        const p = ev.path || 'AGENTS.md';
+        el.textContent = '工作指南：' + p + (ev.truncated ? '（已截断）' : '');
+        el.title = p;
+        rec.bubble.insertBefore(el, rec.bubble.firstChild);
+      }
+      break;
+    }
     case 'reasoning_token':
       // 深度思考过程：灰色小字、可折叠，插入在回答块之前
       if (!rec.reasoningBlock) {

@@ -591,6 +591,7 @@ async function openSettings() {
     document.getElementById('cfgVisionBaseUrl').value = c.vision_local_base_url || '';
     document.getElementById('cfgVisionLocalKey').value = c.vision_local_api_key || '';
     document.getElementById('cfgSystemPrompt').value = c.system_prompt || '';
+    document.getElementById('cfgAgentsMdEnabled').checked = !!c.agents_md_enabled;
     // 采样温度：LLM（主+辅助共用）、Vision（仅 local 端点）
     fillChoiceSelect(document.getElementById('cfgLlmTemperature'),
                      TEMPERATURE_OPTIONS.map(o => o.value),
@@ -685,6 +686,7 @@ async function openSettings() {
       llm_temperature: c.llm_temperature != null ? c.llm_temperature : 0.1,
       vision_temperature: c.vision_temperature != null ? c.vision_temperature : 0.2,
       system_prompt: c.system_prompt || '',
+      agents_md_enabled: false,
       expose_network: false,
       llm_model_choices: j.llm_model_choices || [],
       embedding_model_choices: j.embedding_model_choices || [],
@@ -801,6 +803,7 @@ async function resetToDefaultConfig() {
                              d.video_comfy_template_upscale);
   syncVideoProviderUI(d.video_provider);
   document.getElementById('cfgSystemPrompt').value = d.system_prompt;
+  document.getElementById('cfgAgentsMdEnabled').checked = !!d.agents_md_enabled;
   document.getElementById('cfgExposeNetwork').checked = !!d.expose_network;
   document.getElementById('cfgThreshold').value = String(d.retrieval_threshold != null ? d.retrieval_threshold : 0.3);
   document.getElementById('cfgBm25Weight').value = String(d.hybrid_bm25_weight != null ? d.hybrid_bm25_weight : 0.5);
@@ -1776,6 +1779,7 @@ async function saveSettings(btn, closeAfter) {
     oss_bucket: document.getElementById('cfgOssBucket').value.trim(),
     oss_endpoint: ossEndpointValue(),
     system_prompt: document.getElementById('cfgSystemPrompt').value,
+    agents_md_enabled: document.getElementById('cfgAgentsMdEnabled').checked,
     expose_network: document.getElementById('cfgExposeNetwork').checked,
     retrieval_threshold: Number(document.getElementById('cfgThreshold').value),
     hybrid_bm25_weight: Number(document.getElementById('cfgBm25Weight').value),

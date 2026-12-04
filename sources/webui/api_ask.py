@@ -388,6 +388,9 @@ class AskApiMixin:
                 mode = load_session_prefs(session_id)["mode"]
             if mode not in ("entity", "vector", "hybrid", "auto", "none"):
                 mode = "auto"
+            # 工作指南：开关开启时读取当前会话资产目录根目录下的 AGENTS.md
+            work_guide = react_agent.load_work_guide(
+                _assets_root(session_id) if session_id else None)
             # 引用型附件：无会话上下文，外部临时引用无法按名取回内容（占位说明）
             external_docs = resolve_ref_docs(None, external_docs, None)
             print(f"\n[提问] ({mode}) {query}" + (f" 附文件: {pinned_files}" if pinned_files else "")
@@ -400,7 +403,7 @@ class AskApiMixin:
                 result = react_agent.run_query(query, mode=mode, history=history,
                                                files=pinned_files, external_docs=external_docs,
                                                web_search=web_search, deep_think=deep_think,
-                                               session_id=session_id)
+                                               session_id=session_id, work_guide=work_guide)
             except Exception as e:
                 result = {"answer": f"问答失败：{type(e).__name__}: {e}", "tool_calls": []}
             if notice:
@@ -437,11 +440,13 @@ class AskApiMixin:
             # mode 省略时取该会话自己保存的检索模式，非法值回退 auto
             if mode is None and session_id:
                 mode = load_session_prefs(session_id)["mode"]
+            # 工作指南：开关开启时读取当前会话资产目录根目录下的 AGENTS.md
+            assets_root = _assets_root(session_id) if session_id else None
+            work_guide = react_agent.load_work_guide(assets_root)
             # 引用型附件解析：先缓存本次携带全文的文档，再把 ref 条目按名解析为文本
             #（ext→会话缓存；asset/asset-folder→资产目录现读；知识库引用在前端已并入 files）
             store_session_docs(session_id, [d for d in external_docs if not d.get("ref")])
-            external_docs = resolve_ref_docs(session_id, external_docs,
-                                             _assets_root(session_id) if session_id else None)
+            external_docs = resolve_ref_docs(session_id, external_docs, assets_root)
             # 附件元信息（名称+类型，引用条目含原始来源 orig），用于会话恢复时重建附件胶囊
             raw_att = data.get("msg_attachments", []) if isinstance(data, dict) else []
             msg_attachments = []
@@ -498,6 +503,16 @@ class AskApiMixin:
 
             async def _emit():
                 nonlocal stream_meta, done_seen
+                # 工作指南事件：必须先于思考 / 工具 / 回答事件下发，前端据此把灰色
+                # 提示放在气泡最前面；随 turn_events 持久化，会话恢复时仍可见。
+                if work_guide:
+                    _wg_ev = {"type": "work_guide", "path": work_guide["path"],
+                              "truncated": bool(work_guide.get("truncated"))}
+                    turn_events.append(_wg_ev)
+                    self.wfile.write(
+                        ("data: " + json.dumps(_wg_ev, ensure_ascii=False) + "\n\n")
+                        .encode("utf-8"))
+                    self.wfile.flush()
                 # 1) 先记录本轮用户输入（日志时间顺序的起点）；附件名一并记录
                 if session_id and query.strip():
                     _user_fields = {"text": query}
@@ -519,10 +534,11 @@ class AskApiMixin:
                     async for ev in react_agent.stream_query(query, mode=mode, history=history,
                                                              files=pinned_files, external_docs=external_docs,
                                                              web_search=web_search,
-                                                             assets_root=_assets_root(session_id) if session_id else None,
+                                                             assets_root=assets_root,
                                                              session_id=session_id,
                                                              deep_think=deep_think,
-                                                             should_stop=_stop_evt.is_set):
+                                                             should_stop=_stop_evt.is_set,
+                                                             work_guide=work_guide):
                         turn_events.append(ev)
                         etype = ev.get("type")
                         if etype == "finalize_answer":

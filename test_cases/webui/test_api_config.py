@@ -53,6 +53,7 @@ def cfg_mocks(monkeypatch, tmp_path):
         "vision_local_base_url": "",
         "vision_local_api_key": "",
         "system_prompt": "",
+        "agents_md_enabled": False,
         "oss_access_key_id": "ak-old",
         "oss_access_key_secret": "sk-secret-old",
         "oss_bucket": "bucket-old",
@@ -131,6 +132,7 @@ def test_get_config_returns_all_fields(cfg_mocks):
     assert cfg["agent_max_turns"] == 50
     assert cfg["llm_max_tokens"] == 8192
     assert cfg["retrieval_threshold"] == 0.3
+    assert cfg["agents_md_enabled"] is False
     assert obj["version"] == mod.APP_VERSION
     assert obj["lan_ip"] == "192.168.1.100"
     assert "chunk_size_choices" in obj
@@ -207,6 +209,23 @@ def test_post_config_normalizes_invalid_llm_max_tokens(cfg_mocks):
     body = json.dumps({"llm_max_tokens": 8000}).encode("utf-8")
     h._route_post_config("/api/config", body)
     assert h.responses[-1][0]["config"]["llm_max_tokens"] == 8192
+
+
+def test_post_config_agents_md_partial_update(cfg_mocks):
+    """agents_md_enabled：未传沿用旧值，显式 false 正确关闭。"""
+    h = Handler()
+    h._route_post_config("/api/config",
+                         json.dumps({"agents_md_enabled": True}).encode("utf-8"))
+    assert cfg_mocks["saved"][-1]["agents_md_enabled"] is True
+    # 未携带该字段：沿用当前值（True）
+    h2 = Handler()
+    h2._route_post_config("/api/config", json.dumps({"chunk_size": 1000}).encode("utf-8"))
+    assert cfg_mocks["saved"][-1]["agents_md_enabled"] is True
+    # 显式关闭
+    h3 = Handler()
+    h3._route_post_config("/api/config",
+                          json.dumps({"agents_md_enabled": False}).encode("utf-8"))
+    assert cfg_mocks["saved"][-1]["agents_md_enabled"] is False
 
 
 def test_post_config_partial_update_keeps_other_fields(cfg_mocks):

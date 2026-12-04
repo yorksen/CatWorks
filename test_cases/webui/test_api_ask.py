@@ -285,6 +285,77 @@ def test_post_ask_stream_msg_attachments_recorded(ask_mocks):
     assert ask_mocks["append_log"][0]["attachments"] == ["a.md", "b.md"]
 
 
+# ---- AGENTS.md 工作指南 ----
+
+def _work_guide():
+    return {"path": "AGENTS.md", "text": "约定内容", "truncated": False}
+
+
+def test_post_ask_stream_work_guide_event_first(ask_mocks, monkeypatch):
+    """流式入口：work_guide 事件先于思考/工具/回答事件下发，并随会话持久化。"""
+    wg = _work_guide()
+    monkeypatch.setattr(mod.react_agent, "load_work_guide", lambda root: wg)
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: "/tmp/assets")
+    h = Handler()
+    body = json.dumps({"query": "问题", "session_id": "s1"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    events = _events(h)
+    assert events[0] == {"type": "work_guide", "path": "AGENTS.md", "truncated": False}
+    assert ask_mocks["stream_query"]["work_guide"] == wg
+    assert ask_mocks["persist"][0]["events"][0]["type"] == "work_guide"
+
+
+def test_post_ask_stream_reads_real_agents_md(ask_mocks, monkeypatch, tmp_path):
+    """api_ask 真实读取资产目录根目录的 AGENTS.md 并传给 stream_query。"""
+    (tmp_path / "AGENTS.md").write_text("先用表格回答。", encoding="utf-8")
+    monkeypatch.setattr(mod.react_agent.app_config, "get",
+                        lambda key: True if key == "agents_md_enabled" else None)
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: tmp_path)
+    h = Handler()
+    h._route_post_ask("/api/ask/stream",
+                      json.dumps({"query": "问题", "session_id": "s1"}).encode("utf-8"))
+    events = _events(h)
+    assert events[0] == {"type": "work_guide", "path": "AGENTS.md", "truncated": False}
+    wg = ask_mocks["stream_query"]["work_guide"]
+    assert wg["path"] == "AGENTS.md"
+    assert wg["text"] == "先用表格回答。"
+
+
+def test_post_ask_sync_passes_work_guide(ask_mocks, monkeypatch):
+    """同步入口同样读取并传入工作指南（不产生气泡事件）。"""
+    wg = _work_guide()
+    monkeypatch.setattr(mod.react_agent, "load_work_guide", lambda root: wg)
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: "/tmp/assets")
+    h = Handler()
+    h._route_post_ask("/api/ask",
+                      json.dumps({"query": "问题", "session_id": "s1"}).encode("utf-8"))
+    assert ask_mocks["run_query"]["work_guide"] == wg
+
+
+def test_post_ask_stream_stop_keeps_work_guide_event(ask_mocks, monkeypatch):
+    """停止轮次：已发出的 work_guide 事件仍随会话持久化，恢复后可见。"""
+    wg = _work_guide()
+    monkeypatch.setattr(mod.react_agent, "load_work_guide", lambda root: wg)
+    monkeypatch.setattr(mod, "_assets_root", lambda sid: "/tmp/assets")
+
+    async def fake_stream_query(query, **kwargs):
+        yield {"type": "thinking_token", "text": "思考中…"}
+        mod._ASK_TURNS["turn-wg"]["stop"].set()
+        if kwargs["should_stop"]():
+            return
+        yield {"type": "done", "metadata": []}
+
+    monkeypatch.setattr(mod.react_agent, "stream_query", fake_stream_query)
+    h = Handler()
+    body = json.dumps({"query": "问题", "session_id": "s1",
+                       "turn_id": "turn-wg"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    assert [e["type"] for e in _events(h)] == ["work_guide", "thinking_token", "stopped"]
+    p = ask_mocks["persist"][0]
+    assert p["events"][0]["type"] == "work_guide"
+    assert p["events"][-1] == {"type": "stopped", "manual": True}
+
+
 # ---- 协作式取消（/api/ask/stream/cancel 与 stopped 事件） ----
 
 def _events(h):
