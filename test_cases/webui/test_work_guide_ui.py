@@ -26,13 +26,16 @@ def _css() -> str:
     return (STATIC_DIR / "app.css").read_text(encoding="utf-8")
 
 
-def test_settings_switch_exists_in_general_pane():
-    """通用页签的系统提示词卡片内存在工作指南与开关。"""
+def test_settings_switch_exists_as_independent_card():
+    """通用页签存在独立的工作指南卡片，不嵌套在系统提示词卡片内。"""
     html = _html()
-    assert ">工作指南</div>" in html
+    assert "<h2>工作指南</h2>" in html
     assert 'id="cfgAgentsMdEnabled"' in html
     assert "开启 AGENTS.md" in html
-    # 开关位于系统提示词文本框之后、知识库页签之前
+    # 工作指南标题前紧邻一个新的 settings-card 容器
+    idx = html.index("<h2>工作指南</h2>")
+    assert '<div class="settings-card">' in html[idx - 200:idx]
+    # 位于系统提示词文本框之后、知识库页签之前
     assert html.index('id="cfgSystemPrompt"') < html.index('id="cfgAgentsMdEnabled"')
     assert html.index('id="cfgAgentsMdEnabled"') < html.index('data-settings-pane="knowledge"')
 
