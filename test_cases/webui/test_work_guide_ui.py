@@ -1,6 +1,6 @@
 """AGENTS.md 工作指南前端结构与样式测试（static/index.html、settings.js、app-core.js、app.css）。
 
-覆盖 specs/doing/AGENTS.md工作指南.md：
+覆盖 specs/done/AGENTS.md工作指南.md：
 - 「通用」→「系统提示词」栏目下新增「工作指南」与「开启 AGENTS.md」开关；
 - 配置字段 agents_md_enabled 的加载、恢复默认与保存；
 - 气泡灰色提示只显示资产目录内相对路径，并固定在气泡最前；

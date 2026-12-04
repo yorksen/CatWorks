@@ -1,6 +1,6 @@
 """AGENTS.md 工作指南读取与注入测试（sources/agents/react_agent.py）。
 
-覆盖 specs/doing/AGENTS.md工作指南.md：
+覆盖 specs/done/AGENTS.md工作指南.md：
 - 开关关闭时不读取、不注入；
 - 开启时读取当前会话资产目录根目录下的 AGENTS.md；
 - 文件不存在 / 是目录 / 内容为空 / 读取异常 / 越出资产目录时静默跳过；

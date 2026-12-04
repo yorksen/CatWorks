@@ -1,6 +1,6 @@
 # ST 测试清单 — AGENTS.md 工作指南
 
-对应规格：`specs/doing/AGENTS.md工作指南.md`。
+对应规格：`specs/done/AGENTS.md工作指南.md`。
 执行环境：macOS 与 Windows 各一轮；后端 `python launcher.py`（或打包产物），WebUI 打开后按下列步骤操作。
 
 ## 一、设置项
