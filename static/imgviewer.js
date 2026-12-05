@@ -12,12 +12,13 @@
   let fitScale = 1;        // 打开时适应窗口的初始比例（"还原"目标）
   let scale = 1, tx = 0, ty = 0;
 
-  // 资产静态直出地址追加版本参数：同名图片被外部工具替换后，WebView 仍可能按
-  // 同一 URL 命中内存缓存，导致预览一直显示旧图（重启才恢复）。打开预览时强制
-  // 换一个 URL 取新内容；force=false 时尊重文档渲染阶段已带上的版本参数。
+  // 本地图片地址追加版本参数：资产同名图片或会话临时图片被外部工具替换后，
+  // WebView 仍可能按同一 URL 命中内存缓存，导致预览一直显示旧图（重启才恢复）。
+  // 打开预览时强制换一个 URL 取新内容；force=false 时尊重文档渲染阶段已带上的版本参数。
   function cacheBustUrl(src, force) {
     const s = String(src || '');
-    if (!s.startsWith('/assets/')) return s;
+    if (!(s.startsWith('/assets/') || s.startsWith('/api/session_ext_image')
+          || s.startsWith('/api/session_ext_media'))) return s;
     if (!force && /[?&]v=/.test(s)) return s;
     const base = s.replace(/([?&])v=[^&]*/g, '$1').replace(/[?&]$/, '');
     return base + (base.indexOf('?') >= 0 ? '&' : '?') + 'v=' + Date.now();
@@ -246,7 +247,8 @@
     node.controls = true;
     node.autoplay = true;
     node.preload = 'metadata';
-    node.src = src;
+    // 版本参数防旧缓存：资产/临时媒体同名覆盖后，换 URL 取新文件
+    node.src = cacheBustUrl(src, true);
     if (!isAudio) node.playsInline = true;
     node.className = isAudio ? 'mv-audio' : 'mv-video';
     mvStage.appendChild(node);

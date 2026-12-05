@@ -94,6 +94,23 @@ def test_doc_view_versions_asset_images_by_checksum():
     assert "window.assetCacheVersion = function" in sidebar
 
 
+def test_chat_bubble_media_urls_append_cache_version():
+    """聊天气泡图片/媒体卡片同样追加版本参数：资产按 checksum、临时按渲染时刻。"""
+    core = (STATIC_DIR / "app-core.js").read_text(encoding="utf-8")
+    assert "function withCacheVersion(url, ver)" in core
+    # 资产：checksum 变化即换 URL；临时：每次渲染换 URL
+    assert "window.assetCacheVersion() || Date.now()" in core
+    assert core.count("'&key=' + encodeURIComponent(rel), Date.now()") == 2
+
+
+def test_preview_busts_temp_image_and_media_cache():
+    """预览会话临时图片/媒体时也换版本 URL，避免 WebView 命中旧文件缓存。"""
+    js = (STATIC_DIR / "imgviewer.js").read_text(encoding="utf-8")
+    assert "s.startsWith('/api/session_ext_image')" in js
+    assert "s.startsWith('/api/session_ext_media')" in js
+    assert "node.src = cacheBustUrl(src, true);" in js
+
+
 def test_unchanged_asset_revalidates_with_304(pages_env):
     _root, _img, Handler = pages_env
     first = Handler(URL)

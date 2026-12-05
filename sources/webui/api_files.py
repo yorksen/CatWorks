@@ -4,6 +4,7 @@ import json
 import mimetypes
 import re
 
+from email.utils import formatdate
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
@@ -142,15 +143,27 @@ class FilesApiMixin:
             if p is None:
                 self._send_json({"error": "图片不存在或已过期"}, 404)
                 return True
+            # 临时图片可被外部工具/重新生成覆盖：用 mtime+size 生成 ETag 并声明
+            # no-cache，客户端每次使用前复验，文件未变回 304、变了立即取新内容。
             try:
+                stat = p.stat()
                 data = p.read_bytes()
             except OSError:
                 self._send_json({"error": "图片读取失败"}, 404)
                 return True
+            etag = '"%x-%x"' % (stat.st_mtime_ns, stat.st_size)
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                return True
             self.send_response(200)
             self.send_header("Content-Type", image_io.image_mime(image_io.sniff_image(data)))
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "private, max-age=3600")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("ETag", etag)
+            self.send_header("Last-Modified", formatdate(stat.st_mtime, usegmt=True))
             self.end_headers()
             self.wfile.write(data)
         elif path == "/api/session_ext_media":
