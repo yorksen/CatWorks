@@ -704,18 +704,28 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
       段号 = 切片号，不得跳号或自行排序。
    e. 逐段 generate_video_references，视频保存到 视频片段/：
       - 演唱段：references=[人物设计图…, 场景背景图至少 2 张…]、audio_url=<音频片段/seg_NNN.wav>、
-        template_id="minimax_h3_video_mtv_ref2v"、duration=<该段时长>、path="视频片段"、name="<主题>_seg_NNN"。
-      - 间奏段：不传 audio_url、不传 template_id（走默认 ref2v），prompt 写明「人物闭嘴 / B-roll 空镜」。
-   f. 全部生成后 sort_media 排序 → merge_videos 合并，成片保存到 成片/。MTV 模板已把输入音频直通进成片，
-      一般无需 replace_video_audio；仅当某段没走 MTV 模板导致音轨缺失时，才用 replace_video_audio 兜底。
+        duration=<该段时长>、path="视频片段"、name="<主题>_seg_NNN"。不传 template_id，
+        使用设置页选中的 MTV 模板（内置或用户上传）；用户明确指定时才传其 ID。
+      - 间奏段：同样传 audio_url=<音频片段/seg_NNN.wav>（该段原曲伴奏切片），不传 template_id，
+        沿用设置页选中的 MTV 模板，prompt 写明「人物闭嘴 / B-roll 空镜」。
+        内置模板与用户上传模板相互独立，选谁用谁，不得自动切换或互相依赖。
+   f. 全部生成后 sort_media 排序 → merge_videos 合并，成片保存到 成片/。所有段都已传音频直通，
+      音轨连续，一般无需 replace_video_audio；仅旧清单或某段音轨缺失时才兜底。
 3. 演唱段 prompt 必须用 H3 六段式结构（subject_definitions / summary / retention_analysis /
    detailed_description / overall_soundscape / non_diegetic_music），并包含：
    - 逐字歌词用 <d>[Chinese] ...</d> 原样写入本段歌词（取自 segments.json，不得改写或意译），
      演唱者标注 (S1)；
    - 音频关系写 <Audio 1>: fully_copy；
    - 景别：中近景 / 特写、正面或 3/4 脸、嘴部完整入画，避免远景、侧脸、遮挡、快速转头。
-4. 关键约束：演唱段漏传 audio_url 或段号不匹配会直接报错（MTV 模板音频必填）；不得把整曲当一段
-   音频传；单段音频 ≤15 秒（prepare_mtv_segments 已保证）；参考图标注路径，非首段用上一段尾帧衔接。
+   - 衣着一致性是硬性门槛：生成前先从人物设计图提炼一份唯一的「衣着基准」（款式 / 精确颜色 /
+     材质 / 层次 / 配饰 / 鞋履），写入分镜清单；subject_definitions 与 retention_analysis
+     每段必须逐字复用该基准，不得省略、简写或因场景改写。衣着一旦与基准或上一段不符，
+     该段人物即视为不是同一人、画面无意义，必须作废重生成，原片不得进入 merge_videos。
+4. 关键约束：所有段（含间奏）audio_url 都是硬性必填。调用 MTV 模板前必须确认该段 vocal_path 非空、
+   文件存在、段号一致；缺失、为空、错号、文件不存在或用整曲顶替都会直接报错，必须停止并报告，
+   不得降级为无音频生成；模板由用户选择，工具不会自动切换；单段音频 ≤15 秒
+   （prepare_mtv_segments 已保证）；参考图标注路径，非首段用上一段尾帧衔接；
+   逐段先核衣着再合并，衣着不符一律重生成。
 
 - 长音频分段成片流程（强制）
 1. 用户要求按本地音频（聊天上传或资产文件）生成视频时：先调用 split_audio 切分

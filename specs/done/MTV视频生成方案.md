@@ -51,10 +51,10 @@
   → 解析 LRC（行级开口时间、歌词、间奏）
   → 按 LRC 行与最终无缝边界合并成目标 2–10 秒段（完整句可小幅超出），输出切片 + segments.json
   → 逐段生成：
-      演唱段：MTV 模板 + 本段人声切片 + 逐字歌词提示词
-      间奏段：普通 ref2v 模板 + 无音频 + 闭口/B-roll
+      演唱段：MTV 模板 + 本段人声/原曲切片 + 逐字歌词提示词
+      间奏段：MTV 模板 + 本段原曲伴奏切片 + 闭口/B-roll
   → 排序、合并
-  → 整条替换为完整原曲
+  → 一般无需重配音；仅音轨异常时整条替换完整原曲
   → 输出最终 MV
 ```
 
@@ -129,10 +129,12 @@ sources/imggen/comfy_templates/minimax_h3_video_mtv_ref2v.json
 
 ### 3.4 间奏段
 
-MTV 模板要求音频，因此间奏段不使用 MTV 模板，改用普通 ref2v 模板：
+间奏段同样切出原曲伴奏切片并走 MTV 模板，避免任务中途切换模板：
 
-- 不传音频；
+- 为间奏段生成 `音频片段/seg_NNN.wav`（取自原曲，不是人声）；
+- 传 `audio_url` 与该切片，不硬编码 `template_id`，使用设置页选中的 MTV 模板（内置或用户上传）；
 - 提示词明确「无歌词、闭口、B-roll/走位」；
+- 模板由用户选择：设置页选 MTV 则全程 MTV；选其他模板时按基础参考图/参考音频能力工作，工具不自动切换模板；
 - 参考图仍使用人物设计图与场景图。
 
 这要求工具支持按调用选择模板，见 5.4。
@@ -156,20 +158,23 @@ AGENTS.md 是软约束，关键项仍需工具层硬校验。建议在现有资�
 
 1. **LRC 先行**：先解析 LRC，确认行数、首句时间、间奏区间；不得自行编造或补全歌词。
 2. **按行分段**：以 LRC 行首为切点，按最终无缝边界（包含句间留白与段尾留白）合并相邻行到目标 2–10 秒（允许为唱完整句小幅超出）；不跨间奏空档合并；禁止固定 15 秒机械切分。
-3. **间奏判定**：一句演唱结束到下一句开始的静默空档超过阈值（默认 8 秒）判为间奏，走普通 ref2v、无音频、闭口/B-roll；超长间奏自动均分成 ≤10 秒子段。
-4. **模板选择**：演唱段用 `minimax_h3_video_mtv_ref2v`；间奏段用普通 ref2v 模板。
-5. **音频输入**：演唱段必须传本段同号人声切片；段号 = 切片号；漏传或错号即无效。
+3. **间奏判定**：一句演唱结束到下一句开始的静默空档超过阈值（默认 8 秒）判为间奏，走 MTV、传原曲伴奏切片、闭口/B-roll；超长间奏自动均分成 ≤10 秒子段。
+4. **模板选择**：设置页选 MTV 时，演唱段与间奏段统一使用设置页当前选中的 MTV 模板（内置或用户上传），任务中不切换、不硬编码具体 ID；选其他模板时按基础参考图/参考音频能力工作。模板之间相互独立，选谁用谁。
+5. **音频输入**：所有段都必须传本段同号切片（演唱段为人声/原曲，间奏段为原曲伴奏）；段号 = 切片号；漏传或错号即无效。
 6. **提示词结构**：使用 H3 Full-Reference 六段式；逐字歌词放 `<d>[Chinese] ...</d>`；演唱者用 `(S1)`；音频关系写 `<Audio 1>: fully_copy`。
 7. **景别**：中近景/特写、正面或 3/4 脸、嘴部完整入画；避免远景、侧脸、遮挡、手持、快速转头。
 8. **身份**：人物设计图固定；每段引用参考图时标注路径；非首段用上一段尾帧衔接。
-9. **执行顺序**：解析 → 可选人声分离 → 分段 → 逐段生成 → 核对 → 排序合并 → 整条替换完整原曲。
-10. **失败处理**：音频漏传、段号不匹配、时长超限、模板未选中，直接报错，不得继续或虚假完成。
+9. **衣着一致性（硬性门槛）**：生成前从人物设计图提炼一份唯一的「衣着基准」（款式 / 精确颜色 / 材质 / 层次 / 配饰 / 鞋履），写入分镜清单；`subject_definitions` 与 `retention_analysis` 每段必须逐字复用，不得省略、简写或因场景改写。衣着与基准或上一段任一项不符的片段视为无意义（人物已不是同一人），必须作废重生成，原片不得进入 `merge_videos`。
+10. **执行顺序**：解析 → 可选人声分离 → 分段 → 逐段生成 → 核对 → 排序合并 → 整条替换完整原曲。
+11. **失败处理**：音频漏传、段号不匹配、时长超限、模板未选中、衣着不符，直接报错或重生成，不得继续或虚假完成。
 
 ### 4.3 示例提示词骨架
 
 ```text
 subject_definitions:
 <Subject 1> is the singer in <Picture 1>, ... (人物设计/主角.png)
+<Subject 1> outfit baseline (reuse verbatim in every segment, do not shorten or rewrite):
+  款式 / 精确颜色 / 材质 / 层次 / 配饰 / 鞋履
 <Audio 1> is the isolated vocal stem for this segment.
 
 summary:
@@ -177,6 +182,8 @@ summary:
 
 retention_analysis:
 <Audio 1>: fully_copy - the segment audio is reused unchanged.
+<Subject 1> outfit must match the baseline above exactly (款式 / 颜色 / 材质 / 层次 / 配饰 / 鞋履);
+  any mismatch means the character is no longer the same person → discard and regenerate.
 
 detailed_description:
 [Shot 1] Medium close-up, frontal, static camera. <Subject 1> (S1) sings to camera.
@@ -245,12 +252,12 @@ prepare_mtv_segments(source: str, lrc: str, vocal_source: str = "",
 
 - 按 LRC 行合并相邻行，按最终无缝边界（含普通句间留白与段尾留白）控制目标段长（多句组合段 ≤ `max_seconds + 2` 秒；单句完整段可超出该目标，但仍受 15 秒硬上限约束）；
 - 段首取行 `start` 前 0.1 秒，段尾取末句演唱结束 + 0.2 秒（不越下一段、不超 15 秒硬上限）；
-- 间奏段（空档 > 阈值）从上一演唱段的段尾留白之后开始，自动均分成 ≤ `max_seconds` 的 B-roll 子段，保证每段可直接生成；
-- 演唱段输出同号人声切片（有 `vocal_source` 取人声，否则取原曲）；仅在提供 `vocal_source` 时额外保留同号 `_original.wav` 原曲切片供兜底，避免无人声分离时重复写两份相同音频；
+- 间奏段（空档 > 阈值）从上一演唱段的段尾留白之后开始，自动均分成 ≤ `max_seconds` 的 B-roll 子段，并切出原曲伴奏切片，保证每段可直接走 MTV；
+- 所有段输出同号音频切片：演唱段有 `vocal_source` 取人声，否则取原曲；间奏段取原曲；仅在提供 `vocal_source` 时额外保留演唱段的 `_original.wav` 原曲切片供兜底，避免无人声分离时重复写两份相同音频；
 - 清单中的 `source` / `vocal_source` 保留资产或会话临时文件的相对引用，不写本机绝对路径；
 - `path` 为空时输出到会话临时目录 `mtv_segments/<源>/`；`path="."` 时输出到资产根目录；其他值作为资产相对输出目录；
 - 切片统一写入输出目录下的 `音频片段/`，`segments.json` 写入输出目录下的 `分段清单/`；
-- 输出 `分段清单/segments.json`，标记 `is_instrumental`，每段分配 `segment_id`、建议 `template_id`（演唱段 = `minimax_h3_video_mtv_ref2v`，间奏段留空走默认 ref2v）。
+- 输出 `分段清单/segments.json`，标记 `is_instrumental`，每段分配 `segment_id` 与 `vocal_path`（演唱段人声/原曲切片，间奏段原曲伴奏切片）；`template_id` 留空，由设置页当前选中的模板决定，不硬编码具体模板 ID。
 
 `segments.json` 示例：
 
@@ -267,7 +274,7 @@ prepare_mtv_segments(source: str, lrc: str, vocal_source: str = "",
       "is_instrumental": false,
       "vocal_path": "音频片段/seg_001.wav",
       "original_path": "音频片段/seg_001_original.wav",
-      "template_id": "minimax_h3_video_mtv_ref2v"
+      "template_id": ""
     }
   ]
 }
@@ -284,7 +291,8 @@ template_id: str = ""
 - 为空时使用配置中的 `video_comfy_template_ref2v`；
 - 非空时校验模板存在、`media=video`、`task=ref2v`；
 - 若模板 `audio.required=true`，`audio_url` 必填，且音频时长不得超过视频时长；
-- 这样演唱段与间奏段可以在同一次任务中按段选择模板，不需要切换全局设置。
+- 所有段（含间奏）`audio_url` 必填；缺失、为空、文件不存在或段号不匹配直接报错，不得用静音、整曲或其他段切片顶替；
+- 模板由用户选择，工具不自动切换：设置页选 MTV 就全程 MTV；选其他模板时按基础参考图/参考音频能力校验，不触发 MTV 必填音频规则。
 
 ### 5.5 复用现有工具
 
@@ -304,16 +312,16 @@ template_id: str = ""
 4. 逐段执行：
    - 演唱段：
      - `describe_image` 识别本段场景图；
-     - 按 AGENTS.md 写六段式提示词，逐字歌词来自该段 `lyrics`；
-     - `generate_video_references(prompt, references, audio_url=该段人声切片, template_id=MTV 模板)`；
+     - 按 AGENTS.md 写六段式提示词，逐字歌词来自该段 `lyrics`，`subject_definitions`/`retention_analysis` 逐字复用「衣着基准」；
+     - `generate_video_references(prompt, references, audio_url=该段人声切片)`（不传 `template_id`，用设置页选中模板，用户明确指定才传 ID）；
      - 落盘 `视频片段/歌曲_seg_NNN_mtv.mp4`。
    - 间奏段：
-     - 普通 ref2v，无音频；
+     - 设置页选中的 MTV 模板 + 本段原曲伴奏切片（同样不传 `template_id`）；
      - 提示词明确闭口/B-roll；
      - 落盘 `视频片段/歌曲_seg_NNN_broll.mp4`。
-5. 核对：音轨是否直通、口型、人物一致性、稳定性、段间衔接。
+5. 核对（先核衣着）：衣着与基准及上一段完全一致，任一项不符即作废重生成、不得合并；再核音轨是否直通、口型、人物一致性、稳定性、段间衔接。
 6. `sort_media` 确认顺序，`merge_videos` 合并。
-7. `replace_video_audio(source=合并视频, audio_source=完整原曲)` 整条替换。
+7. 所有段均为 MTV 直通时跳过重配音；仅当旧清单或某段音轨缺失时，才 `replace_video_audio(source=合并视频, audio_source=完整原曲)` 整条替换。
 8. 输出最终 MV，记录模板、段数、耗时。
 
 ---
@@ -425,14 +433,15 @@ template_id: str = ""
 
 - **AC-1** LRC 解析能过滤标签与制作信息行，输出行级 `start/end/text`。
 - **AC-2** 分段边界落在 LRC 行首/停顿，最终无缝边界按目标 2–10 秒控制；为唱完整句可小幅超出，单段不超过 15 秒硬上限。
-- **AC-3** 行间空档超过阈值时标记间奏，并走无音频闭口/B-roll。
-- **AC-4** 演唱段使用 MTV 模板时，未传音频或段号不匹配必须报错。
+- **AC-3** 行间空档超过阈值时标记间奏，走 MTV 并传本段原曲伴奏切片，提示词闭口/B-roll；所有段（含间奏）`audio_url` 必填、`template_id` 留空由设置页决定。
+- **AC-4** 任一模板要求音频时，未传音频或段号不匹配必须报错，不得自动切换或降级为无音频生成。
 - **AC-5** MTV 模板成片音轨与输入音频一致（允许 AAC 转码）。
 - **AC-6** 中近景正面镜头口型偏移 ≤2 帧或人工无明显错位。
 - **AC-7** 人物造型与参考图一致，无新增闪烁、重影、双脸。
 - **AC-8** 合并后整条替换完整原曲，音画同步，无爆音/半句截断。
 - **AC-9** 480P 单段生成耗时被记录；超过设定上限时给出可执行建议。
 - **AC-10** 失败时返回中文原因，不虚假声明完成。
+- **AC-11** 生成前建立唯一「衣着基准」，每段 `subject_definitions`/`retention_analysis` 逐字复用；任一段衣着（款式/颜色/材质/层次/配饰/鞋履）与基准或上一段不符即作废重生成，原片不得进入 `merge_videos`。
 
 ---
 

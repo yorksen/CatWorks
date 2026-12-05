@@ -196,8 +196,8 @@ def segmentize(doc: LyricDoc, audio_duration: float,
     规则：
     - 段边界对齐 LRC 句首；相邻句合并到不超过 max_seconds；
     - 静默空档 > gap_threshold 时，不跨空档合并，并在两段之间插入间奏段；
-    - 间奏段 is_instrumental=True、无歌词、无音频、建议用普通 ref2v 模板；
-    - 演唱段建议用 MTV 模板（minimax_h3_video_mtv_ref2v）。
+    - 间奏段 is_instrumental=True、无歌词；音频与模板由 prepare_mtv_segments 处理；
+    - 所有段 template_id 留空，由设置页当前选中的模板决定。
     """
     lines = doc.lines
     segments: List[Segment] = []
@@ -269,7 +269,7 @@ def segmentize(doc: LyricDoc, audio_duration: float,
         segments.append(Segment(
             segment_id=_next_id(), start=start, end=end, lyrics=lyrics,
             is_instrumental=False, line_indexes=[lines[k].index for k in group],
-            template_id="minimax_h3_video_mtv_ref2v"))
+            template_id=""))
         # 本组之后的长间奏从段尾留白之后开始，避免尾奏被截掉。
         if group[-1] + 1 < n:
             next_line = lines[group[-1] + 1]
