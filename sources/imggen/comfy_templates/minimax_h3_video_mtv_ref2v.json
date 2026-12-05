@@ -3,7 +3,7 @@
   "name": "MiniMax H3 MTV 参考图生视频（音频锚定 + 音轨直通）",
   "media": "video",
   "task": "ref2v",
-  "description": "面向 MTV/音乐短片：MiniMaxH3AddGuide 用本段音频锚定口型，CreateVideo 音轨直通输入音频（不再用模型生成音轨）。演唱段必须传本段同号人声切片；间奏段请改用普通 ref2v 模板。",
+  "description": "面向 MTV/音乐短片：MiniMaxH3AddGuide 用本段音频锚定口型，CreateVideo 音轨直通输入音频（不再用模型生成音轨）。演唱段必须传本段同号人声切片；间奏段传本段原曲伴奏切片，同样使用本模板。",
   "defaults": {
     "FRAMES": 124,
     "ASPECT_RATIO": "16:9 (Widescreen)",

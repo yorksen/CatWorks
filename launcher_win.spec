@@ -141,6 +141,8 @@ project_modules = [
     # 媒体操作与 OSS 托管（新增模块）
     "sources.mediaops.ffmpeg", "sources.mediaops.naming",
     "sources.mediaops.resolve", "sources.mediaops.tools",
+    # MTV / 音乐短片生成（LRC 解析与按歌词分段切片）
+    "sources.mtv", "sources.mtv.lrc", "sources.mtv.tools",
     "sources.osshost.client",
     "sources.webui.handler", "sources.webui.app",
 ]

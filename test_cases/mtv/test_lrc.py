@@ -3,8 +3,7 @@
 覆盖 MTV 方案 AC-1 / AC-2 / AC-3：
 - LRC/MD 解析：过滤元数据与制作信息行、行级时间排序、offset 叠加；
 - 间奏判定：默认 8 秒阈值、阈值可调；
-- 分段：段号升序、演唱段带 template_id、间奏段无音频且被均分到 ≤max_seconds、
-  段间无重叠无空隙、单段 ≤ 15 秒硬上限、空文档安全。
+- 分段：段号升序、间奏段被均分到 ≤max_seconds、段间无重叠无空隙、单段 ≤ 15 秒硬上限、空文档安全。
 """
 
 import json
@@ -114,13 +113,12 @@ def test_segmentize_singing_and_interlude():
     # 段号升序连续
     ids = [s.segment_id for s in segs]
     assert ids == [f"seg_{i:03d}" for i in range(1, len(ids) + 1)]
-    # 演唱段带 template_id，间奏段不带
+    # 模板由设置页/用户选择，纯分段层不绑定具体模板
     for s in segs:
+        assert s.template_id == ""
         if s.is_instrumental:
-            assert s.template_id == ""
             assert s.lyrics == ""
         else:
-            assert s.template_id == "minimax_h3_video_mtv_ref2v"
             assert s.lyrics
     # 段间无重叠、无空隙（相邻段首尾相接，容差 0.2s 内）
     for a, b in zip(segs, segs[1:]):

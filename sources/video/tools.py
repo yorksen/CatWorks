@@ -404,8 +404,10 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
             return f"错误：当前视频模板最多支持 {limit} 张参考图（当前 {len(refs)} 张）。"
         audio_meta = tpl.get("audio") or {}
         if audio_meta.get("required") and not audios:
-            return (f"错误：当前模板（{tpl.get('id') or ''}）要求必须传入参考音频，"
-                    "请传本段同号人声切片（audio_url）后再生成。")
+            return (f"错误：当前模板（{tpl.get('id') or ''}）要求必须传入参考音频。"
+                    "请先 prepare_mtv_segments，再传本段同号切片"
+                    "（audio_url=音频片段/seg_NNN.wav）；所有段（含间奏）均须传音频，"
+                    "间奏段用原曲伴奏切片，不要留空、不要用整曲或其他段切片顶替。")
         if audios:
             audio_limit, audio_unsupported = comfy_client._audio_capacity(tpl)
             if audio_unsupported:
@@ -584,7 +586,8 @@ def generate_video_references(prompt: str, references: list,
                    wav/mp3）；与 audio_url 同时出现时合并，超出上限报错。
       template_id  可选，覆盖「设置 → 视频工作流模板」中配置的 ref2v 模板。
                    仅支持参考图生视频（ref2v）模板；传空则使用设置页配置。
-                   MTV 演唱段传 "minimax_h3_video_mtv_ref2v"，间奏段不传（用默认模板）。
+                   MTV 全程（含间奏段）使用设置页选中的 MTV 模板，均传本段同号切片；
+                   模板由用户选择，工具不自动切换。
 
     与 generate_video_frames 互斥：本工具里**不能**传 first_frame / last_frame。
     只要用户没明确说「开场画面 / 从这张图开始」，即便是单张参考图也必须用本工具。

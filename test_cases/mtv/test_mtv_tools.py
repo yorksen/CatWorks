@@ -177,15 +177,12 @@ def test_prepare_segments_writes_json_and_slices(env, monkeypatch, tmp_path):
     assert payload["vocal_source"] == ""
     segs = payload["segments"]
     assert segs
-    # 演唱段有同号 wav 切片与 template_id；间奏段无音频无 template
+    # 所有段都有同号 wav 切片；模板留给设置页/用户选择，清单不硬编码 ID
     for s in segs:
-        if s["is_instrumental"]:
-            assert s["vocal_path"] == ""
-            assert s["template_id"] == ""
-        else:
-            assert s["vocal_path"].endswith(f"{s['segment_id']}.wav")
+        assert s["vocal_path"].endswith(f"{s['segment_id']}.wav")
+        assert s["template_id"] == ""
+        if not s["is_instrumental"]:
             assert s["original_path"] == ""
-            assert s["template_id"] == "minimax_h3_video_mtv_ref2v"
     # 段号升序连续
     ids = [s["segment_id"] for s in segs]
     assert ids == [f"seg_{i:03d}" for i in range(1, len(ids) + 1)]
@@ -215,6 +212,10 @@ def test_prepare_segments_with_vocal_source_keeps_original(env, monkeypatch):
     assert singing
     for seg in singing:
         assert seg["original_path"].endswith(f"{seg['segment_id']}_original.wav")
+    for seg in payload["segments"]:
+        if seg["is_instrumental"]:
+            assert seg["original_path"] == ""
+            assert seg["vocal_path"].endswith(f"{seg['segment_id']}.wav")
 
 
 def test_prepare_segments_asset_path_flags_file_ops(env, monkeypatch):
@@ -331,6 +332,20 @@ def test_default_ref2v_without_audio_still_works(env):
     assert "已生成视频" in out
     assert calls[0]["template"]["id"] == "minimax_h3_video_ref2v"
     assert calls[0]["audios"] == []
+
+
+def test_default_mtv_ref2v_without_audio_does_not_switch_template(env, monkeypatch):
+    """默认模板就是 MTV 时，无音频应直接报错，不得擅自切换到其他模板。"""
+    from sources.core import app_core
+
+    tools, _ctx, calls, _a, _sf = env
+    cfg = dict(COMFY_CONFIG)
+    cfg["comfy_template_ref2v"] = "minimax_h3_video_mtv_ref2v"
+    monkeypatch.setattr(app_core, "get_video_config", lambda: cfg)
+    out = tools.generate_video_references.invoke({
+        "prompt": "间奏 B-roll", "references": ["a.png"], "duration": 9})
+    assert "必须传入参考音频" in out
+    assert not calls
 
 
 # ---------- MTV 模板 graph 结构（AddGuide + 音轨直通） ----------

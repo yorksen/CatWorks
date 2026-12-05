@@ -179,12 +179,14 @@ def prepare_mtv_segments(source: str, lrc: str, vocal_source: str = "",
                      目录 mtv_segments/<源>/，随会话清理；需要长期保留时传目录名
 
     输出：
-      <dir>/音频片段/seg_NNN.wav   演唱段的人声（或原曲）切片，段号与 segments.json 一致
+      <dir>/音频片段/seg_NNN.wav   每段音频切片，段号与 segments.json 一致
+                                   （演唱段：人声或原曲；间奏段：原曲伴奏）
       <dir>/分段清单/segments.json 段清单（segment_id / start / end / lyrics /
                                    is_instrumental / vocal_path / template_id）
 
-    间奏段不切音频、is_instrumental=true、template_id 留空（用普通 ref2v 模板）；
-    演唱段 template_id 为 minimax_h3_video_mtv_ref2v。返回正文按段号升序列出清单，
+    所有段都会切出音频，间奏段 is_instrumental=true、vocal_path 为原曲伴奏切片；
+    template_id 一律留空，由设置页当前选中的模板决定（内置或用户上传均可）。
+    返回正文按段号升序列出清单，
     作为后续逐段 generate_video_references 的唯一顺序依据。
     """
     try:
@@ -256,7 +258,13 @@ def prepare_mtv_segments(source: str, lrc: str, vocal_source: str = "",
                 "template_id": seg.template_id,
                 "line_indexes": seg.line_indexes,
             }
-            if not seg.is_instrumental:
+            if seg.is_instrumental:
+                # 间奏段也切出原曲伴奏，直接走 MTV 模板，避免中途切换模板
+                out = audio_dir / f"{seg.segment_id}.wav"
+                _cut_vocal_slice(src_media["path"], out, seg.start, seg.end)
+                entry["vocal_path"] = asset_paths.rel_posix(root, out)
+                entry["template_id"] = ""
+            else:
                 out = audio_dir / f"{seg.segment_id}.wav"
                 _cut_vocal_slice(cut_source, out, seg.start, seg.end)
                 entry["vocal_path"] = asset_paths.rel_posix(root, out)
@@ -301,13 +309,13 @@ def prepare_mtv_segments(source: str, lrc: str, vocal_source: str = "",
         f"音源：{source_desc}）",
         where,
         f"段清单：{asset_paths.rel_posix(root, seg_file)}",
-        "逐段生成请严格按 segment_id 升序；演唱段用 template_id=minimax_h3_video_mtv_ref2v "
-        "并传同号 vocal_path，间奏段不传音频、用默认 ref2v 模板：",
+        "逐段生成使用设置页当前选中的 MTV 模板（内置或用户上传均可），并传本段同号 vocal_path；"
+        "模板由用户决定，工具不自动切换：",
     ]
     for s in manifest:
         tag = "间奏" if s["is_instrumental"] else "演唱"
-        vocal = f"  audio={s['vocal_path']}" if s["vocal_path"] else "  (无音频)"
-        tpl = f"  template={s['template_id']}" if s["template_id"] else "  template=默认 ref2v"
+        vocal = f"  audio={s['vocal_path']}"
+        tpl = "  template=设置页选中模板"
         lines.append(f"  {s['segment_id']} [{tag}] {s['start']:.2f}s–{s['end']:.2f}s"
                      f"（{s['duration']:.2f}s）{tpl}{vocal}  {s['lyrics']}")
     return "\n".join(lines)
