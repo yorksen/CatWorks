@@ -1045,15 +1045,25 @@ function assetImageUrl(rel, sid) {
 
 // 图片播放地址：落盘结果走资产静态直出，临时结果走会话临时图片接口；
 // 旧消息没有 storage 字段，按资产处理（向后兼容）
+// 追加版本参数防旧缓存：资产图用当前资产 checksum（外部同名替换后 URL 立即变化），
+// 临时图用渲染时刻（临时文件可能被覆盖/替换），避免 WebView 直接命中旧图缓存。
+function withCacheVersion(url, ver) {
+  if (!url || !ver) return url;
+  return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'v=' + encodeURIComponent(ver);
+}
+
 function imageUrlOf(it, sid) {
   const s = (sid && sid !== '__nosession__') ? sid : currentSessionId;
   const rel = (it && it.path) || '';
   if (!s || !rel) return '';
   if (it.storage === 'temp') {
-    return '/api/session_ext_image?sid=' + encodeURIComponent(s) +
-      '&key=' + encodeURIComponent(rel);
+    return withCacheVersion('/api/session_ext_image?sid=' + encodeURIComponent(s) +
+      '&key=' + encodeURIComponent(rel), Date.now());
   }
-  return '/assets/' + encodeURIComponent(s) + '/' + rel.split('/').map(encodeURIComponent).join('/');
+  const ver = (typeof window.assetCacheVersion === 'function')
+    ? (window.assetCacheVersion() || Date.now()) : Date.now();
+  return withCacheVersion('/assets/' + encodeURIComponent(s) + '/' +
+    rel.split('/').map(encodeURIComponent).join('/'), ver);
 }
 
 // 生成图片卡片：缩略图点击交给全局图片预览面板，卡片右下角提供下载；
@@ -1098,15 +1108,19 @@ const VIDEO_TOOL_NAMES = new Set(['generate_video', 'generate_video_frames', 'ge
 const VIDEO_PROGRESS_MS = 500;
 
 // 媒体播放地址（音频/视频通用）：落盘结果走资产静态直出，临时结果走会话临时媒体接口（均支持 Range）
+// 版本参数规则同 imageUrlOf：资产按 checksum、临时按渲染时刻，避免同名覆盖后播放旧文件。
 function mediaUrlOf(it, sid) {
   const s = (sid && sid !== '__nosession__') ? sid : currentSessionId;
   const rel = (it && it.path) || '';
   if (!s || !rel) return '';
   if (it.storage === 'temp') {
-    return '/api/session_ext_media?sid=' + encodeURIComponent(s) +
-      '&key=' + encodeURIComponent(rel);
+    return withCacheVersion('/api/session_ext_media?sid=' + encodeURIComponent(s) +
+      '&key=' + encodeURIComponent(rel), Date.now());
   }
-  return '/assets/' + encodeURIComponent(s) + '/' + rel.split('/').map(encodeURIComponent).join('/');
+  const ver = (typeof window.assetCacheVersion === 'function')
+    ? (window.assetCacheVersion() || Date.now()) : Date.now();
+  return withCacheVersion('/assets/' + encodeURIComponent(s) + '/' +
+    rel.split('/').map(encodeURIComponent).join('/'), ver);
 }
 
 // 媒体下载：优先调用原生保存对话框（WebView2/WKWebView 不支持 <a download>）；

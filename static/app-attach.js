@@ -623,7 +623,7 @@ function rewriteExtImageRefs(text, sid) {
     // 引用可能已按 URL 规范编码（空格→%20），先解码再整段编码，避免 % 二次编码
     try { rel = decodeURIComponent(rel); } catch (_e) { /* 原样 */ }
     return '](/api/session_ext_image?sid=' + encodeURIComponent(sid)
-      + '&key=' + encodeURIComponent(rel) + ')';
+      + '&key=' + encodeURIComponent(rel) + '&v=' + Date.now() + ')';
   });
 }
 

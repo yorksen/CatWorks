@@ -207,8 +207,10 @@ def test_load_session_ext_file_rejects_image_key(session_env, png_bytes):
 
 # ---- AC-16 / AC-17 回读路由
 
-def _image_get(Handler, qs):
+def _image_get(Handler, qs, if_none_match=None):
     h = Handler(f"/api/session_ext_image?{qs}")
+    if if_none_match:
+        h.headers["If-None-Match"] = if_none_match
     h._route_get_files("/api/session_ext_image")
     return h
 
@@ -219,8 +221,28 @@ def test_session_ext_image_returns_bytes(session_env, png_bytes):
     h = _image_get(Handler, f"sid=s1&key={key}")
     assert h.status == 200
     assert h.headers_sent["Content-Type"] == "image/png"
-    assert h.headers_sent["Cache-Control"] == "private, max-age=3600"
+    # 临时图片可能被外部工具覆盖：不允许 max-age 直接命中旧缓存，必须复验
+    assert h.headers_sent["Cache-Control"] == "no-cache"
+    assert h.headers_sent["ETag"]
     assert h.wfile.getvalue() == png_bytes
+
+
+def test_session_ext_image_replaced_returns_new_bytes(session_env, png_bytes):
+    """同名临时图片被外部覆盖后：旧 ETag 不再匹配，返回新内容而不是 304。"""
+    uploads_mod, Handler = session_env
+    key = uploads_mod.save_session_ext_image("s1", "cat.png", png_bytes)
+    first = _image_get(Handler, f"sid=s1&key={key}")
+    old_etag = first.headers_sent["ETag"]
+
+    (uploads_mod.SESSION_FILES_DIR / "s1" / key).write_bytes(png_bytes + b"\x00")
+    second = _image_get(Handler, f"sid=s1&key={key}", if_none_match=old_etag)
+    assert second.status == 200
+    assert second.wfile.getvalue() == png_bytes + b"\x00"
+    assert second.headers_sent["ETag"] != old_etag
+    # 内容未变时仍可 304 复用
+    again = _image_get(Handler, f"sid=s1&key={key}",
+                       if_none_match=second.headers_sent["ETag"])
+    assert again.status == 304 and again.wfile.getvalue() == b""
 
 
 def test_session_ext_image_missing_or_illegal_404(session_env, png_bytes):
