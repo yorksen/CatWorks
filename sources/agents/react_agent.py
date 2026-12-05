@@ -71,6 +71,7 @@ from sources.agents.agent_context import (
 from sources.agents.tools_fileops import FILEOPS_TOOLS
 from sources.imggen.tools import IMAGE_TOOLS
 from sources.mediaops.tools import MEDIA_TOOLS
+from sources.mtv.tools import MTV_TOOLS
 from sources.video.tools import VIDEO_TOOLS
 
 MODEL = app_core.MODEL  # 单一来源：app_core 从配置读取，refresh_clients 时同步刷新
@@ -321,7 +322,7 @@ def mermaid_syntax(diagram_type: str) -> str:
 
 TOOLS = ([entity_retrieve, vector_retrieve, hybrid_retrieve,
           get_current_datetime, mermaid_syntax] + FILEOPS_TOOLS + IMAGE_TOOLS
-         + VIDEO_TOOLS + MEDIA_TOOLS)
+         + VIDEO_TOOLS + MEDIA_TOOLS + MTV_TOOLS)
 
 
 # 3 个知识库检索 @tool 的工具名；mode='none'（禁用知识库）时不注册给大模型
@@ -349,6 +350,8 @@ _MEDIA_LOG_FIELDS = (
     "max_duration", "max_size_mb", "resolution", "ratio",
     "first_frame", "last_frame", "references", "audio_url", "name",
     "segment_seconds", "which", "target_path", "path",
+    "template_id", "lrc", "vocal_source", "min_seconds", "max_seconds",
+    "gap_threshold", "offset",
 )
 
 
@@ -1879,7 +1882,8 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                                             if k in ("prompt", "duration", "resolution", "ratio",
                                                      "path", "source_video", "name",
                                                      "first_frame", "last_frame",
-                                                     "references", "audio_url")}
+                                                     "references", "audio_url",
+                                                     "template_id")}
                     elif name == "patch_file":
                         # 批量编辑：前端展开后可逐条查看 op 类型与具体改动
                         full = _patch_full_input(inp)

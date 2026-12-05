@@ -784,7 +784,10 @@ const TOOL_LABELS = {
   extract_video_frames: '提取视频帧',
   get_video_info: '视频信息',
   get_audio_info: '音频信息',
-  merge_videos: '合并视频'
+  merge_videos: '合并视频',
+  // MTV / 音乐短片
+  parse_lrc: '解析歌词',
+  prepare_mtv_segments: '生成 MTV 分段'
 };
 
 // 渲染工具结果元数据（改写问题 / 实体 / 关系图 / 召回&选用文档）

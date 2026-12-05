@@ -145,6 +145,16 @@ def _normalize_audio(audio):
         if not (0 <= max_audios <= 100):
             return None, "audio.max 必须在 0~100 之间"
         out["max"] = max_audios
+    # required：模板声明调用方必须传参考音频（应用层硬校验，不传给 ComfyUI）
+    if isinstance(audio.get("required"), bool):
+        out["required"] = audio["required"]
+    elif audio.get("required") is not None:
+        out["required"] = bool(audio["required"])
+    # lock：模板声明「音频锚定 + 音轨直通」语义标记（不传给 ComfyUI）
+    if isinstance(audio.get("lock"), bool):
+        out["lock"] = audio["lock"]
+    elif audio.get("lock") is not None:
+        out["lock"] = bool(audio["lock"])
     for key in ("conditioning_node", "input_prefix", "audio_vae_node"):
         if audio.get(key) is not None:
             out[key] = str(audio[key])

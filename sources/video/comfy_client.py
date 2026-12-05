@@ -368,6 +368,8 @@ def generate_video(prompt, *, base_url, template, duration=0, resolution="", rat
         if len(refs) > limit:
             raise VideoComfyError(f"当前模板最多支持 {limit} 张参考图")
         audio_limit, audio_unsupported = _audio_capacity(template)
+        if (template.get("audio") or {}).get("required") and not audio_files:
+            raise VideoComfyError("当前模板要求必须传入参考音频，请先传入本段音频切片")
         if audio_files:
             if audio_unsupported:
                 raise VideoComfyError(audio_unsupported)

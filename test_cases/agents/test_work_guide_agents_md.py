@@ -76,7 +76,10 @@ def test_load_work_guide_rejects_symlink_outside_assets(monkeypatch, tmp_path):
     outside.write_text("外部内容", encoding="utf-8")
     root = tmp_path / "assets"
     root.mkdir()
-    (root / "AGENTS.md").symlink_to(outside)
+    try:
+        (root / "AGENTS.md").symlink_to(outside)
+    except OSError:
+        pytest.skip("当前环境无创建符号链接的特权（Windows 需开发者模式或管理员）")
     _enable(monkeypatch, True)
     assert ra.load_work_guide(root) is None
 

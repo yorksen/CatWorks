@@ -380,12 +380,18 @@ def _comfy_template(cfg, task):
 
 def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
                         resolution, ratio, target, temp_root, asset_root,
-                        want_asset, tool_name):
+                        want_asset, tool_name, template_id=""):
     """ComfyUI 视频生成分支：校验能力 → 上传素材 → 提交 → 落盘。"""
     task = {"text": "t2v", "frames": "fl2v", "references": "ref2v"}[mode]
-    tpl, err = _comfy_template(cfg, task)
-    if err:
-        return err
+    if template_id and mode == "references":
+        tpl = comfy_templates.get_template(template_id)
+        if not tpl or tpl.get("media") != "video" or tpl.get("task") != "ref2v":
+            return (f"错误：指定的模板 {template_id} 不可用或不是参考图生视频模板，"
+                    "请在设置页模板列表中确认后再试。")
+    else:
+        tpl, err = _comfy_template(cfg, task)
+        if err:
+            return err
     if task == "t2v" and audios:
         return "错误：ComfyUI 文生视频不支持参考音频。"
     if task == "fl2v" and not first and not last:
@@ -396,6 +402,10 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
             return f"错误：{unsupported}"
         if len(refs) > limit:
             return f"错误：当前视频模板最多支持 {limit} 张参考图（当前 {len(refs)} 张）。"
+        audio_meta = tpl.get("audio") or {}
+        if audio_meta.get("required") and not audios:
+            return (f"错误：当前模板（{tpl.get('id') or ''}）要求必须传入参考音频，"
+                    "请传本段同号人声切片（audio_url）后再生成。")
         if audios:
             audio_limit, audio_unsupported = comfy_client._audio_capacity(tpl)
             if audio_unsupported:
@@ -476,8 +486,11 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
     actual_seconds = round(frames / fps, 2) if frames and fps else 0
     audio_note = ""
     if audio_files:
-        audio_note = ("参考音频仅参与文本编码" if not (
-            (tpl.get("audio") or {}).get("audio_vae_node")) else "")
+        audio_meta = tpl.get("audio") or {}
+        if audio_meta.get("lock"):
+            audio_note = "音轨直通：成片音轨即输入音频（仅 AAC 转码，内容一致）"
+        elif not audio_meta.get("audio_vae_node"):
+            audio_note = "参考音频仅参与文本编码"
     _append_metadata({
         "tool": tool_name,
         "videos": [{
@@ -559,7 +572,8 @@ def generate_video_frames(prompt: str, first_frame: str = "", last_frame: str = 
 def generate_video_references(prompt: str, references: list,
                               path: str = "", duration: int = 0, resolution: str = "",
                               ratio: str = "", audio_url: str = "",
-                              name: str = "", audio_urls: list = None) -> str:
+                              name: str = "", audio_urls: list = None,
+                              template_id: str = "") -> str:
     """参考图生视频：提供一张或多张图片作为主体/风格参考，生成的视频整体向参考图靠拢。
 
     参数：
@@ -568,6 +582,9 @@ def generate_video_references(prompt: str, references: list,
       references   必填，参考图列表；数量上限以当前模型/模板为准。
       audio_urls   可选参考音频列表（ComfyUI 最多 3 段，每段 1~15 秒、≤15MB、
                    wav/mp3）；与 audio_url 同时出现时合并，超出上限报错。
+      template_id  可选，覆盖「设置 → 视频工作流模板」中配置的 ref2v 模板。
+                   仅支持参考图生视频（ref2v）模板；传空则使用设置页配置。
+                   MTV 演唱段传 "minimax_h3_video_mtv_ref2v"，间奏段不传（用默认模板）。
 
     与 generate_video_frames 互斥：本工具里**不能**传 first_frame / last_frame。
     只要用户没明确说「开场画面 / 从这张图开始」，即便是单张参考图也必须用本工具。
@@ -576,12 +593,12 @@ def generate_video_references(prompt: str, references: list,
         mode="references", prompt=prompt, path=path, duration=duration,
         resolution=resolution, ratio=ratio, audio_url=audio_url, name=name,
         first_frame="", last_frame="", references=references,
-        audio_urls=audio_urls)
+        audio_urls=audio_urls, template_id=template_id)
 
 
 def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
                         audio_url, name, first_frame, last_frame, references,
-                        audio_urls=None):
+                        audio_urls=None, template_id=""):
     """三个公开视频生成工具共用的内部实现。mode: text | frames | references。"""
     cfg, err = _config_or_error()
     if err:
@@ -642,7 +659,8 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
             cfg=cfg, mode=mode, text=text, first=first, last=last, refs=refs,
             audios=audio_list, duration=duration, resolution=resolution,
             ratio=ratio, target=target, temp_root=temp_root,
-            asset_root=asset_root, want_asset=want_asset, tool_name=tool_name)
+            asset_root=asset_root, want_asset=want_asset, tool_name=tool_name,
+            template_id=template_id)
 
     if len(audio_list) > 1:
         return "错误：当前 DashScope 视频模型最多支持 1 段参考音频。"

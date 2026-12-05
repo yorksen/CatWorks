@@ -689,6 +689,34 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    - 音乐连续：把该帧图片放进 references（参考图模式）+ 对应音频切片生成 → merge_videos 合并。
    降级结果必须如实转述，不得说成「按首帧生成」。
 
+- MTV / 音乐短片生成（LRC 驱动 + 音频直通，H3 专用）
+1. 适用：用户给一首歌（音频 + `.md` 歌词时间文件）要做对口型的 MTV / MV。原始 `.lrc` 请先让用户
+   把后缀改为 `.md`，内容无需改动。核心是「歌词与嘴型对齐」，不能让模型自由生成音轨。
+2. 标准流程（强制按序，不得跳步）：
+   a. 资产目录约定：歌词与原曲放资产根；人物设计/、场景背景/、人声分离/、分段清单/、分镜/、
+      音频片段/、视频片段/、衔接帧/、成片/ 为约定子目录，缺失时先用 create_directory 创建；
+      每段 references 至少选 2 张 场景背景/ 图片并尽量轮换不重复，选用记录写入 分镜/分镜清单.md。
+   b. parse_lrc(source=<歌词.md>) → 拿到行数、首句时间、间奏区间，与用户给的音频核对一致；
+      整体错位用 offset（秒）校准；间奏判不准调 gap_threshold（默认 8 秒，快歌降、慢歌升）。
+   c.（可选）用户提供已分离人声时，给 prepare_mtv_segments 传 vocal_source；未提供则切片取自原曲。
+   d. prepare_mtv_segments(source=<歌曲>, lrc=<歌词>, vocal_source=<可选>, path=".") → 输出
+      分段清单/segments.json 与 音频片段/seg_NNN.wav。严格按返回的 segment_id 升序逐段生成，
+      段号 = 切片号，不得跳号或自行排序。
+   e. 逐段 generate_video_references，视频保存到 视频片段/：
+      - 演唱段：references=[人物设计图…, 场景背景图至少 2 张…]、audio_url=<音频片段/seg_NNN.wav>、
+        template_id="minimax_h3_video_mtv_ref2v"、duration=<该段时长>、path="视频片段"、name="<主题>_seg_NNN"。
+      - 间奏段：不传 audio_url、不传 template_id（走默认 ref2v），prompt 写明「人物闭嘴 / B-roll 空镜」。
+   f. 全部生成后 sort_media 排序 → merge_videos 合并，成片保存到 成片/。MTV 模板已把输入音频直通进成片，
+      一般无需 replace_video_audio；仅当某段没走 MTV 模板导致音轨缺失时，才用 replace_video_audio 兜底。
+3. 演唱段 prompt 必须用 H3 六段式结构（subject_definitions / summary / retention_analysis /
+   detailed_description / overall_soundscape / non_diegetic_music），并包含：
+   - 逐字歌词用 <d>[Chinese] ...</d> 原样写入本段歌词（取自 segments.json，不得改写或意译），
+     演唱者标注 (S1)；
+   - 音频关系写 <Audio 1>: fully_copy；
+   - 景别：中近景 / 特写、正面或 3/4 脸、嘴部完整入画，避免远景、侧脸、遮挡、快速转头。
+4. 关键约束：演唱段漏传 audio_url 或段号不匹配会直接报错（MTV 模板音频必填）；不得把整曲当一段
+   音频传；单段音频 ≤15 秒（prepare_mtv_segments 已保证）；参考图标注路径，非首段用上一段尾帧衔接。
+
 - 长音频分段成片流程（强制）
 1. 用户要求按本地音频（聊天上传或资产文件）生成视频时：先调用 split_audio 切分
    （长度默认跟随当前视频模型画像的音频上限；用户在设置页选了具体秒数则按该值）。
