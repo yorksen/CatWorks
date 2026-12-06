@@ -661,6 +661,26 @@ class AssetsApiMixin:
                         return True
                 else:
                     target_dir = root
+                # 空目录清单（拖拽/原生目录选择提交）：即使所选目录内没有任何
+                # 文件，也按相对路径创建出来，避免「空目录不会被上传」
+                dirs_created = 0
+                dirs_raw = (fields.get("dirs") or "").strip()
+                if dirs_raw:
+                    try:
+                        dir_list = json.loads(dirs_raw)
+                    except Exception:
+                        dir_list = []
+                    for d in (dir_list if isinstance(dir_list, list) else []):
+                        dpath, _ = _safe_upload_rel_path(str(d), target_dir)
+                        if dpath is None:
+                            continue
+                        try:
+                            existed = dpath.exists()
+                            dpath.mkdir(parents=True, exist_ok=True)
+                            if not existed:
+                                dirs_created += 1
+                        except OSError:
+                            continue
                 task_id = (fields.get("task_id") or "").strip()
                 if not _TASK_ID_RE.match(task_id):
                     self._send_json({"ok": False, "error": "缺少或非法的 task_id"}, 400)
@@ -702,7 +722,8 @@ class AssetsApiMixin:
                 if total == 0:
                     _emit({"type": "progress", "task_id": task_id, "pct": 100})
                     _emit({"type": "result", "task_id": task_id, "ok": True,
-                           "uploaded": [], "skipped": skipped, "tree": _build_tree(root)})
+                           "uploaded": [], "skipped": skipped,
+                           "dirs_created": dirs_created, "tree": _build_tree(root)})
                     return True
                 share = 70.0 / total if total else 70.0  # 每个文件在解析阶段占的份额（百分比）
 
@@ -798,6 +819,30 @@ class AssetsApiMixin:
                                 _emit({"type": "file_result", "task_id": task_id,
                                        "name": fname, "ok": True,
                                        "path": rel_out})
+                        elif suffix == ".json":
+                            # JSON 资产：校验为合法 UTF-8 JSON 后按原文落盘（不转 md），
+                            # 供 MTV 等流程直接按 .json 相对路径读取
+                            try:
+                                json.loads(data.decode("utf-8-sig"))
+                            except (UnicodeDecodeError, ValueError) as e:
+                                reason = f"JSON 文件格式不合法：{e}"
+                                skipped.append({"name": fname, "reason": reason})
+                                _emit({"type": "progress", "task_id": task_id,
+                                       "pct": round(base + share)})
+                                _emit({"type": "file_result", "task_id": task_id,
+                                       "name": fname, "ok": False,
+                                       "skipped": {"name": fname, "reason": reason}})
+                                continue
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            out = _unique_path(target.parent, target.name)
+                            atomic_write_bytes(out, data)
+                            batch_files[rel_posix] = out
+                            rel_out = out.relative_to(root).as_posix()
+                            uploaded.append(rel_out)
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + share)})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": fname, "ok": True, "path": rel_out})
                         elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS or suffix in (".doc", ".docx", ".txt"):
                             # 统一走 _extract_context_file_text（已处理 pdf/doc/docx/txt 链路，带 A~D 进度检查点）
                             # enhance 开启时内嵌图片落盘到 <目标目录>/images/<stem>/，
@@ -1019,7 +1064,8 @@ class AssetsApiMixin:
                         tree = _build_tree(root)
                         _emit({"type": "progress", "task_id": task_id, "pct": 100})
                         _emit({"type": "result", "task_id": task_id, "ok": True,
-                               "uploaded": uploaded, "skipped": skipped, "tree": tree})
+                               "uploaded": uploaded, "skipped": skipped,
+                               "dirs_created": dirs_created, "tree": tree})
                     else:
                         _emit({"type": "aborted", "task_id": task_id})
                 except (BrokenPipeError, ConnectionResetError):

@@ -212,10 +212,10 @@ function removeExternal(btn) {
 // 每个文件先渲染占位 chip（灰字+进度条），再各自独立上传解析，逐文件推进进度：
 // 上传占总进度 30%（XHR upload.onprogress），解析占 70%（后端 A~F 检查点上报）。
 async function parseContextFiles(fileList) {
-  const files = [...fileList].filter(f => /\.(md|txt|doc|docx|pdf)$/i.test(f.name)
+  const files = [...fileList].filter(f => /\.(md|txt|doc|docx|pdf|json)$/i.test(f.name)
     || isImageName(f.name) || isMediaName(f.name));
   if (!files.length) {
-    showToast('没有可用的文件（仅支持 .md/.txt/.doc/.docx/.pdf、图片与音频/视频）', true);
+    showToast('没有可用的文件（仅支持 .md/.txt/.doc/.docx/.pdf/.json、图片与音频/视频）', true);
     return;
   }
   let started = 0;

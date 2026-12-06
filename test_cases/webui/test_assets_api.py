@@ -484,6 +484,88 @@ def test_asset_upload_fake_pdf_skipped(assets_api_env):
     assert any("%PDF-" in s["reason"] for s in obj["skipped"])
 
 
+def test_asset_upload_json_kept_as_json(assets_api_env):
+    """资产上传 .json：校验通过后按原文保存，不转 .md，内容字节一致。"""
+    root, Handler = assets_api_env
+    payload = '{"segments": [{"id": 1, "text": "你好"}]}'
+    body, ctype = _multipart(fields={"task_id": "t5j"},
+                             files=[("分段清单/segments.json", payload)])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.result
+
+    assert "分段清单/segments.json" in obj["uploaded"]
+    target = root / "分段清单" / "segments.json"
+    assert target.read_text(encoding="utf-8") == payload
+    assert not (root / "分段清单" / "segments.md").exists()
+
+
+def test_asset_upload_invalid_json_skipped(assets_api_env):
+    """非法 JSON：明确失败并给出原因，不落盘半成品。"""
+    root, Handler = assets_api_env
+    body, ctype = _multipart(fields={"task_id": "t5k"},
+                             files=[("bad.json", '{"a": ')])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.result
+
+    assert obj["uploaded"] == []
+    assert any("JSON" in s["reason"] for s in obj["skipped"])
+    assert not (root / "bad.json").exists()
+
+
+def test_upload_empty_dirs_created(assets_api_env):
+    """目录上传即使没有任何文件，也按 dirs 清单创建根目录与空子目录。"""
+    root, Handler = assets_api_env
+    body, ctype = _multipart(
+        fields={"task_id": "t0d",
+                "dirs": json.dumps(["空目录", "空目录/子目录"], ensure_ascii=False)},
+        files=[])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.result
+
+    assert obj["ok"] is True
+    assert obj["dirs_created"] == 2
+    assert (root / "空目录" / "子目录").is_dir()
+
+
+def test_upload_empty_dirs_under_target(assets_api_env):
+    """目标目录下的空目录按 target_dir 相对路径创建。"""
+    root, Handler = assets_api_env
+    (root / "已有").mkdir()
+    body, ctype = _multipart(
+        fields={"task_id": "t0e", "target_dir": "已有",
+                "dirs": json.dumps(["空A"], ensure_ascii=False)},
+        files=[])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.result
+
+    assert obj["ok"] is True
+    assert obj["dirs_created"] == 1
+    assert (root / "已有" / "空A").is_dir()
+
+
+def test_upload_dirs_field_rejects_escape(assets_api_env):
+    """dirs 清单同样做目录穿越校验，越界项被忽略。"""
+    root, Handler = assets_api_env
+    body, ctype = _multipart(
+        fields={"task_id": "t0f", "dirs": json.dumps(["../逃逸"], ensure_ascii=False)},
+        files=[])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.result
+
+    assert obj["dirs_created"] == 0
+    assert not (root.parent / "逃逸").exists()
+
+
 def test_upload_unsupported_type_skipped(assets_api_env):
     _, Handler = assets_api_env
     body, ctype = _multipart(fields={"task_id": "t6"}, files=[("a.rtf", b"data")])
@@ -508,6 +590,21 @@ def test_upload_zip_restores_structure(assets_api_env):
     assert any("pkg" in u for u in obj["uploaded"])
     assert (root / "pkg" / "x.md").read_text(encoding="utf-8") == "zip内容"
     assert (root / "pkg" / "sub" / "y.md").read_text(encoding="utf-8") == "nested"
+
+
+def test_zip_upload_json_kept_as_json(assets_api_env):
+    """zip 内 .json 成员按原文保存（保留子目录结构），不转 .md。"""
+    root, Handler = assets_api_env
+    zdata = _zip_bytes({"cfg/segments.json": '{"a": 1}'})
+    body, ctype = _multipart(fields={"task_id": "t8j"},
+                             files=[("pkg.zip", zdata)])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.result
+    assert obj["ok"] is True, obj["skipped"]
+    assert (root / "pkg" / "cfg" / "segments.json").read_text(encoding="utf-8") == '{"a": 1}'
+    assert not (root / "pkg" / "cfg" / "segments.md").exists()
 
 
 def test_zip_upload_txt_converted_to_md(assets_api_env):

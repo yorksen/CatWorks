@@ -211,7 +211,7 @@ class AskApiMixin:
                     media = media_kind(safe)
                     if ext not in CONTEXT_EXTENSIONS and not is_image and not media:
                         skipped.append({"file": safe,
-                                        "reason": "不支持的扩展名（仅 .md/.doc/.docx/.pdf、图片与音频/视频）"})
+                                        "reason": "不支持的扩展名（仅 .md/.txt/.doc/.docx/.pdf/.json、图片与音频/视频）"})
                         continue
                     if not payload:
                         skipped.append({"file": safe, "reason": "空文件"})

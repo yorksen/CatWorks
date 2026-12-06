@@ -373,7 +373,7 @@ async function doRenameSession(sid) {
     });
     const j = await r.json();
     if (j.ok) { await loadSessions(); loadAssetsTree(); showToast('已重命名'); }
-    else showToast('重命名失败', 'error');
+    else showToast(j.error || '重命名失败', 'error');
   } catch (e) { showToast('重命名失败', 'error'); }
 }
 

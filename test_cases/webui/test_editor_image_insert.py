@@ -334,7 +334,7 @@ def test_upload_batch_single_request_keeps_md_and_images_together():
 
 def test_assets_panel_upload_reuses_shared_helper():
     body = _func(_sidebar(), "_submitAssetsUpload")
-    assert "_uploadAssetEntries(targetDir, entries)" in body
+    assert "_uploadAssetEntries(targetDir, files, dirs)" in body
 
 
 def test_upload_placeholder_supports_select_and_cancel():

@@ -790,8 +790,8 @@ const _assetsUploads = new Map();
 // md 关联起来（图片引用富解析、复制与改写依赖整批文件在同一次请求内落盘）。
 // 每个文件仍有独立占位行；上传阶段共享 0-30%、解析阶段共享后端 30-100% 进度，
 // 收到某文件的 file_result 即移除其占位行，避免与已落盘文件同时显示。
-async function _uploadAssetEntries(targetDir, entries) {
-  if (!entries.length) return {uploaded: 0, skipped: [], paths: []};
+async function _uploadAssetEntries(targetDir, entries, dirs = []) {
+  if (!entries.length && !dirs.length) return {uploaded: 0, skipped: [], paths: []};
   if (!currentSessionId) {
     return {uploaded: 0, skipped: entries.map(({file, name}) => ({
       name: name || (file && file.name) || '文件', reason: '请先选择会话'})), paths: []};
@@ -816,16 +816,18 @@ async function _uploadAssetEntries(targetDir, entries) {
     _assetsUploads.set(upKey, up);
     plans.push({file, rel, upKey, up, result: null});
   }
-  if (!plans.length) {
+  if (!plans.length && !dirs.length) {
     renderAssetsTree();
     return {uploaded: 0, skipped, paths: []};
   }
-  renderAssetsTree();
+  if (plans.length) renderAssetsTree();
 
   const sid = encodeURIComponent(currentSessionId);
   const fd = new FormData();
   fd.append('target_dir', targetDir);
   for (const p of plans) fd.append('files', p.file, p.rel);
+  // 空目录清单：整棵目录为空时也要在资产根下创建出来
+  if (dirs.length) fd.append('dirs', JSON.stringify(dirs));
   fd.append('task_id', taskId);
   // 「上传解析」开关状态：后端据此切换轻量/富解析档位
   fd.append('enhance', window._docParseEnhanced ? 'true' : 'false');
@@ -860,6 +862,7 @@ async function _uploadAssetEntries(targetDir, entries) {
       }
       resolve({
         uploaded: resultEv ? (resultEv.uploaded || []).length : 0,
+        dirsCreated: resultEv ? (resultEv.dirs_created || 0) : 0,
         // 用户主动取消（删除占位行）的文件不当作失败项提示
         skipped: outSkipped.filter(s => s && s.reason !== '已取消'),
         paths,
@@ -944,11 +947,14 @@ async function _uploadDirNative(targetDir) {
   _assetsTree = resultEv.tree;
   renderAssetsTree();
   const nUp = (resultEv.uploaded || []).length;
+  const nDirs = resultEv.dirs_created || 0;
   const skipped = (resultEv.skipped || []).filter(s => s && s.reason !== '已取消');
   if (nUp) {
     let msg = `已上传 ${nUp} 个文件`;
     if (targetDir) msg += ` 到「${targetDir.split('/').pop()}」`;
     showToast(msg);
+  } else if (nDirs) {
+    showToast(`已上传 ${nDirs} 个目录`);
   } else {
     showToast('没有可上传的文件', true);
   }
@@ -963,13 +969,18 @@ async function _uploadDirNative(targetDir) {
 // 资产上传统一提交入口（右键菜单文件选择 & 外部拖拽共用）：上传成功后应用返回的资产树
 // 并移除占位行；失败/跳过项汇总弹框告知。
 async function _submitAssetsUpload(targetDir, entries) {
-  if (!entries.length) { showToast('没有可上传的文件', true); return; }
+  // 空目录（dir）与文件分开提交：空目录不产生文件 part，但仍需在资产根下落盘
+  const dirs = entries.filter(e => e && e.dir).map(e => e.dir);
+  const files = entries.filter(e => e && e.file);
+  if (!files.length && !dirs.length) { showToast('没有可上传的文件', true); return; }
   if (!currentSessionId) { showToast('请先选择会话', true); return; }
-  const {uploaded: nUp, skipped} = await _uploadAssetEntries(targetDir, entries);
+  const {uploaded: nUp, dirsCreated, skipped} = await _uploadAssetEntries(targetDir, files, dirs);
   if (nUp) {
     let msg = `已上传 ${nUp} 个文件`;
     if (targetDir) msg += ` 到「${targetDir.split('/').pop()}」`;
     showToast(msg);
+  } else if (dirsCreated || dirs.length) {
+    showToast(`已上传 ${dirsCreated || dirs.length} 个目录`);
   }
   // 有上传失败 / 不支持的文件时用页内确认框逐一告知
   if (skipped.length) {
@@ -1147,6 +1158,8 @@ async function _collectDroppedFiles(dataTransfer) {
         batch = await new Promise((res, rej) => reader.readEntries(res, rej));
         children.push(...batch);
       } while (batch.length);
+      // 空目录也要保留：随上传请求一并创建，避免整棵空目录被静默丢弃
+      if (!children.length) out.push({dir: here});
       for (const c of children) await readEntry(c, here);
     }
   };
@@ -1206,7 +1219,8 @@ async function _collectDroppedFiles(dataTransfer) {
       return;
     }
     await _submitAssetsUpload(targetDir,
-      collected.map(({file, relPath}) => ({file, name: relPath})));
+      collected.map(({file, relPath, dir}) =>
+        dir ? {dir} : {file, name: relPath}));
   });
 })();
 
