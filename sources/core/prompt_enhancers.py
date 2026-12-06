@@ -705,6 +705,8 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    e. 逐段 generate_video_references，视频保存到 视频片段/：
       - 演唱段：references=[人物设计图…, 场景背景图至少 2 张…]、audio_url=<音频片段/seg_NNN.wav>、
         duration=<该段时长>、path="视频片段"、name="<主题>_seg_NNN"；
+        duration 支持小数，按 segments.json 中的精确秒数传入（如 6.93）即可，
+        工具会按精确时长生成并保证完整覆盖该段音频，无需自行取整。
         使用设置页选中的 MTV 模板（内置或用户上传），模板由用户在设置页选定。
       - 间奏段：同样传 audio_url=<音频片段/seg_NNN.wav>（该段原曲伴奏切片），
         沿用设置页选中的 MTV 模板，prompt 写明「人物闭嘴 / B-roll 空镜」。
@@ -759,8 +761,8 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    - 第 2 段起：先对上一段子视频调用 extract_video_frames(which="last") 取尾帧，
      作为下一段 first_frame → generate_video_frames(first_frame=上一段尾帧, audio_url=seg_NNN, …)。
    - 每段必须传 name="<主题>_seg_NNN"，编号与子音频完全同号。
-   - 每段的 duration 必须等于该段子音频的实际时长（如 seg_001 是 15 秒就传 duration=15，
-     seg_002 是 3 秒就传 duration=3）；留空时工具会自动按该段音频时长生成。
+   - 每段的 duration 必须等于该段子音频的实际时长，支持小数（如 seg_001 是 6.93 秒
+     就传 duration=6.93）；留空时工具会自动按该段音频时长生成。
 4. **单次生成时长绝对不得超过本次传入的 audio_url 片段长度**：
    - 用户要 18 秒视频、模型单次上限 15 秒 → 必须先 split_audio 切成 15s + 3s 两段，
      分别生成 15 秒和 3 秒的两个子视频，最后用 merge_videos 合并成 18 秒成片；

@@ -12,6 +12,7 @@
 """
 
 import copy
+import math
 import random
 import threading
 import time
@@ -114,8 +115,12 @@ def _upload_audio(base, path):
     return f"{subfolder}/{name}" if subfolder else name
 
 
-def _resolve_frames(template, duration):
-    """把秒数换算为帧数，并按模板 min/max/step 对齐；返回 (帧数, 错误)。"""
+def _resolve_frames(template, duration, cover_seconds=0):
+    """把秒数换算为帧数，并按模板 min/max/step 对齐；返回 (帧数, 错误)。
+
+    cover_seconds > 0 时表示必须完整覆盖的音频秒数：先做就近对齐，再按步进
+    向上补足帧数，避免对齐把视频压得比音频短导致音轨被截断。
+    """
     limits = _limits(template)
     fps = int(limits.get("fps") or 24)
     min_frames = limits.get("min_frames")
@@ -154,6 +159,23 @@ def _resolve_frames(template, duration):
         frames = min(int(max_frames), frames)
         if step > 1 and min_frames:
             frames = int(min_frames) + int((frames - int(min_frames)) / step) * step
+    if cover_seconds and fps:
+        # 参考音频必须被完整覆盖：对齐结果不足时向上补足到音频所需帧数
+        try:
+            need = int(math.ceil(float(cover_seconds) * fps - 1e-6))
+        except (TypeError, ValueError):
+            return 0, "参考音频时长必须为数字秒数"
+        if max_frames and need > int(max_frames):
+            return 0, (f"参考音频 {float(cover_seconds):g} 秒超过当前模板最长可覆盖时长 "
+                       f"{int(max_frames) / fps:g} 秒，请缩短音频或拆段生成")
+        if frames < need:
+            if step > 1 and min_frames:
+                base = int(min_frames)
+                frames = base + int(math.ceil((need - base) / step)) * step
+            else:
+                frames = need
+            if max_frames:
+                frames = min(int(max_frames), frames)
     return int(frames), None
 
 
@@ -401,7 +423,7 @@ def _prompt_with_ref_tags(prompt, ref_count, audio_count):
 
 def generate_video(prompt, *, base_url, template, duration=0, resolution="", ratio="",
                    first_frame=None, last_frame=None, references=None, audios=None,
-                   first_guide_image=None,
+                   first_guide_image=None, cover_seconds=0,
                    seed=None, timeout=1800, submit_timeout=60,
                    on_progress=None, sid=None) -> dict:
     """按视频模板生成视频，返回含 video_url 与生成元数据的字典。
@@ -440,7 +462,7 @@ def generate_video(prompt, *, base_url, template, duration=0, resolution="", rat
         if first_frame or last_frame or refs or audio_files:
             raise VideoComfyError("文生视频模板不接受图片或音频输入")
 
-    frames, err = _resolve_frames(template, duration)
+    frames, err = _resolve_frames(template, duration, cover_seconds=cover_seconds)
     if err:
         raise VideoComfyError(err)
     res_values, notes, err = _resolution_values(template, resolution, ratio)

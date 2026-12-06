@@ -178,6 +178,68 @@ def test_reference_metadata_contains_comfy_fields(env):
     assert item["model"] == "ComfyUI"
 
 
+def test_audio_longer_than_duration_extends_instead_of_error(env):
+    """参考音频超过请求时长时自动延长视频，而不是整段失败。"""
+    tools, _ctx, calls = env
+    out = tools.generate_video_references.invoke(
+        {"prompt": "x", "references": ["a.png"], "audio_url": "a.wav", "duration": 1})
+    assert "已生成视频" in out, out
+    assert calls[0]["duration"] == 2
+    assert calls[0]["cover_seconds"] == 2.0
+    assert "自动把视频延长" in out
+
+
+def test_audio_without_duration_uses_audio_length(env):
+    """未指定时长但传了参考音频时，按音频时长生成并提示。"""
+    tools, _ctx, calls = env
+    out = tools.generate_video_references.invoke(
+        {"prompt": "x", "references": ["a.png"], "audio_url": "a.wav"})
+    assert "已生成视频" in out, out
+    assert calls[0]["duration"] == 2
+    assert "未指定视频时长" in out
+
+
+def test_audio_beyond_template_coverage_rejected(env, monkeypatch):
+    """音频超过模板最长可覆盖时长时仍直接报错，不提交工作流。"""
+    tools, _ctx, calls = env
+    monkeypatch.setattr(tools, "_resolve_comfy_audios",
+                        lambda refs, temp_root: (["/tmp/a.wav"], 20.0, None))
+    out = tools.generate_video_references.invoke(
+        {"prompt": "x", "references": ["a.png"], "audio_url": "a.wav"})
+    assert out.startswith("错误") and "最长可覆盖" in out
+    assert not calls
+
+
+def test_generate_tools_duration_schema_accepts_decimal():
+    """三个生视频工具的 duration 均为数字类型，允许精确到小数秒。"""
+    from sources.video import tools
+    for name in ("generate_video", "generate_video_frames", "generate_video_references"):
+        schema = getattr(tools, name).args
+        assert schema["duration"]["type"] == "number", name
+
+
+def test_decimal_duration_is_passed_through_without_rounding(env, monkeypatch):
+    """duration=6.93 原样传给生成层，不再被整数截断；音频等长时不触发自动延长。"""
+    tools, _ctx, calls = env
+    monkeypatch.setattr(tools, "_resolve_comfy_audios",
+                        lambda refs, temp_root: (["/tmp/a.wav"], 6.93, None))
+    out = tools.generate_video_references.invoke(
+        {"prompt": "x", "references": ["a.png"], "audio_url": "seg_005.wav",
+         "duration": 6.93})
+    assert "已生成视频" in out, out
+    assert calls[0]["duration"] == 6.93
+    assert calls[0]["cover_seconds"] == 6.93
+    assert "自动把视频延长" not in out
+
+
+def test_t2v_decimal_duration_passthrough(env):
+    """文生视频同样接受小数时长，且无音频时不要求覆盖。"""
+    tools, _ctx, calls = env
+    tools.generate_video.invoke({"prompt": "x", "duration": 6.93})
+    assert calls[0]["duration"] == 6.93
+    assert calls[0]["cover_seconds"] == 0
+
+
 def test_edit_extend_under_comfy_rejected(env):
     tools, _ctx, calls = env
     out = tools.edit_video.invoke({"prompt": "x", "source_video": "/tmp/a.mp4"})

@@ -64,6 +64,19 @@ def test_frames_alignment_user_limits():
     assert "秒" in err
 
 
+def test_frames_alignment_covers_audio_seconds():
+    """参考音频必须被完整覆盖：就近对齐压短时按帧步进向上补足。"""
+    tpl = _builtin("minimax_h3_video_t2v")
+    frames, err = comfy_client._resolve_frames(tpl, 6, cover_seconds=6.0)
+    assert err is None
+    assert frames >= 6 * 24          # 144 帧；就近对齐只有 141 帧
+    frames, err = comfy_client._resolve_frames(tpl, 6, cover_seconds=6.93)
+    assert err is None
+    assert frames / 24 >= 6.93
+    _, err = comfy_client._resolve_frames(tpl, 5, cover_seconds=16)
+    assert "超过当前模板最长可覆盖时长" in err
+
+
 def test_resolution_mapping_and_validation():
     tpl = _builtin("minimax_h3_video_fl2v")
     values, notes, err = comfy_client._resolution_values(tpl, "1080P", "9:16")
