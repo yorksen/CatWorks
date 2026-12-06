@@ -12,6 +12,7 @@
 """
 
 from pathlib import Path
+import math
 import shutil
 import uuid
 from urllib.parse import urlsplit
@@ -418,9 +419,9 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
                 return f"错误：当前视频模板最多支持 {audio_limit} 段参考音频" \
                        f"（当前 {len(audios)} 段）。"
     try:
-        req_duration = int(duration or 0)
+        req_duration = float(duration or 0)
     except (TypeError, ValueError):
-        return "错误：duration 必须为整数秒。"
+        return "错误：duration 必须为数字秒数（可带小数，如 6.93）。"
 
     registry = _get_reference_images() or {}
     ref_root = asset_root if asset_root is not None else (_get_assets_root() or temp_root)
@@ -456,9 +457,25 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
     audio_files, audio_seconds, err = _resolve_comfy_audios(audios, temp_root)
     if err:
         return err
-    if req_duration and audio_seconds > req_duration + 0.5:
-        return (f"错误：参考音频总时长 {round(audio_seconds, 2)} 秒超过视频时长 "
-                f"{req_duration} 秒；请缩短音频或加长视频。")
+    duration_note = ""
+    if audio_files:
+        limits = comfy_client._limits(tpl)
+        fps = int(limits.get("fps") or 24)
+        max_frames = limits.get("max_frames")
+        audio_seconds = round(float(audio_seconds), 2)
+        max_cover = (float(int(max_frames)) / fps) if max_frames and fps else 0.0
+        if max_cover and audio_seconds > max_cover + 0.05:
+            return (f"错误：参考音频总时长 {audio_seconds} 秒超过当前模板最长可覆盖的 "
+                    f"{max_cover:.2f} 秒，无法保证音轨完整；请先用 split_audio 切分，"
+                    "再逐段生成。")
+        need = int(math.ceil(audio_seconds - 0.001))
+        if req_duration <= 0:
+            req_duration = need
+            duration_note = f"未指定视频时长，已按参考音频 {audio_seconds} 秒生成"
+        elif req_duration + 0.5 < audio_seconds:
+            duration_note = (f"参考音频 {audio_seconds} 秒超过请求时长 {req_duration} 秒，"
+                             f"已自动把视频延长到 {need} 秒并保证完整覆盖音频")
+            req_duration = need
 
     job = progress.begin(_get_session_id(), tool_name, "ComfyUI")
 
@@ -474,6 +491,7 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
             first_frame=first_file, last_frame=last_file,
             references=ref_files, audios=audio_files,
             first_guide_image=guide_file,
+            cover_seconds=audio_seconds if audio_files else 0,
             timeout=cfg.get("timeout") or 1800,
             submit_timeout=cfg.get("submit_timeout") or 60,
             on_progress=on_progress, sid=_get_session_id())
@@ -545,6 +563,8 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
     notes = list(result.get("notes") or [])
     if guide_degrade_note:
         notes.append(guide_degrade_note)
+    if duration_note:
+        notes.append(duration_note)
     if audio_note:
         notes.append(audio_note)
     if notes:
@@ -556,12 +576,17 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
 
 
 @tool
-def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: str = "",
+def generate_video(prompt: str, path: str = "", duration: float = 0, resolution: str = "",
                    ratio: str = "", audio_url: str = "", name: str = "") -> str:
     """文生视频：只根据提示词生成 MP4，不接受任何图片输入。
 
     若需要「从某张图开始 / 首尾帧」请改用 generate_video_frames；
     需要主体/风格参考图请改用 generate_video_references。
+
+    参数：
+      prompt       视频描述（镜头、动作、风格）
+      duration     可选，视频时长（秒），支持小数（如 6.93）；有参考音频时按精确
+                   音频时长传入即可，工具会保证成片完整覆盖音频。
     """
     return _run_video_generate(
         mode="text", prompt=prompt, path=path, duration=duration,
@@ -571,7 +596,7 @@ def generate_video(prompt: str, path: str = "", duration: int = 0, resolution: s
 
 @tool
 def generate_video_frames(prompt: str, first_frame: str = "", last_frame: str = "",
-                          path: str = "", duration: int = 0, resolution: str = "",
+                          path: str = "", duration: float = 0, resolution: str = "",
                           ratio: str = "", audio_url: str = "",
                           name: str = "") -> str:
     """首尾帧生视频：以一张（或两张）指定图片控制视频的开场/结束画面。
@@ -581,6 +606,8 @@ def generate_video_frames(prompt: str, first_frame: str = "", last_frame: str = 
       first_frame  可选，首帧图片；资产相对路径、会话临时 key、外部拖入原名均可
       last_frame   可选，尾帧图片；首帧与尾帧至少提供一个。
                    ComfyUI 支持只首帧、只尾帧、首尾都给；DashScope 不支持只尾帧。
+      duration     可选，视频时长（秒），支持小数（如 6.93）；有参考音频时按精确
+                   音频时长传入即可，工具会保证成片完整覆盖音频。
 
     与 generate_video_references 互斥：本工具里**不能**传参考图列表。
     """
@@ -592,7 +619,7 @@ def generate_video_frames(prompt: str, first_frame: str = "", last_frame: str = 
 
 @tool
 def generate_video_references(prompt: str, references: list,
-                              path: str = "", duration: int = 0, resolution: str = "",
+                              path: str = "", duration: float = 0, resolution: str = "",
                               ratio: str = "", audio_url: str = "",
                               name: str = "", audio_urls: list = None,
                               first_guide_image: str = "") -> str:
@@ -609,6 +636,8 @@ def generate_video_references(prompt: str, references: list,
                    wav/mp3）；与 audio_url 同时出现时合并，超出上限报错。
                    使用哪个工作流模板由「设置 → 视频生成模型 → 视频工作流模板」
                    全局决定（MTV 请先在设置页选中 MTV 模板），本工具不接受模板覆盖。
+      duration     可选，视频时长（秒），支持小数（如 6.93）；有参考音频时按精确
+                   音频时长传入即可，工具会保证成片完整覆盖音频。
       first_guide_image 可选，上一段视频的最后一帧；用于 MTV 段间硬衔接——
                    通过 AddGuide.image 在第 0 帧锚定首帧，使本段开头衔接上一段结尾。
                    首段（没有上一段）留空即可；当前模板/模型不支持 AddGuide 锚定时，
@@ -753,9 +782,9 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
             return (f"错误：模型 {model} 最多支持 {profile.ref_images_max} 张参考图"
                     f"（首帧转参考图后共 {len(refs)} 张）。")
     try:
-        req_duration = int(duration or 0)
+        req_duration = float(duration or 0)
     except (TypeError, ValueError):
-        return "错误：duration 必须为整数秒。"
+        return "错误：duration 必须为数字秒数（可带小数，如 6.93）。"
     local_audio = None
     if audio and not _is_public_audio(audio):
         try:
@@ -785,6 +814,9 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
             if not req_duration:
                 # 未显式指定时长时按片段实际长度生成，保证逐段成片与音频时间轴对齐
                 req_duration = max(1, int(round(local_seconds)))
+            elif req_duration < local_seconds:
+                # DashScope 只支持整数秒；视频短于音频会截断音轨，向上取整覆盖
+                req_duration = int(math.ceil(local_seconds - 0.05))
     elif audio:
         err = _check_audio(audio)
         if err:
