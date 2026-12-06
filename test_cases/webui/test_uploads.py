@@ -81,6 +81,28 @@ def test_extract_md_no_translate_when_disabled(tmp_path):
     assert text == "# Hello\n"
 
 
+def test_extract_lrc_parsed_as_plain_text_without_translation(tmp_path, monkeypatch):
+    """LRC 开启上传解析也不翻译、不转换：只做编码识别与换行归一化。"""
+    from sources.docproc import word_to_md
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("LRC 不应进入翻译链路")
+
+    monkeypatch.setattr(word_to_md, "translate_markdown", forbidden)
+    d = tmp_path / "w"
+    d.mkdir()
+    payload = "[00:01.00]Hello\r\n[00:05.00]世界\r\n".encode("utf-8")
+    text, image_sub = uploads._extract_context_file_text(
+        "theme.lrc", payload, d, translate=True)
+    assert text == "[00:01.00]Hello\n[00:05.00]世界\n"
+    assert image_sub is None
+
+
+def test_context_extensions_include_lrc():
+    """外部临时上下文允许 .lrc，与 .json 一样按纯文本接收。"""
+    assert ".lrc" in uploads.CONTEXT_EXTENSIONS
+
+
 def test_enhance_asset_md_translates_body(tmp_path, monkeypatch):
     """资产面板开启上传解析：无图片引用的 md 也执行正文附译。"""
     from sources.docproc import image_describer, word_to_md

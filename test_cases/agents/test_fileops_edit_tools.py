@@ -368,3 +368,47 @@ def test_json_replace_text_editing_state_uses_memory_only(agent, editor_state_mo
     assert p.read_text(encoding="utf-8") == '{"enabled": false}\n'
     assert editor_state_module.get_dirty(SID, "config.json") == '{"enabled": true}\n'
     assert not (root / "config.md").exists()
+
+
+def test_lrc_write_editing_state_uses_memory_and_save_preserves_text(
+        agent, editor_state_module, monkeypatch):
+    """LRC 编辑态写入只更新 dirty/pending；存档原文落盘且不改变 .lrc 路径。"""
+    _ra, root = agent
+    original = "[00:01.00]第一句\n"
+    updated = ("[00:01.00]第一句\n"
+               "[00:05.50]![图](images/missing.png)\n")
+    p = _write(agent, "lyrics.lrc", original)
+    _set_editing(editor_state_module, "lyrics.lrc", p)
+
+    def markdown_processing_forbidden(*_args, **_kwargs):
+        raise AssertionError("LRC 不应执行 Markdown 图片处理")
+
+    monkeypatch.setattr(tf, "_migrate_session_images_in_md", markdown_processing_forbidden)
+    monkeypatch.setattr(tf, "_localize_md_image_refs", markdown_processing_forbidden)
+    monkeypatch.setattr(tf, "_image_missing_hint", markdown_processing_forbidden)
+
+    msg = tf.write_file_content.func("lyrics.lrc", updated)
+    assert "未保存" in msg
+    assert p.read_text(encoding="utf-8") == original
+    assert editor_state_module.get_dirty(SID, "lyrics.lrc") == updated
+    assert editor_state_module.EditorState._pending.get(SID) == {
+        "path": "lyrics.lrc", "content": updated}
+    assert not (root / "lyrics.md").exists()
+
+    result = tf.save_asset_file.func("lyrics.lrc")
+    assert '"success": true' in result and '"saved": true' in result
+    assert p.read_text(encoding="utf-8") == updated
+    assert editor_state_module.get_dirty(SID, "lyrics.lrc") is None
+    assert not (root / "lyrics.md").exists()
+
+
+def test_lrc_replace_text_editing_state_uses_memory_only(agent, editor_state_module):
+    """局部编辑同样识别 .lrc 后缀，并复用编辑缓存而非直接写磁盘。"""
+    _ra, root = agent
+    p = _write(agent, "sub.lrc", "[00:01.00]old\n")
+    _set_editing(editor_state_module, "sub.lrc", p)
+    msg = tf.replace_text.func("sub.lrc", old="old", new="new")
+    assert "未保存" in msg
+    assert p.read_text(encoding="utf-8") == "[00:01.00]old\n"
+    assert editor_state_module.get_dirty(SID, "sub.lrc") == "[00:01.00]new\n"
+    assert not (root / "sub.md").exists()

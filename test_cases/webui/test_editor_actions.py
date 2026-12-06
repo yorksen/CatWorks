@@ -225,17 +225,18 @@ def test_enter_visual_mode_shows_hint_toast():
 
 
 def test_json_asset_has_edit_entry_but_no_markdown_only_requirement():
-    """资产 .md/.json 共用打开与编辑入口，JSON 编辑按钮标题准确。"""
+    """资产 .md/.json/.lrc 共用打开与编辑入口，编辑按钮标题准确。"""
     body = _js_func("openAssetDocView")
-    assert r"/\.(md|json)$/i.test(relPath)" in body
+    assert r"/\.(md|json|lrc)$/i.test(relPath)" in body
     assert "'编辑 JSON 源码'" in body
+    assert "'编辑 LRC 源码'" in body
     assert "_docEdit = { ctx, sid, relPath" in body
 
 
 def test_json_toolbar_contains_only_save_undo_and_redo():
-    """非 Markdown 简化工具条只含保存、撤销、重做，不含格式化或插图按钮。"""
+    """非 Markdown（JSON/LRC）简化工具条只含保存、撤销、重做，不含格式化或插图按钮。"""
     m = re.search(r"const _PLAIN_TOOLBAR_HTML =\s*(.*?);\n\n", _js(), re.S)
-    assert m, "未找到 JSON 简化工具条"
+    assert m, "未找到 JSON/LRC 简化工具条"
     block = m.group(1)
     commands = re.findall(r"_mdTb(?:Btn|Letter|Text)\('([^']+)'", block)
     assert commands == ["save", "undo", "redo"]

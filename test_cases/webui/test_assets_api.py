@@ -516,6 +516,38 @@ def test_asset_upload_invalid_json_skipped(assets_api_env):
     assert not (root / "bad.json").exists()
 
 
+def test_asset_upload_lrc_kept_raw(assets_api_env):
+    """资产上传 .lrc：校验为 UTF-8 文本后按原文保存，不转 .md、不解析。"""
+    root, Handler = assets_api_env
+    payload = "[00:01.00]第一句\r\n[00:05.50]第二句\r\n"
+    body, ctype = _multipart(fields={"task_id": "t5l"},
+                             files=[("歌词/theme.lrc", payload)])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.result
+
+    assert "歌词/theme.lrc" in obj["uploaded"]
+    target = root / "歌词" / "theme.lrc"
+    assert target.read_bytes() == payload.encode("utf-8")
+    assert not (root / "歌词" / "theme.md").exists()
+
+
+def test_asset_upload_invalid_utf8_lrc_skipped(assets_api_env):
+    """非 UTF-8 的 .lrc：明确失败并给出原因，不落盘半成品。"""
+    root, Handler = assets_api_env
+    body, ctype = _multipart(fields={"task_id": "t5lb"},
+                             files=[("bad.lrc", b"\xff\xfe\xff")])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.result
+
+    assert obj["uploaded"] == []
+    assert any("LRC" in s["reason"] for s in obj["skipped"])
+    assert not (root / "bad.lrc").exists()
+
+
 def test_upload_empty_dirs_created(assets_api_env):
     """目录上传即使没有任何文件，也按 dirs 清单创建根目录与空子目录。"""
     root, Handler = assets_api_env
@@ -605,6 +637,22 @@ def test_zip_upload_json_kept_as_json(assets_api_env):
     assert obj["ok"] is True, obj["skipped"]
     assert (root / "pkg" / "cfg" / "segments.json").read_text(encoding="utf-8") == '{"a": 1}'
     assert not (root / "pkg" / "cfg" / "segments.md").exists()
+
+
+def test_zip_upload_lrc_kept_raw(assets_api_env):
+    """zip 内 .lrc 成员按原文保存（保留子目录结构），不转 .md。"""
+    root, Handler = assets_api_env
+    raw = "[00:01.00]歌词\r\n"
+    zdata = _zip_bytes({"cfg/theme.lrc": raw})
+    body, ctype = _multipart(fields={"task_id": "t8l"},
+                             files=[("pkg.zip", zdata)])
+    h = Handler()
+    h.headers["Content-Type"] = ctype
+    h._route_post_assets("/api/assets/s1/upload", body)
+    obj = h.result
+    assert obj["ok"] is True, obj["skipped"]
+    assert (root / "pkg" / "cfg" / "theme.lrc").read_bytes() == raw.encode("utf-8")
+    assert not (root / "pkg" / "cfg" / "theme.md").exists()
 
 
 def test_zip_upload_txt_converted_to_md(assets_api_env):
@@ -1169,6 +1217,35 @@ def test_download_json_single_preserves_original_bytes(assets_api_env):
     assert name == "segments.json"
     assert ctype == "application/json"
     assert payload == raw
+
+
+def test_download_lrc_single_preserves_original_bytes(assets_api_env):
+    """单个 LRC 直接下载：文件名、扩展名与原始字节均不变。"""
+    root, Handler = assets_api_env
+    raw = "[00:01.00]第一句\r\n[00:05.50]第二句\r\n".encode("utf-8")
+    (root / "theme.lrc").write_bytes(raw)
+    h = Handler()
+    _post(h, "download", {"paths": ["theme.lrc"], "format": "md"})
+    payload, name, _ctype = h.downloads[-1]
+    assert name == "theme.lrc"
+    assert payload == raw
+
+
+def test_download_json_lrc_multi_zip_preserves_original_bytes(assets_api_env):
+    """JSON 与 LRC 混合多选同样原样打入 ZIP，不转 Markdown。"""
+    root, Handler = assets_api_env
+    raws = {"a.json": b'{"a":1}', "sub/theme.LRC": b"[00:01.00]hi\r\n"}
+    for rel, raw in raws.items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+    h = Handler()
+    _post(h, "download", {"paths": list(raws), "format": "md"})
+    payload, name, ctype = h.downloads[-1]
+    assert name.endswith(".zip") and ctype == "application/zip"
+    with zipfile.ZipFile(BytesIO(payload)) as zf:
+        for rel, raw in raws.items():
+            assert zf.read(rel) == raw
 
 
 def test_download_json_multi_zip_preserves_original_bytes(assets_api_env):
