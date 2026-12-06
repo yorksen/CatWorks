@@ -35,6 +35,18 @@ def test_iter_dir_files_without_suffix_filter(tmp_path):
     assert rels == ["任意/a.exe", "任意/b.md"]
 
 
+def test_iter_dir_dirs_includes_root_and_empty_children(tmp_path):
+    """目录清单包含所选目录本身与空子目录（跳过隐藏目录），供空目录上传使用。"""
+    root = tmp_path / "资料"
+    (root / "空目录" / "空子目录").mkdir(parents=True)
+    (root / ".hidden").mkdir()
+    (root / "有文件").mkdir()
+    (root / "有文件" / "a.md").write_text("x", encoding="utf-8")
+
+    dirs = list(launcher.iter_dir_upload_dirs(root))
+    assert dirs == ["资料", "资料/有文件", "资料/空目录", "资料/空目录/空子目录"]
+
+
 def test_build_multipart_roundtrip():
     body, ctype = launcher.build_multipart(
         {"target_dir": "子目录", "enhance": "true"},

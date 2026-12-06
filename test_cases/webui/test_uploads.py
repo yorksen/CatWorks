@@ -140,6 +140,27 @@ def test_extract_txt_no_translate_when_disabled(tmp_path):
     assert text == "# Hello\n"
 
 
+def test_extract_json_kept_as_text(tmp_path):
+    """.json 按纯文本读取（仅编码识别与换行归一化），不做结构转换。"""
+    text, image_sub = uploads._extract_context_file_text(
+        "segments.json", '{"a": 1}\r\n'.encode("utf-8"), tmp_path)
+    assert text == '{"a": 1}\n'
+    assert image_sub is None
+
+
+def test_extract_json_not_translated_when_enabled(tmp_path, monkeypatch):
+    """即使开启「上传解析」，JSON 也不做翻译（避免改写键值）。"""
+    from sources.docproc import word_to_md
+
+    def _boom():
+        raise AssertionError("JSON 不应触发翻译")
+
+    monkeypatch.setattr(word_to_md, "get_translator", _boom)
+    text, _ = uploads._extract_context_file_text(
+        "segments.json", b'{"Hello": "world"}\n', tmp_path, translate=True)
+    assert text == '{"Hello": "world"}\n'
+
+
 def test_extract_docx_calls_convert_with_enhance_false(tmp_path, monkeypatch):
     """.docx 走 word_to_md.convert_word_to_md，轻量档位（save_images=False,
     translate=False），按页序拼接。"""
@@ -533,6 +554,22 @@ def test_parse_rejects_bad_extension(parse_env):
     assert obj["ok"] is True
     assert len(obj["docs"]) == 0
     assert any("不支持" in s["reason"] for s in obj["skipped"])
+
+
+def test_parse_accepts_json(parse_env):
+    """JSON 作为聊天框临时上下文：不报不支持，按原文返回文本。"""
+    _, uploads_mod, Handler = parse_env
+    assert ".json" in uploads_mod.CONTEXT_EXTENSIONS
+    h = Handler()
+    body, ctype = _multipart(fields={"task_id": "t1"},
+                             files=[("segments.json", "[1]")])
+    h.headers["Content-Type"] = ctype
+    h._route_post_ask("/api/context/parse", body)
+    obj = h.result
+    assert obj["ok"] is True
+    assert obj["skipped"] == []
+    assert obj["docs"][0]["name"] == "segments.json"
+    assert obj["docs"][0]["text"] == "[1]"
 
 
 def test_parse_rejects_oversize(parse_env):

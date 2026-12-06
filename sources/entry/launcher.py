@@ -79,6 +79,20 @@ def iter_dir_upload_files(root_dir, suffixes=None):
             yield f"{base}/{rel}", path
 
 
+def iter_dir_upload_dirs(root_dir):
+    """递归产出所选目录下全部目录的相对路径（以所选目录名为前缀）。
+
+    与 iter_dir_upload_files 使用同一套相对路径规则；供资产上传在整棵目录
+    为空时也能把目录本身（及其空子目录）创建出来。
+    """
+    root = os.path.abspath(root_dir)
+    base = os.path.basename(root)
+    for cur, dirs, _names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        rel = os.path.relpath(cur, root).replace(os.sep, "/")
+        yield base if rel == "." else f"{base}/{rel}"
+
+
 def build_multipart(fields, files):
     """构造 multipart/form-data 请求体。
 
@@ -218,6 +232,9 @@ class JsApi:
                 "target_dir": str(params.get("target_dir") or ""),
                 "enhance": "true" if params.get("enhance") else "false",
                 "task_id": "a" + uuid.uuid4().hex[:24],
+                # 目录清单：整棵目录为空时也创建根目录及空子目录
+                "dirs": json.dumps(list(iter_dir_upload_dirs(folder)),
+                                   ensure_ascii=False),
             }
             suffixes = None          # 资产侧与浏览器一致：全部提交，由后端逐项跳过
             url = f"http://127.0.0.1:{_port}/api/assets/{quote(sid)}/upload"
@@ -231,7 +248,7 @@ class JsApi:
             for rel, path in iter_dir_upload_files(folder, suffixes):
                 with open(path, "rb") as f:
                     files.append(("files", rel, f.read()))
-            if not files:
+            if not files and kind != "assets":
                 return {"ok": False, "error": "所选目录中没有可上传的文件"}
             body, ctype = build_multipart(fields, files)
             req = urllib.request.Request(

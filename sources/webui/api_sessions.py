@@ -102,7 +102,12 @@ class SessionsApiMixin:
                     data = {}
                 name = (data.get("name") or "").strip()
                 ok = rename_session(sid, name)
-                self._send_json({"ok": ok})
+                if ok:
+                    self._send_json({"ok": True})
+                else:
+                    self._send_json({"ok": False, "error": (
+                        "重命名失败：会话不存在，或资产目录正被预览/播放占用，"
+                        "请关闭相关文件后重试")})
             elif sub == "delete":
                 res = delete_session(sid)
                 if res.get("ok"):

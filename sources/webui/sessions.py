@@ -58,6 +58,34 @@ def _unique_assets_dir(name: str, current: str = "") -> Path:
         if not candidate.exists() or candidate.name == current:
             return candidate
         i += 1
+
+
+# Windows 下整目录改名会因目录内文件正被预览/播放（未共享删除权限）而失败；
+# 先短重试等待句柄释放，仍失败则降级为「复制到新目录 + 尽力删除旧目录」，
+# 避免静默失败后 assets_dir 已指向新名、旧资产却留在原目录导致资产"消失"。
+_RENAME_RETRIES = 6
+_RENAME_RETRY_DELAY = 0.25
+
+
+def _move_assets_dir(old_path: Path, new_path: Path) -> bool:
+    """把会话资产目录迁移到新路径，成功返回 True。"""
+    for _ in range(_RENAME_RETRIES):
+        try:
+            old_path.rename(new_path)
+            return True
+        except OSError:
+            time.sleep(_RENAME_RETRY_DELAY)
+    try:
+        shutil.copytree(old_path, new_path)
+    except OSError as e:
+        print(f"[会话] 资产目录迁移失败：{e}")
+        shutil.rmtree(new_path, ignore_errors=True)
+        return False
+    # 旧目录可能因个别文件仍被占用而删不干净：尽力清理，残留不影响新目录使用
+    shutil.rmtree(old_path, ignore_errors=True)
+    return True
+
+
 def _load_sessions() -> dict:
     """从磁盘加载全部会话（带锁）。"""
     with _sessions_lock:
@@ -178,11 +206,11 @@ def rename_session(sid: str, name: str) -> bool:
                 old_path = ASSETS_DIR / old_dir
                 if old_path.exists():
                     new_path = _unique_assets_dir(s["name"], current=old_dir)
-                    if new_path != old_path:
-                        try:
-                            old_path.rename(new_path)
-                        except OSError:
-                            pass
+                    if new_path != old_path and not _move_assets_dir(old_path, new_path):
+                        # 迁移失败时不落盘会话名，保持会话名与资产目录一致，
+                        # 避免资产从列表中"消失"（返回 False 由前端提示重试）
+                        print(f"[会话] 重命名失败：资产目录被占用 {old_path}")
+                        return False
                     s["assets_dir"] = new_path.name
                 else:
                     # 目录不存在（可能被手动删除），重新创建

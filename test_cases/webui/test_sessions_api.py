@@ -126,6 +126,47 @@ def test_rename_missing_session_returns_false(sess_env):
     assert sess_env.rename_session("不存在", "x") is False
 
 
+def test_rename_falls_back_to_copy_when_dir_locked(sess_env, monkeypatch):
+    """整目录改名失败（Windows 下文件被预览/播放占用）时降级为复制，
+    资产仍跟随新目录，不出现「资产消失」。"""
+    sess = sess_env.create_session("旧名")
+    old_path = sess_env.ASSETS_DIR / sess["assets_dir"]
+    (old_path / "a.txt").write_text("资产", encoding="utf-8")
+    monkeypatch.setattr(sessions, "_RENAME_RETRY_DELAY", 0)
+
+    def _locked(self, target):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(sessions.Path, "rename", _locked)
+
+    assert sess_env.rename_session(sess["id"], "新名") is True
+    updated = sess_env.get_session(sess["id"])
+    assert updated["assets_dir"] == "新名"
+    assert (sess_env.ASSETS_DIR / "新名" / "a.txt").read_text(encoding="utf-8") == "资产"
+    assert not old_path.exists()
+
+
+def test_rename_failure_keeps_name_and_assets(sess_env, monkeypatch):
+    """改名与复制都失败时整体重命名失败：会话名不落盘、资产仍在原目录，
+    避免 assets_dir 指向新名而旧资产留在旧目录导致列表为空。"""
+    sess = sess_env.create_session("旧名")
+    old_path = sess_env.ASSETS_DIR / sess["assets_dir"]
+    (old_path / "a.txt").write_text("资产", encoding="utf-8")
+    monkeypatch.setattr(sessions, "_RENAME_RETRY_DELAY", 0)
+
+    def _locked(*args, **kwargs):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(sessions.Path, "rename", _locked)
+    monkeypatch.setattr(sessions.shutil, "copytree", _locked)
+
+    assert sess_env.rename_session(sess["id"], "新名") is False
+    updated = sess_env.get_session(sess["id"])
+    assert updated["name"] == "旧名"
+    assert updated["assets_dir"] == sess["assets_dir"]
+    assert (old_path / "a.txt").read_text(encoding="utf-8") == "资产"
+
+
 def test_rename_recreates_manually_deleted_dir(sess_env):
     """目录被外部手动删除时，重命名会重新创建对应目录。"""
     sess = sess_env.create_session("原")
