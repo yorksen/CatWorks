@@ -1165,8 +1165,9 @@ def test_download_json_single_preserves_original_bytes(assets_api_env):
     (root / "segments.json").write_bytes(raw)
     h = Handler()
     _post(h, "download", {"paths": ["segments.json"], "format": "md"})
-    payload, name, _ctype = h.downloads[-1]
+    payload, name, ctype = h.downloads[-1]
     assert name == "segments.json"
+    assert ctype == "application/json"
     assert payload == raw
 
 

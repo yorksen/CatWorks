@@ -730,13 +730,13 @@ def _build_system_prompt(web_search: bool = False, kb_enabled: bool = True) -> s
 # 每次请求读取当前会话资产目录根目录下的 AGENTS.md，作为工作指南注入当次 user 消息。
 # 不做跨请求缓存：用户修改文件后，下一条消息立即生效。
 AGENTS_MD_FILENAME = "AGENTS.md"
-AGENTS_MD_MAX_CHARS = MAX_TOTAL_CONTEXT
 
 
 def load_work_guide(assets_root: Path = None) -> dict | None:
-    """读取 AGENTS.md 工作指南；未启用 / 不存在 / 为空 / 异常时返回 None。
+    """读取并完整返回 AGENTS.md；未启用 / 不存在 / 为空 / 异常时返回 None。
 
-    返回 {"path": "AGENTS.md", "text": str, "truncated": bool}。
+    返回 {"path": "AGENTS.md", "text": str, "truncated": False}。
+    正文不设置独立字符上限；truncated 保留既有事件结构，恒为 False。
     path 为相对当前会话资产目录根的路径，气泡提示只展示该相对路径。
     """
     if not assets_root:
@@ -757,26 +757,21 @@ def load_work_guide(assets_root: Path = None) -> dict | None:
     text = text.lstrip("\ufeff").strip()
     if not text:
         return None
-    truncated = len(text) > AGENTS_MD_MAX_CHARS
-    if truncated:
-        text = text[:AGENTS_MD_MAX_CHARS]
-    return {"path": AGENTS_MD_FILENAME, "text": text, "truncated": truncated}
+    return {"path": AGENTS_MD_FILENAME, "text": text, "truncated": False}
 
 
 def _work_guide_block(work_guide: dict = None) -> str:
-    """把工作指南格式化为当前 user 消息最前面的上下文块。"""
+    """把完整工作指南格式化为当前 user 消息最前面的上下文块。"""
     text = (work_guide or {}).get("text") if isinstance(work_guide, dict) else ""
     if not text:
         return ""
-    block = (
+    return (
         "【工作指南 · AGENTS.md】\n"
         "以下是本会话资产目录根目录下的 AGENTS.md 内容，是本会话的长期工作约定。\n"
         "请在本次及后续回答中遵守；若与用户本次提问冲突，以用户本次提问为准。\n\n"
         + text
+        + "\n【工作指南结束】"
     )
-    if work_guide.get("truncated"):
-        block += f"\n\n（内容过长已截断，仅注入前 {AGENTS_MD_MAX_CHARS} 字符）"
-    return block + "\n【工作指南结束】"
 
 
 # 检索模式 -> 允许暴露给大模型的检索工具名集合。
