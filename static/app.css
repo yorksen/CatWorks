@@ -731,7 +731,13 @@
   /* 资产树图标：内联 SVG 线条图标（跨平台一致），容器定宽保证文件名左缘对齐 */
   .tree-icon { flex: none; width: 18px; height: 16px; display: inline-flex; align-items: center; justify-content: center; }
   .tree-icon svg { width: 16px; height: 16px; display: block; }
-  .tree-toggle { flex: none; width: 14px; text-align: center; color: #9ca3af; font-size: 10px; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  /* 三角用 CSS border 自绘：不依赖系统字体的 Unicode 字形，避免 Windows 下 ▶/▼ 字面
+     尺寸不一致；折叠与展开是同一个三角旋转 90°，跨平台大小完全一致。文件行无 .dir-toggle
+     不画三角，仅保留宽度占位以保持文件名左缘对齐。 */
+  .tree-toggle { flex: none; width: 14px; height: 16px; display: inline-flex; align-items: center; justify-content: center; }
+  .tree-toggle.dir-toggle { cursor: pointer; color: #9ca3af; }
+  .tree-toggle.dir-toggle::before { content: ''; display: block; width: 0; height: 0; border-left: 5px solid currentColor; border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform .15s ease; }
+  .tree-toggle.dir-toggle.expanded::before { transform: rotate(90deg); }
   .tree-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   /* 资产上传占位行：灰色文件名 + 括号文字进度；悬停/选中与普通行一致 */
   .tree-row.asset-uploading .tree-label { color: #9ca3af; }

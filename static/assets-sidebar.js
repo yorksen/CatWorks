@@ -160,8 +160,8 @@ function renderAssetsTree() {
   rootRow.draggable = false;
 
   const rootToggle = document.createElement('span');
-  rootToggle.className = 'tree-toggle';
-  rootToggle.textContent = _assetsRootExpanded ? '▼' : '▶';
+  // 三角由 CSS 自绘（.dir-toggle / .expanded），避免 Windows 下 ▶/▼ 字形大小不一致
+  rootToggle.className = 'tree-toggle dir-toggle' + (_assetsRootExpanded ? ' expanded' : '');
   rootToggle.addEventListener('click', (e) => {
     e.stopPropagation();
     _assetsRootExpanded = !_assetsRootExpanded;
@@ -276,8 +276,9 @@ function _renderTreeNodes(nodes, parentPath, dirtyDirs) {
     row.draggable = true;  // 允许拖拽
 
     const toggle = document.createElement('span');
-    toggle.className = 'tree-toggle';
-    toggle.textContent = isDir ? (expanded ? '▼' : '▶') : '';
+    // 三角由 CSS 自绘：目录行加 .dir-toggle（展开再加 .expanded 旋转 90°），
+    // 文件行不加 .dir-toggle，仅占位保持对齐，避免 Windows 下 ▶/▼ 字形大小不一致
+    toggle.className = isDir ? ('tree-toggle dir-toggle' + (expanded ? ' expanded' : '')) : 'tree-toggle';
     // 三角独立处理折叠，stopPropagation 避免触发 row 的选中逻辑
     if (isDir) {
       toggle.addEventListener('click', (e) => {
