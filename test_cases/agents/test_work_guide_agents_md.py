@@ -4,7 +4,7 @@
 - 开关关闭时不读取、不注入；
 - 开启时读取当前会话资产目录根目录下的 AGENTS.md；
 - 文件不存在 / 是目录 / 内容为空 / 读取异常 / 越出资产目录时静默跳过；
-- 超过上限时截断并标记；
+- 超过历史上限的长文仍完整注入，不截断、不显示截断说明；
 - 注入位置在当前 user 消息最前，历史消息不重复注入；
 - 不新增中途 system 消息。
 """
@@ -84,14 +84,17 @@ def test_load_work_guide_rejects_symlink_outside_assets(monkeypatch, tmp_path):
     assert ra.load_work_guide(root) is None
 
 
-def test_load_work_guide_truncates(monkeypatch, tmp_path):
-    """超过上限时截断并标记 truncated。"""
-    (tmp_path / "AGENTS.md").write_text(
-        "a" * (ra.AGENTS_MD_MAX_CHARS + 50), encoding="utf-8")
+def test_load_work_guide_never_truncates(monkeypatch, tmp_path):
+    """超过历史字符预算时仍返回完整正文，并标记为未截断。"""
+    text = "开头规则\n" + "a" * (ra.MAX_TOTAL_CONTEXT + 50) + "\n末尾规则"
+    (tmp_path / "AGENTS.md").write_text(text, encoding="utf-8")
     _enable(monkeypatch, True)
     wg = ra.load_work_guide(tmp_path)
-    assert wg["truncated"] is True
-    assert len(wg["text"]) == ra.AGENTS_MD_MAX_CHARS
+    assert wg["text"] == text
+    assert wg["truncated"] is False
+    block = ra._work_guide_block(wg)
+    assert text in block
+    assert "内容过长已截断" not in block
 
 
 def test_load_work_guide_rereads_each_request(monkeypatch, tmp_path):
@@ -142,9 +145,11 @@ def test_build_messages_work_guide_with_mode_instruction():
     assert "【工作指南 · AGENTS.md】" in content
 
 
-@pytest.mark.parametrize("truncated,expect", [(False, False), (True, True)])
-def test_work_guide_block_truncated_hint(truncated, expect):
-    """截断时注入块带截断说明。"""
-    wg = {"path": "AGENTS.md", "text": "内容", "truncated": truncated}
+def test_work_guide_block_never_adds_truncated_hint():
+    """注入块不根据旧输入标记裁剪或追加截断说明，正文始终完整保留。"""
+    text = "首部约定\n中间约定\n末尾约定"
+    wg = {"path": "AGENTS.md", "text": text, "truncated": True}
     block = ra._work_guide_block(wg)
-    assert ("（内容过长已截断" in block) is expect
+    assert text in block
+    assert "内容过长已截断" not in block
+    assert block.endswith("末尾约定\n【工作指南结束】")

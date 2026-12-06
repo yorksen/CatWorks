@@ -1284,9 +1284,9 @@ async function downloadAssets(paths, fmt, outputDir) {
     showToast('下载失败：网络错误', true);
     return;
   }
-  // 出错时服务端返回 JSON；成功时返回二进制流
-  const ctype = resp.headers.get('Content-Type') || '';
-  if (ctype.includes('application/json') || !resp.ok) {
+  // 仅 HTTP 失败按 JSON 错误响应解析；成功的 .json 原文件同样是
+  // application/json，必须继续按 Blob 保存，不能误判为下载失败。
+  if (!resp.ok) {
     let j = {};
     try { j = await resp.json(); } catch (_) {}
     showToast(j.error || `下载失败（HTTP ${resp.status}）`, true);

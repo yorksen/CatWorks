@@ -196,3 +196,17 @@ def test_json_download_reuses_raw_md_format_not_docx_conversion():
     js = (STATIC_DIR / "assets-sidebar.js").read_text(encoding="utf-8")
     assert "action === 'download-md' || action === 'download-docx'" in js
     assert "const fmt = action === 'download-docx' ? 'docx' : 'md';" in js
+
+
+def test_json_success_response_is_saved_not_treated_as_error():
+    """HTTP 200 的 application/json 是原文件，不得被误判为错误响应。"""
+    js = (STATIC_DIR / "assets-sidebar.js").read_text(encoding="utf-8")
+    m = re.search(r"async function downloadAssets\([^)]*\) \{.*?\n\}", js, re.S)
+    assert m, "未找到资产下载函数"
+    body = m.group(0)
+    assert "if (!resp.ok) {" in body
+    assert "ctype.includes('application/json') || !resp.ok" not in body
+    error_end = body.index("const blob = await resp.blob();")
+    assert "if (!resp.ok)" in body[:error_end]
+    assert "await resp.json()" in body[:error_end]
+    assert "await writable.write(blob)" in body[error_end:]

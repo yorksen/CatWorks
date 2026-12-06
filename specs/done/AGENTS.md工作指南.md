@@ -58,7 +58,7 @@
 - 读取规则：
   - 以 UTF-8 读取，无法解码的字节以替换字符处理；去除 BOM 与首尾空白。
   - 内容为空或仅空白时视为未提供工作指南。
-  - 单次注入上限 12000 字符（复用 `context_builder.MAX_TOTAL_CONTEXT`）；超长时截断并追加「（内容过长已截断，仅注入前 12000 字符）」说明。
+  - 完整读取并注入正文，不设置工作指南独立字符上限，不因文件过长截断，也不追加截断说明；应用层不得用 `MAX_TOTAL_CONTEXT` 等其它上下文预算裁剪工作指南。
 - 异常降级：文件不存在、不是普通文件、权限/IO 异常、内容为空时一律静默跳过；不阻断问答、不弹错误提示；仅在服务端日志记录一行原因。
 
 ### 3. 注入方式
@@ -99,7 +99,7 @@
 
   - `path` 为相对**当前会话资产目录根**的路径；文件固定在根目录，因此即为 `AGENTS.md`。不得包含 `Workspace/Wiki/assets/...` 等完整路径信息。
 - 前端在气泡内创建灰色小字提示，并**插入到气泡最前面**（`bubble.insertBefore(el, bubble.firstChild)`），保证位于深度思考、工具调用、回答等所有信息之前。
-- 文案：`工作指南：<path>`（即 `工作指南：AGENTS.md`）；`title` 使用同一资产目录相对路径；`truncated=true` 时追加「（已截断）」。
+- 文案：`工作指南：<path>`（即 `工作指南：AGENTS.md`）；`title` 使用同一资产目录相对路径。新请求的 `truncated` 固定为 `false`，不因文件长度追加「（已截断）」。
 - 样式：灰色（与现有 `msg-deep-thinking` 同色系）、小字号、单行可换行、可选中复制，不参与 Markdown 渲染。
 - 持久化与重放：`work_guide` 事件随本轮 `turn_events` 写入会话；切换会话、刷新页面、重启应用后重放时仍显示在气泡最前。未附带工作指南的历史消息不显示该行。
 - 同步 `/api/ask` 不产生气泡事件（无流式事件通道），只做内容注入；其返回结构不变。
@@ -114,7 +114,7 @@
 | AGENTS.md 是目录 / 非普通文件 / 越出资产目录 | 跳过，日志记录 |
 | 内容为空 | 跳过，不提示 |
 | 读取异常（权限/IO/编码） | 不注入，不阻断问答，日志记录 |
-| 超过 12000 字符 | 截断注入并附说明；灰色提示追加「（已截断）」 |
+| 内容超过历史字符预算 | 仍完整注入正文，不追加截断说明；灰色提示保持「工作指南：AGENTS.md」 |
 | 本轮被停止 / 被强行插入 | 已发出的 `work_guide` 事件照常持久化，恢复会话仍可见；尚未读取即停止则无该事件 |
 
 ### 6. 非目标
@@ -134,9 +134,9 @@
 - AC-5 工作指南区块位于当次 user 消息的用户问题、附件上下文与文档上下文之前；既有检索模式指令、跨轮历史工具附注顺序不变，内容均完整保留；提示词中明确「与用户本次提问冲突时以用户提问为准」。
 - AC-6 开关开启但 `AGENTS.md` 不存在、不是普通文件、内容为空或路径越出资产目录时：不注入、不报错、不弹提示，问答正常进行。
 - AC-7 读取 `AGENTS.md` 发生权限/IO/编码异常时：不阻断问答，不注入，服务端日志有记录，前端无错误提示。
-- AC-8 `AGENTS.md` 超过 12000 字符时按上限截断并附截断说明；请求不因文件过大失败。
+- AC-8 `AGENTS.md` 超过历史 12000 字符预算时，读取结果与当次 user 消息中的工作指南正文仍逐字完整（除既有 BOM/首尾空白清理），包含开头与末尾规则；不追加截断说明，`truncated=false`。测试：`test_work_guide_agents_md.py::test_load_work_guide_never_truncates`、`test_work_guide_block_never_adds_truncated_hint`。
 - AC-9 流式请求附带 `AGENTS.md` 时，SSE 事件流包含 `work_guide` 事件，携带相对当前会话资产目录根的路径（根目录文件即为 `AGENTS.md`）；事件出现在本轮所有思考、工具调用、回答事件之前。
-- AC-10 气泡内「工作指南：AGENTS.md」灰色小字位于所有工具调用、深度思考与回答信息之前；文案不得包含 `Workspace/Wiki/assets/...` 等完整路径信息；内容被截断时显示截断标识。
+- AC-10 气泡内「工作指南：AGENTS.md」灰色小字位于所有工具调用、深度思考与回答信息之前；文案不得包含 `Workspace/Wiki/assets/...` 等完整路径信息；新请求不因文件长度显示截断标识。
 - AC-11 会话恢复/重放：`work_guide` 事件随 `turn_events` 持久化，切换会话、刷新页面或重启后，气泡最前的灰色提示仍在；未附带工作指南的轮次不显示该提示。
 - AC-12 本轮被手动停止或被强行插入时，已读取并发送的 `work_guide` 事件仍随会话持久化，恢复后可见。
 - AC-13 不新增中途 system 消息，不改变 agent 缓存键；不同会话的 `AGENTS.md` 内容不会互相串用。
@@ -150,7 +150,7 @@
 - `sources/core/app_config.py`：`DEFAULTS` 新增 `agents_md_enabled: False`；配置归一化新增布尔处理（AC-14）。
 - `sources/webui/api_config.py`：`GET /api/config` 返回 `agents_md_enabled`；`POST /api/config` 以部分更新语义保存（AC-14）。
 - `sources/agents/react_agent.py`：
-  - 新增 `load_work_guide(assets_root)`：校验开关、定位并读取 `<assets_root>/AGENTS.md`，返回正文、资产目录相对路径（固定为 `AGENTS.md`）、截断标记；异常静默降级（AC-3、AC-6、AC-7、AC-8）。
+  - `load_work_guide(assets_root)`：校验开关、定位并完整读取 `<assets_root>/AGENTS.md`，返回未截断正文、资产目录相对路径（固定为 `AGENTS.md`）与固定为 `False` 的截断状态；异常静默降级（AC-3、AC-6、AC-7、AC-8）。
   - `_build_user_msg` / `_build_messages` 增加工作指南参数，把区块放在当前 user 消息最前（AC-5、AC-13）。
   - `_run_once` / `run_query` / `_stream_once` / `stream_query` 增加工作指南参数并透传（AC-3）。
 - `sources/webui/api_ask.py`：
