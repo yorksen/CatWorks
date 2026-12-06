@@ -182,10 +182,10 @@ def prepare_mtv_segments(source: str, lrc: str, vocal_source: str = "",
       <dir>/音频片段/seg_NNN.wav   每段音频切片，段号与 segments.json 一致
                                    （演唱段：人声或原曲；间奏段：原曲伴奏）
       <dir>/分段清单/segments.json 段清单（segment_id / start / end / lyrics /
-                                   is_instrumental / vocal_path / template_id）
+                                   is_instrumental / vocal_path）
 
     所有段都会切出音频，间奏段 is_instrumental=true、vocal_path 为原曲伴奏切片；
-    template_id 一律留空，由设置页当前选中的模板决定（内置或用户上传均可）。
+    模板由设置页当前选中的 MTV 模板决定（内置或用户上传均可）。
     返回正文按段号升序列出清单，
     作为后续逐段 generate_video_references 的唯一顺序依据。
     """
@@ -255,7 +255,6 @@ def prepare_mtv_segments(source: str, lrc: str, vocal_source: str = "",
                 "is_instrumental": seg.is_instrumental,
                 "vocal_path": "",
                 "original_path": "",
-                "template_id": seg.template_id,
                 "line_indexes": seg.line_indexes,
             }
             if seg.is_instrumental:
@@ -263,7 +262,6 @@ def prepare_mtv_segments(source: str, lrc: str, vocal_source: str = "",
                 out = audio_dir / f"{seg.segment_id}.wav"
                 _cut_vocal_slice(src_media["path"], out, seg.start, seg.end)
                 entry["vocal_path"] = asset_paths.rel_posix(root, out)
-                entry["template_id"] = ""
             else:
                 out = audio_dir / f"{seg.segment_id}.wav"
                 _cut_vocal_slice(cut_source, out, seg.start, seg.end)

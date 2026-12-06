@@ -115,7 +115,6 @@ def test_segmentize_singing_and_interlude():
     assert ids == [f"seg_{i:03d}" for i in range(1, len(ids) + 1)]
     # 模板由设置页/用户选择，纯分段层不绑定具体模板
     for s in segs:
-        assert s.template_id == ""
         if s.is_instrumental:
             assert s.lyrics == ""
         else:

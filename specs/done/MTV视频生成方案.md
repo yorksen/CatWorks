@@ -15,7 +15,7 @@
 
 方案由四部分组成：
 
-1. 专用 MTV 参考图生视频模板：`MiniMaxH3AddGuide` 音频锚定 + 成片音轨直通。
+1. 专用 MTV 参考图生视频模板：`MiniMaxH3AddGuide` 音频锚定（口型）+ 首帧硬衔接（段间）+ 成片音轨直通。
 2. LRC 驱动：用用户提供的行级歌词时间代替 WhisperX 强制对齐。
 3. AGENTS.md 工作指南：约束模型按 LRC 分段、逐字歌词、景别与模板选择。
 4. 最小工具集：LRC 解析、可选人声分离、按歌词分段、模板选择。
@@ -68,7 +68,7 @@
 | 分段驱动音源 | 优先隔离人声；没有人声分离时降级为原曲 | 人声锁源更干净，伴奏会干扰口型 |
 | 最终混音 | 合并后整条替换完整原曲 | 时间轴一致，只需混一次，避免逐段拼接爆音 |
 | 间奏处理 | 普通 ref2v 无音频 + 闭口/B-roll | 避免 H3 在伴奏段自行乱唱 |
-| 模板选择 | 保留 `task: ref2v`，独立模板 ID；工具增加可选 `template_id` | 复用现有模板管理，不新增任务体系 |
+| 模板选择 | 保留 `task: ref2v`，独立模板 ID；模板由设置页全局配置，工具不接受覆盖 | 复用现有模板管理，不新增任务体系 |
 
 ---
 
@@ -101,12 +101,18 @@ sources/imggen/comfy_templates/minimax_h3_video_mtv_ref2v.json
 119 video VAE      → 201 AddGuide.vae
 120 audio VAE      → 201 AddGuide.audio_vae
 200 LoadAudio      → 201 AddGuide.audio
+202 LoadImage      → 201 AddGuide.image   # 段间首帧硬衔接：上一段尾帧（运行时注入）
 201 AddGuide.positive → 126 BasicGuider.conditioning
 200 LoadAudio      → 130 CreateVideo.audio
 121 VAEDecodeAudio # 保留但不接 CreateVideo，或删除
 ```
 
-`frame_idx` 初始设为 `0`。如果验证发现需要按段内开唱帧锚定，再暴露为模板参数。
+`frame_idx` 设为 `0`，即锚定本段首帧。`image` 为 optional 输入，可与 `audio` 同时接入，互不排斥：
+
+- **首段 / 不衔接段**：运行时不传尾帧 → 工具层断开 `202 → 201.image` 连线，孤立节点 `202` 由图剪枝自动清理，行为与未接 image 完全一致（无回归）；
+- **非首段**：工具层把上一段真实尾帧上传后注入 `202.image`，`frame_idx=0` 锚定首帧向上一段尾帧衔接，显著改善段间连续性。
+
+详见 `specs/doing/MTV段间首帧硬衔接.md`。
 
 ### 3.3 模板元数据
 
@@ -127,17 +133,31 @@ sources/imggen/comfy_templates/minimax_h3_video_mtv_ref2v.json
 - `lock: true`：应用层语义标记，表示该模板声明音频锚定 + 音轨直通；不传给 ComfyUI。
 - `max: 1`：MTV 单段只接一条人声，避免多音频干扰。
 
+MTV 模板还声明首帧衔接能力：
+
+```json
+"guide_image": {
+  "load_node": "202",
+  "input": "image",
+  "placeholder": "{{GUIDE_IMAGE}}"
+}
+```
+
+- 工具层 `comfy_client._detect_guide_image` 优先读该元数据，回退扫描 graph 中含 `GUIDE` 的 `{{...}}` 占位符 `LoadImage`（兼容用户上传模板）；命中则模板支持首帧锚定。
+- 传 `first_guide_image` 时上传并替换占位符；未传时断开连线并剪枝；元数据缺失或非法时降级为不支持（不拒绝模板导入）。
+- 模板不支持 `guide_image`（普通 `ref2v` 等）或提供方为 DashScope 时，`first_guide_image` 不做锚定，而是**退化为一张参考图并入 `references`**（软约束），并计入参考图数量上限（超限报错）；正文标注「已降级」。`fl2v` / `t2v` 无 `references` 概念，`first_guide_image` 被忽略。
+
 ### 3.4 间奏段
 
 间奏段同样切出原曲伴奏切片并走 MTV 模板，避免任务中途切换模板：
 
 - 为间奏段生成 `音频片段/seg_NNN.wav`（取自原曲，不是人声）；
-- 传 `audio_url` 与该切片，不硬编码 `template_id`，使用设置页选中的 MTV 模板（内置或用户上传）；
+- 传 `audio_url` 与该切片，使用设置页选中的 MTV 模板（内置或用户上传）；
 - 提示词明确「无歌词、闭口、B-roll/走位」；
 - 模板由用户选择：设置页选 MTV 则全程 MTV；选其他模板时按基础参考图/参考音频能力工作，工具不自动切换模板；
 - 参考图仍使用人物设计图与场景图。
 
-这要求工具支持按调用选择模板，见 5.4。
+模板由设置页全局配置决定（生成前请在设置页选中 MTV 模板），工具不接受按调用覆盖。
 
 ---
 
@@ -163,7 +183,7 @@ AGENTS.md 是软约束，关键项仍需工具层硬校验。建议在现有资�
 5. **音频输入**：所有段都必须传本段同号切片（演唱段为人声/原曲，间奏段为原曲伴奏）；段号 = 切片号；漏传或错号即无效。
 6. **提示词结构**：使用 H3 Full-Reference 六段式；逐字歌词放 `<d>[Chinese] ...</d>`；演唱者用 `(S1)`；音频关系写 `<Audio 1>: fully_copy`。
 7. **景别**：中近景/特写、正面或 3/4 脸、嘴部完整入画；避免远景、侧脸、遮挡、手持、快速转头。
-8. **身份**：人物设计图固定；每段引用参考图时标注路径；非首段用上一段尾帧衔接。
+8. **身份与图片路径**：人物设计图固定；提示词中每次引用人物设计图、场景背景图，都必须在图片引用后用括号写出实际完整资产相对路径（含目录、文件名与扩展名），与 `references` 逐项对应，不得只写用途、只写文件名或使用占位路径；非首段的上一段真实尾帧**不放入 `references`**，而是通过 `generate_video_references` 的 `first_guide_image` 参数注入 `AddGuide.image`（`frame_idx=0` 锚定首帧），提示词中写明本段第一帧延续该尾帧（机位、景别、构图、人物位置与朝向、手脚姿态、服装和光影不变），生成后抽取首帧核对，衔接不上必须重生成；允许某段不衔接（提示词写 `[[不衔接]]`，此时不传尾帧、段首重新构图）。
 9. **衣着一致性（硬性门槛）**：生成前从人物设计图提炼一份唯一的「衣着基准」（款式 / 精确颜色 / 材质 / 层次 / 配饰 / 鞋履），写入分镜清单；`subject_definitions` 与 `retention_analysis` 每段必须逐字复用，不得省略、简写或因场景改写。衣着与基准或上一段任一项不符的片段视为无意义（人物已不是同一人），必须作废重生成，原片不得进入 `merge_videos`。
 10. **执行顺序**：解析 → 可选人声分离 → 分段 → 逐段生成 → 核对 → 排序合并 → 整条替换完整原曲。
 11. **失败处理**：音频漏传、段号不匹配、时长超限、模板未选中、衣着不符，直接报错或重生成，不得继续或虚假完成。
@@ -172,7 +192,8 @@ AGENTS.md 是软约束，关键项仍需工具层硬校验。建议在现有资�
 
 ```text
 subject_definitions:
-<Subject 1> is the singer in <Picture 1>, ... (人物设计/主角.png)
+<Subject 1> is the singer in <Picture 1>（人物设计/主角.png）
+Scene references: <Picture 2>（场景背景/夜街.png）, <Picture 3>（场景背景/雨棚.png）
 <Subject 1> outfit baseline (reuse verbatim in every segment, do not shorten or rewrite):
   款式 / 精确颜色 / 材质 / 层次 / 配饰 / 鞋履
 <Audio 1> is the isolated vocal stem for this segment.
@@ -187,6 +208,9 @@ retention_analysis:
 
 detailed_description:
 [Shot 1] Medium close-up, frontal, static camera. <Subject 1> (S1) sings to camera.
+非首段：本段第一帧延续上一段最后一帧（已通过 first_guide_image 注入 AddGuide.image，
+不在 references 中重复列出），保持相同机位、景别、构图、人物位置与朝向、手脚姿态、
+服装和光影，不重新设计开场构图。
 Only the mouth and jaw move; the rest of the body stays stable.
 The lyrics are: <d>[Chinese] 本段 LRC 歌词原文</d>.
 
@@ -257,7 +281,7 @@ prepare_mtv_segments(source: str, lrc: str, vocal_source: str = "",
 - 清单中的 `source` / `vocal_source` 保留资产或会话临时文件的相对引用，不写本机绝对路径；
 - `path` 为空时输出到会话临时目录 `mtv_segments/<源>/`；`path="."` 时输出到资产根目录；其他值作为资产相对输出目录；
 - 切片统一写入输出目录下的 `音频片段/`，`segments.json` 写入输出目录下的 `分段清单/`；
-- 输出 `分段清单/segments.json`，标记 `is_instrumental`，每段分配 `segment_id` 与 `vocal_path`（演唱段人声/原曲切片，间奏段原曲伴奏切片）；`template_id` 留空，由设置页当前选中的模板决定，不硬编码具体模板 ID。
+- 输出 `分段清单/segments.json`，标记 `is_instrumental`，每段分配 `segment_id` 与 `vocal_path`（演唱段人声/原曲切片，间奏段原曲伴奏切片）；段清单不绑定模板，模板由设置页当前选中的模板决定。
 
 `segments.json` 示例：
 
@@ -273,8 +297,7 @@ prepare_mtv_segments(source: str, lrc: str, vocal_source: str = "",
       "lyrics": "猜不透",
       "is_instrumental": false,
       "vocal_path": "音频片段/seg_001.wav",
-      "original_path": "音频片段/seg_001_original.wav",
-      "template_id": ""
+      "original_path": "音频片段/seg_001_original.wav"
     }
   ]
 }
@@ -285,14 +308,14 @@ prepare_mtv_segments(source: str, lrc: str, vocal_source: str = "",
 增加可选参数：
 
 ```text
-template_id: str = ""
+first_guide_image: str = ""
 ```
 
-- 为空时使用配置中的 `video_comfy_template_ref2v`；
-- 非空时校验模板存在、`media=video`、`task=ref2v`；
+- 使用哪个工作流模板由「设置 → 视频生成模型 → 视频工作流模板」全局决定（配置项 `video_comfy_template_ref2v`），工具不接受按调用覆盖；MTV 生成前请先在设置页选中 MTV 模板；
 - 若模板 `audio.required=true`，`audio_url` 必填，且音频时长不得超过视频时长；
 - 所有段（含间奏）`audio_url` 必填；缺失、为空、文件不存在或段号不匹配直接报错，不得用静音、整曲或其他段切片顶替；
-- 模板由用户选择，工具不自动切换：设置页选 MTV 就全程 MTV；选其他模板时按基础参考图/参考音频能力校验，不触发 MTV 必填音频规则。
+- 模板由用户选择，工具不自动切换：设置页选 MTV 就全程 MTV；选其他模板时按基础参考图/参考音频能力校验，不触发 MTV 必填音频规则；
+- `first_guide_image`：上一段真实尾帧的资产相对路径。仅当模板声明支持 `guide_image`（`AddGuide.image`）时生效——上传后注入 `AddGuide.image`，`frame_idx=0` 锚定首帧；当前模板/模型不支持 `AddGuide` 锚定（非 MTV 模板，或 DashScope 提供方）时，自动退化为一张普通参考图并入 `references`（软约束），并在返回正文标注「已降级」，**该衔接帧计入参考图数量上限，超限报错**；传空时断开连线并剪枝（首段 / 不衔接段）。提示词含 `[[不衔接]]` / `[[no_link]]` 等标记时，工具层强制忽略该参数并从提示词剔除标记。
 
 ### 5.5 复用现有工具
 
@@ -313,13 +336,13 @@ template_id: str = ""
    - 演唱段：
      - `describe_image` 识别本段场景图；
      - 按 AGENTS.md 写六段式提示词，逐字歌词来自该段 `lyrics`，`subject_definitions`/`retention_analysis` 逐字复用「衣着基准」；
-     - `generate_video_references(prompt, references, audio_url=该段人声切片)`（不传 `template_id`，用设置页选中模板，用户明确指定才传 ID）；
+     - 非首段先用 `extract_video_frames` 取上一段尾帧，作为 `first_guide_image` 传入；`generate_video_references(prompt, references, audio_url=该段人声切片, first_guide_image=上一段尾帧)`（用设置页选中的 MTV 模板）；首段 `first_guide_image` 留空；
      - 落盘 `视频片段/歌曲_seg_NNN_mtv.mp4`。
    - 间奏段：
-     - 设置页选中的 MTV 模板 + 本段原曲伴奏切片（同样不传 `template_id`）；
+     - 设置页选中的 MTV 模板 + 本段原曲伴奏切片；间奏默认不衔接，`first_guide_image` 留空（提示词可写 `[[不衔接]]` 明确切镜）；
      - 提示词明确闭口/B-roll；
      - 落盘 `视频片段/歌曲_seg_NNN_broll.mp4`。
-5. 核对（先核衣着）：衣着与基准及上一段完全一致，任一项不符即作废重生成、不得合并；再核音轨是否直通、口型、人物一致性、稳定性、段间衔接。
+5. 核对（先核衣着）：衣着与基准及上一段完全一致，任一项不符即作废重生成、不得合并；再核音轨是否直通、口型、人物一致性、稳定性；段间衔接：抽取每段首帧与上一段尾帧对比，机位 / 构图 / 人物位置 / 姿态 / 朝向不连续即重生成（提示词含 `[[不衔接]]` 的段除外）。
 6. `sort_media` 确认顺序，`merge_videos` 合并。
 7. 所有段均为 MTV 直通时跳过重配音；仅当旧清单或某段音轨缺失时，才 `replace_video_audio(source=合并视频, audio_source=完整原曲)` 整条替换。
 8. 输出最终 MV，记录模板、段数、耗时。
@@ -416,7 +439,7 @@ template_id: str = ""
 
 - 新增 MTV 内置模板；
 - `audio.required` 归一化与工具层校验；
-- `generate_video_references` 增加 `template_id`；
+- `generate_video_references` 新增 `first_guide_image` 段间硬衔接；模板统一走设置页全局配置，工具不接受覆盖；
 - 注册新工具；
 - 更新 `prompt_enhancers` 与 AGENTS.md。
 
@@ -433,7 +456,7 @@ template_id: str = ""
 
 - **AC-1** LRC 解析能过滤标签与制作信息行，输出行级 `start/end/text`。
 - **AC-2** 分段边界落在 LRC 行首/停顿，最终无缝边界按目标 2–10 秒控制；为唱完整句可小幅超出，单段不超过 15 秒硬上限。
-- **AC-3** 行间空档超过阈值时标记间奏，走 MTV 并传本段原曲伴奏切片，提示词闭口/B-roll；所有段（含间奏）`audio_url` 必填、`template_id` 留空由设置页决定。
+- **AC-3** 行间空档超过阈值时标记间奏，走 MTV 并传本段原曲伴奏切片，提示词闭口/B-roll；所有段（含间奏）`audio_url` 必填；模板由设置页全局决定。
 - **AC-4** 任一模板要求音频时，未传音频或段号不匹配必须报错，不得自动切换或降级为无音频生成。
 - **AC-5** MTV 模板成片音轨与输入音频一致（允许 AAC 转码）。
 - **AC-6** 中近景正面镜头口型偏移 ≤2 帧或人工无明显错位。
@@ -442,6 +465,7 @@ template_id: str = ""
 - **AC-9** 480P 单段生成耗时被记录；超过设定上限时给出可执行建议。
 - **AC-10** 失败时返回中文原因，不虚假声明完成。
 - **AC-11** 生成前建立唯一「衣着基准」，每段 `subject_definitions`/`retention_analysis` 逐字复用；任一段衣着（款式/颜色/材质/层次/配饰/鞋履）与基准或上一段不符即作废重生成，原片不得进入 `merge_videos`。
+- **AC-12** 提示词每处图片引用后均以括号标注实际完整路径（含目录、文件名与扩展名），且与 `references` 一致；非首段通过 `first_guide_image` 注入上一段真实尾帧锚定首帧（不放入 `references`），生成后核对机位、构图、人物位置、姿态与朝向，衔接不上必须重生成；提示词含 `[[不衔接]]` 的段不传尾帧、不锚定。
 
 ---
 
@@ -450,9 +474,9 @@ template_id: str = ""
 | 文件 | 改动 |
 | --- | --- |
 | `sources/imggen/comfy_templates/minimax_h3_video_mtv_ref2v.json` | 新增 MTV 内置模板 |
-| `sources/imggen/comfy_templates.py` | 模板元数据归一化（`audio.required` / `lock`） |
-| `sources/video/comfy_client.py` | 模板音频必填校验；必要时适配 AddGuide |
-| `sources/video/tools.py` | `generate_video_references` 增加 `template_id` 与音频必填校验 |
+| `sources/imggen/comfy_templates.py` | 模板元数据归一化（`audio.required` / `lock` / `guide_image`） |
+| `sources/video/comfy_client.py` | 模板音频必填校验；`guide_image` 能力探测、注入、剪枝与降级 |
+| `sources/video/tools.py` | `generate_video_references` 新增 `first_guide_image` 段间硬衔接与音频必填校验；模板走设置页配置，不接受覆盖 |
 | `sources/agents/react_agent.py` | 注册 `parse_lrc`、`prepare_mtv_segments`（`separate_vocals` 为可选项，本期不实现） |
 | `sources/mtv/`（新模块：`lrc.py` / `tools.py`） | LRC 解析、分段工具实现 |
 | `static/app-core.js` | 新增 `parse_lrc` / `prepare_mtv_segments` 中文显示名 |
@@ -470,5 +494,5 @@ template_id: str = ""
 3. **16G 分段耗时**：段数增加 2–3 倍，总耗时上升；480P + 4 步是现实档位，720P 不作为主力。
 4. **人声分离可选**：未安装 Demucs 时用全混音锁源，口型效果会打折，必须在返回中注明降级。
 5. **LRC 精度**：行级时间通常 ±0.2–0.5 秒；可能有整体偏移；句尾静音会算入本段。
-6. **间奏模板切换**：需要 `template_id` 参数；若不做，只能全片 MTV 模板 + 静音/伴奏，风险更高。
+6. **模板来源**：模板由设置页全局配置，工具不接受段级覆盖；切换 MTV / 普通模板需在设置页操作。
 7. **版权**：使用真实歌曲与人物形象时，确认授权。

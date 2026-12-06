@@ -61,7 +61,6 @@ class Segment:
     lyrics: str
     is_instrumental: bool
     line_indexes: List[int] = field(default_factory=list)
-    template_id: str = ""
 
 
 def _parse_timestamp(tag: str) -> Optional[float]:
@@ -196,8 +195,8 @@ def segmentize(doc: LyricDoc, audio_duration: float,
     规则：
     - 段边界对齐 LRC 句首；相邻句合并到不超过 max_seconds；
     - 静默空档 > gap_threshold 时，不跨空档合并，并在两段之间插入间奏段；
-    - 间奏段 is_instrumental=True、无歌词；音频与模板由 prepare_mtv_segments 处理；
-    - 所有段 template_id 留空，由设置页当前选中的模板决定。
+    - 间奏段 is_instrumental=True、无歌词；音频切片由 prepare_mtv_segments 处理；
+    - 模板由设置页全局配置决定，段清单不绑定具体模板。
     """
     lines = doc.lines
     segments: List[Segment] = []
@@ -268,8 +267,7 @@ def segmentize(doc: LyricDoc, audio_duration: float,
         lyrics = " ".join(lines[k].text for k in group)
         segments.append(Segment(
             segment_id=_next_id(), start=start, end=end, lyrics=lyrics,
-            is_instrumental=False, line_indexes=[lines[k].index for k in group],
-            template_id=""))
+            is_instrumental=False, line_indexes=[lines[k].index for k in group]))
         # 本组之后的长间奏从段尾留白之后开始，避免尾奏被截掉。
         if group[-1] + 1 < n:
             next_line = lines[group[-1] + 1]

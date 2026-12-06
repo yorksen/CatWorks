@@ -704,11 +704,24 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
       段号 = 切片号，不得跳号或自行排序。
    e. 逐段 generate_video_references，视频保存到 视频片段/：
       - 演唱段：references=[人物设计图…, 场景背景图至少 2 张…]、audio_url=<音频片段/seg_NNN.wav>、
-        duration=<该段时长>、path="视频片段"、name="<主题>_seg_NNN"。不传 template_id，
-        使用设置页选中的 MTV 模板（内置或用户上传）；用户明确指定时才传其 ID。
-      - 间奏段：同样传 audio_url=<音频片段/seg_NNN.wav>（该段原曲伴奏切片），不传 template_id，
+        duration=<该段时长>、path="视频片段"、name="<主题>_seg_NNN"；
+        使用设置页选中的 MTV 模板（内置或用户上传），模板由用户在设置页选定。
+      - 间奏段：同样传 audio_url=<音频片段/seg_NNN.wav>（该段原曲伴奏切片），
         沿用设置页选中的 MTV 模板，prompt 写明「人物闭嘴 / B-roll 空镜」。
         内置模板与用户上传模板相互独立，选谁用谁，不得自动切换或互相依赖。
+      - 分辨率/画幅：每段必须显式传 resolution 与 ratio（如 resolution="480P"、
+        ratio="16:9 (Widescreen)"），与分镜清单保持一致；省略会导致模板的分辨率选择节点
+        占位符未替换而报错，整段生成失败。
+      - 段间硬衔接（首帧锚定）：第 1 段没有上一段，first_guide_image 留空；
+        第 2 段起，先对上一段子视频调用 extract_video_frames(which="last") 取尾帧，
+        把该尾帧传给 generate_video_references 的 first_guide_image（不要塞进 references，
+        否则会被多张参考图稀释），由 MTV 模板的 AddGuide.image 在第 0 帧锚定首帧，
+        使本段开头衔接上一段结尾。尾帧建议先存到 衔接帧/seg_NNN_tail.png 再传入。
+        若用户或分镜明确要求本段不衔接上一段（切镜、全新场景、与上段无关），
+        则在本段 prompt 写入标记 [[不衔接]]，且不传 first_guide_image。
+        若当前选中的不是 MTV 模板（或提供方为 DashScope），模板不支持 AddGuide 锚定，
+        工具会自动把衔接帧退化为参考图软约束，且该帧计入参考图上限；此时要为衔接帧
+        预留一个参考图名额，避免 references 超限报错。
    f. 全部生成后 sort_media 排序 → merge_videos 合并，成片保存到 成片/。所有段都已传音频直通，
       音轨连续，一般无需 replace_video_audio；仅旧清单或某段音轨缺失时才兜底。
 3. 演唱段 prompt 必须用 H3 六段式结构（subject_definitions / summary / retention_analysis /
@@ -724,8 +737,12 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 4. 关键约束：所有段（含间奏）audio_url 都是硬性必填。调用 MTV 模板前必须确认该段 vocal_path 非空、
    文件存在、段号一致；缺失、为空、错号、文件不存在或用整曲顶替都会直接报错，必须停止并报告，
    不得降级为无音频生成；模板由用户选择，工具不会自动切换；单段音频 ≤15 秒
-   （prepare_mtv_segments 已保证）；参考图标注路径，非首段用上一段尾帧衔接；
-   逐段先核衣着再合并，衣着不符一律重生成。
+   （prepare_mtv_segments 已保证）；提示词中每次引用人物设计图、场景背景图或上一段尾帧，
+   都必须在引用后用括号写出实际完整资产相对路径（含目录、文件名与扩展名），且与 references
+   逐项对应，不得只写用途、只写文件名或使用占位路径；非首段必须把上一段真实尾帧作为
+   first_guide_image 传入（不再放进 references，避免被多图稀释），并明确「本段第一帧延续该尾帧」，
+   保持机位、景别、构图、人物位置/朝向、手脚姿态与光影连续；生成后抽取本段首帧核对，
+   衔接不上必须重生成；逐段先核衣着再合并，衣着不符一律重生成。
 
 - 长音频分段成片流程（强制）
 1. 用户要求按本地音频（聊天上传或资产文件）生成视频时：先调用 split_audio 切分

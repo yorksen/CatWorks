@@ -380,28 +380,30 @@ def _comfy_template(cfg, task):
 
 def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
                         resolution, ratio, target, temp_root, asset_root,
-                        want_asset, tool_name, template_id=""):
+                        want_asset, tool_name, first_guide_image=""):
     """ComfyUI 视频生成分支：校验能力 → 上传素材 → 提交 → 落盘。"""
     task = {"text": "t2v", "frames": "fl2v", "references": "ref2v"}[mode]
-    if template_id and mode == "references":
-        tpl = comfy_templates.get_template(template_id)
-        if not tpl or tpl.get("media") != "video" or tpl.get("task") != "ref2v":
-            return (f"错误：指定的模板 {template_id} 不可用或不是参考图生视频模板，"
-                    "请在设置页模板列表中确认后再试。")
-    else:
-        tpl, err = _comfy_template(cfg, task)
-        if err:
-            return err
+    tpl, err = _comfy_template(cfg, task)
+    if err:
+        return err
     if task == "t2v" and audios:
         return "错误：ComfyUI 文生视频不支持参考音频。"
     if task == "fl2v" and not first and not last:
         return "错误：首帧和尾帧至少提供一个。"
+    guide_degrades = False
     if task == "ref2v":
+        # 模板不支持首帧锚定（AddGuide.image）时，衔接帧退化为参考图，并计入参考图上限
+        guide_degrades = bool(
+            first_guide_image and mode == "references"
+            and not comfy_client._detect_guide_image(tpl.get("graph"), tpl))
         limit, unsupported = comfy_client._reference_capacity(tpl)
         if unsupported:
             return f"错误：{unsupported}"
-        if len(refs) > limit:
-            return f"错误：当前视频模板最多支持 {limit} 张参考图（当前 {len(refs)} 张）。"
+        effective_refs = len(refs) + (1 if guide_degrades else 0)
+        if effective_refs > limit:
+            extra = "，含衔接帧退化" if guide_degrades else ""
+            return (f"错误：当前视频模板最多支持 {limit} 张参考图"
+                    f"（当前 {len(refs)} 张{extra}共 {effective_refs} 张）。")
         audio_meta = tpl.get("audio") or {}
         if audio_meta.get("required") and not audios:
             return (f"错误：当前模板（{tpl.get('id') or ''}）要求必须传入参考音频。"
@@ -436,6 +438,21 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
         pos += 1
     ref_files = image_files[pos:]
 
+    guide_file = None
+    guide_degrade_note = None
+    if first_guide_image and mode == "references":
+        guide_files, err = _resolve_image_files(
+            [first_guide_image], ref_root, registry, temp_root)
+        if err:
+            return err
+        guide_file = guide_files[0] if guide_files else None
+        if guide_file and guide_degrades:
+            # 退化为参考图：并入 references，不再走 AddGuide 锚定
+            ref_files.append(guide_file)
+            guide_file = None
+            guide_degrade_note = ("当前模板不支持首帧锚定（AddGuide.image），"
+                                  "已将衔接帧作为参考图传入（软约束）")
+
     audio_files, audio_seconds, err = _resolve_comfy_audios(audios, temp_root)
     if err:
         return err
@@ -456,6 +473,7 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
             duration=req_duration, resolution=resolution, ratio=ratio,
             first_frame=first_file, last_frame=last_file,
             references=ref_files, audios=audio_files,
+            first_guide_image=guide_file,
             timeout=cfg.get("timeout") or 1800,
             submit_timeout=cfg.get("submit_timeout") or 60,
             on_progress=on_progress, sid=_get_session_id())
@@ -525,6 +543,8 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
             f"种子 {result.get('seed')}，耗时 {int(result.get('elapsed') or 0)} 秒"
             f"{ref_text}{audio_text}）")
     notes = list(result.get("notes") or [])
+    if guide_degrade_note:
+        notes.append(guide_degrade_note)
     if audio_note:
         notes.append(audio_note)
     if notes:
@@ -575,19 +595,24 @@ def generate_video_references(prompt: str, references: list,
                               path: str = "", duration: int = 0, resolution: str = "",
                               ratio: str = "", audio_url: str = "",
                               name: str = "", audio_urls: list = None,
-                              template_id: str = "") -> str:
+                              first_guide_image: str = "") -> str:
     """参考图生视频：提供一张或多张图片作为主体/风格参考，生成的视频整体向参考图靠拢。
 
     参数：
       prompt       视频描述（镜头、动作、风格）；请写明与参考图的关系，
                    例如「角色外观参考第 1 张图、服装参考第 2 张图」。
-      references   必填，参考图列表；数量上限以当前模型/模板为准。
+                   若本段明确不衔接上一段（切镜/全新场景），在 prompt 中写入
+                   标记 [[不衔接]]，工具会忽略 first_guide_image 并从 prompt 剔除该标记。
+      references   必填，参考图列表；数量上限以当前模型/模板为准；传了
+                   first_guide_image 且发生退化时，衔接帧也计入该上限。
       audio_urls   可选参考音频列表（ComfyUI 最多 3 段，每段 1~15 秒、≤15MB、
                    wav/mp3）；与 audio_url 同时出现时合并，超出上限报错。
-      template_id  可选，覆盖「设置 → 视频工作流模板」中配置的 ref2v 模板。
-                   仅支持参考图生视频（ref2v）模板；传空则使用设置页配置。
-                   MTV 全程（含间奏段）使用设置页选中的 MTV 模板，均传本段同号切片；
-                   模板由用户选择，工具不自动切换。
+                   使用哪个工作流模板由「设置 → 视频生成模型 → 视频工作流模板」
+                   全局决定（MTV 请先在设置页选中 MTV 模板），本工具不接受模板覆盖。
+      first_guide_image 可选，上一段视频的最后一帧；用于 MTV 段间硬衔接——
+                   通过 AddGuide.image 在第 0 帧锚定首帧，使本段开头衔接上一段结尾。
+                   首段（没有上一段）留空即可；当前模板/模型不支持 AddGuide 锚定时，
+                   自动退化为参考图软约束，且该衔接帧计入参考图数量上限（超限报错）。
 
     与 generate_video_frames 互斥：本工具里**不能**传 first_frame / last_frame。
     只要用户没明确说「开场画面 / 从这张图开始」，即便是单张参考图也必须用本工具。
@@ -596,12 +621,28 @@ def generate_video_references(prompt: str, references: list,
         mode="references", prompt=prompt, path=path, duration=duration,
         resolution=resolution, ratio=ratio, audio_url=audio_url, name=name,
         first_frame="", last_frame="", references=references,
-        audio_urls=audio_urls, template_id=template_id)
+        audio_urls=audio_urls, first_guide_image=first_guide_image)
+
+
+_NO_LINK_TAGS = ("[[不衔接]]", "[[不衔接上一段]]", "[[no_link]]",
+                 "[[NO_LINK]]", "[[NoLink]]")
+
+
+def _strip_no_link_tag(text):
+    """若提示词含「不衔接上一段」标记，返回 (清洗后文本, True)；否则 (原文, False)。"""
+    hit = False
+    for tag in _NO_LINK_TAGS:
+        if tag in text:
+            text = text.replace(tag, "")
+            hit = True
+    if hit:
+        text = " ".join(text.split())
+    return text, hit
 
 
 def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
                         audio_url, name, first_frame, last_frame, references,
-                        audio_urls=None, template_id=""):
+                        audio_urls=None, first_guide_image=""):
     """三个公开视频生成工具共用的内部实现。mode: text | frames | references。"""
     cfg, err = _config_or_error()
     if err:
@@ -627,6 +668,11 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
     text, err = _check_prompt(prompt)
     if err:
         return err
+    # 不衔接标记：用户在 prompt 写 [[不衔接]] 等标记时，强制忽略 first_guide_image
+    if first_guide_image:
+        text, no_link = _strip_no_link_tag(text)
+        if no_link:
+            first_guide_image = ""
     first = (first_frame or "").strip()
     last = (last_frame or "").strip()
     refs = [str(r).strip() for r in (references or []) if str(r).strip()]
@@ -663,7 +709,7 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
             audios=audio_list, duration=duration, resolution=resolution,
             ratio=ratio, target=target, temp_root=temp_root,
             asset_root=asset_root, want_asset=want_asset, tool_name=tool_name,
-            template_id=template_id)
+            first_guide_image=first_guide_image)
 
     if len(audio_list) > 1:
         return "错误：当前 DashScope 视频模型最多支持 1 段参考音频。"
@@ -671,6 +717,15 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
     if mode == "frames" and last and not first:
         return ("错误：当前提供方不支持只给尾帧；请提供首帧，"
                 "或在设置中切换视频提供方为 ComfyUI。")
+
+    # DashScope 模型不支持首帧锚定（AddGuide.image）：衔接帧退化为参考图并计入参考图上限
+    media_degradations = []
+    guide_counted = False
+    if first_guide_image and mode == "references":
+        refs.append(first_guide_image)
+        guide_counted = True
+        media_degradations.append(
+            "当前模型不支持首帧锚定，已将衔接帧作为参考图传入（软约束）")
 
     profile = capabilities.profile_for(model)
     if last and not _supports_last_frame(model, profile):
@@ -680,13 +735,13 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
         if profile.ref_images_max <= 0:
             return f"错误：当前模型 {model} 不支持参考图，请改用首帧或更换模型。"
         if len(refs) > profile.ref_images_max:
+            extra = "，含衔接帧" if guide_counted else ""
             return (f"错误：模型 {model} 最多支持 {profile.ref_images_max} 张参考图"
-                    f"（当前 {len(refs)} 张）。")
+                    f"（当前 {len(refs)} 张{extra}）。")
     if audio and not profile.audio_input:
         return f"错误：当前模型 {model} 不支持参考音频，请更换支持音频的模型。"
     # 首帧/尾帧与参考音频互斥（wan3.0 服务端限制：first_frame 只能与 last_frame 共存）。
     # 此时自动降级为「参考图 + 参考音频」继续生成，并在正文如实标注，避免整段任务白等一次失败。
-    media_degradations = []
     if audio and (first or last) and profile.keyframe_audio_exclusive:
         if first:
             refs.insert(0, first)

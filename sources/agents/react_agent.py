@@ -350,7 +350,7 @@ _MEDIA_LOG_FIELDS = (
     "max_duration", "max_size_mb", "resolution", "ratio",
     "first_frame", "last_frame", "references", "audio_url", "name",
     "segment_seconds", "which", "target_path", "path",
-    "template_id", "lrc", "vocal_source", "min_seconds", "max_seconds",
+    "lrc", "vocal_source", "min_seconds", "max_seconds",
     "gap_threshold", "offset",
 )
 
@@ -1882,8 +1882,7 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                                             if k in ("prompt", "duration", "resolution", "ratio",
                                                      "path", "source_video", "name",
                                                      "first_frame", "last_frame",
-                                                     "references", "audio_url",
-                                                     "template_id")}
+                                                     "references", "audio_url")}
                     elif name == "patch_file":
                         # 批量编辑：前端展开后可逐条查看 op 类型与具体改动
                         full = _patch_full_input(inp)

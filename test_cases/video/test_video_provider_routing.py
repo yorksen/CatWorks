@@ -138,6 +138,31 @@ def test_reference_audio_limit(env):
     assert not calls
 
 
+def test_guide_image_degrades_to_reference_when_unsupported(env):
+    """非 MTV 模板不支持 AddGuide：衔接帧退化为参考图，不再单独传 first_guide_image。"""
+    tools, _ctx, calls = env
+    out = tools.generate_video_references.invoke({
+        "prompt": "接续上一段", "references": ["a.png"],
+        "first_guide_image": "tail.png"})
+    assert "已生成视频" in out, out
+    assert calls, out
+    assert len(calls[0]["references"]) == 2, calls[0]   # a.png + 退化的衔接帧
+    assert calls[0]["first_guide_image"] is None
+    assert "衔接帧作为参考图" in out
+
+
+def test_guide_image_counts_toward_reference_limit(env):
+    """非 MTV 模板：衔接帧退化计入参考图上限（上限 9，9 图 + 衔接帧超限）。"""
+    tools, _ctx, calls = env
+    out = tools.generate_video_references.invoke({
+        "prompt": "x",
+        "references": [f"{i}.png" for i in range(9)],
+        "first_guide_image": "tail.png"})
+    assert out.startswith("错误") and "最多支持 9 张" in out
+    assert "含衔接帧" in out
+    assert not calls
+
+
 def test_reference_metadata_contains_comfy_fields(env):
     tools, ctx, calls = env
     out = tools.generate_video_references.invoke(

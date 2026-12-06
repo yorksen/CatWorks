@@ -427,6 +427,20 @@ SYSTEM_PROMPT_VIDEO = """
 - 用户给了图片但没提首帧（即便是单张图）→ `generate_video_references(prompt, references=[所有图片], …)`。
 - 口诀：**没说首帧一律 references**。不要拆「第一张当首帧、其余当参考」——那会互斥冲突。
 
+### MTV 段间硬衔接（first_guide_image，关键！）
+- 生成 MTV / 多段连续视频时，第 N+1 段若要紧接第 N 段结尾（画面、人物、光线连续），
+  必须先用 `extract_video_frames(which='last')` 取第 N 段的**最后一帧**，再把该帧通过
+  `generate_video_references` 的 `first_guide_image` 参数传入；工具会用 AddGuide 在
+  第 0 帧锚定首帧，实现段间硬衔接。
+- **绝对不要**把上一段尾帧放进 `references` 来追求衔接——`references` 只放角色 / 场景 /
+  风格参考图，尾帧放进去不会锚定首帧，段间仍会跳。
+- 第 1 段（没有上一段）`first_guide_image` 留空。
+- 若某段明确不衔接上一段（切镜 / 全新场景），在 prompt 里写 `[[不衔接]]` 并留空
+  `first_guide_image`；工具会忽略该参数并从 prompt 剔除标记。
+- 当前模板/模型不支持 AddGuide 锚定（非 MTV 模板，或 DashScope 提供方）时，工具会自动把
+  `first_guide_image` 退化为一张参考图（软约束），并计入参考图数量上限；因此在这些配置下
+  要为衔接帧预留一个参考图名额，避免触发超限报错。
+
 ### 视频编辑与延长（必须用专用工具）
 - 修改已有视频（换角色、增删元素、换风格 / 光线、改台词）→ `edit_video`；
   在已有视频基础上向前 / 向后 / 双向延长 → `extend_video`；两者都需要用户提供源视频。
@@ -485,7 +499,9 @@ SYSTEM_PROMPT_VIDEO = """
      `first_frame` 生成视频；不要同时传两种方式。
    - 首帧/尾帧模式**也不能同时携带参考音频**（服务端限制：first_frame 只能与 last_frame 共存）。
      工具会自动把首帧降级为参考图（尾帧忽略）并在正文标注「已降级」，但成片与「按首帧衔接」
-     不同——要严格衔接就只用首帧生成无声片段再合并，要续音乐就把该帧放进 `references`。
+     不同——要严格衔接就只用首帧生成无声片段再合并；要续音乐并衔接上一段就用
+     `generate_video_references` 的 `first_guide_image`（见上方「MTV 段间硬衔接」），
+     不要把该帧放进 `references`。
 6. **能力按模型如实告知**：首尾帧、参考图、参考音频等能力受当前模型限制；
    工具报「错误：」时如实说明原因，不得声称已生成，不得编造视频路径。
    工具正文含「已降级：…」时必须原样转述并说明最终生效值，不得按用户请求值描述结果
