@@ -1,5 +1,6 @@
 """文档浏览窗口「阅读」按钮（AC-21 ~ AC-27）。"""
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,9 +61,10 @@ def test_empty_document_does_not_press_and_toasts():
 
 def test_stop_on_document_switch_edit_and_rerender():
     assert "function _stopDocTts()" in DOC_JS
-    assert "function _clearDocViewCtx(ctx) {\n  _stopDocTts();" in DOC_JS
+    # 函数开头允许插入其他前置处理（如查找会话清理），只要求仍会停止朗读
+    assert re.search(r"function _clearDocViewCtx\(ctx\) \{.*?_stopDocTts\(\);", DOC_JS, re.DOTALL)
     assert "function _renderAssetContent(ctx, md) {\n  _stopDocTts();" in DOC_JS
-    assert "function _enterDocEdit(preserveHist) {\n  if (!_docEdit) return;\n  _stopDocTts();" in DOC_JS
+    assert re.search(r"function _enterDocEdit\(preserveHist\) \{.*?_stopDocTts\(\);", DOC_JS, re.DOTALL)
     assert "async function openDocView(name, fromSource) {\n  if (!name) return;\n  _stopDocTts();" in DOC_JS
     assert "function openTextDocView(name, md) {\n  if (!name) return;\n  _stopDocTts();" in DOC_JS
 

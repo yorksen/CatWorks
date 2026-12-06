@@ -646,6 +646,9 @@ function appendMsg(role, text, tools, msgId, attachments, extAttachments, reason
   wrap.innerHTML = html;
   list.appendChild(wrap);
   scrollToBottom(list, true);
+  if (role === 'user' && typeof window.findBarOnChatChanged === 'function') {
+    window.findBarOnChatChanged();
+  }
 }
 
 // 跟踪用户是否在底部附近：通过 scroll 事件持续更新
@@ -1728,6 +1731,10 @@ function applyStreamEvent(rec, ev) {
       _stopImageProgress(rec);
       rec.curBlock.textContent = '（出错）' + (ev.message || '');
       break;
+  }
+  // 聊天内容变化（流式输出、工具块渲染、重放）后，若查找框挂在聊天窗口则防抖重算匹配
+  if (rec.sid === currentSessionId && typeof window.findBarOnChatChanged === 'function') {
+    window.findBarOnChatChanged();
   }
 }
 

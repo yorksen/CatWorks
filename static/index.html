@@ -1003,6 +1003,15 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 <input type="file" id="assetsUploadInput" accept=".md,.txt,.doc,.docx,.pdf,.json,.lrc,.zip,.png,.jpg,.jpeg,.webp,.gif,.bmp,.mp3,.wav,.m4a,.aac,.mp4,.m4v,.webm" multiple hidden>
 <!-- md 编辑态「添加图片」选择器：仅图片，选中后上传到 md 同目录 images/ 并插入引用 -->
 <input type="file" id="docImageInput" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp" multiple hidden>
+<!-- 页内查找框：单实例，按活动窗口吸附定位，见 find-bar.js -->
+<div id="findBar" class="find-bar" hidden>
+  <input type="text" id="findInput" class="find-input" placeholder="查找" autocomplete="off" spellcheck="false">
+  <button type="button" class="find-btn" id="findCase" title="区分大小写 (Alt+C)" aria-pressed="false">Aa</button>
+  <button type="button" class="find-btn" id="findRegex" title="使用正则表达式 (Alt+R)" aria-pressed="false">.*</button>
+  <button type="button" class="find-nav" id="findPrev" title="上一个匹配项 (Shift+Enter)" disabled>︿</button>
+  <button type="button" class="find-nav" id="findNext" title="下一个匹配项 (Enter)" disabled>﹀</button>
+  <button type="button" class="find-close" id="findClose" title="关闭 (Esc)">×</button>
+</div>
 <div id="toast" class="toast"></div>
 
 <script src="/static/app-core.js?v=__ASSET_VER__"></script>
@@ -1016,6 +1025,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 <script src="/static/settings.js?v=__ASSET_VER__"></script>
 <script src="/static/sessions.js?v=__ASSET_VER__"></script>
 <script src="/static/layout-drag.js?v=__ASSET_VER__"></script>
+<script src="/static/find-bar.js?v=__ASSET_VER__"></script>
 <div id="imgViewer" class="img-viewer" role="dialog" aria-modal="true" aria-label="图片查看">
   <div class="iv-toolbar">
     <button type="button" class="iv-btn" id="ivZoomOut" title="缩小">−</button>
