@@ -76,6 +76,8 @@ function _flushDirtyReport() {
 
 // 清空某面板的内容与编辑态（不触碰另一个面板）
 function _clearDocViewCtx(ctx) {
+  // 面板内容即将被销毁重建：结束其中的查找会话并移除高亮
+  if (typeof window.findBarClose === 'function') window.findBarClose();
   _stopDocTts();
   const btn = _dvEl(ctx, 'editBtn');
   if (btn) {
@@ -208,6 +210,10 @@ function _syncDocEditorHl() {
   }
   hl.parentElement.scrollTop = ta.scrollTop;
   hl.parentElement.scrollLeft = ta.scrollLeft;
+  // 高亮层被整体重绘会丢失查找标记：通知查找模块按当前查询与索引重新应用
+  if (_docEdit && typeof window.findBarOnEditorRedrawn === 'function') {
+    window.findBarOnEditorRedrawn(_docEdit.ctx);
+  }
 }
 // 窗口缩放/面板调宽会改变换行与滚动条有无，编辑态下重新对齐两层
 window.addEventListener('resize', () => {
@@ -922,6 +928,8 @@ function _docEditorKeydown(e) {
 // 外部改写时不得沿用旧历史），因此模式切换时撤销按钮不会因重建编辑框变灰。
 function _enterDocEdit(preserveHist) {
   if (!_docEdit) return;
+  // 浏览 → 编辑属于同一文档的呈现载体切换：立即结束查找并还原高亮
+  if (typeof window.findBarCloseOnModeSwitch === 'function') window.findBarCloseOnModeSwitch();
   _stopDocTts();
   const ctx = _docEdit.ctx;
   const content = _dvEl(ctx, 'content');
@@ -993,6 +1001,7 @@ function _enterDocEdit(preserveHist) {
     body: JSON.stringify({ session_id: _docEdit.sid, editing: true })
   }).catch(() => {});
   ta.focus();
+  if (typeof window.findBarSetActiveWindow === 'function') window.findBarSetActiveWindow(ctx);
   window.scrollTo(0, 0);
 }
 
@@ -1019,6 +1028,8 @@ function _renderAssetContent(ctx, md) {
   // 浏览态：按当前面板比例缩放正文（跨文档保持上次比例）
   _applyDocZoom(ctx);
   _syncDocZoomVisibility(ctx);
+  // 外部内容变化（非模式切换）时保留查找查询并按当前索引重算高亮
+  if (typeof window.findBarOnDocChanged === 'function') window.findBarOnDocChanged(ctx);
 }
 
 // 退出编辑态：用指定 md 源码重新渲染当前面板
@@ -1054,6 +1065,8 @@ async function _commitDocEdit() {
 // 退出编辑态并用 text 重新渲染（不请求后端）
 function _exitDocEditing(text) {
   if (!_docEdit) return;
+  // 编辑 → 浏览：立即结束查找并还原高亮
+  if (typeof window.findBarCloseOnModeSwitch === 'function') window.findBarCloseOnModeSwitch();
   const ctx = _docEdit.ctx;
   const sid = _docEdit.sid;
   const editBtn = _dvEl(ctx, 'editBtn');
@@ -1067,6 +1080,7 @@ function _exitDocEditing(text) {
   if (cancelBtn) cancelBtn.style.display = 'none';
   _renderDocMd(text);
   _notifyEditingState(sid, false);
+  if (typeof window.findBarSetActiveWindow === 'function') window.findBarSetActiveWindow(ctx);
   window.scrollTo(0, 0);
 }
 
@@ -1157,6 +1171,8 @@ _bindDocCancelBtn('editor');
 // ===== 预览切换：编辑框 ↔ 渲染后的 markdown =====
 function _setDocPreview(on) {
   const ctx = _docEdit ? _docEdit.ctx : 'main';
+  // 源码 ↔ 预览属于同一文档的呈现载体切换：立即结束查找并还原高亮
+  if (typeof window.findBarCloseOnModeSwitch === 'function') window.findBarCloseOnModeSwitch();
   const wrap = _dvEl(ctx, 'content');
   const previewBtn = _dvEl(ctx, 'previewBtn');
   if (on) {
@@ -1190,6 +1206,7 @@ function _setDocPreview(on) {
   _applyDocZoom(ctx);
   _syncDocZoomVisibility(ctx);
   _updateDocZoomButtons(ctx);
+  if (typeof window.findBarSetActiveWindow === 'function') window.findBarSetActiveWindow(ctx);
 }
 
 // 退出编辑/关闭文档时清理预览状态并隐藏按钮
@@ -1416,6 +1433,7 @@ async function openDocView(name, fromSource) {
   qa.hidden = true;
   dv.hidden = false;
   window.scrollTo(0, 0);
+  if (typeof window.findBarSetActiveWindow === 'function') window.findBarSetActiveWindow('main');
   // 加载态同样按主面板比例呈现（加载失败时也不回落到 100%）
   _applyDocZoom('main');
   _syncDocZoomVisibility('main');
@@ -1473,6 +1491,7 @@ function openTextDocView(name, md) {
   document.getElementById('qaView').hidden = true;
   document.getElementById('docView').hidden = false;
   window.scrollTo(0, 0);
+  if (typeof window.findBarSetActiveWindow === 'function') window.findBarSetActiveWindow('main');
 }
 
 // 关闭资产文档面板：未保存内容保留在内存/后端（spec §3.4），不询问放弃
@@ -1523,6 +1542,8 @@ async function openAssetDocView(relPath, opts = {}) {
   const sid = opts.sid || currentSessionId;
   if (!sid) return;
   const ctx = opts.ctx || (_visualEditMode ? 'editor' : 'main');
+  // 打开另一个文件（或同一文件重新打开）：结束旧查找会话并移除高亮
+  if (typeof window.findBarClose === 'function') window.findBarClose();
   if (ctx === 'editor') { _resetEditorDocView(); showEditorPanel(); }
   else _resetMainDocView();
   const view = _dvEl(ctx, 'view');
@@ -1538,6 +1559,7 @@ async function openAssetDocView(relPath, opts = {}) {
   content.innerHTML = '<div class="doc-loading">正在加载…</div>';
   view.hidden = false;
   window.scrollTo(0, 0);
+  if (typeof window.findBarSetActiveWindow === 'function') window.findBarSetActiveWindow(ctx);
   try {
     const resp = await fetch(`/api/assets/${encodeURIComponent(sid)}/content?path=${encodeURIComponent(relPath)}`);
     const data = await resp.json();
@@ -1673,6 +1695,9 @@ function applyEditorPoll(p, sid) {
         if (pv) {
           pv.innerHTML = renderMarkdown(pend.content, _docBaseDir(_docEdit ? _docEdit.ctx : ''));
           _decorateMarkdown(pv);
+          if (typeof window.findBarOnDocChanged === 'function' && _docEdit) {
+            window.findBarOnDocChanged(_docEdit.ctx);
+          }
         }
       }
     }

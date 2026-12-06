@@ -1120,3 +1120,19 @@
   .iv-content.dragging { cursor: grabbing; }
   .iv-canvas { display: block; transform-origin: 50% 50%; }
   .iv-canvas img, .iv-canvas svg { display: block; width: 100%; height: 100%; pointer-events: none; }
+
+  /* ===== 页内文本查找（find-bar.js） ===== */
+  .find-bar[hidden] { display: none !important; }
+  .find-bar { position: fixed; top: 64px; right: 16px; z-index: 900; display: flex; align-items: center; gap: 2px; box-sizing: border-box; height: 38px; padding: 0 6px 0 10px; background: #f7f8fa; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 6px 20px rgba(17,24,39,.14); }
+  .find-input { flex: 1 1 160px; width: 180px; min-width: 0; height: 100%; padding: 0 4px; border: none; background: transparent; outline: none; font-size: 13px; color: #1f2937; box-sizing: border-box; }
+  .find-input::placeholder { color: #9ca3af; }
+  .find-bar.find-invalid .find-input { border: 1px solid #ef4444; border-radius: 5px; }
+  .find-btn, .find-nav, .find-close { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; padding: 0 4px; border: none; border-radius: 5px; background: transparent; color: #4b5563; font-size: 12.5px; line-height: 1; cursor: pointer; transition: background .12s, color .12s; }
+  .find-btn:hover, .find-nav:hover, .find-close:hover { background: #eef1fe; color: #4f6bf0; }
+  .find-btn.active, .find-btn[aria-pressed="true"] { background: #e0e5fd; color: #4f6bf0; }
+  .find-nav:disabled { opacity: .35; cursor: default; background: transparent; color: #4b5563; }
+  .find-close:hover { background: #fee2e2; color: #dc2626; }
+  /* 命中高亮：全部浅黄、当前橙色；继承原文字颜色与排版，不改变复制内容 */
+  mark.find-hit { background: rgba(250, 204, 21, .38); color: inherit; font: inherit; line-height: inherit; padding: 0; margin: 0; border-radius: 2px; }
+  mark.find-hit-current { background: rgba(249, 115, 22, .55); color: inherit; }
+  .doc-preview-pane mark.find-hit, .chat-list mark.find-hit { color: inherit; }

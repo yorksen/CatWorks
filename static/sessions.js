@@ -185,6 +185,7 @@ function renderSessions() {
 // 新建会话
 async function newSession() {
   if (window.ttsStopAll) window.ttsStopAll();
+  if (typeof window.findBarClose === 'function') window.findBarClose();
   try {
     const r = await fetch('/api/sessions', { method: 'POST' });
     const j = await r.json();
@@ -216,6 +217,7 @@ async function openSession(sid) {
   if (currentSessionId === sid) return;
   // 切换会话立即停止朗读（聊天与文档共用同一条播放链路）
   if (window.ttsStopAll) window.ttsStopAll();
+  if (typeof window.findBarClose === 'function') window.findBarClose();
   // 切换会话前关闭旧会话已打开的资产文件（普通主面板 / 可视化编辑面板）：
   // 未保存内容按会话保留在后端，但「当前打开文件」必须清除，否则会残留并
   // 干扰会话内 LLM 的 get_current_asset_file 等工具，编辑面板也会跨会话悬挂。
@@ -471,6 +473,7 @@ async function _deleteSessionRequest(sid) {
 
 // 当前会话被删后：关闭其资产面板，按「下一个 → 上一个 → 第一个」切换
 async function _switchAfterSessionDelete(deletedIds, oldList, curIdx, newSession) {
+  if (typeof window.findBarClose === 'function') window.findBarClose();
   if (typeof closeOpenAssetPanels === 'function') await closeOpenAssetPanels(true);
   document.getElementById('settingsView').hidden = true;
   document.getElementById('aboutView').hidden = true;
