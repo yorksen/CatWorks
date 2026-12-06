@@ -8,6 +8,8 @@
 - 内置 BASE 首句被调整时 build_none_system_prompt 兜底为最小可用提示词
 """
 
+from pathlib import Path
+
 import pytest
 
 from sources.core import prompts
@@ -106,6 +108,28 @@ def test_video_guide_contains_mtv_audio_consistency_workflow():
     assert "本地替换不经过 OSS" in guide
     assert "不强制增加替换步骤" in guide
     assert "同号原音频片段" in tools.replace_video_audio.description
+
+
+def test_mtv_guide_requires_trim_before_tail_frame():
+    """MTV 逐段生成后先裁剪替代原视频，再从裁剪后的视频取尾帧。"""
+    from sources.core import prompt_enhancers
+
+    guide = prompt_enhancers.get_video_ops_guide()
+    assert "clip_video(source=<该段生成视频>" in guide
+    assert "用裁剪件替代原视频" in guide
+    assert "先裁剪、后抽尾帧" in guide
+    assert "未裁剪片段不得合并" in guide
+    assert guide.index("用裁剪件替代原视频") < guide.index("禁止用未裁剪视频抽尾帧")
+
+
+def test_mtv_agents_md_requires_trim_and_tail_frame():
+    """MTV 工作指南模板包含逐段裁剪替代与裁后取尾帧的强制顺序。"""
+    path = (Path(__file__).resolve().parents[2]
+            / "agents_md_files" / "mtv" / "AGENTS.md")
+    text = path.read_text(encoding="utf-8")
+    assert "裁剪并替代原视频" in text
+    assert "先裁剪、后抽尾帧" in text
+    assert text.index("裁剪并替代原视频") < text.index("从裁剪后的视频取尾帧")
 
 
 # ---- build_none_system_prompt 兜底 ----

@@ -714,8 +714,18 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
       - 分辨率/画幅：每段必须显式传 resolution 与 ratio（如 resolution="480P"、
         ratio="16:9 (Widescreen)"），与分镜清单保持一致；省略会导致模板的分辨率选择节点
         占位符未替换而报错，整段生成失败。
+      - 每段生成成功后必须立即执行（不得等全部生成完再统一处理）：
+        ① 从 segments.json 取该段精确时长，调用
+        clip_video(source=<该段生成视频>, start_second=0, duration=<精确时长>,
+        path="视频片段/<主题>_seg_NNN_裁剪.mp4")，裁到与该段音频切片等长；
+        ② delete_file(<原生成视频>) 后 rename_file(<clip_video 实际返回的裁剪文件>,
+        "<原生成视频文件名>")，用裁剪件替代原视频，原视频不保留；
+        ③ 对替代后的视频调用 extract_video_frames(which="last",
+        path="衔接帧/<主题>_seg_NNN_尾帧.png") 取尾帧，作为下一段 first_guide_image。
+        顺序不得颠倒：先裁剪、后抽尾帧；禁止用未裁剪视频抽尾帧。clip_video 按帧对齐，
+        24fps 下误差 ≤1 帧，不得宣称毫秒级精确。
       - 段间硬衔接（首帧锚定）：第 1 段没有上一段，first_guide_image 留空；
-        第 2 段起，先对上一段子视频调用 extract_video_frames(which="last") 取尾帧，
+        第 2 段起，对上一段**裁剪替代后**的子视频调用 extract_video_frames(which="last") 取尾帧，
         把该尾帧传给 generate_video_references 的 first_guide_image（不要塞进 references，
         否则会被多张参考图稀释），由 MTV 模板的 AddGuide.image 在第 0 帧锚定首帧，
         使本段开头衔接上一段结尾。尾帧建议先存到 衔接帧/seg_NNN_tail.png 再传入。
@@ -724,8 +734,9 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
         若当前选中的不是 MTV 模板（或提供方为 DashScope），模板不支持 AddGuide 锚定，
         工具会自动把衔接帧退化为参考图软约束，且该帧计入参考图上限；此时要为衔接帧
         预留一个参考图名额，避免 references 超限报错。
-   f. 全部生成后 sort_media 排序 → merge_videos 合并，成片保存到 成片/。所有段都已传音频直通，
-      音轨连续，一般无需 replace_video_audio；仅旧清单或某段音轨缺失时才兜底。
+   f. 全部生成且逐段按上述步骤裁剪替代后，sort_media 排序 → merge_videos 合并，成片保存到 成片/。
+      合并前核对每段时长与该段音频切片一致（≤1 帧误差），总长等于各段切片时长之和；未裁剪片段不得合并。
+      所有段都已传音频直通，音轨连续，一般无需 replace_video_audio；仅旧清单或某段音轨缺失时才兜底。
 3. 演唱段 prompt 必须用 H3 六段式结构（subject_definitions / summary / retention_analysis /
    detailed_description / overall_soundscape / non_diegetic_music），并包含：
    - 逐字歌词用 <d>[Chinese] ...</d> 原样写入本段歌词（取自 segments.json，不得改写或意译），
