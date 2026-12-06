@@ -175,17 +175,17 @@ def test_show_menu_at_shared_and_used_everywhere():
         assert "window.showMenuAt(" in js, f"{name} 未使用共享的 showMenuAt"
 
 
-def test_json_only_selection_has_single_raw_download_item():
-    """全部目标是 JSON 文件时仅保留「下载文件」，不提供 Word 转换。"""
+def test_text_only_selection_has_single_raw_download_item():
+    """全部目标是 JSON/LRC 文件时仅保留「下载文件」，不提供 Word 转换。"""
     js = (STATIC_DIR / "assets-sidebar.js").read_text(encoding="utf-8")
     m = re.search(r"function _syncDownloadMenuVisibility\(\) \{.*?\n\}", js, re.S)
     assert m, "未找到资产下载菜单同步函数"
     body = m.group(0)
-    assert re.search(r"const jsonOnly = targets\.length > 0 && targets\.every\(\s*"
-                     r"p => p && !_isDirPath\(p\) && /\\\.json\$/i\.test\(p\)\)", body)
-    assert "jsonOnly ? '下载文件'" in body
+    assert re.search(r"const textOnly = targets\.length > 0 && targets\.every\(\s*"
+                     r"p => p && !_isDirPath\(p\) && /\\\.\(json\|lrc\)\$/i\.test\(p\)\)", body)
+    assert "textOnly ? '下载文件'" in body
     assert "ctxDownloadMd: canDownload" in body
-    assert "ctxDownloadDocx: canDownload && !imgOnly && !jsonOnly" in body
+    assert "ctxDownloadDocx: canDownload && !imgOnly && !textOnly" in body
 
 
 def test_json_download_reuses_raw_md_format_not_docx_conversion():

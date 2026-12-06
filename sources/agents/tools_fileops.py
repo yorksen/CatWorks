@@ -328,7 +328,7 @@ def _resolve_write_target(path: str, require_exist: bool):
     """解析写入/编辑目标文件（_write_asset_file 与局部编辑工具共用）。
 
     返回 (target, error)：error 非空时调用方直接作为结果返回；target 为资产目录内
-    的绝对 Path。统一处理路径安全（_safe_resolve）、.md 补全（.json 原样保留）、
+    的绝对 Path。统一处理路径安全（_safe_resolve）、.md 补全（.json/.lrc 原样保留）、
     按文件名在资产树中兜底查找（兼容 LLM 只传文件名），避免多处重复实现。
     require_exist=True 时目标必须是已存在的文件，否则返回错误。
     """
@@ -337,7 +337,7 @@ def _resolve_write_target(path: str, require_exist: bool):
     target = _safe_resolve(path)
     if target is None:
         return None, f"错误：路径「{path}」不合法或越出资产目录范围。"
-    if target.suffix.lower() != ".json":
+    if target.suffix.lower() not in (".json", ".lrc"):
         target = _ensure_md(target)
     if not target.exists():
         root = _get_assets_root().resolve()
@@ -584,7 +584,7 @@ def _write_asset_file(path: str, content: str, append: bool) -> str:
         else:
             new_content = content
         # 仅 Markdown 在写入前迁移 SessionFiles 图片并实体化引用；
-        # JSON 必须按调用方原文写入，不能扫描或改写其中的类 Markdown 字符串。
+        # JSON/LRC 必须按调用方原文写入，不能扫描或改写其中的类 Markdown 字符串。
         migrated = []
         if target.suffix.lower() == ".md":
             new_content, migrated = _migrate_session_images_in_md(new_content, root, sid, rel)
@@ -606,8 +606,8 @@ def write_file_content(path: str, content: str) -> str:
     """向当前会话资产目录下的文件写入内容（覆盖原有内容）。
     path：文件的**完整相对路径**（如 "docs/notes.md"）。若覆盖已打开的文件，
       必须使用 get_current_asset_file 返回的 path 字段，不要只传文件名。
-      文件扩展名支持 .md（非 .json 路径沿用 .md 自动补全/替换规则）与 .json（原样保留）。
-      content 分别为 Markdown 或 JSON 文本；JSON 不做格式化、图片扫描或内容转换。
+      文件扩展名支持 .md（非 .json/.lrc 路径沿用 .md 自动补全/替换规则）与 .json/.lrc（原样保留）。
+      content 分别为 Markdown、JSON 或 LRC 文本；JSON/LRC 不做格式化、图片扫描或内容转换。
     文件不存在时自动创建；父目录不存在时自动创建。
     本工具为**覆盖**语义，第二次调用会冲掉第一次内容；写长文档请改用
     「先 create_file 写首段，再逐段 append_file_content 追加」，切勿重复调用本工具追加。
@@ -622,8 +622,8 @@ def append_file_content(path: str, content: str) -> str:
     """在当前会话资产目录下的**文件末尾追加**内容（不覆盖原有内容）。
     path：文件的**完整相对路径**（如 "docs/notes.md"）。若追加到已打开的文件，
       必须使用 get_current_asset_file 返回的 path 字段，不要只传文件名。
-      文件扩展名支持 .md（非 .json 路径沿用 .md 自动补全/替换规则）与 .json（原样保留）。
-      content 分别为 Markdown 或 JSON 文本；JSON 不做格式化、图片扫描或内容转换。
+      文件扩展名支持 .md（非 .json/.lrc 路径沿用 .md 自动补全/替换规则）与 .json/.lrc（原样保留）。
+      content 分别为 Markdown、JSON 或 LRC 文本；JSON/LRC 不做格式化、图片扫描或内容转换。
     文件或父目录不存在时自动创建。与 write_file_content 的覆盖写入互补：
     写长文档时用「先 create_file 写首段，再用本工具逐段追加」，禁止用省略标记代替正文。
     写入位置由系统自动判断：若目标存在**未保存内容**（编辑中，或面板已关闭但改动尚未存档），
@@ -1581,7 +1581,7 @@ def _save_asset_to_disk(sid, path):
     Markdown 落盘前迁移编辑态内存中引用的 SessionFiles 临时图片到资产目录。
     若内容由 LLM 写入（_write_asset_file 已迁移），此处为幂等的二次校验；
     若内容来自前端编辑器（用户粘贴了含临时图片引用的文本），此处完成迁移。
-    JSON 不做 Markdown 图片处理，直接保存 dirty 缓存原文。
+    JSON/LRC 不做 Markdown 图片处理，直接保存 dirty 缓存原文。
     """
     dirty = editor_state.get_dirty(sid, path)
     assets_root = _get_assets_root()
@@ -1593,7 +1593,7 @@ def _save_asset_to_disk(sid, path):
         migrated_content = _localize_md_image_refs(migrated_content, assets_root, path)
         res = editor_state.save(sid, path, content=migrated_content)
     else:
-        # JSON 与其他非 Markdown 文本直接保存缓存原文，不执行 Markdown 图片处理。
+        # JSON/LRC 与其他非 Markdown 文本直接保存缓存原文，不执行 Markdown 图片处理。
         res = editor_state.save(sid, path)
     if isinstance(res, dict):
         # 暴露本次落盘自动转存的图片数量，供真实性校验识别「图片保存」已发生

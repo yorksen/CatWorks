@@ -1,4 +1,4 @@
-// ===== 资产 .md / .json 文件就地编辑 =====
+// ===== 资产 .md / .json / .lrc 文件就地编辑 =====
 // 面板上下文：main = 普通模式主面板（#docView）；editor = 可视化编辑模式的独立编辑面板（#editorPanel）。
 // 同一时刻只有一个资产文件处于打开/编辑态，故 docEditor/docEditorHl/mdToolbar/docPreviewPane
 // 仍保持唯一 ID，通过 DOC_VIEWS[ctx] 解析各自的面板容器与按钮。
@@ -14,8 +14,10 @@ const DOC_VIEWS = {
 };
 function _dvEl(ctx, key) { const v = DOC_VIEWS[ctx]; return v ? document.getElementById(v[key]) : null; }
 function _isMarkdownDoc(doc) { return !!doc && /\.md$/i.test(doc.relPath || ''); }
+function _isLrcDoc(doc) { return !!doc && /\.lrc$/i.test(doc.relPath || ''); }
+function _isPlainTextDoc(doc) { return !!doc && /\.(json|lrc)$/i.test(doc.relPath || ''); }
 
-// _docEdit 非空表示当前打开的资产 md/json 可编辑：
+// _docEdit 非空表示当前打开的资产 md/json/lrc 可编辑：
 // {ctx, sid, relPath, rawMd, baseMd, editing}
 //   rawMd：编辑框的当前内容（进入编辑态时的初始文本）
 //   baseMd：已提交基线（磁盘内容）。用于判断编辑框是否产生「未保存改动」，与 rawMd 分开——
@@ -267,7 +269,7 @@ const _MD_TOOLBAR_HTML =
   _mdTbBtn('image', '插入图片（上传到资产并插入引用）', _MD_SVG.image) +
   '</div>';
 
-// JSON 等非 Markdown 文件使用简化工具条：仅保存、撤销、重做，不提供格式化或预览。
+// JSON/LRC 等非 Markdown 文件使用简化工具条：仅保存、撤销、重做，不提供格式化或预览。
 const _PLAIN_TOOLBAR_HTML =
   '<div class="md-toolbar" id="mdToolbar">' +
   _mdTbBtn('save', '保存到磁盘 (⌘S / Ctrl+S，不退出编辑)', _MD_SVG.save) +
@@ -884,7 +886,7 @@ function _docEditorKeydown(e) {
     _mdApplyCmd('save');
     return;
   }
-  // Markdown 格式化快捷键仅对 .md 生效；JSON 只保留保存与撤销/重做。
+  // Markdown 格式化快捷键仅对 .md 生效；JSON/LRC 只保留保存与撤销/重做。
   if (_isMarkdownDoc(_docEdit)) {
     // 格式化快捷键：Ctrl/⌘ + B/I/U/E/T 统一双端兼容
     if (mod && !e.altKey && !e.shiftKey && k === 'b') { e.preventDefault(); _mdApplyCmd('bold'); return; }
@@ -1579,8 +1581,8 @@ async function openAssetDocView(relPath, opts = {}) {
     // 显示为破图，需重新渲染（如编辑→完成）才恢复正常。
     _assetView = { ctx, sid, relPath };
     _renderAssetContent(ctx, md);
-    // 资产中的 .md / .json 提供就地编辑；JSON 使用简化工具条且无预览。
-    if (/\.(md|json)$/i.test(relPath)) {
+    // 资产中的 .md / .json / .lrc 提供就地编辑；JSON/LRC 使用简化工具条且无预览。
+    if (/\.(md|json|lrc)$/i.test(relPath)) {
       const hasUnsaved = (dirty !== null && dirty !== undefined);
       // baseMd 取磁盘内容（已提交基线），rawMd 取实际显示内容（有未保存内容时为未保存内容）。
       // 二者分开，保证重开含未保存内容的文件后「直接返回」仍被判定为未保存，不被误清除。
@@ -1588,7 +1590,9 @@ async function openAssetDocView(relPath, opts = {}) {
       const eb = _dvEl(ctx, 'editBtn');
       if (eb) {
         eb.style.display = ''; eb.textContent = '编辑'; eb.classList.remove('primary'); eb.disabled = false;
-        eb.title = _isMarkdownDoc(_docEdit) ? '编辑 Markdown 源码' : '编辑 JSON 源码';
+        eb.title = _isMarkdownDoc(_docEdit)
+          ? '编辑 Markdown 源码'
+          : (_isLrcDoc(_docEdit) ? '编辑 LRC 源码' : '编辑 JSON 源码');
       }
       if (hasUnsaved) {
         markDirty(sid, relPath, md);

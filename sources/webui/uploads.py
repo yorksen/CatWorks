@@ -147,7 +147,7 @@ def _parse_pinned_files(data):
 
 
 # 临时上下文文件（外部拖入/选择，不入库不建索引）的限制
-CONTEXT_EXTENSIONS = {".md", ".txt", ".doc", ".docx", ".pdf", ".json"}
+CONTEXT_EXTENSIONS = {".md", ".txt", ".doc", ".docx", ".pdf", ".json", ".lrc"}
 CONTEXT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024   # 单文件上传大小上限 20MB
 CONTEXT_MAX_TEXT_CHARS = 20000                # 单篇解析文本回传上限
 CONTEXT_MAX_DOCS = 20
@@ -888,15 +888,15 @@ def _extract_context_file_text(name, payload, work_dir, progress=None, should_st
 
     suffix = Path(name).suffix.lower()
     _ckpt(15)   # A：文件字节读取完成（payload 已随请求体读入内存）
-    if suffix in (".md", ".txt", ".json"):
+    if suffix in (".md", ".txt", ".json", ".lrc"):
         if suffix == ".md":
             text = payload.decode("utf-8", errors="replace")
         else:
-            # .txt/.json 无图片、无表格：识别编码并归一化换行后按 md 文本处理
+            # .txt/.json/.lrc 无图片、无表格：识别编码并归一化换行后按 md 文本处理
             text = txt_to_md.convert_txt_to_md(payload)
         _ckpt(30)   # B：格式识别完成（纯文本无需转换）
-        # JSON 是结构化文本，翻译会改写键值，故只在 .txt 上做非中文附译
-        if translate and suffix != ".json":
+        # JSON 是结构化文本，LRC 是时间轴歌词，翻译会改写键值/时间标签，故只对 .txt 附译
+        if translate and suffix not in (".json", ".lrc"):
             text = word_to_md.translate_markdown(text)
         _ckpt(50)   # C：正文转换（含非中文附译）完成
         _ckpt(70)   # D：后处理与拼接完成
@@ -1181,14 +1181,17 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False,
                                        "rel": rel or target.name})
                 if rel:
                     batch_files[rel] = target
-            elif suffix == ".json":
-                # JSON 资产：校验为合法 UTF-8 JSON 后按原文写入（不转 md），
-                # 保证 MTV 等流程可按 .json 相对路径直接读取
+            elif suffix in (".json", ".lrc"):
+                # JSON/LRC 资产：JSON 校验为合法 UTF-8 JSON，LRC 校验为可解码 UTF-8 文本；
+                # 两者均按原文写入（不转 md、不解析），保证 MTV 等流程按相对路径直接读取
+                is_json = suffix == ".json"
                 try:
-                    json.loads(data.decode("utf-8-sig"))
+                    text = data.decode("utf-8-sig")
+                    if is_json:
+                        json.loads(text)
                 except (UnicodeDecodeError, ValueError) as e:
-                    skipped.append({"name": member,
-                                    "reason": f"JSON 文件格式不合法：{e}"})
+                    label = "JSON 文件格式不合法" if is_json else "LRC 文件不是合法 UTF-8 文本"
+                    skipped.append({"name": member, "reason": f"{label}：{e}"})
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_bytes(target, data)

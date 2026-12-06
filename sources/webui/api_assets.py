@@ -64,7 +64,7 @@ def _read_asset_content(path, suffix):
     """读取会话资产文件的文本内容。
 
     支持：.md 直接读；.docx/.doc 用 doc_to_md 转 md；.pdf 用 pdf_to_md 抽文本。
-    其它后缀（.txt、.json 等可读纯文本）回退到 read_text；完全不可读的二进制则抛异常。
+    其它后缀（.txt、.json、.lrc 等可读纯文本）回退到 read_text；完全不可读的二进制则抛异常。
     该接口不写盘，纯读取转换结果返回。
     """
     if suffix == ".md":
@@ -819,13 +819,18 @@ class AssetsApiMixin:
                                 _emit({"type": "file_result", "task_id": task_id,
                                        "name": fname, "ok": True,
                                        "path": rel_out})
-                        elif suffix == ".json":
-                            # JSON 资产：校验为合法 UTF-8 JSON 后按原文落盘（不转 md），
-                            # 供 MTV 等流程直接按 .json 相对路径读取
+                        elif suffix in (".json", ".lrc"):
+                            # JSON/LRC 资产：JSON 校验语法，LRC 校验 UTF-8 文本；
+                            # 两者均按原文落盘（不转 md、不解析），供 MTV 等流程直接读取
+                            is_json = suffix == ".json"
                             try:
-                                json.loads(data.decode("utf-8-sig"))
+                                text = data.decode("utf-8-sig")
+                                if is_json:
+                                    json.loads(text)
                             except (UnicodeDecodeError, ValueError) as e:
-                                reason = f"JSON 文件格式不合法：{e}"
+                                label = ("JSON 文件格式不合法" if is_json
+                                         else "LRC 文件不是合法 UTF-8 文本")
+                                reason = f"{label}：{e}"
                                 skipped.append({"name": fname, "reason": reason})
                                 _emit({"type": "progress", "task_id": task_id,
                                        "pct": round(base + share)})
