@@ -51,7 +51,7 @@ from .uploads import (
 
 # 资产上传安全限制（模块级常量，便于测试 monkeypatch）
 ASSET_MAX_UPLOAD_BYTES = 100 * 1024 * 1024   # 单文件 100MB
-ASSET_MAX_FILES = 50                         # 单次最多 50 个文件
+ASSET_MAX_FILES = 10000                      # 单次最多 10000 个文件
 
 # 资产上传「按文件取消」预登记：删除上传占位行的取消请求，可能先于上传 handler
 # 读完 multipart body（此时 task 尚未注册）到达本地服务，先按 task_id 记下来，
