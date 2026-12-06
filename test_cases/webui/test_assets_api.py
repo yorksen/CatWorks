@@ -1158,6 +1158,62 @@ def test_download_md_multi_zip(assets_api_env):
         assert set(zf.namelist()) >= {"a.md", "b.md"}
 
 
+def test_download_json_single_preserves_original_bytes(assets_api_env):
+    """单个 JSON 直接下载：文件名、扩展名与原始字节均不变。"""
+    root, Handler = assets_api_env
+    raw = b'{\r\n  "text": "\\u4f60\\u597d",\r\n  "items": [1, 2]\r\n}\r\n'
+    (root / "segments.json").write_bytes(raw)
+    h = Handler()
+    _post(h, "download", {"paths": ["segments.json"], "format": "md"})
+    payload, name, _ctype = h.downloads[-1]
+    assert name == "segments.json"
+    assert payload == raw
+
+
+def test_download_json_multi_zip_preserves_original_bytes(assets_api_env):
+    """多个 JSON 原样打入 ZIP，不转 Markdown，也不格式化 JSON。"""
+    root, Handler = assets_api_env
+    raws = {"a.json": b'{"a":1}', "sub/b.JSON": b'{\r\n  "b": 2\r\n}'}
+    for rel, raw in raws.items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+    h = Handler()
+    _post(h, "download", {"paths": list(raws), "format": "md"})
+    payload, name, ctype = h.downloads[-1]
+    assert name.endswith(".zip") and ctype == "application/zip"
+    with zipfile.ZipFile(BytesIO(payload)) as zf:
+        for rel, raw in raws.items():
+            assert zf.read(rel) == raw
+
+
+@pytest.mark.parametrize("paths", [["cfg/a.json", "note.md"], ["bundle"]])
+def test_download_json_mixed_or_directory_zip_preserves_bytes(assets_api_env, paths):
+    """混合类型或目录下载沿用通用 ZIP 流程，其中 JSON 成员保持原字节。"""
+    root, Handler = assets_api_env
+    json_raw = b'{"markdown_like":"![x](images/x.png)",\r\n"n":1}'
+    for rel, raw in (
+        ("cfg/a.json", json_raw),
+        ("note.md", b"# note"),
+        ("bundle/nested/data.json", json_raw),
+        ("bundle/picture.png", b"PNG-BYTES"),
+    ):
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+    h = Handler()
+    _post(h, "download", {"paths": paths, "format": "md"})
+    payload, name, ctype = h.downloads[-1]
+    assert name.endswith(".zip") and ctype == "application/zip"
+    expected = "cfg/a.json" if "note.md" in paths else "bundle/nested/data.json"
+    with zipfile.ZipFile(BytesIO(payload)) as zf:
+        assert zf.read(expected) == json_raw
+        if "note.md" in paths:
+            assert zf.read("note.md") == b"# note"
+        else:
+            assert zf.read("bundle/picture.png") == b"PNG-BYTES"
+
+
 def test_download_docx_md_texts_override(assets_api_env, monkeypatch):
     """md_texts 覆盖注入：下载 docx 时使用前端预渲染的 md 文本而非磁盘原文。"""
     root, Handler = assets_api_env

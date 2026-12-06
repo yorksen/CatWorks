@@ -39,16 +39,41 @@ def _write(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
-def test_ensure_copies_missing_without_overwrite(dirs):
+def test_ensure_copies_missing_and_skips_identical(dirs):
+    """缺失的内置模板直接播种；与种子一致的副本不动、不产生备份。"""
     seed, user = dirs
     _write(seed / "a.json", _tpl("a"))
     _write(seed / "b.json", _tpl("b"))
     user.mkdir()
+    (user / "a.json").write_bytes((seed / "a.json").read_bytes())
+
+    assert ct.ensure_builtin_templates() is True
+    assert (user / "a.json").read_bytes() == (seed / "a.json").read_bytes()
+    assert (user / "b.json").is_file()
+    assert not (user / "backup").exists()
+
+
+def test_ensure_upgrades_changed_builtin_with_backup(dirs):
+    """应用升级后内置模板内容变化：旧副本备份到 backup/ 并覆盖为新版。
+
+    回归：旧版 minimax_h3_video_mtv_ref2v 无 guide_image 能力，只播种缺失会让
+    老工作区永久停留在旧模板，段间首帧锚定静默降级为参考图软约束。
+    """
+    seed, user = dirs
+    _write(seed / "a.json", _tpl("a", guide_image={"load_node": "202"}))
+    user.mkdir()
     (user / "a.json").write_text('{"custom": true}', encoding="utf-8")
 
     assert ct.ensure_builtin_templates() is True
-    assert (user / "a.json").read_text(encoding="utf-8") == '{"custom": true}'
-    assert (user / "b.json").is_file()
+    # 已升级为新版（含 guide_image 能力）
+    assert json.loads((user / "a.json").read_text(encoding="utf-8"))["guide_image"]
+    # 旧副本完整保留在 backup/，且备份目录不进入模板列表
+    assert (user / "backup" / "a.json").read_text(encoding="utf-8") == '{"custom": true}'
+    assert {t["id"] for t in ct.list_templates()} == {"a"}
+    # 幂等：再次运行内容一致，不再覆盖也不刷新备份
+    (user / "backup" / "a.json").write_text('{"keep": 1}', encoding="utf-8")
+    assert ct.ensure_builtin_templates() is True
+    assert (user / "backup" / "a.json").read_text(encoding="utf-8") == '{"keep": 1}'
 
 
 def test_list_only_reads_user_dir_and_marks_source(dirs):

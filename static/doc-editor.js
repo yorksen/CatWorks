@@ -1,4 +1,4 @@
-// ===== 资产 .md 文件就地编辑（仅资产列表中的 .md 支持） =====
+// ===== 资产 .md / .json 文件就地编辑 =====
 // 面板上下文：main = 普通模式主面板（#docView）；editor = 可视化编辑模式的独立编辑面板（#editorPanel）。
 // 同一时刻只有一个资产文件处于打开/编辑态，故 docEditor/docEditorHl/mdToolbar/docPreviewPane
 // 仍保持唯一 ID，通过 DOC_VIEWS[ctx] 解析各自的面板容器与按钮。
@@ -13,8 +13,9 @@ const DOC_VIEWS = {
             ttsBtn: 'btnEditorTts' },
 };
 function _dvEl(ctx, key) { const v = DOC_VIEWS[ctx]; return v ? document.getElementById(v[key]) : null; }
+function _isMarkdownDoc(doc) { return !!doc && /\.md$/i.test(doc.relPath || ''); }
 
-// _docEdit 非空表示当前打开的资产 md 可编辑：
+// _docEdit 非空表示当前打开的资产 md/json 可编辑：
 // {ctx, sid, relPath, rawMd, baseMd, editing}
 //   rawMd：编辑框的当前内容（进入编辑态时的初始文本）
 //   baseMd：已提交基线（磁盘内容）。用于判断编辑框是否产生「未保存改动」，与 rawMd 分开——
@@ -159,7 +160,14 @@ function _highlightMdSource(src) {
   return out;
 }
 
-// ===== md 编辑工具条（Word 风格）与撤销/重做 =====
+// 非 Markdown 文本不做 Markdown 语法着色，仅转义并保留逻辑行，避免高亮层改变排版。
+function _highlightPlainSource(src) {
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(src).replace(/\r\n?/g, '\n').split('\n')
+    .map(line => '<div>' + (esc(line) || '&#8203;') + '</div>').join('');
+}
+
+// ===== 文本编辑工具条（Word 风格）与撤销/重做 =====
 // 高亮层与透明 textarea 的每行可用宽度必须一致：textarea 出现纵向滚动条时会占掉内容
 // 宽度（Windows 经典滚动条 / 全局自定义 8px 滚动条），而绝对定位的高亮层没有滚动条，
 // 两层换行点逐行错开并累积成「光标领先可见文字若干字符」（Windows 明显，macOS 覆盖式
@@ -186,7 +194,8 @@ function _syncDocEditorHl() {
     const box = ta.parentElement;
     box.style.setProperty('--doc-gutter-w', gutterW + 'px');
   }
-  hl.innerHTML = _highlightMdSource(ta.value);
+  hl.innerHTML = _isMarkdownDoc(_docEdit)
+    ? _highlightMdSource(ta.value) : _highlightPlainSource(ta.value);
   if (gutter) {
     // 一个逻辑行可能因软换行占多个视觉行，行号行高必须跟随对应高亮行，
     // 否则长行之后的行号会逐行上移。先集中测量，再统一写入，避免读写交错触发布局抖动。
@@ -256,6 +265,15 @@ const _MD_TOOLBAR_HTML =
   _mdTbBtn('hr', '行分隔符 (⌥⌘S)', _MD_SVG.hr) +
   _mdTbSep() +
   _mdTbBtn('image', '插入图片（上传到资产并插入引用）', _MD_SVG.image) +
+  '</div>';
+
+// JSON 等非 Markdown 文件使用简化工具条：仅保存、撤销、重做，不提供格式化或预览。
+const _PLAIN_TOOLBAR_HTML =
+  '<div class="md-toolbar" id="mdToolbar">' +
+  _mdTbBtn('save', '保存到磁盘 (⌘S / Ctrl+S，不退出编辑)', _MD_SVG.save) +
+  _mdTbSep() +
+  _mdTbBtn('undo', '撤销 (⌘Z)', _MD_SVG.undo) +
+  _mdTbBtn('redo', '重做 (⇧⌘Z)', _MD_SVG.redo) +
   '</div>';
 
 // 撤销/重做历史栈：textarea 的 value 被程序化改写后原生 undo 会失效，故自行维护
@@ -666,7 +684,7 @@ function _assetPathRelFromDoc(targetRel, docDir) {
 }
 
 function _canInsertInto(ctx) {
-  if (!_docEdit || !_docEdit.editing || _docEdit.ctx !== ctx) return false;
+  if (!_docEdit || !_docEdit.editing || _docEdit.ctx !== ctx || !_isMarkdownDoc(_docEdit)) return false;
   const content = _dvEl(ctx, 'content');
   return !!content && !content.classList.contains('previewing');
 }
@@ -866,22 +884,25 @@ function _docEditorKeydown(e) {
     _mdApplyCmd('save');
     return;
   }
-  // 格式化快捷键：Ctrl/⌘ + B/I/U/E/T 统一双端兼容
-  if (mod && !e.altKey && !e.shiftKey && k === 'b') { e.preventDefault(); _mdApplyCmd('bold'); return; }
-  if (mod && !e.altKey && !e.shiftKey && k === 'i') { e.preventDefault(); _mdApplyCmd('italic'); return; }
-  if (mod && !e.altKey && !e.shiftKey && k === 'u') { e.preventDefault(); _mdApplyCmd('underline'); return; }
-  if (mod && e.shiftKey && !e.altKey && k === 'e') { e.preventDefault(); _mdApplyCmd('strike'); return; }
-  if (mod && !e.altKey && !e.shiftKey && k === 't') { e.preventDefault(); _mdApplyCmd('table'); return; }
-  if (mod && e.shiftKey && !e.altKey && k === 't') { e.preventDefault(); _mdApplyCmd('task'); return; }
-  // 列表快捷键：Ctrl/⌘+Shift+L（无序）/ Ctrl/⌘+Shift+O（有序）
-  // 刻意避开 U（已被 underline 占用），L=List、O=Ordered 语义清晰，
-  // Mac 上 Cmd+Shift+L/O 均不触发 Safari 系统快捷键
-  if (mod && e.shiftKey && !e.altKey && k === 'l') { e.preventDefault(); _mdApplyCmd('ul'); return; }
-  if (mod && e.shiftKey && !e.altKey && k === 'o') { e.preventDefault(); _mdApplyCmd('ol'); return; }
-  // 标题快捷键：Ctrl/⌘ + 1~6；Mac 下 Cmd+1 是 Safari 切换标签页，但 textarea 内不会触发
-  if (mod && !e.altKey && k >= '1' && k <= '6') { e.preventDefault(); _mdApplyCmd('h' + k); return; }
-  if (mod && !e.altKey && !e.shiftKey && k === '0') { e.preventDefault(); _mdApplyCmd('para'); return; }
-  if (mod && e.altKey && !e.shiftKey && k === 's') { e.preventDefault(); _mdApplyCmd('hr'); return; }
+  // Markdown 格式化快捷键仅对 .md 生效；JSON 只保留保存与撤销/重做。
+  if (_isMarkdownDoc(_docEdit)) {
+    // 格式化快捷键：Ctrl/⌘ + B/I/U/E/T 统一双端兼容
+    if (mod && !e.altKey && !e.shiftKey && k === 'b') { e.preventDefault(); _mdApplyCmd('bold'); return; }
+    if (mod && !e.altKey && !e.shiftKey && k === 'i') { e.preventDefault(); _mdApplyCmd('italic'); return; }
+    if (mod && !e.altKey && !e.shiftKey && k === 'u') { e.preventDefault(); _mdApplyCmd('underline'); return; }
+    if (mod && e.shiftKey && !e.altKey && k === 'e') { e.preventDefault(); _mdApplyCmd('strike'); return; }
+    if (mod && !e.altKey && !e.shiftKey && k === 't') { e.preventDefault(); _mdApplyCmd('table'); return; }
+    if (mod && e.shiftKey && !e.altKey && k === 't') { e.preventDefault(); _mdApplyCmd('task'); return; }
+    // 列表快捷键：Ctrl/⌘+Shift+L（无序）/ Ctrl/⌘+Shift+O（有序）
+    // 刻意避开 U（已被 underline 占用），L=List、O=Ordered 语义清晰，
+    // Mac 上 Cmd+Shift+L/O 均不触发 Safari 系统快捷键
+    if (mod && e.shiftKey && !e.altKey && k === 'l') { e.preventDefault(); _mdApplyCmd('ul'); return; }
+    if (mod && e.shiftKey && !e.altKey && k === 'o') { e.preventDefault(); _mdApplyCmd('ol'); return; }
+    // 标题快捷键：Ctrl/⌘ + 1~6；Mac 下 Cmd+1 是 Safari 切换标签页，但 textarea 内不会触发
+    if (mod && !e.altKey && k >= '1' && k <= '6') { e.preventDefault(); _mdApplyCmd('h' + k); return; }
+    if (mod && !e.altKey && !e.shiftKey && k === '0') { e.preventDefault(); _mdApplyCmd('para'); return; }
+    if (mod && e.altKey && !e.shiftKey && k === 's') { e.preventDefault(); _mdApplyCmd('hr'); return; }
+  }
   // Tab 键插入 4 空格而非移焦
   if (e.key === 'Tab') {
     e.preventDefault();
@@ -893,7 +914,7 @@ function _docEditorKeydown(e) {
   }
 }
 
-// 进入编辑态：工具条 + 透明 textarea 叠加高亮层，展示带语法着色的 md 源码
+// 进入编辑态：工具条 + 透明 textarea 叠加高亮层，展示 md/json 源码
 // preserveHist：面板迁移（普通模式 ⇄ 协作模式）重开同一文件时保留撤销/重做历史，
 // 否则清空。仅当历史栈确属该文件且末尾内容与重开内容一致时才保留（内容可能被
 // 外部改写时不得沿用旧历史），因此模式切换时撤销按钮不会因重建编辑框变灰。
@@ -905,9 +926,10 @@ function _enterDocEdit(preserveHist) {
   if (!content) return;
   const editBtn = _dvEl(ctx, 'editBtn');
   const previewBtn = _dvEl(ctx, 'previewBtn');
+  const isMd = _isMarkdownDoc(_docEdit);
   content.className = 'doc-editor-wrap';
   content.innerHTML =
-    _MD_TOOLBAR_HTML +
+    (isMd ? _MD_TOOLBAR_HTML : _PLAIN_TOOLBAR_HTML) +
     '<div class="hl-box">' +
     '<div class="doc-gutter" aria-hidden="true"><div class="doc-gutter-inner" id="docGutterInner"></div></div>' +
     '<pre class="hl-backdrop" aria-hidden="true"><code id="docEditorHl"></code></pre>' +
@@ -960,7 +982,7 @@ function _enterDocEdit(preserveHist) {
     cancelBtn.style.display = 'inline-flex';
     cancelBtn.disabled = false;
   }
-  previewBtn.style.display = 'inline-flex';
+  previewBtn.style.display = isMd ? 'inline-flex' : 'none';
   previewBtn.classList.remove('pressed');
   previewBtn.setAttribute('aria-pressed', 'false');
   // 通知后端进入编辑态（外部变更按编辑态规则处理）
@@ -1186,7 +1208,7 @@ function _resetDocPreview(ctx) {
 
 // 切换指定面板的预览态（按钮点击与 ⌘P / Ctrl+P 快捷键共用）
 function _toggleDocPreview(ctx) {
-  if (!_docEdit || _docEdit.ctx !== ctx || !_docEdit.editing) return;
+  if (!_docEdit || _docEdit.ctx !== ctx || !_docEdit.editing || !_isMarkdownDoc(_docEdit)) return;
   const btn = _dvEl(ctx, 'previewBtn');
   if (!btn) return;
   _setDocPreview(!btn.classList.contains('pressed'));
@@ -1206,7 +1228,7 @@ _bindDocPreviewBtn('editor');
 // 浏览器下 preventDefault 阻止打印对话框；封装层无该菜单绑定，且 WebView2 在非调试
 // 模式的 AreBrowserAcceleratorKeysEnabled=False（pywebview 默认），按键直达页面。
 function _docPreviewKeydown(e, ctx) {
-  if (!_docEdit || !_docEdit.editing || _docEdit.ctx !== ctx) return;
+  if (!_docEdit || !_docEdit.editing || _docEdit.ctx !== ctx || !_isMarkdownDoc(_docEdit)) return;
   const k = (e.key || '').toLowerCase();
   if (!_modKey(e) || e.shiftKey || e.altKey || k !== 'p') return;
   e.preventDefault();
@@ -1557,21 +1579,24 @@ async function openAssetDocView(relPath, opts = {}) {
     // 显示为破图，需重新渲染（如编辑→完成）才恢复正常。
     _assetView = { ctx, sid, relPath };
     _renderAssetContent(ctx, md);
-    // 仅资产中的 .md 文件提供就地编辑
-    if (relPath.toLowerCase().endsWith('.md')) {
+    // 资产中的 .md / .json 提供就地编辑；JSON 使用简化工具条且无预览。
+    if (/\.(md|json)$/i.test(relPath)) {
       const hasUnsaved = (dirty !== null && dirty !== undefined);
       // baseMd 取磁盘内容（已提交基线），rawMd 取实际显示内容（有未保存内容时为未保存内容）。
       // 二者分开，保证重开含未保存内容的文件后「直接返回」仍被判定为未保存，不被误清除。
       _docEdit = { ctx, sid, relPath, rawMd: md, baseMd: (data.md || ''), editing: false };
       const eb = _dvEl(ctx, 'editBtn');
-      if (eb) { eb.style.display = ''; eb.textContent = '编辑'; eb.classList.remove('primary'); eb.disabled = false; }
+      if (eb) {
+        eb.style.display = ''; eb.textContent = '编辑'; eb.classList.remove('primary'); eb.disabled = false;
+        eb.title = _isMarkdownDoc(_docEdit) ? '编辑 Markdown 源码' : '编辑 JSON 源码';
+      }
       if (hasUnsaved) {
         markDirty(sid, relPath, md);
         // 该文件有未保存内容：直接进入编辑态，省去用户手动点"编辑"按钮
         _enterDocEdit(opts.preserveHist);
       }
     }
-    // 非 .md（或本次未进入编辑态）：按当前面板比例应用缩放并恢复按钮常显
+    // 非可编辑文本（或本次未进入编辑态）：按当前面板比例应用缩放并恢复按钮常显
     _applyDocZoom(ctx);
     _syncDocZoomVisibility(ctx);
     onAssetOpened(sid, ctx, relPath);

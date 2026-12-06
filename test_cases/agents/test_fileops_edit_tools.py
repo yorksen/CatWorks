@@ -322,3 +322,49 @@ def test_insert_records_file_ops_flag(agent):
     ra._reset_file_ops_ctx()
     tf.insert_after.func("note.md", anchor="a", content="b")
     assert ra._file_ops_flagged() is True
+
+
+# ------------------------- JSON 协同编辑 -------------------------
+
+def test_json_write_editing_state_uses_memory_and_save_preserves_text(
+        agent, editor_state_module, monkeypatch):
+    """JSON 编辑态写入只更新 dirty/pending；存档原文落盘且不改变 .json 路径。"""
+    _ra, root = agent
+    original = '{"version": 1}\n'
+    updated = ('{\n  "text": "![图](images/missing.png)",\n'
+               '  "url": "/api/session_ext_image?sid=s-edit&key=x.png"\n}\n')
+    p = _write(agent, "segments.json", original)
+    _set_editing(editor_state_module, "segments.json", p)
+
+    def markdown_processing_forbidden(*_args, **_kwargs):
+        raise AssertionError("JSON 不应执行 Markdown 图片处理")
+
+    monkeypatch.setattr(tf, "_migrate_session_images_in_md", markdown_processing_forbidden)
+    monkeypatch.setattr(tf, "_localize_md_image_refs", markdown_processing_forbidden)
+    monkeypatch.setattr(tf, "_image_missing_hint", markdown_processing_forbidden)
+
+    msg = tf.write_file_content.func("segments.json", updated)
+    assert "未保存" in msg
+    assert p.read_text(encoding="utf-8") == original
+    assert editor_state_module.get_dirty(SID, "segments.json") == updated
+    assert editor_state_module.EditorState._pending.get(SID) == {
+        "path": "segments.json", "content": updated}
+    assert not (root / "segments.md").exists()
+
+    result = tf.save_asset_file.func("segments.json")
+    assert '"success": true' in result and '"saved": true' in result
+    assert p.read_text(encoding="utf-8") == updated
+    assert editor_state_module.get_dirty(SID, "segments.json") is None
+    assert not (root / "segments.md").exists()
+
+
+def test_json_replace_text_editing_state_uses_memory_only(agent, editor_state_module):
+    """局部编辑同样识别 .json 后缀，并复用编辑缓存而非直接写磁盘。"""
+    _ra, root = agent
+    p = _write(agent, "config.json", '{"enabled": false}\n')
+    _set_editing(editor_state_module, "config.json", p)
+    msg = tf.replace_text.func("config.json", old="false", new="true")
+    assert "未保存" in msg
+    assert p.read_text(encoding="utf-8") == '{"enabled": false}\n'
+    assert editor_state_module.get_dirty(SID, "config.json") == '{"enabled": true}\n'
+    assert not (root / "config.md").exists()

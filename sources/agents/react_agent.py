@@ -1454,6 +1454,13 @@ _CLAIM_PATTERNS = {
 #   - save_asset_file / save_current_edit_file 的 JSON 字段 migrated_images > 0
 _IMAGE_SAVED_RE = re.compile(r"已自动转存\s*\d+\s*张图片|\"migrated_images\"\s*:\s*[1-9]\d*")
 
+# 生成/抽取类工具把产物落盘到资产目录时，输出带「已保存到资产」或「（资产）」标记。
+# 这确实新建了文件：agent 如实说「视频已生成并保存到资产目录」「尾帧已保存到衔接帧目录」
+# 属于有依据的文件落盘声明，需同记 file 域；否则本轮没有其它文件写工具时会被误判成
+# 「没有检测到文件/目录操作」而整段替换（红瞳会话 seg_002 场景）。
+# 只对写工具/媒体工具生效：read_file 等只读工具读到的文本里可能含同样字样，不能据此授信。
+_ASSET_SAVED_RE = re.compile(r"已保存到资产|（资产）")
+
 
 def _tool_result_failed(out: str) -> bool:
     """判断工具输出是否为失败（与前端 toolTraceSummary 的判定保持一致）。"""
@@ -1488,6 +1495,9 @@ def _record_tool_result(ok_domains: set, failed: dict, name: str, output: str) -
         # 仅在成功时记账：失败结果不会触发转存，不应授信。
         if _IMAGE_SAVED_RE.search(out):
             ok_domains.add("image")
+        # 产物落盘资产目录 = 新建了文件，file 域同样记成功
+        if (domain or name in _TOOL_ARTIFACT_DOMAINS) and _ASSET_SAVED_RE.search(out):
+            ok_domains.add("file")
 
 
 def _ledger_from_messages(messages) -> tuple:
@@ -1882,6 +1892,7 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                                             if k in ("prompt", "duration", "resolution", "ratio",
                                                      "path", "source_video", "name",
                                                      "first_frame", "last_frame",
+                                                     "first_guide_image",
                                                      "references", "audio_url")}
                     elif name == "patch_file":
                         # 批量编辑：前端展开后可逐条查看 op 类型与具体改动

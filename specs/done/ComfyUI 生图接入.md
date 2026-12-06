@@ -128,7 +128,7 @@
 - 运行期**只读取 `Workspace/comfy_templates/`**；`RESOURCE_DIR` 仅由
   `ensure_builtin_templates()` 与 `reset_builtin_template()` 使用。
 
-#### 3.2 首次启动：把内置模板播种到唯一目录
+#### 3.2 启动：内置模板播种与升级
 
 - 应用启动（或首次访问模板）时调用 `ensure_builtin_templates()`：
   遍历 `RESOURCE_DIR/sources/imggen/comfy_templates/`，把 **Workspace 中不存在的**
@@ -136,18 +136,23 @@
 - 启动钩子：`launcher.main()` 在 Workspace 骨架创建后调用一次
   `ensure_builtin_templates()`；失败只记录日志，不阻塞应用启动。
   模板列表接口在返回前也会再 ensure 一次，覆盖旧版本 Workspace 的情况。
-- 已存在的同名文件**不覆盖**：用户手工改过或旧版本留下的文件保持原样；
-  需要恢复时用「还原」从应用资源重新播种。
+- 已存在且内容与随应用分发的种子**一致**的同名文件跳过，不重复复制。
+- 已存在但内容**不一致**的同名内置模板（旧版本残留或用户手工改过）：先把旧副本
+  备份到 `Workspace/comfy_templates/backup/`，再覆盖为新版；备份失败则不覆盖。
+  否则应用升级带来的模板新能力（如 MTV 模板的 `guide_image` 首帧锚定）会在老
+  工作区静默失效。「还原」仍可随时从应用资源重新播种。
 - `Workspace/comfy_templates/` 是运行时唯一目录：`list_templates()` / `get_template()` /
   `import_template()` / `delete_template()` 都只操作这里，不再同时扫描两个根。
+  `backup/` 为子目录，不进入模板列表。
 - 首次启动与旧版本升级走同一逻辑：目录不存在先 `mkdir(parents=True)`；
-  缺失的内置模板补齐，已有的不重复复制。
+  缺失的内置模板补齐，内容一致的不重复复制。
 - 内置/用户身份由运行时计算，不写入模板文件：模板 ID 出现在内置播种源的文件名
   集合中即为 `builtin`，否则为 `user`。
 - UI 区分：内置模板只读（不提供删除），提供「还原」覆盖、「下载」导出应用模板与
   「下载ComfyUI(API)模板」导出纯节点图；用户模板可删除，同样提供两种下载。
-- 应用升级：新增的内置模板会自动补齐；已存在的内置模板不自动覆盖，
-  由「还原」按需更新。用户模板始终保留。
+- 应用升级：新增的内置模板自动补齐；内容变化的内置模板自动升级并备份旧副本到
+  `backup/`（在内置模板上的手动修改同样会被覆盖，可从备份找回；要长期自定义请
+  复制为独立模板）。用户模板始终保留。
 - 内置播种源缺失或为空时：`ensure_builtin_templates()` 不报错，列表为空，
   运行时提示「未找到可用的 ComfyUI 模板」；不影响应用其他功能。
 
@@ -538,7 +543,8 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 - [ ] AC-29 源码模式与 frozen 模式下 `list_templates()` 都能找到两份内置模板；
       frozen 模式通过 `RESOURCE_DIR` 定位，不依赖 `__file__` / `PROJECT_ROOT`。
 - [ ] AC-30 首次启动/首次访问模板时，内置模板被播种到 `Workspace/comfy_templates/`；
-      已存在的同名文件不被覆盖；旧 Workspace 也能补齐缺失的内置模板。
+      旧 Workspace 也能补齐缺失的内置模板；与种子一致的同名副本保持不变，
+      内容不一致的内置模板自动升级为新版并把旧副本备份到 `backup/`（备份失败不覆盖）。
 - [ ] AC-31 运行时 `list_templates` / `get_template` / `import_template` /
       `delete_template` 只操作 `Workspace/comfy_templates/`，不再双根扫描。
 - [ ] AC-32 UI 用运行时计算的 `builtin/user` 身份区分；内置行按钮顺序为「还原」「下载」

@@ -1482,6 +1482,7 @@ function _renderToolCallDetails(tool, label, summary, full) {
     duration: '时长', resolution: '分辨率', ratio: '画幅',
     source_video: '源视频', name: '输出名',
     first_frame: '首帧', last_frame: '尾帧',
+    first_guide_image: '衔接帧',
     audio_url: '参考音频', path: '输出路径',
   };
   for (const [key, zh] of Object.entries(order)) {

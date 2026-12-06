@@ -588,7 +588,8 @@ def main():
     global _port
     _port = find_free_port()
 
-    # 首次启动把内置 ComfyUI 模板播种到 Workspace/comfy_templates；
+    # 启动时把内置 ComfyUI 模板播种 / 升级到 Workspace/comfy_templates
+    # （旧副本备份到 backup/，避免老工作区停留在旧版模板）；
     # 失败只记录日志，不阻塞应用启动
     try:
         from sources.imggen.comfy_templates import ensure_builtin_templates

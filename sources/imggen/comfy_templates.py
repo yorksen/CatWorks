@@ -67,7 +67,14 @@ def _builtin_ids() -> set:
 
 
 def ensure_builtin_templates() -> bool:
-    """把缺失的内置模板播种到 USER_DIR；已存在的不覆盖。
+    """把内置模板播种 / 升级到 USER_DIR。
+
+    - 缺失：直接播种；
+    - 已存在且与随应用分发的种子一致：跳过；
+    - 已存在但内容不同：先备份旧副本到 `USER_DIR/backup/`，再用种子覆盖。
+      应用升级会给内置模板带来新能力（如 MTV 模板的 `guide_image` 首帧锚定），
+      若只播种缺失，老工作区会一直停留在旧版模板，新能力静默失效；备份失败时
+      不覆盖，避免丢失用户在内置模板上的手动修改（要长期自定义请复制为独立模板）。
 
     返回是否可写 USER_DIR；失败只记录日志，不阻塞应用启动。
     """
@@ -82,10 +89,24 @@ def ensure_builtin_templates() -> bool:
         return True
     for src in seeds:
         dst = USER_DIR / src.name
-        if dst.exists():
-            continue
         try:
-            dst.write_bytes(src.read_bytes())
+            data = src.read_bytes()
+        except OSError as e:
+            print(f"[comfy_templates] 读取内置模板 {src.name} 失败：{e}")
+            continue
+        if dst.exists():
+            try:
+                if dst.read_bytes() == data:
+                    continue
+                backup_dir = USER_DIR / "backup"
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                (backup_dir / src.name).write_bytes(dst.read_bytes())
+            except OSError as e:
+                print(f"[comfy_templates] 备份旧模板 {src.name} 失败：{e}")
+                continue
+            print(f"[comfy_templates] 内置模板 {src.stem} 已升级，旧副本备份到 backup/")
+        try:
+            dst.write_bytes(data)
         except OSError as e:
             print(f"[comfy_templates] 播种 {src.name} 失败：{e}")
     return True

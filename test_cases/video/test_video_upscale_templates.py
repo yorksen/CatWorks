@@ -2,7 +2,7 @@
 
 覆盖：
 - 内置 seedvr2_video_upscale 播种、任务标签与 upscale 元数据；
-- 已存在的用户文件不被覆盖；
+- 已存在的内置模板与种子一致时不动，内容变化时升级并备份旧副本到 backup/；
 - 导入 task=upscale 模板时的 upscale / 占位符 / 节点 / 格式校验。
 """
 
@@ -66,12 +66,15 @@ def test_builtin_upscale_seeded(dirs):
         assert name in classes
 
 
-def test_builtin_not_overwritten(dirs):
+def test_builtin_upgraded_with_backup_when_changed(dirs):
+    """内置模板随应用升级：旧副本备份到 backup/ 后覆盖为新版（不再原地保留旧版）。"""
     dirs.mkdir(parents=True, exist_ok=True)
     custom = dirs / "seedvr2_video_upscale.json"
     custom.write_text('{"name": "用户自定义"}', encoding="utf-8")
     ct.ensure_builtin_templates()
-    assert custom.read_text(encoding="utf-8") == '{"name": "用户自定义"}'
+    assert json.loads(custom.read_text(encoding="utf-8"))["id"] == "seedvr2_video_upscale"
+    backup = dirs / "backup" / "seedvr2_video_upscale.json"
+    assert backup.read_text(encoding="utf-8") == '{"name": "用户自定义"}'
 
 
 def test_upscale_task_registered():

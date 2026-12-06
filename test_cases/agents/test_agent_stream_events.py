@@ -436,6 +436,29 @@ def test_stream_patch_file_full_input_json_and_optional(monkeypatch):
     assert "full_input" not in events[2]
 
 
+def test_stream_video_references_full_input_includes_guide_image(monkeypatch):
+    """generate_video_references 的 full_input 携带衔接帧 first_guide_image，供前端展开显示。"""
+
+    async def _events():
+        yield {"event": "on_tool_start", "name": "generate_video_references",
+               "data": {"input": {"prompt": "延续上一段尾帧", "duration": 5,
+                                  "references": ["人物设计/a.png"],
+                                  "first_guide_image": "衔接帧/seg_001_last.png",
+                                  "audio_url": "音频片段/seg_002.mp3"}}}
+        # 未传衔接帧时 full_input 不含该键，前端不渲染空行
+        yield {"event": "on_tool_start", "name": "generate_video_references",
+               "data": {"input": {"prompt": "首段", "references": ["人物设计/a.png"]}}}
+
+    agent = _FakeStreamAgent(_events)
+    monkeypatch.setattr(ra, "get_agent", lambda web_search=False, mode="auto", level="off", extra_body=None: agent)
+    events = [e for e in _run_stream(agent) if e["type"] == "tool_call"]
+    full = events[0]["full_input"]
+    assert full["first_guide_image"] == "衔接帧/seg_001_last.png"
+    assert full["references"] == ["人物设计/a.png"]
+    assert full["audio_url"] == "音频片段/seg_002.mp3"
+    assert "first_guide_image" not in events[1]["full_input"]
+
+
 def test_stream_tool_result_output_truncated_and_blocks_joined(monkeypatch):
     """tool_result 输出统一转文本并按 2000 字符截断；结构化 content blocks 拼接。"""
 

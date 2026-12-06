@@ -222,3 +222,44 @@ def test_enter_visual_mode_shows_hint_toast():
     m_exit = re.search(r"function exitVisualMode\(\) \{.*?\n\}", src, re.S)
     assert m_exit, "app-core.js 中未找到函数 exitVisualMode"
     assert "showToast(" not in m_exit.group(0)
+
+
+def test_json_asset_has_edit_entry_but_no_markdown_only_requirement():
+    """资产 .md/.json 共用打开与编辑入口，JSON 编辑按钮标题准确。"""
+    body = _js_func("openAssetDocView")
+    assert r"/\.(md|json)$/i.test(relPath)" in body
+    assert "'编辑 JSON 源码'" in body
+    assert "_docEdit = { ctx, sid, relPath" in body
+
+
+def test_json_toolbar_contains_only_save_undo_and_redo():
+    """非 Markdown 简化工具条只含保存、撤销、重做，不含格式化或插图按钮。"""
+    m = re.search(r"const _PLAIN_TOOLBAR_HTML =\s*(.*?);\n\n", _js(), re.S)
+    assert m, "未找到 JSON 简化工具条"
+    block = m.group(1)
+    commands = re.findall(r"_mdTb(?:Btn|Letter|Text)\('([^']+)'", block)
+    assert commands == ["save", "undo", "redo"]
+    assert block.count("_mdTbSep()") == 1
+
+
+def test_json_editing_uses_shared_panels_and_hides_preview():
+    """普通主面板与交互编辑面板共用进入逻辑；JSON 不显示也不响应预览。"""
+    body = _js_func("_enterDocEdit")
+    assert "(isMd ? _MD_TOOLBAR_HTML : _PLAIN_TOOLBAR_HTML)" in body
+    assert "previewBtn.style.display = isMd ? 'inline-flex' : 'none'" in body
+    # DOC_VIEWS 的 main/editor 两个上下文共用 _enterDocEdit，而非另建一套 JSON 编辑器。
+    assert "const ctx = _docEdit.ctx" in body
+    assert "_dvEl(ctx, 'content')" in body
+    for func in ("_toggleDocPreview", "_docPreviewKeydown"):
+        assert "!_isMarkdownDoc(_docEdit)" in _js_func(func)
+
+
+def test_json_editing_disables_markdown_shortcuts_and_image_insertion():
+    """JSON 保留保存/撤销/重做，但不执行 Markdown 格式化或图片引用插入。"""
+    keydown = _js_func("_docEditorKeydown")
+    assert "if (_isMarkdownDoc(_docEdit))" in keydown
+    for cmd in ("save", "undo", "redo"):
+        assert cmd in _js()
+    assert "!_isMarkdownDoc(_docEdit)" in _js_func("_canInsertInto")
+    highlight = _js_func("_syncDocEditorHl")
+    assert "_highlightPlainSource(ta.value)" in highlight
