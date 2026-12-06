@@ -138,7 +138,7 @@ ComfyUI 官方教程（[MiniMax H3 原生节点 · Anchoring guides at any frame
 
 1. **未传尾帧时的剪枝**：断开所有指向 guide `LoadImage`（节点 202）的连线后，`202` 变为孤立节点，由随后的 `_prune_graph`（仅保留从输出节点可达的节点）自动清理，不会残留非法 `{{GUIDE_IMAGE}}` 文件名导致 ComfyUI 报错。首段、`[[不衔接]]` 段均走此路径。
 2. **不衔接标记**：在该段 prompt 中写 `[[不衔接]]` / `[[不衔接上一段]]` / `[[no_link]]` / `[[NO_LINK]]` / `[[NoLink]]`，由 `tools._strip_no_link_tag` 命中 → 强制忽略 `first_guide_image` 并从 prompt 剔除标记。用方括号标记而非自然语言关键词，避免误判。
-3. **运行时模板副本**：`Workspace/comfy_templates/` 下的模板由 `ensure_builtin_templates()` 只播种缺失、不覆盖已存在。webapp 验证前必须 `reset_builtin_template("minimax_h3_video_mtv_ref2v")` 或用 sources 下文件覆盖运行时副本，否则新模板不生效。
+3. **运行时模板副本**：`Workspace/comfy_templates/` 下的模板由 `ensure_builtin_templates()` 在启动（及模板列表访问）时播种/升级：缺失补齐、与种子一致跳过、内容不一致的旧版先备份到 `backup/` 再覆盖为新版。因此应用升级后老工作区的旧版 MTV 模板会自动获得 `guide_image` 能力，无需再手动 `reset_builtin_template("minimax_h3_video_mtv_ref2v")`（此前只播种缺失、不覆盖已存在，曾导致旧副本无 `guide_image` 元数据与 202 号 LoadImage 节点，被误判为「模板不支持首帧锚定」而降级软约束，段间不衔接）。
 4. **SaveVideo 输出格式**：此 ComfyUI 版本把视频放在 `images` 数组（`metadata.kind=video`），不是 `videos`/`gifs`；解析产物需遍历所有 key 按视频后缀判断。
 
 ### 4.4 待办（全部完成 ✅）

@@ -458,6 +458,48 @@ def test_split_audio_credits_file_claim(monkeypatch):
     assert "retract" not in types
 
 
+def test_generate_video_references_asset_save_credits_file_claim(monkeypatch):
+    """参考图生视频落盘资产后，可如实说「已生成并保存到资产目录」（记 file）。
+
+    回归：红瞳会话 seg_002 本轮只有 generate_video_references + extract_video_frames
+    成功（无文件写工具），回答被整段替换为「没有检测到文件/目录操作」。
+    """
+    text, types = _run_one_tool(
+        monkeypatch, "generate_video_references",
+        "已生成视频（已保存到资产）：视频片段/猜不透_seg_002.mp4（时长 8.71 秒）",
+        "第二段已生成并保存到资产目录：视频片段/猜不透_seg_002.mp4。")
+    assert "retract" not in types
+    assert "已生成并保存到资产目录" in text
+
+
+def test_extract_video_frames_asset_marker_credits_file_claim(monkeypatch):
+    """抽帧输出带「（资产）」标记时，「首帧已保存到衔接帧目录」同样视为有依据。"""
+    text, types = _run_one_tool(
+        monkeypatch, "extract_video_frames",
+        "已提取视频帧：x.mp4\n  - 首帧（资产）：衔接帧/x_first.png",
+        "首帧已保存到 衔接帧 目录。")
+    assert "retract" not in types
+
+
+def test_temp_output_without_asset_marker_still_intercepts_file_claim(monkeypatch):
+    """产物只写会话临时目录（无资产标记）时，文件落盘声明仍应被拦截。"""
+    text, types = _run_one_tool(
+        monkeypatch, "generate_video_references",
+        "已生成视频（临时）：猜不透_seg_002.mp4（时长 8.71 秒）",
+        "第二段已生成并保存到资产目录：视频片段/猜不透_seg_002.mp4。")
+    assert "retract" in types
+    assert "没有检测到" in text
+
+
+def test_readonly_tool_asset_text_does_not_credit_file(monkeypatch):
+    """只读工具读到的文本含「已保存到资产」字样，不构成文件操作依据。"""
+    text, types = _run_one_tool(
+        monkeypatch, "read_file",
+        "分镜清单内容：上一段已保存到资产：视频片段/猜不透_seg_001.mp4",
+        "第二段已生成并保存到资产目录：视频片段/猜不透_seg_002.mp4。")
+    assert "retract" in types
+
+
 def test_extract_video_audio_credits_file_not_video(monkeypatch):
     """提取视频音频：「视频中的音频已保存」按音频(file)判定，不算视频声明。"""
     text, types = _run_one_tool(

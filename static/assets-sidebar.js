@@ -492,11 +492,14 @@ function _syncDownloadMenuVisibility() {
   const showReveal = !!window.pywebview && targets.length > 0;
   const isCtxDir = isCtxRoot || _isDirPath(_assetsCtxPath);
   const showUpload = isCtxDir && (!isMulti || sameParent);
-  // 图片文件：下载项文案改为「下载图片」（后端按原文件直出或打 ZIP），
-  // 不提供 Word 转换（图片转 Word 无意义）
+  // 图片/JSON 文件：按原文件直出或打 ZIP，不提供 Word 转换。
+  // JSON 仅在所有下载目标都是 .json 文件时使用「下载文件」；混入目录或其他类型时
+  // 仍走 format=md 的通用原样打包分支，JSON 字节不做转换。
   const fileTargets = targets.filter(p => p && !_isDirPath(p));
   const imgOnly = fileTargets.length > 0 && fileTargets.every(
     p => typeof isImageName === 'function' && isImageName(p));
+  const jsonOnly = targets.length > 0 && targets.every(
+    p => p && !_isDirPath(p) && /\.json$/i.test(p));
   // 音频/视频批量操作：全部选中项必须是同一媒体类型
   const _isAudio = p => /\.(wav|mp3|m4a|aac)$/i.test(p || '');
   const _isVideo = p => /\.(mp4|m4v)$/i.test(p || '');
@@ -504,9 +507,8 @@ function _syncDownloadMenuVisibility() {
   const videoOnly = fileTargets.length >= 2 && fileTargets.every(_isVideo);
   const mdBtn = document.getElementById('ctxDownloadMd');
   if (mdBtn) {
-    mdBtn.innerHTML = imgOnly
-      ? '<svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="ctx-mi-label">下载图片</span>'
-      : '<svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="ctx-mi-label">下载 Markdown</span>';
+    const downloadLabel = jsonOnly ? '下载文件' : (imgOnly ? '下载图片' : '下载 Markdown');
+    mdBtn.innerHTML = '<svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="ctx-mi-label">' + downloadLabel + '</span>';
   }
 
   const items = {
@@ -522,7 +524,7 @@ function _syncDownloadMenuVisibility() {
     ctxMergeVideos: videoOnly,
     ctxSepDownload: canDownload,
     ctxDownloadMd: canDownload,
-    ctxDownloadDocx: canDownload && !imgOnly,
+    ctxDownloadDocx: canDownload && !imgOnly && !jsonOnly,
     ctxUpload: showUpload,
     ctxUploadDir: showUpload && ASSETS_IS_WIN,
     ctxSepDelete: !isCtxRoot,   // 根目录不显示删除

@@ -66,6 +66,12 @@ def test_patch_file_details_are_collapsible_with_op_types():
     assert ".tool-call-details .tcd-op {" in css
 
 
+def test_guide_image_rendered_in_tool_call_details():
+    """视频生成工具展开区展示衔接帧（first_guide_image）取值。"""
+    core = _core()
+    assert "first_guide_image: '衔接帧'" in core
+
+
 def test_foldable_tool_summary_has_no_extra_vertical_padding():
     """可折叠工具摘要不得叠加内边距，垂直间距与普通工具行一致。"""
     css = _css()

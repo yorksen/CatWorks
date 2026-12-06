@@ -173,3 +173,26 @@ def test_show_menu_at_shared_and_used_everywhere():
     for name in ("sessions.js", "app-history.js", "assets-sidebar.js"):
         js = (STATIC_DIR / name).read_text(encoding="utf-8")
         assert "window.showMenuAt(" in js, f"{name} 未使用共享的 showMenuAt"
+
+
+def test_json_only_selection_has_single_raw_download_item():
+    """全部目标是 JSON 文件时仅保留「下载文件」，不提供 Word 转换。"""
+    js = (STATIC_DIR / "assets-sidebar.js").read_text(encoding="utf-8")
+    m = re.search(r"function _syncDownloadMenuVisibility\(\) \{.*?\n\}", js, re.S)
+    assert m, "未找到资产下载菜单同步函数"
+    body = m.group(0)
+    assert re.search(r"const jsonOnly = targets\.length > 0 && targets\.every\(\s*"
+                     r"p => p && !_isDirPath\(p\) && /\\\.json\$/i\.test\(p\)\)", body)
+    assert "jsonOnly ? '下载文件'" in body
+    assert "ctxDownloadMd: canDownload" in body
+    assert "ctxDownloadDocx: canDownload && !imgOnly && !jsonOnly" in body
+
+
+def test_json_download_reuses_raw_md_format_not_docx_conversion():
+    """「下载文件」复用 format=md 原样直出/打包链路，不走 docx 转换。"""
+    html = _html()
+    m = re.search(r'<button data-action="download-md" id="ctxDownloadMd">.*?</button>', html, re.S)
+    assert m, "JSON 动态复用的原样下载按钮不存在"
+    js = (STATIC_DIR / "assets-sidebar.js").read_text(encoding="utf-8")
+    assert "action === 'download-md' || action === 'download-docx'" in js
+    assert "const fmt = action === 'download-docx' ? 'docx' : 'md';" in js
