@@ -176,6 +176,27 @@ def _normalize_audio(audio):
     return out, None
 
 
+def _normalize_guide_image(meta):
+    """校验并归一首帧衔接能力描述（AddGuide.image 锚定上一段尾帧）。
+
+    这是可选增强能力：缺失或非法都降级为「不支持」，不拒绝模板导入。
+    返回 None 表示不支持。
+    """
+    if not isinstance(meta, dict):
+        return None
+    load_node = str(meta.get("load_node") or "").strip()
+    if not load_node:
+        return None
+    placeholder = str(meta.get("placeholder") or "{{GUIDE_IMAGE}}").strip()
+    if not (placeholder.startswith("{{") and placeholder.endswith("}}")):
+        return None
+    return {
+        "load_node": load_node,
+        "input": str(meta.get("input") or "image").strip() or "image",
+        "placeholder": placeholder,
+    }
+
+
 def _normalize_frames(frames):
     """校验并归一 fl2v 的首/尾帧描述。"""
     if frames is None:
@@ -332,6 +353,10 @@ def _wrap(data, tid, source) -> dict | None:
         if err:
             return None
         tpl["upscale"] = upscale
+    if "guide_image" in meta:
+        guide = _normalize_guide_image(meta.get("guide_image"))
+        if guide is not None:
+            tpl["guide_image"] = guide
     return tpl
 
 

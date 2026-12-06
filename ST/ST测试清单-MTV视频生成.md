@@ -26,18 +26,18 @@
 - [ ] ST-06 对歌曲要求「按歌词分段」→ 调用 `prepare_mtv_segments`，产出 `分段清单/segments.json` 与 `音频片段/`，演唱段与间奏段都有同号切片。
 - [ ] ST-07 段号 `seg_001`、`seg_002`… 升序连续；最终无缝边界按目标 2–10 秒控制，多句组合段不超过 `max_seconds + 2` 秒，单句完整段可超出目标，但单段不得超过 15 秒硬上限。
 - [ ] ST-08 段边界落在 LRC 行首附近（段首 = 行 start − 0.1s），相邻段无缝衔接：`seg[k].end == seg[k+1].start`，最后一段 end = 歌曲总时长，无重叠无空档。
-- [ ] ST-09 间奏段（空档 > 阈值）标记 `is_instrumental=true`、`vocal_path` 指向同号原曲伴奏切片 `seg_NNN.wav`、`template_id` 留空（由设置页模板决定）；超长间奏被自动均分成 ≤10 秒子段。
-- [ ] ST-10 演唱段标记 `is_instrumental=false`、`vocal_path` 指向同号切片 `seg_NNN.wav`、`template_id` 留空；仅在传入 `vocal_source` 时额外存在 `seg_NNN_original.wav` 原曲兜底切片，未传时 `original_path` 为空，避免重复切片。清单中的 `source` / `vocal_source` 为相对引用。
+- [ ] ST-09 间奏段（空档 > 阈值）标记 `is_instrumental=true`、`vocal_path` 指向同号原曲伴奏切片 `seg_NNN.wav`；超长间奏被自动均分成 ≤10 秒子段。
+- [ ] ST-10 演唱段标记 `is_instrumental=false`、`vocal_path` 指向同号切片 `seg_NNN.wav`；仅在传入 `vocal_source` 时额外存在 `seg_NNN_original.wav` 原曲兜底切片，未传时 `original_path` 为空，避免重复切片。清单中的 `source` / `vocal_source` 为相对引用。
 - [ ] ST-11 传入 `vocal_source`（已分离人声）→ 演唱段切片用人声；未传入 → 用原曲切片，返回正文注明「未使用人声分离，口型效果可能打折」。
 - [ ] ST-12 `max_seconds` 传 >15 → 立即返回参数错误，不切分、不产生文件。
 - [ ] ST-13 不传 `path` → 产物落在会话临时目录，资产目录无新增；传 `path="."` → 清单写入 `分段清单/`、切片写入 `音频片段/`；传其他 `path` → 产物写入该资产目录并刷新资产树、计入资产操作。
 
 ## 3. 模板选择与音频必填校验（AC-4 / AC-10）
 
-- [ ] ST-14 演唱段生成时 `generate_video_references` 传入 `template_id="minimax_h3_video_mtv_ref2v"` + 本段人声切片 → 成功出片，工具日志中模板 ID 正确。
+- [ ] ST-14 设置页选中 MTV 模板后，演唱段生成时 `generate_video_references` 传本段人声切片（不传模板覆盖）→ 成功出片，工具日志中模板 ID 为设置页选中的 MTV 模板。
 - [ ] ST-15 MTV 模板但未传音频 → 立即返回「必须传入参考音频」类中文错误，不提交 ComfyUI 任务、无新增文件。
-- [ ] ST-16 传不存在的 `template_id`，或传 t2v/fl2v 模板给参考图生视频 → 返回「模板不可用 / 不是参考图生视频模板」，不提交任务。
-- [ ] ST-17 设置页选中 MTV 模板后，间奏段传同号原曲伴奏切片、不传 `template_id`，使用当前 MTV 模板正常出片，不被「必填音频」拦截；不自动切换模板。
+- [ ] ST-16 设置页未配置可用的 ref2v 模板 → 返回「尚未选择可用的参考图生视频 ComfyUI 模板」类错误，不提交任务。
+- [ ] ST-17 设置页选中 MTV 模板后，间奏段传同号原曲伴奏切片，使用当前 MTV 模板正常出片，不被「必填音频」拦截；不自动切换模板。
 - [ ] ST-18 设置页「参考图生视频模板」下拉同时出现普通 ref2v 与 MTV 两套模板，可切换；普通 ref2v 行为不受 MTV 模板影响（两套并存）。
 
 ## 4. 音轨直通与口型（AC-5 / AC-6）
@@ -69,6 +69,16 @@
 - [ ] ST-31 音频漏传、段号与切片号不匹配、单段时长超 15 秒、模板未选中 → 任一情况直接返回中文原因，不继续后续步骤、不虚假声明完成。
 - [ ] ST-32 ComfyUI 任务失败/超时 → 错误信息含原因，磁盘无残留半成品，AI 回答含排查建议且本轮不重复调用。
 - [ ] ST-41 任一段衣着（款式 / 颜色 / 材质 / 层次 / 配饰 / 鞋履）与基准或上一段不符 → 该段作废重生成，原片不进入 `merge_videos`；不得带衣着不符的片段合并成片（衣着不符即人物不是同一人、片段无意义）。
+- [ ] ST-42 提示词每处人物设计图、场景背景图引用后均有括号内实际完整路径（含目录、文件名与扩展名），与 `references` 一致；非首段通过 `first_guide_image` 注入上一段真实尾帧锚定首帧（不放入 `references`），机位、构图、人物位置、姿态与朝向连续，衔接不上则重生成；提示词含 `[[不衔接]]` 的段不传尾帧、不锚定（AC-12）。
+
+## 8.1 段间首帧硬衔接（AddGuide.image，AC-13 ~ AC-15）
+
+> 依据：`specs/doing/MTV段间首帧硬衔接.md`。MTV 模板给 `MiniMaxH3AddGuide` 补 `image` 输入，把上一段尾帧在 `frame_idx=0` 锚定首帧，改善段间衔接。
+
+- [ ] ST-43 MTV 模板声明 `guide_image` 能力；首段不传 `first_guide_image` → 正常出片，提交给 ComfyUI 的 graph 中 guide `LoadImage` 节点被剪枝、`AddGuide` 无 `image` 连线，与未接 image 行为一致（无回归）。
+- [ ] ST-44 非首段传 `first_guide_image` = 上一段真实尾帧 → graph 中 guide 节点 image 被替换为上传的尾帧、`AddGuide.image` 连线存在；生成视频首帧与上一段尾帧在机位 / 构图 / 人物位置 / 朝向连续（肉眼衔接）。
+- [ ] ST-45 非首段 prompt 含 `[[不衔接]]` / `[[no_link]]` 等标记 → 即使传了 `first_guide_image` 也被忽略（guide 节点被剪枝、首帧不锚定），且标记从最终提交 prompt 剔除。
+- [ ] ST-46 不支持 `guide_image` 的模板（普通 ref2v / fl2v / t2v）传 `first_guide_image` → 不报错，返回正文标注「当前模板不支持首帧锚定，段间衔接依赖参考图软约束」，首帧不锚定。
 
 ## 9. AddGuide V0 验证矩阵（手动对照）
 
@@ -104,6 +114,8 @@
 - 会话日志：`Workspace/session_logs/724227fb28d546708295e6fac31fb49d.jsonl`
 - 实测清单：`Workspace/SessionFiles/724227fb28d546708295e6fac31fb49d/mtv_segments/猜不透/segments.json`
 
+本轮记录（2026-12-06 段间首帧硬衔接专项）：v2 端到端真实生成（共享 ComfyUI `192.168.110.74:8188`，两段真实渲染，PASS=True）+ webapp dev server（端口 9000，从 sources 启动，加载已改 `SYSTEM_PROMPT_VIDEO` + MTV 模板）验证 agent 端到端行为。证据目录 `verify/mtv_guide_image/out/`。
+
 | 用例编号 | 结果（通过/部分通过/失败/未执行） | 问题描述 | 截图/日志 |
 | --- | --- | --- | --- |
 | ST-01 | 未执行 | 接口已收紧为仅 `.md`；`.lrc` 改名后可解析、直接传 `.lrc` 被拒绝的分支待实测 |  |
@@ -115,7 +127,7 @@
 | ST-07 | 通过 | 初测多句段被撑至 14.9 秒；修复后段号连续，多句组合段 ≤12 秒，实测最长段 11.89 秒 | 会话日志 13:43:36（修复前）、13:56:58（修复后） |
 | ST-08 | 通过 | 初测后续段首被推前；修复后演唱段首均为行 start−0.1 秒，相邻段首尾相等，无缝覆盖 0–232.31 秒 | 实测清单复核 |
 | ST-09 | 待重测 | 旧实现间奏段无音频；改为间奏段切原曲伴奏后需重测 |  |
-| ST-10 | 待重测 | 旧实现 template_id 硬编码 MTV；改为留空由设置页决定后需重测 |  |
+| ST-10 | 待重测 | 段清单已移除 template_id 字段，模板由设置页决定；需重测确认清单无该字段且模板生效 |  |
 | ST-11 | 部分通过 | 未传 vocal_source 的原曲分支及中文降级提示通过；隔离人声分支未执行 | 会话日志 13:57:01 |
 | ST-12 | 未执行 |  |  |
 | ST-13 | 部分通过 | `path=""` 时写入 SessionFiles，资产目录无 mtv_segments 产物；资产落盘分支未执行 | 实测清单及资产目录复核 |
@@ -147,3 +159,8 @@
 | ST-39 | 未执行 | 视频片段 / 衔接帧 / 成片落盘位置待实测 |  |
 | ST-40 | 待重测 | 改为“设置 MTV 后全程同一模板、自定义模板独立选用”后需重测 |  |
 | ST-41 | 未执行 | 新增：衣着不符即作废重生成、不进入合并的分支待实测 |  |
+| ST-42 | 未执行 | 新增：图片引用完整路径与尾帧/首帧衔接分支待实测 |  |
+| ST-43 | 通过 | 首段不传 `first_guide_image`：webapp 会话 `5dee` seg_001 正常出片无回归；单元测试覆盖「未传→guide 节点断开 + `_prune_graph` 剪枝」graph 断言（`202=False`、无残留 `{{GUIDE_IMAGE}}`） | `verify/mtv_guide_image/out/e2e_v2_debug.log`（nolink 剪枝同机理）、`test_cases/video/test_video_guide_image.py` |
+| ST-44 | 通过 | 非首段传 `first_guide_image`=上一段真实尾帧：v2 真实生成 `seg_005_guided` 首帧与上一段尾帧肉眼连续；webapp dev 驱动 seg2 队列出图 `201=True 202=True`，`202.image=猜不透_seg_001_last.png`、`201.image=["202",0]`、`frame_idx=0`、BasicGuider conditioning 经 201 | `verify/mtv_guide_image/out/e2e_compare_v2.png`、`out/e2e_v2_debug.log`、`out/dev_seg2_graph_evidence.txt` |
+| ST-45 | 通过 | 非首段 prompt 含 `[[不衔接]]` 仍传尾帧：v2 `seg_005_nolink` 队列出图 `201=True 202=False`（guide 剪枝、首帧不锚定），标记从最终提交 prompt 剔除；单元测试覆盖中英文标记变体与空白清理 | `verify/mtv_guide_image/out/e2e_v2_debug.log`、`test_cases/video/test_video_guide_image.py` |
+| ST-46 | 通过 | 不支持 `guide_image` 的模板（普通 ref2v 等）传 `first_guide_image`：不报错、降级为参考图软约束并在返回正文标注「当前模板不支持首帧锚定，段间衔接依赖参考图软约束」；单元测试覆盖降级标注断言 | `test_cases/video/test_video_guide_image.py`（模板不支持降级标注断言） |

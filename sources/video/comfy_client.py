@@ -243,6 +243,63 @@ def _clone_branch(graph, descriptor, value_key, filename, prefix, index, index_b
     return True
 
 
+def _detect_guide_image(graph, template):
+    """探测模板是否支持首帧衔接（AddGuide.image 锚定上一段尾帧）。
+
+    优先用 guide_image 元数据，回退扫描 graph 中值为占位符的 LoadImage
+    （兼容用户上传的自定义模板）。返回 (load_node_id, placeholder) 或 None。
+    """
+    descriptor = template.get("guide_image") if isinstance(template, dict) else None
+    if isinstance(descriptor, dict):
+        load_id = str(descriptor.get("load_node") or "")
+        placeholder = str(descriptor.get("placeholder") or "{{GUIDE_IMAGE}}")
+        if load_id and load_id in graph:
+            return load_id, placeholder
+    for nid, node in graph.items():
+        if not isinstance(node, dict):
+            continue
+        if str(node.get("class_type")) != "LoadImage":
+            continue
+        img = str((node.get("inputs") or {}).get("image") or "")
+        if img.startswith("{{") and img.endswith("}}") and "GUIDE" in img:
+            return str(nid), img
+    return None
+
+
+def _apply_guide_image(graph, template, first_guide_image, upload_image,
+                       values, notes):
+    """把上一段尾帧锚定到 AddGuide.image（MTV 段间硬衔接）。
+
+    - 模板支持且传了尾帧：上传图片，把占位符写入 values 供 _substitute 替换；
+    - 模板支持但未传尾帧：断开所有指向 guide LoadImage 的连线，孤立节点由
+      _prune_graph 清理（首段或标记不衔接时走这里）；
+    - 模板不支持但传了尾帧：降级标注，不报错。
+    返回 True 表示模板支持 guide_image 能力。
+    """
+    guide = _detect_guide_image(graph, template)
+    if not guide:
+        if first_guide_image:
+            notes.append("当前模板不支持首帧锚定（AddGuide.image），"
+                         "段间衔接依赖参考图软约束")
+        return False
+    load_id, placeholder = guide
+    if first_guide_image:
+        values[placeholder] = upload_image(first_guide_image)
+    else:
+        for node in graph.values():
+            if not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            for key in list(inputs):
+                val = inputs[key]
+                if (isinstance(val, list) and len(val) == 2
+                        and str(val[0]) == load_id):
+                    inputs.pop(key, None)
+    return True
+
+
 def _apply_media(graph, template, key, names, value_key, prefix, default_suffix):
     """注入参考素材：第一个替换模板占位，其余克隆分支；返回是否成功。"""
     descriptor = template.get(key)
@@ -344,6 +401,7 @@ def _prompt_with_ref_tags(prompt, ref_count, audio_count):
 
 def generate_video(prompt, *, base_url, template, duration=0, resolution="", ratio="",
                    first_frame=None, last_frame=None, references=None, audios=None,
+                   first_guide_image=None,
                    seed=None, timeout=1800, submit_timeout=60,
                    on_progress=None, sid=None) -> dict:
     """按视频模板生成视频，返回含 video_url 与生成元数据的字典。
@@ -466,6 +524,10 @@ def generate_video(prompt, *, base_url, template, duration=0, resolution="", rat
                     inputs.pop(key, None)
         prompt = _prompt_with_ref_tags(prompt, len(image_names), len(audio_names))
         values["{{PROMPT}}"] = prompt
+
+    # 首帧衔接：把上一段尾帧锚定到 AddGuide.image（MTV 段间硬衔接）。
+    _apply_guide_image(graph, template, first_guide_image,
+                       lambda p: _ci._upload_image(base, p), values, notes)
 
     graph = _ci._substitute(graph, values)
     _prune_graph(graph)

@@ -1,5 +1,5 @@
-"""MTV 工具层测试：parse_lrc / prepare_mtv_segments 工具、template_id 路由、
-必填音频校验、MTV 模板 graph 结构（AddGuide 锚定 + 音轨直通）。
+"""MTV 工具层测试：parse_lrc / prepare_mtv_segments 工具、必填音频校验、
+MTV 模板 graph 结构（AddGuide 锚定 + 音轨直通）。
 
 覆盖 MTV 方案 AC-4 ~ AC-8、AC-10。ffmpeg / ComfyUI 传输层一律用替身。
 """
@@ -180,7 +180,6 @@ def test_prepare_segments_writes_json_and_slices(env, monkeypatch, tmp_path):
     # 所有段都有同号 wav 切片；模板留给设置页/用户选择，清单不硬编码 ID
     for s in segs:
         assert s["vocal_path"].endswith(f"{s['segment_id']}.wav")
-        assert s["template_id"] == ""
         if not s["is_instrumental"]:
             assert s["original_path"] == ""
     # 段号升序连续
@@ -282,46 +281,24 @@ def test_prepare_segments_empty_lyrics_rejected(env, monkeypatch):
     assert "没有解析到任何演唱行" in out
 
 
-# ---------- template_id 路由与必填音频校验 ----------
+# ---------- 必填音频校验 ----------
 
-def test_template_id_valid_threads_mtv_template(env):
+def test_mtv_template_from_settings_routes_correctly(env, monkeypatch):
+    """设置页选中 MTV 模板时，工具用该模板出片并透传音频、给出音轨直通提示。"""
+    from sources.core import app_core
+
     tools, _ctx, calls, _a, _sf = env
+    cfg = dict(COMFY_CONFIG)
+    cfg["comfy_template_ref2v"] = "minimax_h3_video_mtv_ref2v"
+    monkeypatch.setattr(app_core, "get_video_config", lambda: cfg)
     out = tools.generate_video_references.invoke({
         "prompt": "角色对口型唱歌", "references": ["a.png"],
-        "audio_url": "a.wav", "duration": 5,
-        "template_id": "minimax_h3_video_mtv_ref2v"})
+        "audio_url": "a.wav", "duration": 5})
     assert "已生成视频" in out
     assert calls[0]["template"]["id"] == "minimax_h3_video_mtv_ref2v"
     assert calls[0]["audios"] == ["/tmp/a.wav"]
-    # lock 模板 → 音轨直通提示
+    # MTV 模板 → 音轨直通提示
     assert "音轨直通" in out
-
-
-def test_template_id_invalid_rejected(env):
-    tools, _ctx, calls, _a, _sf = env
-    out = tools.generate_video_references.invoke({
-        "prompt": "x", "references": ["a.png"], "audio_url": "a.wav",
-        "template_id": "minimax_h3_video_t2v"})  # 不是 ref2v
-    assert "不是参考图生视频模板" in out
-    assert not calls
-
-
-def test_template_id_nonexistent_rejected(env):
-    tools, _ctx, calls, _a, _sf = env
-    out = tools.generate_video_references.invoke({
-        "prompt": "x", "references": ["a.png"],
-        "template_id": "does_not_exist"})
-    assert "不可用" in out
-    assert not calls
-
-
-def test_mtv_template_requires_audio(env):
-    tools, _ctx, calls, _a, _sf = env
-    out = tools.generate_video_references.invoke({
-        "prompt": "x", "references": ["a.png"],
-        "template_id": "minimax_h3_video_mtv_ref2v"})  # 没传音频
-    assert "必须传入参考音频" in out
-    assert not calls
 
 
 def test_default_ref2v_without_audio_still_works(env):

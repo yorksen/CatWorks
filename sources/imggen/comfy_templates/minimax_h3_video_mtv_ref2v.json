@@ -35,6 +35,11 @@
     "lock": true,
     "branch": {"load": "200", "chain": []}
   },
+  "guide_image": {
+    "load_node": "202",
+    "input": "image",
+    "placeholder": "{{GUIDE_IMAGE}}"
+  },
   "graph": {
     "92": {
       "inputs": {
@@ -170,10 +175,16 @@
         "vae": ["119", 0],
         "audio_vae": ["120", 0],
         "audio": ["200", 0],
+        "image": ["202", 0],
         "frame_idx": 0
       },
       "class_type": "MiniMaxH3AddGuide",
-      "_meta": {"title": "AddGuide 音频锚定"}
+      "_meta": {"title": "AddGuide 音频锚定 + 首帧衔接"}
+    },
+    "202": {
+      "inputs": {"image": "{{GUIDE_IMAGE}}"},
+      "class_type": "LoadImage",
+      "_meta": {"title": "衔接尾帧（上一段最后一帧）"}
     }
   }
 }

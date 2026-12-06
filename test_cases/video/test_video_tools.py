@@ -156,6 +156,33 @@ def test_reference_image_limit(env):
     assert out.startswith("错误") and "10 张参考图" in out
 
 
+def test_guide_image_degrades_to_reference_on_dashscope(env, monkeypatch):
+    """DashScope 不支持 AddGuide：first_guide_image 退化为参考图并计入 references。"""
+    tools, ctx, assets, _ = env
+    for key in ("a.png", "tail.png"):
+        (assets / key).write_bytes(build_png_bytes(64, 64))
+    ctx._set_reference_images(
+        {"assets": {"a.png": str(assets / "a.png"),
+                    "tail.png": str(assets / "tail.png")}})
+    calls = _install(monkeypatch, tools)
+    out = tools.generate_video_references.invoke({
+        "prompt": "接续上一段", "references": ["a.png"],
+        "first_guide_image": "tail.png"})
+    assert calls, out
+    assert len(calls[0]["references"]) == 2, out   # a.png + 退化的衔接帧
+    assert calls[0]["first_frame"] is None
+    assert "已降级" in out and "衔接帧" in out
+
+
+def test_guide_image_counts_toward_limit_on_dashscope(env):
+    """DashScope：衔接帧退化后计入参考图上限，超限报错。"""
+    out = env[0].generate_video_references.invoke({
+        "prompt": "x",
+        "references": [f"{i}.png" for i in range(10)],
+        "first_guide_image": "tail.png"})
+    assert out.startswith("错误") and "10 张参考图" in out and "含衔接帧" in out
+
+
 def test_references_unsupported_model(env, monkeypatch):
     monkeypatch.setattr(env[0].app_core, "get_video_config",
                         lambda: dict(CONFIG, model="wan2.7-t2v"))
