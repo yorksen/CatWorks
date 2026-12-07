@@ -76,6 +76,10 @@ def ask_mocks(monkeypatch, tmp_path):
     def fake_append_log(sid, entry_type, **fields):
         calls["append_log"].append({"sid": sid, "type": entry_type, **fields})
 
+    async def fake_task_intake(query):
+        # 既有用例默认按 direct 路径执行，不发起真实模型接入调用
+        return {"mode": "direct", "tasks": [], "usage": None}
+
     def fake_persist(sid, query, answer, events, attachments, reasoning_content="",
                      **kwargs):
         calls["persist"].append({"sid": sid, "query": query, "answer": answer,
@@ -84,6 +88,7 @@ def ask_mocks(monkeypatch, tmp_path):
 
     monkeypatch.setattr(mod.react_agent, "run_query", fake_run_query)
     monkeypatch.setattr(mod.react_agent, "stream_query", fake_stream_query)
+    monkeypatch.setattr(mod.react_agent, "task_intake", fake_task_intake)
     monkeypatch.setattr(mod, "append_session_log", fake_append_log)
     monkeypatch.setattr(mod, "_persist_session_messages", fake_persist)
     monkeypatch.setattr(mod.chat_history, "add_history", lambda q: None)

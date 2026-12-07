@@ -1,0 +1,296 @@
+"""任务监督控制器单元测试（AC-5 至 AC-14、AC-20）。"""
+
+from sources.tasks import board as bd
+from sources.tasks.controller import TaskController
+
+WRITE_DOMAINS = {
+    "create_file": "file",
+    "write_file_content": "file",
+    "generate_image": "image",
+    "search_images": "image",
+}
+
+
+def _tasks():
+    return [
+        {"title": "写文件", "instruction": "写 a.md 与 b.md", "source_spans": ["写文件"],
+         "expects": "action", "targets": ["out/a.md", "out/b.md"]},
+        {"title": "回答问题", "instruction": "回答", "source_spans": ["回答"],
+         "expects": "answer"},
+    ]
+
+
+def _ctl(tasks=None, sid=None):
+    b = bd.create_board("r1", sid, "原始请求", tasks or _tasks())
+    return TaskController(b, sid, write_domains=WRITE_DOMAINS)
+
+
+def _todos(ctl, status, result="", error=""):
+    out = []
+    for t in ctl.board["tasks"]:
+        item = {"step_id": t["step_id"], "status": "pending"}
+        if t["step_id"] == ctl.board["current_step_id"]:
+            item["status"] = status
+            if result:
+                item["result"] = result
+            if error:
+                item["error"] = error
+        out.append(item)
+    return out
+
+
+def test_start_pass_marks_current_in_progress():
+    ctl = _ctl()
+    task = ctl.start_pass()
+    assert task["step_id"] == "s1"
+    assert ctl.board["current_step_id"] == "s1"
+    assert task["status"] == bd.STATUS_IN_PROGRESS
+
+
+def test_answer_task_auto_accepts_candidate():
+    ctl = _ctl([
+        {"title": "问答", "instruction": "回答", "source_spans": ["问答"],
+         "expects": "answer"},
+        {"title": "再答", "instruction": "再答", "source_spans": ["再答"],
+         "expects": "answer"},
+    ])
+    ctl.start_pass()
+    ctl.note_pass("这是一个答案")
+    assert ctl.finish_pass() == "advance"
+    assert ctl.board["tasks"][0]["status"] == bd.STATUS_COMPLETED
+    assert ctl.board["tasks"][0]["result"] == "这是一个答案"
+
+
+def test_action_task_requires_target_evidence():
+    ctl = _ctl()
+    ctl.start_pass()
+    # 没有任何写证据 → 拒绝完成
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="写好了"))
+    assert ok is False
+    assert "缺少" in msg
+    # 只覆盖一个目标 → 仍拒绝
+    ctl.record_tool_evidence("create_file", "已创建：out/a.md")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="写好了"))
+    assert ok is False
+    assert "b.md" in msg
+    # 覆盖两个目标 → 允许完成
+    ctl.record_tool_evidence("create_file", "已创建：out/b.md")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="写好了"))
+    assert ok is True, msg
+    assert ctl.board["tasks"][0]["status"] == bd.STATUS_COMPLETED
+    assert ctl.accepted_this_pass is True
+    assert ctl.finish_pass() == "advance"
+
+
+def test_search_images_is_not_write_evidence():
+    ctl = _ctl([{"title": "搜图", "instruction": "搜图", "source_spans": ["搜图"],
+                 "expects": "action"}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("search_images", "已找到图片")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="搜到了"))
+    assert ok is False
+    assert "缺少" in msg
+
+
+def test_expected_writes_count():
+    ctl = _ctl([{"title": "写两次", "instruction": "写两次", "source_spans": ["写两次"],
+                 "expects": "action", "expected_writes": 2}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("create_file", "已创建 a.md")
+    ok, _ = ctl.apply_todos(_todos(ctl, "completed", result="ok"))
+    assert ok is False
+    ctl.record_tool_evidence("write_file_content", "已写入 b.md")
+    ok, _ = ctl.apply_todos(_todos(ctl, "completed", result="ok"))
+    assert ok is True
+
+
+def test_cannot_complete_future_task_or_revert_current():
+    ctl = _ctl()
+    ctl.start_pass()
+    todos = _todos(ctl, "in_progress")
+    todos[1]["status"] = "completed"
+    todos[1]["result"] = "越权完成"
+    ok, msg = ctl.apply_todos(todos)
+    assert ok is False
+    assert "pending" in msg
+
+    todos = _todos(ctl, "pending")
+    ok, msg = ctl.apply_todos(todos)
+    assert ok is False
+    assert "回退" in msg
+
+
+def test_full_step_id_list_required():
+    ctl = _ctl()
+    ctl.start_pass()
+    ok, msg = ctl.apply_todos([{"step_id": "s1", "status": "failed", "error": "x"}])
+    assert ok is False
+    assert "完整" in msg
+
+
+def test_no_progress_marks_failed_then_continues():
+    ctl = _ctl([
+        {"title": "动作", "instruction": "做", "source_spans": ["动作"],
+         "expects": "action"},
+        {"title": "回答", "instruction": "答", "source_spans": ["回答"],
+         "expects": "answer"},
+    ])
+    ctl.start_pass()
+    assert ctl.finish_pass() == "continue"
+    assert ctl.finish_pass() == "failed"
+    assert ctl.board["tasks"][0]["status"] == bd.STATUS_FAILED
+    # 下一个独立任务仍可执行
+    nxt = ctl.start_pass()
+    assert nxt["step_id"] == "s2"
+    ctl.note_pass("答案")
+    assert ctl.finish_pass() == "advance"
+    assert ctl.finalize() == bd.RUN_COMPLETED_WITH_ERRORS
+
+
+def test_dependency_failure_blocks_dependent():
+    ctl = _ctl([
+        {"title": "动作", "instruction": "做", "source_spans": ["动作"],
+         "expects": "action"},
+        {"title": "依赖", "instruction": "依赖", "source_spans": ["依赖"],
+         "expects": "answer", "depends_on": [0]},
+        {"title": "独立", "instruction": "独立", "source_spans": ["独立"],
+         "expects": "answer"},
+    ])
+    ctl.start_pass()
+    ctl.finish_pass()
+    ctl.finish_pass()  # 连续两次无进展 → s1 failed
+    nxt = ctl.start_pass()
+    assert nxt["step_id"] == "s3"
+    assert ctl.board["tasks"][1]["status"] == bd.STATUS_BLOCKED
+    ctl.note_pass("独立完成")
+    ctl.finish_pass()
+    assert ctl.finalize() == bd.RUN_COMPLETED_WITH_ERRORS
+
+
+def test_ask_question_enters_waiting_without_failing_task():
+    ctl = _ctl([
+        {"title": "问答", "instruction": "回答", "source_spans": ["问答"],
+         "expects": "answer"},
+        {"title": "后续", "instruction": "后续", "source_spans": ["后续"],
+         "expects": "answer"},
+    ])
+    ctl.start_pass()
+    before = ctl.board["no_progress_count"]
+    ok, msg = ctl.ask_question("yes_no", "是否继续生成？")
+    assert ok, msg
+    assert ctl.board["status"] == bd.RUN_WAITING_FOR_USER
+    assert ctl.board["pending_input"]["step_id"] == "s1"
+    assert ctl.board["pending_input"]["approval_mode"] == "manual"
+    assert ctl.board["resume_cursor"]["current_step_id"] == "s1"
+    ctl.note_pass("")
+    assert ctl.finish_pass() == "waiting"
+    assert ctl.board["no_progress_count"] == before
+    assert ctl.board["tasks"][0]["status"] == bd.STATUS_IN_PROGRESS
+    assert ctl.board["tasks"][1]["status"] == bd.STATUS_PENDING
+
+
+def test_only_one_pending_question_allowed():
+    ctl = _ctl()
+    ctl.start_pass()
+    assert ctl.ask_question("yes_no", "继续吗？")[0] is True
+    ok, msg = ctl.ask_question("yes_no", "再问一次？")
+    assert ok is False and "已有" in msg
+
+
+def test_approval_mode_switch_only_affects_later_questions():
+    modes = ["manual"]
+    board = bd.create_board("r1", None, "原始请求", _tasks())
+    ctl = TaskController(board, None, write_domains=WRITE_DOMAINS,
+                         approval_mode="manual",
+                         approval_mode_provider=lambda: modes[0])
+    ctl.start_pass()
+    assert ctl.ask_question("yes_no", "第一个问题？")[0] is True
+    assert ctl.board["pending_input"]["approval_mode"] == "manual"
+    ctl.accept_answer("yes")
+    # 运行中切换为 AI：只影响之后产生的问题
+    modes[0] = "ai"
+    assert ctl.ask_question("yes_no", "第二个问题？")[0] is True
+    assert ctl.board["pending_input"]["approval_mode"] == "ai"
+
+
+def test_accept_answer_resumes_same_task_without_rerun():
+    ctl = _ctl([
+        {"title": "问答", "instruction": "回答", "source_spans": ["问答"],
+         "expects": "answer"},
+        {"title": "后续", "instruction": "后续", "source_spans": ["后续"],
+         "expects": "answer"},
+    ])
+    ctl.start_pass()
+    ctl.ask_question("yes_no", "是否继续？")
+    ctl.finish_pass()
+    answer, err = ctl.accept_answer("yes")
+    assert err == "" and answer["answer"] == "是"
+    assert ctl.board["status"] == bd.RUN_RUNNING
+    assert ctl.board["pending_input"] is None
+    assert ctl.board["last_question"]["answer"]["answer"] == "是"
+    assert "是" in ctl.resume_note
+    # 恢复后仍是同一个当前任务，不重跑已完成任务
+    task = ctl.start_pass()
+    assert task["step_id"] == "s1"
+    ctl.note_pass("第一项完成")
+    assert ctl.finish_pass() == "advance"
+    nxt = ctl.start_pass()
+    assert nxt["step_id"] == "s2"
+
+
+def test_text_question_fallback_enters_waiting():
+    ctl = _ctl([{"title": "问答", "instruction": "回答", "source_spans": ["问答"],
+                 "expects": "answer"}])
+    ctl.start_pass()
+    ctl.note_pass("任务需要确认：是否继续执行下一步？")
+    assert ctl.finish_pass() == "waiting"
+    assert ctl.board["status"] == bd.RUN_WAITING_FOR_USER
+    assert ctl.board["pending_input"]["question_type"] == "yes_no"
+    assert ctl.board["pending_input"]["source"] == "text"
+    assert ctl.board["tasks"][0]["status"] == bd.STATUS_IN_PROGRESS
+
+
+def test_resolve_ai_records_decision_and_resumes():
+    ctl = _ctl()
+    ctl.start_pass()
+    ctl.ask_question("yes_no", "是否继续？")
+    ok, _ = ctl.resolve_ai({
+        "needs_human": False, "risk": "normal", "option_id": "yes",
+        "answer": "是", "reason": "按原请求继续", "source": "ai",
+    })
+    assert ok is True
+    assert ctl.board["pending_input"] is None
+    assert ctl.board["status"] == bd.RUN_RUNNING
+    decision = ctl.board["last_question"]["ai_decision"]
+    assert decision["option_id"] == "yes"
+    assert decision["reason"] == "按原请求继续"
+    assert "AI 审批选择" in ctl.resume_note
+    assert ctl.start_pass()["step_id"] == "s1"
+
+
+def test_critical_ai_decision_stays_waiting():
+    ctl = _ctl()
+    ctl.start_pass()
+    ctl.ask_question("yes_no", "是否删除该文件？")
+    ok, msg = ctl.resolve_ai({
+        "needs_human": True, "risk": "critical", "option_id": "",
+        "answer": "", "reason": "涉及删除", "source": "ai",
+    })
+    assert ok is False
+    assert ctl.board["status"] == bd.RUN_WAITING_FOR_USER
+    assert ctl.board["pending_input"] is not None
+
+
+def test_finalize_all_completed():
+    ctl = _ctl([
+        {"title": "一", "instruction": "一", "source_spans": ["一"], "expects": "answer"},
+        {"title": "二", "instruction": "二", "source_spans": ["二"], "expects": "answer"},
+    ])
+    while True:
+        t = ctl.start_pass()
+        if t is None:
+            break
+        ctl.note_pass("答案" + t["step_id"])
+        ctl.finish_pass()
+    assert ctl.finalize() == bd.RUN_COMPLETED
+    assert "全部 2 个任务已完成" in ctl.final_answer()

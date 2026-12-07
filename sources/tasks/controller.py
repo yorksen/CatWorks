@@ -1,0 +1,496 @@
+"""controller.py — 监督执行循环、结束门禁与唯一任务工具 write_todos。"""
+
+import contextvars
+
+from langchain_core.tools import tool
+
+from . import approval as apmod
+from . import board as bd
+from . import question as qmod
+
+# 当前请求的活动控制器：write_todos 工具据此更新白板。
+# 与 agent_context 一样用 contextvars，按请求隔离、多会话并发互不污染。
+_active_controller = contextvars.ContextVar("task_controller", default=None)
+
+PASS_SAFETY_LIMIT = 30
+MAX_NO_PROGRESS = 2
+
+# 只读检索类工具即使列在写工具表中也不能作为任务完成证据
+_READ_ONLY_EVIDENCE_TOOLS = {"search_images"}
+
+
+def set_active_controller(ctl):
+    _active_controller.set(ctl)
+
+
+def get_active_controller():
+    return _active_controller.get()
+
+
+def _result_failed(out: str) -> bool:
+    s = (out or "").strip()
+    if not s:
+        return True
+    head = s[:30]
+    return (s.startswith("错误") or s.startswith("无操作")
+            or s.startswith("未找到") or s.startswith("未搜索到")
+            or "失败：" in head or "失败:" in head)
+
+
+def _norm_path(text: str) -> str:
+    return str(text or "").replace("\\", "/").strip().lower()
+
+
+def _target_covered(target: str, texts: list) -> bool:
+    """目标是否被证据文本覆盖；相对/绝对路径允许互为后缀。"""
+    t = _norm_path(target)
+    if not t:
+        return True
+    base = t.rsplit("/", 1)[-1]
+    for text in texts:
+        s = _norm_path(text)
+        if not s:
+            continue
+        if t in s:
+            return True
+        if base and base in s:
+            return True
+    return False
+
+
+@tool
+def write_todos(todos: list) -> str:
+    """更新任务白板。一次提交完整任务列表（所有 step_id 都必须出现），整表替换。
+
+    todos 形如：
+      [{"step_id":"s1","status":"completed","result":"已完成内容摘要"},
+       {"step_id":"s2","status":"pending"}]
+    只有当前执行中的任务可以变为 completed 或 failed；未来任务保持 pending。
+    completed 必须提供非空 result，failed 必须提供非空 error。
+    工具只更新白板，不交付最终答案。
+    """
+    ctl = get_active_controller()
+    if ctl is None:
+        return "错误：当前没有任务白板，write_todos 不可用"
+    ok, msg = ctl.apply_todos(todos)
+    return msg if ok else ("错误：" + msg)
+
+
+@tool
+def ask_user(question_type: str, question: str, options: list = None,
+             allow_free_text: bool = True) -> str:
+    """需要用户做决定时提出一个结构化确认问题，并暂停当前任务等待答复。
+
+    question_type：
+      - "yes_no"：是否继续/是否执行，固定「是 / 否」；
+      - "choice"：在 2-6 个方案中选择，options 传方案文本数组；
+      - "open"：需要用户补充文字，无可枚举选项。
+    question：给用户看的完整问题，不超过 200 字。
+    一次只允许一个待确认问题；调用后当前 pass 立即结束。
+    不要用它询问可以通过工具或已有信息自行确认的事情。
+    """
+    ctl = get_active_controller()
+    if ctl is None:
+        return "错误：当前没有任务白板，ask_user 不可用"
+    ok, msg = ctl.ask_question(question_type, question, options,
+                               allow_free_text=allow_free_text)
+    return msg if ok else ("错误：" + msg)
+
+
+class TaskController:
+    def __init__(self, board: dict, session_id, write_domains: dict = None,
+                 approval_mode: str = None, approval_mode_provider=None,
+                 resume_note: str = ""):
+        bd.validate_board(board)
+        self.board = board
+        self.session_id = session_id
+        self.write_domains = dict(write_domains or {})
+        mode = approval_mode or board.get("approval_mode") or bd.APPROVAL_MANUAL
+        self.approval_mode = mode if mode in bd.APPROVAL_MODES else bd.APPROVAL_MANUAL
+        self._approval_mode_provider = approval_mode_provider
+        self.resume_note = resume_note or ""
+        self._pass_candidate = ""
+        self._pass_error = ""
+        self._pass_evidence_start = 0
+        self.accepted_this_pass = False
+        self.question_asked = False
+        self.pass_count = 0
+
+    # ---------------------------------------------------------------- 持久化
+
+    def _persist(self, bump=True):
+        if bump:
+            self.board["revision"] = int(self.board.get("revision") or 1) + 1
+        try:
+            bd.save_board(self.board, self.session_id)
+        except Exception:
+            # 落盘失败不阻断执行，下一次状态变化会再次尝试
+            pass
+
+    def snapshot(self):
+        return bd.board_snapshot(self.board)
+
+    @property
+    def status(self):
+        return self.board.get("status")
+
+    def current(self):
+        return bd.current_task(self.board)
+
+    # ---------------------------------------------------------------- 待确认问题
+
+    def _question_mode(self) -> str:
+        """问题产生时读取当前审批模式：支持运行中切换只影响之后的问题。"""
+        if callable(self._approval_mode_provider):
+            try:
+                mode = self._approval_mode_provider()
+            except Exception:
+                mode = None
+            if mode in bd.APPROVAL_MODES:
+                return mode
+        return self.approval_mode
+
+    def _fill_question_context(self, entry: dict) -> dict:
+        cur = self.current()
+        entry["step_id"] = cur["step_id"] if cur else ""
+        entry["approval_mode"] = self._question_mode()
+        risk, reason = apmod.prefilter_risk(
+            entry.get("question", ""), cur, self.board.get("request") or "")
+        entry["risk"] = risk
+        entry["risk_reason"] = reason
+        return entry
+
+    def _set_pending(self, entry: dict):
+        """写入待确认问题并进入等待状态（当前任务保持 in_progress）。"""
+        self.board["pending_input"] = entry
+        self.board["resume_cursor"] = {
+            "pass_index": self.pass_count,
+            "current_step_id": self.board.get("current_step_id"),
+            "no_progress_count": int(self.board.get("no_progress_count") or 0),
+        }
+        self.board["status"] = bd.RUN_WAITING_FOR_USER
+        self.question_asked = True
+        self._persist()
+
+    def ask_question(self, question_type: str, question: str, options=None,
+                     allow_free_text: bool = True):
+        """模型通过 ask_user 提出的问题；返回 (ok, message)。"""
+        if self.board.get("pending_input"):
+            return False, "已有待确认问题，请等待用户答复"
+        cur = self.current()
+        if cur is None:
+            return False, "当前没有执行中的任务"
+        entry, err = qmod.normalize_question(
+            question_type, question, options, allow_free_text=allow_free_text)
+        if err:
+            return False, err
+        entry["source"] = "tool"
+        self._fill_question_context(entry)
+        self._set_pending(entry)
+        return True, "已向用户提出确认问题，当前 pass 结束；等待答复后继续。"
+
+    def enter_waiting(self):
+        """确保运行处于等待状态并落盘。"""
+        if not self.board.get("pending_input"):
+            return self.board.get("status")
+        self.board["status"] = bd.RUN_WAITING_FOR_USER
+        self.question_asked = True
+        self._persist()
+        return self.board["status"]
+
+    def _resolve_pending(self, answer: dict, source: str) -> dict:
+        q = dict(self.board.get("pending_input") or {})
+        q["answer"] = dict(answer or {}, source=source,
+                           decided_at=bd.now_ms())
+        self.board["last_question"] = q
+        self.board["pending_input"] = None
+        self.board["resume_cursor"] = None
+        self.board["status"] = bd.RUN_RUNNING
+        self.question_asked = False
+        self._persist()
+        return q
+
+    def accept_answer(self, option_id: str = "", text: str = "", source: str = "user"):
+        """接收用户答复并恢复到运行状态；返回 (answer, error)。"""
+        q = self.board.get("pending_input")
+        if not isinstance(q, dict):
+            return None, "当前没有待确认问题"
+        answer, err = qmod.validate_answer(q, option_id, text)
+        if err:
+            return None, err
+        q = self._resolve_pending(answer, source)
+        brief = qmod.answer_brief(q, answer)
+        label = "用户答复" if source == "user" else "用户选择"
+        self.resume_note = f"【{label}】{brief}"
+        return answer, ""
+
+    def resolve_ai(self, decision: dict):
+        """AI 审批裁决通过后清除等待并继续；返回 (ok, message)。"""
+        q = self.board.get("pending_input")
+        if not isinstance(q, dict):
+            return False, "当前没有待确认问题"
+        if decision.get("needs_human"):
+            return False, decision.get("reason") or "该问题需要人工确认"
+        answer = {
+            "option_id": str(decision.get("option_id") or ""),
+            "text": "",
+            "answer": str(decision.get("answer") or ""),
+        }
+        q = dict(q)
+        q["ai_decision"] = {
+            "option_id": answer["option_id"],
+            "answer": answer["answer"],
+            "reason": str(decision.get("reason") or ""),
+            "risk": decision.get("risk", q.get("risk", "normal")),
+            "decided_at": bd.now_ms(),
+        }
+        self.board["pending_input"] = q
+        q = self._resolve_pending(answer, "ai")
+        self.resume_note = (f"【AI 审批选择】{answer['answer']}"
+                            f"（理由：{decision.get('reason') or '按原请求继续'}）")
+        return True, qmod.answer_brief(q, answer)
+
+    # ---------------------------------------------------------------- 循环推进
+
+    def start_pass(self):
+        """开始一个 pass：必要时选出当前任务并置为 in_progress。
+
+        返回当前任务 dict；没有可执行任务时返回 None。
+        """
+        self.accepted_this_pass = False
+        self.question_asked = False
+        self._pass_candidate = ""
+        self._pass_error = ""
+        self.board["no_progress_count"] = int(self.board.get("no_progress_count") or 0)
+        cur = self.current()
+        if cur is not None:
+            self._pass_evidence_start = len(cur.get("tool_evidence") or [])
+            return cur
+        # 先把依赖失败的 pending 任务标为 blocked，再选可执行任务
+        changed = bd.mark_blocked_dependents(self.board)
+        nxt = bd.next_executable(self.board)
+        if nxt is None:
+            if changed:
+                self._persist()
+            return None
+        nxt["status"] = bd.STATUS_IN_PROGRESS
+        nxt["updated_at"] = bd.now_ms()
+        self.board["current_step_id"] = nxt["step_id"]
+        self.board["no_progress_count"] = 0
+        self._pass_evidence_start = len(nxt.get("tool_evidence") or [])
+        self.pass_count += 1
+        self._persist()
+        return nxt
+
+    def record_tool_evidence(self, name: str, output: str):
+        """记录当前任务内真实成功的写工具证据。"""
+        cur = self.current()
+        if cur is None:
+            return
+        if name in _READ_ONLY_EVIDENCE_TOOLS:
+            return
+        domain = self.write_domains.get(name)
+        if not domain:
+            return
+        out = "" if output is None else str(output)
+        if _result_failed(out):
+            return
+        cur.setdefault("tool_evidence", []).append({
+            "tool": name,
+            "domain": domain,
+            "text": out[:2000],
+            "at": bd.now_ms(),
+        })
+        cur["updated_at"] = bd.now_ms()
+
+    def note_pass(self, candidate: str, error: str = ""):
+        """由 _stream_once 在一个 pass 结束时写入候选回答或异常。"""
+        self._pass_candidate = candidate or ""
+        self._pass_error = error or ""
+
+    def finish_pass(self):
+        """根据当前 pass 结果推进：返回 'advance' / 'continue' / 'failed' / 'error' / 'waiting'。"""
+        if self._pass_error:
+            return "error"
+        if self.question_asked:
+            # ask_user 调用后当前 pass 立即关闭，问题已写入 pending_input
+            self.enter_waiting()
+            return "waiting"
+        if self.accepted_this_pass:
+            return "advance"
+        cur = self.current()
+        if cur is None:
+            return "advance"
+        # 答复型任务兜底：本 pass 以非空候选回答结束 → 收编为任务结果
+        if cur.get("expects") == bd.EXPECTS_ANSWER and self._pass_candidate.strip():
+            detected = qmod.detect_question(self._pass_candidate.strip())
+            if detected:
+                entry, err = qmod.normalize_question(
+                    detected.get("question_type"), detected.get("question"),
+                    detected.get("options"))
+                if entry:
+                    entry["source"] = "text"
+                    self._fill_question_context(entry)
+                    self._set_pending(entry)
+                    return "waiting"
+            self._complete_current(cur, self._pass_candidate.strip())
+            return "advance"
+        evidence = cur.get("tool_evidence") or []
+        if cur.get("expects") == bd.EXPECTS_ACTION and len(evidence) > self._pass_evidence_start:
+            # 动作任务产生了新的真实写证据：继续当前任务（由模型继续推进）
+            self.board["no_progress_count"] = 0
+            self._persist()
+            return "continue"
+        self.board["no_progress_count"] = int(self.board.get("no_progress_count") or 0) + 1
+        if self.board["no_progress_count"] >= MAX_NO_PROGRESS:
+            self._fail_current(cur, "连续两次未产生有效进展")
+            return "failed"
+        self._persist()
+        return "continue"
+
+    def _complete_current(self, task: dict, result: str):
+        task["status"] = bd.STATUS_COMPLETED
+        task["result"] = str(result or "").strip()
+        task["error"] = ""
+        task["updated_at"] = bd.now_ms()
+        self.board["current_step_id"] = None
+        self.board["no_progress_count"] = 0
+        self._persist()
+
+    def _fail_current(self, task: dict, reason: str):
+        task["status"] = bd.STATUS_FAILED
+        task["error"] = str(reason or "执行失败")
+        task["updated_at"] = bd.now_ms()
+        self.board["current_step_id"] = None
+        self.board["no_progress_count"] = 0
+        bd.mark_blocked_dependents(self.board)
+        self._persist()
+
+    # ---------------------------------------------------------------- write_todos
+
+    def apply_todos(self, todos):
+        """校验并应用一次 write_todos；返回 (ok, message)。"""
+        if not isinstance(todos, list):
+            return False, "todos 必须是数组"
+        cur = self.current()
+        board_tasks = self.board.get("tasks") or []
+        board_ids = [t["step_id"] for t in board_tasks]
+        incoming = {}
+        for item in todos:
+            if not isinstance(item, dict):
+                return False, "todos 中的每一项都必须是对象"
+            sid = str(item.get("step_id") or "")
+            if sid not in board_ids:
+                return False, f"未知的 step_id：{sid}；不能新增或删除任务"
+            if sid in incoming:
+                return False, f"step_id 重复：{sid}"
+            incoming[sid] = item
+        if set(incoming) != set(board_ids):
+            return False, "必须一次提交完整任务列表，step_id 集合需与白板完全一致"
+        if cur is None:
+            return False, "当前没有执行中的任务"
+
+        # 只允许当前任务发生一次 completed / failed 转换
+        transitions = []
+        for t in board_tasks:
+            item = incoming[t["step_id"]]
+            st = item.get("status")
+            if st not in (bd.STATUS_PENDING, bd.STATUS_IN_PROGRESS,
+                          bd.STATUS_COMPLETED, bd.STATUS_FAILED):
+                return False, "模型不得填写 blocked 状态"
+            if t["step_id"] == cur["step_id"]:
+                if st == bd.STATUS_PENDING:
+                    return False, "当前任务不能回退为 pending"
+                if st in (bd.STATUS_COMPLETED, bd.STATUS_FAILED):
+                    transitions.append((t, item, st))
+            else:
+                if t.get("status") in (bd.STATUS_COMPLETED, bd.STATUS_FAILED, bd.STATUS_BLOCKED):
+                    if st != t.get("status"):
+                        return False, "已完成/失败/阻塞的任务不能修改状态"
+                elif st != bd.STATUS_PENDING:
+                    return False, f"未来任务 {t['step_id']} 只能保持 pending"
+        if not transitions:
+            return False, "未提交当前任务的完成或失败结果"
+        if len(transitions) > 1:
+            return False, "一次调用最多推进当前一项，不能批量完成"
+
+        task, item, st = transitions[0]
+        if st == bd.STATUS_COMPLETED:
+            result = str(item.get("result") or "").strip()
+            if not result:
+                return False, "completed 必须提供非空 result"
+            err = self._action_evidence_error(task)
+            if err:
+                return False, err
+            task["status"] = bd.STATUS_COMPLETED
+            task["result"] = result
+            task["error"] = ""
+        else:
+            error = str(item.get("error") or "").strip()
+            if not error:
+                return False, "failed 必须提供非空 error"
+            task["status"] = bd.STATUS_FAILED
+            task["error"] = error
+        task["updated_at"] = bd.now_ms()
+        self.board["current_step_id"] = None
+        self.board["no_progress_count"] = 0
+        bd.mark_blocked_dependents(self.board)
+        self.accepted_this_pass = True
+        self._persist()
+        return True, "已更新任务白板。\n" + self.tool_message()
+
+    def _action_evidence_error(self, task: dict) -> str:
+        """动作任务完成前的真实写证据校验；返回错误串，通过返回空串。"""
+        if task.get("expects") != bd.EXPECTS_ACTION:
+            return ""
+        evidence = task.get("tool_evidence") or []
+        if not evidence:
+            return "动作任务缺少真实的成功写工具结果，不能标记为 completed"
+        texts = [e.get("text", "") for e in evidence]
+        targets = [t for t in (task.get("targets") or []) if str(t).strip()]
+        missing = [t for t in targets if not _target_covered(t, texts)]
+        if missing:
+            return "以下目标尚无成功写工具证据覆盖：" + "、".join(missing[:5])
+        expected = task.get("expected_writes")
+        if not isinstance(expected, int) or expected <= 0:
+            expected = len(targets) if targets else 1
+        if len(evidence) < expected:
+            return (f"成功写工具证据数量不足：需要至少 {expected} 条，"
+                    f"当前 {len(evidence)} 条")
+        return ""
+
+    def tool_message(self) -> str:
+        """工具返回的白板摘要与下一任务指令。"""
+        parts = [bd.board_compact_text(self.board)]
+        nxt = bd.next_executable(self.board)
+        if nxt is not None:
+            parts.append(f"【下一任务】第 {nxt['ordinal'] + 1} 项：{nxt['title']}\n"
+                         f"【指令】{nxt['instruction']}")
+        else:
+            parts.append("【下一任务】无；所有可执行任务均已处理。")
+        return "\n\n".join(parts)
+
+    # ---------------------------------------------------------------- 收尾
+
+    def finalize(self, status: str = None) -> str:
+        """确定运行终态并落盘，返回状态。"""
+        if status:
+            self.board["status"] = status
+        else:
+            self.board["status"] = bd.compute_run_status(self.board)
+        self.board["current_step_id"] = None
+        self._persist()
+        return self.board["status"]
+
+    def stop(self):
+        self.board["status"] = bd.RUN_STOPPED
+        self.board["current_step_id"] = None
+        self._persist()
+        return self.board["status"]
+
+    def final_answer(self) -> str:
+        return bd.build_final_answer(self.board)
+
+
+# 任务模式新增的 Agent 工具；direct 模式不注册
+TASK_TOOLS = [write_todos, ask_user]

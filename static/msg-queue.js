@@ -12,21 +12,6 @@
 
   const API = '/api/msg_queue';
   const states = new Map();   // sid -> {items: [], loaded: false}
-  // 折叠态：全局偏好，服务端持久化，默认展开
-  let collapsed = false;
-
-  function persistCollapsed() {
-    // 读取现有布局后合并写回，避免覆盖其他布局字段
-    fetch('/api/layout').then(r => r.json()).then(data => {
-      data.msg_queue_collapsed = collapsed;
-      if (typeof _layoutData !== 'undefined') _layoutData.msg_queue_collapsed = collapsed;
-      return fetch('/api/layout', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(data),
-      });
-    }).catch(() => {});
-  }
 
   // 纯线条灰色图标，与全局图标风格保持一致
   const ICONS = {
@@ -67,23 +52,15 @@
   // ---------------------------------------------------------------- 渲染
 
   function render() {
-    const panel = document.getElementById('msgQueuePanel');
     const list = document.getElementById('msgQueueList');
-    if (!panel || !list) return;
+    if (!list) return;
     const sid = currentSid();
     const st = sid ? states.get(sid) : null;
     const items = st ? st.items : [];
-    if (!items.length) {
-      panel.hidden = true;
-      panel.classList.remove('expanded');
-      list.innerHTML = '';
-      return;
-    }
-    panel.hidden = false;
-    panel.classList.toggle('expanded', !collapsed);
-    list.style.display = collapsed ? 'none' : '';
     list.innerHTML = '';
     items.forEach(item => list.appendChild(buildRow(item, st)));
+    // 队列内容变化后由共享浮框统一决定显隐、页签与摘要
+    if (typeof window.taskBoardSyncPanel === 'function') window.taskBoardSyncPanel();
   }
 
   function buildRow(item, st) {
@@ -499,24 +476,15 @@
     // 刷新行内按钮状态：停止结束后「强行插入」需从禁用恢复为可用
     render();
     if (rec.wasStopped || rec.hadError) return;
+    // 任务运行只有 completed 才自动续发队首；失败/阻塞/部分完成一律保留队列
+    if (rec.taskRunStatus && rec.taskRunStatus !== 'completed') return;
     maybeAutoSend();
   }
 
   // ---------------------------------------------------------------- 事件绑定
 
   document.addEventListener('DOMContentLoaded', () => {
-    const panel = document.getElementById('msgQueuePanel');
-    const toggle = document.getElementById('msgQueueToggle');
     const list = document.getElementById('msgQueueList');
-    if (toggle) {
-      toggle.addEventListener('click', () => {
-        const st = states.get(currentSid());
-        if (!st) return;
-        collapsed = !collapsed;
-        persistCollapsed();
-        render();
-      });
-    }
     if (list) {
       list.addEventListener('click', e => {
         const row = e.target.closest('.mq-row');
@@ -530,12 +498,8 @@
         if (e.target.closest('.mq-delete')) { deleteItem(item); return; }
       });
     }
-    if (panel) panel.hidden = true;
-    // 恢复上次用户选择的折叠态（服务端持久化），再做首帧渲染
-    fetch('/api/layout').then(r => r.json()).then(data => {
-      if (typeof data.msg_queue_collapsed === 'boolean') collapsed = data.msg_queue_collapsed;
-      render();
-    }).catch(() => {});
+    // 初始渲染交给共享浮框（折叠态与页签由 task-board.js 统一管理）
+    if (typeof window.taskBoardSyncPanel === 'function') window.taskBoardSyncPanel();
   });
 
   window.msgQueueEnqueueCurrent = enqueueCurrent;
@@ -543,4 +507,9 @@
   window.msgQueueOnSessionOpen = onSessionOpen;
   window.msgQueueOnTurnEnd = onTurnEnd;
   window.msgQueueRender = render;
+  window.msgQueueItems = () => {
+    const st = states.get(currentSid());
+    return st ? st.items.slice() : [];
+  };
+  window.msgQueueCount = () => window.msgQueueItems().length;
 })();

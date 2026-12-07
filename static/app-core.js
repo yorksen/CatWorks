@@ -163,13 +163,18 @@ const MODE_LABELS = {
 const DEEP_THINK_LEVELS = ['off', 'low', 'high', 'max'];
 const DEEP_THINK_LABELS = {off: '关闭', low: '低', high: '高', max: '最高'};
 let currentDeepThink = 'off';
+// 审批模式：人工（默认）→ AI 代答。按会话持久化到 ui_prefs.approvalMode。
+const APPROVAL_MODES = ['manual', 'ai'];
+const APPROVAL_LABELS = {manual: '人工', ai: 'AI'};
+let currentApprovalMode = 'manual';
 
 // ===== 输入区配置（按会话独立持久化）=====
 // 每个会话在 sessions.json 中单独保存一套输入区配置，切换会话即整体恢复。
 // 新增配置只需在 INPUT_PREF_FIELDS 登记一个字段（复选框控件或 get/set），
 // 保存、恢复、会话切换与重启还原都会自动覆盖，无需改动其他位置。
 const INPUT_PREF_DEFAULTS = {
-  mode: 'none', webSearch: true, docParse: false, ttsReply: false, deepThink: 'off'
+  mode: 'none', webSearch: true, docParse: false, ttsReply: false, deepThink: 'off',
+  approvalMode: 'manual'
 };
 const INPUT_PREF_FIELDS = [
   {key: 'mode', get: () => currentMode, set: applyRetrievalMode},
@@ -178,6 +183,7 @@ const INPUT_PREF_FIELDS = [
    set: v => { window._docParseEnhanced = v; }},
   {key: 'ttsReply', checkbox: 'ttsReplyInput', toggle: 'ttsReplyToggle'},
   {key: 'deepThink', get: () => currentDeepThink, set: applyDeepThinkLevel},
+  {key: 'approvalMode', get: () => currentApprovalMode, set: applyApprovalMode},
 ];
 
 // 应用检索模式：同步互斥勾选态；非法值回落默认（无知识库）
@@ -300,6 +306,34 @@ function updateDeepThinkBtn() {
     const idx = DEEP_THINK_LEVELS.indexOf(currentDeepThink);
     currentDeepThink = DEEP_THINK_LEVELS[(idx + 1) % DEEP_THINK_LEVELS.length];
     updateDeepThinkBtn();
+    saveUiPrefs();
+  });
+})();
+
+// 审批模式按钮：人工审批 ↔ AI 审批循环切换；仅影响之后产生的问题
+function applyApprovalMode(mode) {
+  currentApprovalMode = APPROVAL_MODES.includes(mode)
+    ? mode : INPUT_PREF_DEFAULTS.approvalMode;
+  updateApprovalModeBtn();
+}
+function updateApprovalModeBtn() {
+  const btn = document.getElementById('approvalModeBtn');
+  if (!btn) return;
+  const label = btn.querySelector('.tool-label');
+  if (label) label.textContent = '审批：' + APPROVAL_LABELS[currentApprovalMode];
+  btn.title = currentApprovalMode === 'ai'
+    ? '审批模式：AI（普通问题由 AI 代答；安全/资金/隐私等关键问题仍会等待你确认）'
+    : '审批模式：人工（任务中的确认问题等待你选择；点击切换为 AI 代答）';
+  btn.classList.toggle('active', currentApprovalMode === 'ai');
+}
+(function setupApprovalModeBtn() {
+  const btn = document.getElementById('approvalModeBtn');
+  if (!btn) return;
+  updateApprovalModeBtn();
+  btn.addEventListener('click', () => {
+    const idx = APPROVAL_MODES.indexOf(currentApprovalMode);
+    currentApprovalMode = APPROVAL_MODES[(idx + 1) % APPROVAL_MODES.length];
+    updateApprovalModeBtn();
     saveUiPrefs();
   });
 })();
@@ -1713,6 +1747,26 @@ function applyStreamEvent(rec, ev) {
       rec.streamedText = '';
       rec.ansRaw = '';
       break;
+    case 'task_run_snapshot':
+      // 任务白板快照：由 task-board.js 渲染任务视图
+      if (typeof window.taskBoardApplyEvent === 'function') window.taskBoardApplyEvent(ev);
+      break;
+    case 'task_question':
+    case 'task_question_resolved':
+      // 任务确认问题：渲染卡片 / 标记已答复
+      if (typeof window.taskQuestionApplyEvent === 'function') {
+        window.taskQuestionApplyEvent(ev);
+      }
+      break;
+    case 'task_run_reset':
+      // 任务模式收尾前清空本轮已流出的过程文本，随后下发服务端白板汇总
+      rec.streamedText = '';
+      rec.ansRaw = '';
+      rec.bubble.querySelectorAll('.msg-reasoning, .msg-answer').forEach(el => {
+        el.textContent = '';
+      });
+      if (rec.curBlock) rec.curBlock.textContent = '';
+      break;
     case 'stopped':
       // 历史重放：被手动终止的轮次在末尾补灰色提示（实时流由收尾逻辑渲染）
       if (ev.manual) appendStoppedNote(rec);
@@ -1738,9 +1792,249 @@ function applyStreamEvent(rec, ev) {
   }
 }
 
+// ===== 任务确认问题卡片（人工审批 / 让 AI 代答）=====
+// 每个会话最多一个等待中的问题；用户回答后卡片保留为历史但不可再点。
+const pendingTaskQuestions = new Map();  // sid -> {runId, question, cardEl}
+const DEFAULT_INPUT_PLACEHOLDER = '输入消息或拖入文档以便解读（Shift + Enter换行）';
+let _questionCardSeq = 0;
+
+function _qSid() { return currentSessionId || '__nosession__'; }
+
+function pendingTaskQuestion() {
+  return pendingTaskQuestions.get(_qSid()) || null;
+}
+
+function _setWaitingPlaceholder(on) {
+  const input = document.getElementById('query');
+  if (input) input.placeholder = on ? '输入答复后发送，继续当前任务' : DEFAULT_INPUT_PLACEHOLDER;
+}
+
+function _removePendingQuestion(sid) {
+  const p = pendingTaskQuestions.get(sid);
+  if (!p) return null;
+  pendingTaskQuestions.delete(sid);
+  if (sid === _qSid()) _setWaitingPlaceholder(false);
+  return p;
+}
+
+function _questionCardHtml(q) {
+  const title = escapeHtml(q.title || q.summary || q.question || '需要你确认');
+  const summary = (q.summary && q.summary !== q.title)
+    ? `<div class="tq-summary">${escapeHtml(q.summary)}</div>` : '';
+  const risk = q.risk === 'critical'
+    ? `<div class="tq-risk">需人工确认：${escapeHtml(q.risk_reason || '该问题涉及关键决策')}</div>`
+    : '';
+  const opts = (q.question_type === 'open') ? '' : (q.options || []).map(o =>
+    `<button type="button" class="tq-option" data-option-id="${escapeHtml(o.id)}">${escapeHtml(o.label)}</button>`
+  ).join('');
+  const hint = q.question_type === 'open'
+    ? '请在下方输入框输入答复后发送'
+    : '也可以直接在下方输入框输入其他答复';
+  return `<div class="msg-bubble task-question-card" role="group" aria-label="需要你确认">
+    <div class="tq-head">需要你确认</div>
+    <div class="tq-title">${title}</div>
+    ${summary}${risk}
+    ${opts ? `<div class="tq-options">${opts}</div>` : ''}
+    <div class="tq-hint">${hint}</div>
+    <button type="button" class="tq-ai" data-action="ai">让 AI 代答</button>
+  </div>`;
+}
+
+function renderTaskQuestionCard(runId, q) {
+  if (!runId || !q || !currentSessionId) return;
+  const sid = _qSid();
+  const existing = pendingTaskQuestions.get(sid);
+  if (existing && existing.runId === runId && existing.question
+      && existing.question.step_id === q.step_id) {
+    return;
+  }
+  if (existing && existing.cardEl) existing.cardEl.remove();
+  const list = document.getElementById('chatList');
+  if (!list) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'msg msg-ai task-question-msg';
+  wrap.dataset.questionId = String(++_questionCardSeq);
+  wrap.innerHTML = _questionCardHtml(q);
+  list.appendChild(wrap);
+  scrollToBottom(list, true);
+  pendingTaskQuestions.set(sid, {runId, question: q, cardEl: wrap});
+  _setWaitingPlaceholder(true);
+  wrap.querySelectorAll('.tq-option').forEach(btn => {
+    btn.addEventListener('click', () => {
+      answerTaskQuestion(runId, {optionId: btn.dataset.optionId});
+    });
+  });
+  const aiBtn = wrap.querySelector('.tq-ai');
+  if (aiBtn) aiBtn.addEventListener('click', () => {
+    answerTaskQuestion(runId, {action: 'ai'});
+  });
+}
+
+function resolveTaskQuestionCard(runId, ev) {
+  const sid = _qSid();
+  const p = pendingTaskQuestions.get(sid);
+  if (!p) return;
+  if (runId && p.runId !== runId) return;
+  const card = p.cardEl;
+  pendingTaskQuestions.delete(sid);
+  _setWaitingPlaceholder(false);
+  if (!card) return;
+  card.querySelectorAll('.tq-option, .tq-ai').forEach(b => { b.disabled = true; });
+  const picked = ev && ev.answer ? String(ev.answer) : '';
+  const by = ev && ev.source === 'ai' ? 'AI 已选择' : '已选择';
+  const done = document.createElement('div');
+  done.className = 'tq-resolved';
+  done.textContent = picked ? `${by}：${picked}` : '已处理';
+  card.querySelector('.task-question-card').appendChild(done);
+}
+
+// 从任务白板快照恢复等待中的问题（刷新/重启/切换会话后调用）
+function restoreTaskQuestionFromRun(run) {
+  if (!run || run.status !== 'waiting_for_user' || !run.pending_input) {
+    const p = pendingTaskQuestions.get(_qSid());
+    if (p) _removePendingQuestion(_qSid());
+    return;
+  }
+  renderTaskQuestionCard(run.run_id, run.pending_input);
+}
+
+function taskQuestionApplyEvent(ev) {
+  if (!ev) return;
+  if (ev.type === 'task_question' && ev.question) {
+    renderTaskQuestionCard(ev.run_id, ev.question);
+  } else if (ev.type === 'task_question_resolved') {
+    resolveTaskQuestionCard(ev.run_id, ev);
+  }
+}
+
+// 提交问题答复（选项 / 自由文本 / AI 代答），复用一套 SSE 渲染
+async function answerTaskQuestion(runId, payload) {
+  const sid = _qSid();
+  const p = pendingTaskQuestions.get(sid);
+  if (!p || p.runId !== runId) return;
+  if (typeof curInflight === 'function' && curInflight()) {
+    showToast('当前仍有回答在进行，请稍候');
+    return;
+  }
+  if (payload && payload.action !== 'ai' && !payload.optionId
+      && !(payload.text || '').trim()) {
+    showToast('请选择一个选项，或输入答复');
+    return;
+  }
+  const mid = ++_msgSeq;
+  const rec = {
+    sid, mid, query: '', histContent: '', fileAtts: [], docAtts: [],
+    hist: chatHistory, events: [], abortCtrl: new AbortController(),
+    stopped: false, wasStopped: false, stopping: false, hadError: false,
+    stopWatchdog: null, pendingInsertId: null,
+    turnId: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+    taskRunStatus: null, ansRaw: '', finalAnswer: false, streamedText: '',
+    bubble: null, curBlock: null, imgProg: [], videoProg: [],
+  };
+  rec.bubble = appendAiBubble(mid);
+  rec.curBlock = document.createElement('div');
+  rec.curBlock.className = 'msg-reasoning cursor';
+  rec.bubble.appendChild(rec.curBlock);
+  inflight.set(sid, rec);
+  updateAskBtn();
+  try {
+    const body = {
+      session_id: currentSessionId,
+      option_id: payload.optionId || '',
+      text: payload.text || '',
+      action: payload.action || '',
+      approval_mode: currentApprovalMode,
+    };
+    const resp = await fetch(`/api/tasks/runs/${encodeURIComponent(runId)}/answer`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body),
+      signal: rec.abortCtrl.signal,
+    });
+    if (!resp.ok) {
+      let msg = 'HTTP ' + resp.status;
+      try {
+        const j = await resp.json();
+        if (j && j.error) msg = j.error;
+      } catch (_) {}
+      throw new Error(msg);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let streamDone = false;
+    while (!streamDone) {
+      let chunk;
+      try {
+        chunk = await reader.read();
+      } catch (readErr) {
+        if (readErr.name === 'AbortError') { rec.wasStopped = true; break; }
+        throw readErr;
+      }
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, {stream: true});
+      let nl;
+      while ((nl = buffer.indexOf('\n\n')) >= 0) {
+        const raw = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 2);
+        if (!raw.startsWith('data:')) continue;
+        let ev;
+        try { ev = JSON.parse(raw.slice(5).trim()); } catch { continue; }
+        rec.events.push(ev);
+        if (ev.type === 'done') {
+          streamDone = true;
+          if (ev.task_run_id) {
+            rec.taskRunStatus = ev.task_run_status || null;
+            if (typeof window.taskBoardApplyEvent === 'function') window.taskBoardApplyEvent(ev);
+          }
+          reader.cancel().catch(() => {});
+        } else if (ev.type === 'stopped') {
+          rec.wasStopped = true;
+          streamDone = true;
+          reader.cancel().catch(() => {});
+        } else {
+          if (ev.type === 'error') rec.hadError = true;
+          applyStreamEvent(rec, ev);
+        }
+        if (streamDone) break;
+      }
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      rec.hadError = true;
+      rec.curBlock.classList.remove('cursor');
+      rec.curBlock.textContent = '继续任务失败：' + err.message;
+      showToast(err.message, true);
+    } else {
+      rec.wasStopped = true;
+    }
+  } finally {
+    if (rec.stopWatchdog) { clearTimeout(rec.stopWatchdog); rec.stopWatchdog = null; }
+    rec.bubble.querySelectorAll('.cursor').forEach(el => el.classList.remove('cursor'));
+    inflight.delete(sid);
+    rec.stopping = false;
+    updateAskBtn();
+    if (typeof window.msgQueueOnTurnEnd === 'function') window.msgQueueOnTurnEnd(rec);
+    if (typeof window.taskBoardOnTurnEnd === 'function') window.taskBoardOnTurnEnd(rec);
+  }
+}
+
+window.taskQuestionApplyEvent = taskQuestionApplyEvent;
+window.taskQuestionRestore = restoreTaskQuestionFromRun;
+window.taskQuestionPending = pendingTaskQuestion;
+
 async function ask(opts) {
   // 队列发送（自动发送/强行插入/编辑后回车）走参数化路径，不读输入框
   const fromQueue = !!(opts && opts.fromQueue);
+  // 存在等待确认的问题时，输入框内容作为该问题的自由文本答复，不创建新任务运行
+  const waiting = pendingTaskQuestion();
+  if (waiting && !fromQueue) {
+    const inputEl = document.getElementById('query');
+    const answerText = inputEl ? inputEl.value.trim() : '';
+    if (inputEl) inputEl.value = '';
+    answerTaskQuestion(waiting.runId, {text: answerText});
+    return;
+  }
   const cur = curInflight();
   if (cur) {
     if (fromQueue) return;
@@ -1838,6 +2132,7 @@ async function ask(opts) {
     stopWatchdog: null,            // 停止看门狗定时器（超时强制断流复位）
     pendingInsertId: null,         // 强行插入等待当前轮结束时待发送的队列条目
     turnId: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+    taskRunStatus: null,            // 任务运行终态（task_run_status）；direct 为 null
     ansRaw: '', finalAnswer: false,
     streamedText: '',               // 本轮已流出的全部正文 token，手动停止时作为部分输出入库
     bubble: null, curBlock: null,
@@ -1901,11 +2196,21 @@ async function ask(opts) {
         // 附件元信息（仅名称+类型，不含全文），用于会话恢复时重建附件胶囊
         msg_attachments: fileAtts.concat(docAtts),
         deep_think: deepThink,
+        approval_mode: currentApprovalMode,
         turn_id: rec.turnId
       }),
       signal: rec.abortCtrl.signal
     });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    if (!resp.ok) {
+      let msg = 'HTTP ' + resp.status;
+      try {
+        const j = await resp.json();
+        if (j && j.error) msg = j.error;
+      } catch (_) {}
+      const err = new Error(msg);
+      err.status = resp.status;
+      throw err;
+    }
 
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
@@ -1933,6 +2238,10 @@ async function ask(opts) {
         rec.events.push(ev);  // 缓冲全部事件，切回会话时重放
         if (ev.type === 'done') {
           streamDone = true;  // 跳出外层读取循环
+          if (ev.task_run_id) {
+            rec.taskRunStatus = ev.task_run_status || null;
+            if (typeof window.taskBoardApplyEvent === 'function') window.taskBoardApplyEvent(ev);
+          }
           reader.cancel().catch(() => {});  // 主动关闭流，避免连接长期占用
           // LLM 调用了文件操作工具（含图像生成落盘）时刷新资产树；
           // 仅当该问答属于当前显示的会话才刷新，避免 A 会话的生成结果覆盖 B 会话的资产视图
@@ -2008,6 +2317,7 @@ async function ask(opts) {
     input.focus();
     // 队列续发：强行插入优先；普通完成才按序自动发送队首
     if (typeof window.msgQueueOnTurnEnd === 'function') window.msgQueueOnTurnEnd(rec);
+    if (typeof window.taskBoardOnTurnEnd === 'function') window.taskBoardOnTurnEnd(rec);
     // 回答完成后刷新会话列表（首条对话后后端已用 LLM 自动命名）
     loadSessions();
   }

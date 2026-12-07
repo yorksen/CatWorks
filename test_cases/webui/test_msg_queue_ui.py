@@ -32,6 +32,10 @@ def _sessions_js():
     return (STATIC_DIR / "sessions.js").read_text(encoding="utf-8")
 
 
+def _task_board_js():
+    return (STATIC_DIR / "task-board.js").read_text(encoding="utf-8")
+
+
 def _rule(css, selector_part):
     idx = css.index(selector_part)
     start = css.index("{", idx)
@@ -46,14 +50,18 @@ def test_panel_between_input_column_and_input_card():
     assert '<div class="msg-queue-panel" id="msgQueuePanel" hidden>' in html
     assert 'class="mq-card"' in html
     assert 'id="msgQueueList"' in html
-    assert 'id="msgQueueToggle"' in html
+    assert 'id="sharedPanelFooter"' in html
+    assert 'id="msgQueueTab"' in html
+    assert 'id="taskBoardTab"' in html
+    assert 'id="taskBoardView"' in html
+    assert 'id="sharedPanelCollapse"' in html
     assert '等待发送...' in html
     # 折叠态是全局偏好：初始默认展开，启动时从 /api/layout 恢复，切换后写回
-    queue = _queue_js()
-    assert "let collapsed = false" in queue
-    assert "msg_queue_collapsed" in queue
-    assert queue.count("fetch('/api/layout')") >= 2
-    assert "persistCollapsed();" in queue
+    board = _task_board_js()
+    assert "let collapsed = false" in board
+    assert "msg_queue_collapsed" in board
+    assert board.count("fetch('/api/layout')") >= 2
+    assert "persistCollapsed();" in board
 
 
 def test_queue_script_loaded_after_core_and_attach():

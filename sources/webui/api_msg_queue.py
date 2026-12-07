@@ -404,6 +404,12 @@ class MsgQueueApiMixin:
         if not isinstance(meta, dict):
             self._send_json({"ok": False, "error": "消息不存在"}, 404)
             return
+        # 执行权预检：会话正在执行时不取件，保留队列条目与附件，不丢消息
+        from .execution_lock import is_locked
+        if is_locked(sid):
+            self._send_json({"ok": False, "code": "busy",
+                             "error": "该会话正在执行其他请求，消息已保留在队列"}, 409)
+            return
         atts = [a for a in (meta.get("attachments") or []) if isinstance(a, dict)]
         missing = []
         for a in atts:

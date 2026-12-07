@@ -206,6 +206,7 @@ async function newSession() {
       loadAssetsTree();
       updateAskBtn();
       if (typeof window.msgQueueOnSessionOpen === 'function') window.msgQueueOnSessionOpen(currentSessionId);
+      if (typeof window.taskBoardOnSessionOpen === 'function') window.taskBoardOnSessionOpen(currentSessionId);
       showToast('已新建会话');
     }
   } catch (e) { showToast('新建会话失败', 'error'); }
@@ -292,6 +293,7 @@ async function openSession(sid) {
     loadAssetsTree();
     // 恢复该会话的等待发送队列（磁盘恢复的条目不自动发送）
     if (typeof window.msgQueueOnSessionOpen === 'function') window.msgQueueOnSessionOpen(sid);
+    if (typeof window.taskBoardOnSessionOpen === 'function') window.taskBoardOnSessionOpen(sid);
   } catch (e) { showToast('加载会话失败', 'error'); }
 }
 

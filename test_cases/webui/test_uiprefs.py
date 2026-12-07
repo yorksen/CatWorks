@@ -36,7 +36,7 @@ def test_missing_session_prefs_returns_defaults(store):
     """会话未保存过配置时返回默认配置。"""
     assert uiprefs.load_session_prefs("s1") == {
         "mode": "none", "webSearch": True, "docParse": False,
-        "ttsReply": False, "deepThink": "off",
+        "ttsReply": False, "deepThink": "off", "approvalMode": "manual",
     }
 
 
@@ -93,10 +93,19 @@ def test_prefs_persisted_in_sessions_json(store):
 # ---- 校验与扩展 ----
 
 def test_invalid_mode_and_deep_think_fall_back(store):
-    """非法检索模式 / 深度思考档位被归一为默认值。"""
-    prefs = uiprefs.save_session_prefs("s1", {"mode": "invalid", "deepThink": "x"})
+    """非法检索模式 / 深度思考档位 / 审批模式被归一为默认值。"""
+    prefs = uiprefs.save_session_prefs(
+        "s1", {"mode": "invalid", "deepThink": "x", "approvalMode": "auto"})
     assert prefs["mode"] == "none"
     assert prefs["deepThink"] == "off"
+    assert prefs["approvalMode"] == "manual"
+
+
+def test_approval_mode_is_per_session(store):
+    """审批模式按会话独立保存：AI 审批不影响其他会话。"""
+    uiprefs.save_session_prefs("s1", {"approvalMode": "ai"})
+    assert uiprefs.load_session_prefs("s1")["approvalMode"] == "ai"
+    assert uiprefs.load_session_prefs("s2")["approvalMode"] == "manual"
 
 
 def test_unknown_scalar_key_roundtrip(store):
