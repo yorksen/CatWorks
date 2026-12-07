@@ -99,7 +99,7 @@ def test_多任务监督执行全链路(e2e_ws, monkeypatch):
          "expects": "answer"},
     ]}
 
-    async def fake_intake(_query):
+    async def fake_intake(_query, _history=None):
         return dict(plan)
 
     agent = _ScriptedAgent([
@@ -126,12 +126,19 @@ def test_多任务监督执行全链路(e2e_ws, monkeypatch):
     run_id = done["task_run_id"]
     assert run_id
 
-    # 白板已原子落盘，可从查询接口恢复
+    # 全部任务成功完成后任务列表自动清空：active 返回 null
     path = bd.board_path(sid, run_id)
     assert path.is_file()
     h2 = _Handler()
     h2.get(f"/api/tasks/active?session_id={sid}")
     obj, status = h2.responses[-1]
+    assert status == 200
+    assert obj["task_run"] is None
+
+    # 白板仍按 run_id 可查，保留历史运行记录
+    h3 = _Handler()
+    h3.get(f"/api/tasks/runs/{run_id}?session_id={sid}")
+    obj, status = h3.responses[-1]
     assert status == 200
     run = obj["task_run"]
     assert run["status"] == "completed"
@@ -153,7 +160,7 @@ def test_任务模式动作任务证据不足则失败(e2e_ws, monkeypatch):
     monkeypatch.setattr(sessions_mod, "_auto_name_session", lambda *a, **k: None)
     sessions_mod.create_session(sid=sid)
 
-    async def fake_intake(_query):
+    async def fake_intake(_query, _history=None):
         return {"mode": "task_run", "usage": None, "tasks": [
             {"title": "写文件", "instruction": "写 a.md", "source_spans": ["写文件"],
              "expects": "action", "targets": ["out/a.md"]},

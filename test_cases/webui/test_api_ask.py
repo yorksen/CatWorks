@@ -76,7 +76,7 @@ def ask_mocks(monkeypatch, tmp_path):
     def fake_append_log(sid, entry_type, **fields):
         calls["append_log"].append({"sid": sid, "type": entry_type, **fields})
 
-    async def fake_task_intake(query):
+    async def fake_task_intake(query, history=None):
         # 既有用例默认按 direct 路径执行，不发起真实模型接入调用
         return {"mode": "direct", "tasks": [], "usage": None}
 

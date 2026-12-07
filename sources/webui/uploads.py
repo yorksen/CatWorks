@@ -338,12 +338,14 @@ def save_session_ext_file(sid, name, text):
     """把外部文件解析文本落盘到会话临时目录，返回定位 key（文件名）。
 
     同名同内容 → 哈希相同 → 复用已有文件；同名不同内容 → 哈希不同 → 共存。
+    .txt 保留原扩展名（可直接回读/下载），其余文本类仍落为 .md。
     失败返回 None（落盘属增强能力，不阻塞解析主流程）。
     """
     try:
         stem = _session_ext_stem(name)
         h8 = hashlib.md5(text.encode('utf-8')).hexdigest()[:8]
-        key = f"{stem}.{h8}.md"
+        ext = ".txt" if Path(name).suffix.lower() == ".txt" else ".md"
+        key = f"{stem}.{h8}{ext}"
         d = session_ext_dir(sid)
         p = d / key
         if not p.exists():
@@ -362,7 +364,7 @@ def save_session_ext_file_as(sid, key, text):
     """
     try:
         if (not _EXT_KEY_RE.match(key) or '..' in key
-                or Path(key).suffix.lower() != ".md"):
+                or Path(key).suffix.lower() not in (".md", ".txt")):
             return None
         d = session_ext_dir(sid)
         p = d / key
@@ -376,13 +378,13 @@ def save_session_ext_file_as(sid, key, text):
 def load_session_ext_file(sid, key):
     """按 key 读取会话外部文件文本；不存在/非法返回 None。
 
-    仅支持 .md 文本副本：图片等二进制 key 一律返回 None，绝不按文本读二进制。
+    仅支持 .md/.txt 文本副本：图片等二进制 key 一律返回 None，绝不按文本读二进制。
     """
     if not isinstance(sid, str) or not isinstance(key, str):
         return None
     if not _EXT_KEY_RE.match(key) or '..' in key or not _SID_RE.match(sid) or '..' in sid:
         return None
-    if Path(key).suffix.lower() != ".md":
+    if Path(key).suffix.lower() not in (".md", ".txt"):
         return None
     try:
         d = SESSION_FILES_DIR / sid
@@ -524,26 +526,28 @@ def _session_ext_stem(name):
     return stem[:80]
 
 
-def find_session_ext_by_name(sid, name, suffix=".md"):
+def find_session_ext_by_name(sid, name, suffix=None):
     """无 key 历史附件的兜底：按原文件名的 stem 扫描会话目录下「stem.<8位hash><后缀>」。
 
     返回匹配的 key 列表（0/1/多个；按文件修改时间**新→旧**排序，最新的在首位）。
     修复前拖入引用丢失 key 的历史消息可用本函数补救：恰好 1 个时可唯一回读；
     多个时调用方取第 0 项即是最新版本（最常见场景是用户多次拖入同一份文件）。
-    非法 sid 返回空列表。suffix 默认 ".md"（文本副本），图片按原扩展名传入。
+    非法 sid 返回空列表。suffix 为空时扫描文本副本 .md/.txt；图片等按原扩展名传入。
     """
     if not isinstance(sid, str) or not _SID_RE.match(sid) or '..' in sid:
         return []
+    suffixes = (".md", ".txt") if not suffix else (suffix,)
     stem = _session_ext_stem(name)
     d = SESSION_FILES_DIR / sid
     if not d.is_dir():
         return []
-    pat = re.compile(r'^' + re.escape(stem) + r'\.[0-9a-f]{8}'
-                     + re.escape(suffix.lower()) + r'$', re.IGNORECASE)
+    pats = [re.compile(r'^' + re.escape(stem) + r'\.[0-9a-f]{8}'
+                       + re.escape(s.lower()) + r'$', re.IGNORECASE)
+            for s in suffixes]
     out = []
     try:
         for p in d.iterdir():
-            if p.is_file() and pat.match(p.name):
+            if p.is_file() and any(pat.match(p.name) for pat in pats):
                 try:
                     mtime = p.stat().st_mtime
                 except OSError:
@@ -1114,7 +1118,7 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False,
     """递归解压 zip 到 dest_dir，转换 doc/docx/pdf/txt 为 md，嵌套 zip 继续解压。
 
     - .md       写入（save_images=True 时等整包解压完再富解析图片引用，见下）
-    - .txt      转换为同名 .md 写入（无图片/表格；save_images=True 时附译）
+    - .txt      保留 .txt 写入（编码识别/换行归一化；save_images=True 时附译）
     - .doc/.docx 转换为 .md 写入（save_images=True 时走富解析链路，图片落盘到
       images/<stem>/；False 时保持 doc_to_md 轻量转换）
     - .pdf      按物理页解析后拼接为单个 .md 写入（save_images=True 时同样富解析）
@@ -1224,19 +1228,19 @@ def _process_zip_upload(zip_data, dest_dir, skipped, save_images=False,
                     batch_files[rel] = target
                 batch_basenames.setdefault(target.name.lower(), target)
             elif suffix == ".txt":
-                # 纯文本转 .md（无图片/表格）；save_images（即「上传解析」）开启时附译
-                md_target = _unique_path(target.parent, target.stem + ".md")
+                # 纯文本保留 .txt（编码识别/换行归一化）；save_images（即「上传解析」）开启时附译
+                txt_target = _unique_path(target.parent, target.name)
                 try:
-                    md_target.parent.mkdir(parents=True, exist_ok=True)
-                    md_text = txt_to_md.convert_txt_to_md(data)
+                    txt_target.parent.mkdir(parents=True, exist_ok=True)
+                    txt_text = txt_to_md.convert_txt_to_md(data)
                     if save_images:
-                        md_text = word_to_md.translate_markdown(md_text)
-                    atomic_write_text(md_target, md_text)
+                        txt_text = word_to_md.translate_markdown(txt_text)
+                    atomic_write_text(txt_target, txt_text)
                     if created is not None:
-                        created.append(md_target)
-                    rel = _rel_of(md_target)
+                        created.append(txt_target)
+                    rel = _rel_of(txt_target)
                     if rel:
-                        batch_files[rel] = md_target
+                        batch_files[rel] = txt_target
                 except Exception as e:
                     skipped.append({"name": member,
                                     "reason": f"转换失败：{type(e).__name__}: {e}"})

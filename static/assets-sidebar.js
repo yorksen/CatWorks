@@ -493,14 +493,14 @@ function _syncDownloadMenuVisibility() {
   const showReveal = !!window.pywebview && targets.length > 0;
   const isCtxDir = isCtxRoot || _isDirPath(_assetsCtxPath);
   const showUpload = isCtxDir && (!isMulti || sameParent);
-  // 图片/JSON/LRC 文件：按原文件直出或打 ZIP，不提供 Word 转换。
-  // JSON/LRC 仅在所有下载目标都是同类文本文件时使用「下载文件」；混入目录或其他类型时
+  // 图片/JSON/LRC/TXT 文件：按原文件直出或打 ZIP，不提供 Word 转换。
+  // JSON/LRC/TXT 仅在所有下载目标都是同类文本文件时使用「下载文件」；混入目录或其他类型时
   // 仍走 format=md 的通用原样打包分支，文件字节不做转换。
   const fileTargets = targets.filter(p => p && !_isDirPath(p));
   const imgOnly = fileTargets.length > 0 && fileTargets.every(
     p => typeof isImageName === 'function' && isImageName(p));
   const textOnly = targets.length > 0 && targets.every(
-    p => p && !_isDirPath(p) && /\.(json|lrc)$/i.test(p));
+    p => p && !_isDirPath(p) && /\.(json|lrc|txt)$/i.test(p));
   // 音频/视频批量操作：全部选中项必须是同一媒体类型
   const _isAudio = p => /\.(wav|mp3|m4a|aac)$/i.test(p || '');
   const _isVideo = p => /\.(mp4|m4v)$/i.test(p || '');

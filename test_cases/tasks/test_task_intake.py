@@ -56,6 +56,95 @@ def test_validate_rejects_uncovered_list_item():
     assert "未被任务覆盖" in err
 
 
+def test_validate_infers_missing_spans_from_query():
+    """模型漏填 source_spans 时，从 title/instruction 与原文的交集回填。"""
+    query = "创建4个测试文件，分别为txt, json, lrc和md类型的文件，然后在它们里面写入测试内容"
+    data = {"mode": "task_run", "tasks": [
+        {"title": "创建txt测试文件", "instruction": "创建txt测试文件并写入测试内容",
+         "expects": "action"},
+        {"title": "创建json测试文件", "instruction": "创建json测试文件并写入测试内容",
+         "expects": "action"},
+    ]}
+    norm, err = ti.validate_intake(data, query)
+    assert not err, err
+    assert len(norm["tasks"]) == 2
+    for task in norm["tasks"]:
+        assert task["source_spans"]
+        assert task["source_spans"][0] in query
+
+
+def test_validate_rejects_unrelated_task_missing_spans():
+    """漏填 source_spans 且与原文无足够交集的任务仍判失败。"""
+    data = {"mode": "task_run", "tasks": [
+        {"title": "删除数据库", "instruction": "清空全部用户数据", "expects": "action"}]}
+    _, err = ti.validate_intake(data, "创建文件并写入内容")
+    assert "缺少 source_spans" in err
+
+
+def test_classify_infers_missing_spans_instead_of_error():
+    """接入结果只缺 source_spans 时自动回填，不再直接判为高风险失败。"""
+    query = "创建4个测试文件，分别为txt, json, lrc和md类型的文件，然后在它们里面写入测试内容"
+    text = json.dumps({"mode": "task_run", "tasks": [
+        {"title": "创建txt测试文件", "instruction": "创建txt测试文件并写入测试内容",
+         "expects": "action"},
+        {"title": "创建md测试文件", "instruction": "创建md测试文件并写入测试内容",
+         "expects": "action"},
+    ]}, ensure_ascii=False)
+    res = _run(ti.classify(query, _chat_reply(text)))
+    assert res["mode"] == "task_run"
+    assert res.get("error", "") == ""
+    assert len(res["tasks"]) == 2
+
+
+def test_intake_prompt_includes_recent_history():
+    """接入提示应携带最近对话，帮助理解「它们/依次」等指代。"""
+    prompt = ti.intake_prompt("依次删除它们", history=[
+        {"role": "user", "content": "创建4个测试文件，分别为txt, json, lrc和md类型"},
+        {"role": "assistant", "content": "已创建 test.md / test.json / test.txt / test.lrc"},
+    ])
+    assert "最近对话" in prompt
+    assert "创建4个测试文件" in prompt
+    assert "本次用户原文" in prompt
+    assert prompt.index("创建4个测试文件") < prompt.index("依次删除它们")
+
+
+def test_validate_followup_missing_spans_uses_whole_query():
+    """短句指代漏填 source_spans 时，用整句原文作为锚点。"""
+    query = "依次删除它们"
+    history = [{"role": "user", "content": "创建4个测试文件，分别为txt, json, lrc和md类型"}]
+    data = {"mode": "task_run", "tasks": [
+        {"title": "删除md测试文件", "instruction": "删除 test.md", "expects": "action"},
+        {"title": "删除json测试文件", "instruction": "删除 test.json", "expects": "action"},
+    ]}
+    norm, err = ti.validate_intake(data, query, history)
+    assert not err, err
+    assert [t["source_spans"] for t in norm["tasks"]] == [[query], [query]]
+
+
+def test_validate_followup_without_history_still_rejected():
+    """没有历史上下文时，与原文无交集的任务不能借整句锚点放行。"""
+    data = {"mode": "task_run", "tasks": [
+        {"title": "删除md测试文件", "instruction": "删除 test.md", "expects": "action"}]}
+    _, err = ti.validate_intake(data, "依次删除它们")
+    assert "缺少 source_spans" in err
+
+
+def test_classify_followup_with_history_splits_tasks():
+    """带历史时，指代型多动作请求可拆成多个任务且不因漏填 spans 失败。"""
+    query = "依次删除它们"
+    history = [{"role": "user", "content": "创建4个测试文件，分别为txt, json, lrc和md类型"}]
+    text = json.dumps({"mode": "task_run", "tasks": [
+        {"title": "删除md测试文件", "instruction": "删除 test.md", "expects": "action"},
+        {"title": "删除json测试文件", "instruction": "删除 test.json", "expects": "action"},
+        {"title": "删除txt测试文件", "instruction": "删除 test.txt", "expects": "action"},
+        {"title": "删除lrc测试文件", "instruction": "删除 test.lrc", "expects": "action"},
+    ]}, ensure_ascii=False)
+    res = _run(ti.classify(query, _chat_reply(text), history))
+    assert res["mode"] == "task_run"
+    assert res.get("error", "") == ""
+    assert len(res["tasks"]) == 4
+
+
 def test_classify_direct():
     text = json.dumps({"mode": "direct", "direct_reason": "单一问答", "tasks": []},
                       ensure_ascii=False)

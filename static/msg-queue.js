@@ -58,6 +58,12 @@
     const st = sid ? states.get(sid) : null;
     const items = st ? st.items : [];
     list.innerHTML = '';
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'panel-empty';
+      empty.textContent = '暂无等待发送的消息';
+      list.appendChild(empty);
+    }
     items.forEach(item => list.appendChild(buildRow(item, st)));
     // 队列内容变化后由共享浮框统一决定显隐、页签与摘要
     if (typeof window.taskBoardSyncPanel === 'function') window.taskBoardSyncPanel();
@@ -475,9 +481,15 @@
     if (rec.sid !== currentSid()) return;
     // 刷新行内按钮状态：停止结束后「强行插入」需从禁用恢复为可用
     render();
-    if (rec.wasStopped || rec.hadError) return;
-    // 任务运行只有 completed 才自动续发队首；失败/阻塞/部分完成一律保留队列
-    if (rec.taskRunStatus && rec.taskRunStatus !== 'completed') return;
+    if (rec.wasStopped) return;
+    // 任务运行以白板终态为准：completed / completed_with_errors 都视为本轮结束，
+    // 自动续发队首；只有 blocked/stopped/failed 才保留队列。
+    // 任务过程中单个 pass 的 error 事件可能已恢复，不应因 hadError 拦截已完成的运行。
+    const taskStatus = rec.taskRunStatus;
+    const taskFinished = taskStatus === 'completed'
+      || taskStatus === 'completed_with_errors';
+    if (taskStatus && !taskFinished) return;
+    if (rec.hadError && !taskFinished) return;
     maybeAutoSend();
   }
 

@@ -324,7 +324,7 @@ def agent_stub(monkeypatch):
         return {"answer": "同步答案", "tool_calls": ["vector_retrieve"],
                 "metadata": [{"tool": "vector_retrieve"}]}
 
-    async def fake_task_intake(query):
+    async def fake_task_intake(query, history=None):
         # 链路用例默认走 direct，不发起真实模型接入调用
         return {"mode": "direct", "tasks": [], "usage": None}
 

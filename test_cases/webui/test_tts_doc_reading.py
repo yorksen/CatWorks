@@ -66,7 +66,7 @@ def test_stop_on_document_switch_edit_and_rerender():
     assert "function _renderAssetContent(ctx, md) {\n  _stopDocTts();" in DOC_JS
     assert re.search(r"function _enterDocEdit\(preserveHist\) \{.*?_stopDocTts\(\);", DOC_JS, re.DOTALL)
     assert "async function openDocView(name, fromSource) {\n  if (!name) return;\n  _stopDocTts();" in DOC_JS
-    assert "function openTextDocView(name, md) {\n  if (!name) return;\n  _stopDocTts();" in DOC_JS
+    assert "function openTextDocView(name, md, opts) {\n  if (!name) return;\n  _stopDocTts();" in DOC_JS
 
 
 def test_click_uses_current_target_container():

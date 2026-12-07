@@ -350,13 +350,17 @@ def test_delete_root_rejected(assets_api_env):
     assert h.responses[-1][1] == 400
 
 
-def test_save_rejects_non_md(assets_api_env):
+def test_save_accepts_txt_and_rejects_non_text(assets_api_env):
     root, Handler = assets_api_env
     (root / "a.txt").write_text("x", encoding="utf-8")
     h = Handler()
     _post(h, "save", {"path": "a.txt", "content": "y"})
-    assert h.responses[-1][1] == 400
-    assert (root / "a.txt").read_text(encoding="utf-8") == "x"
+    assert h.responses[-1][1] == 200
+    assert (root / "a.txt").read_text(encoding="utf-8") == "y"
+    (root / "b.pdf").write_bytes(b"%PDF-1.4")
+    h2 = Handler()
+    _post(h2, "save", {"path": "b.pdf", "content": "z"})
+    assert h2.responses[-1][1] == 400
 
 
 def test_save_writes_md(assets_api_env):
@@ -423,8 +427,8 @@ def test_upload_docx_converted_to_md(assets_api_env, monkeypatch):
     assert (root / "report.md").read_text(encoding="utf-8") == "docx文本"
 
 
-def test_upload_txt_converted_to_md(assets_api_env):
-    """资产上传 .txt：转换为同名 .md，换行归一化；不做富解析、不翻译。"""
+def test_upload_txt_kept_as_txt(assets_api_env):
+    """资产上传 .txt：保留 .txt 原扩展名，换行归一化；不翻译。"""
     root, Handler = assets_api_env
     body, ctype = _multipart(fields={"task_id": "t4"},
                             files=[("notes.txt", "Hello\r\n第二行\r\n")])
@@ -433,13 +437,13 @@ def test_upload_txt_converted_to_md(assets_api_env):
     h._route_post_assets("/api/assets/s1/upload", body)
     obj = h.result
     assert obj["ok"] is True, obj["skipped"]
-    assert "notes.md" in obj["uploaded"]
-    assert (root / "notes.md").read_text(encoding="utf-8") == "Hello\n第二行\n"
-    assert not (root / "notes.txt").exists()
+    assert "notes.txt" in obj["uploaded"]
+    assert (root / "notes.txt").read_text(encoding="utf-8") == "Hello\n第二行\n"
+    assert not (root / "notes.md").exists()
 
 
 def test_upload_txt_enhance_translates(assets_api_env, monkeypatch):
-    """enhance=true 时 .txt 转 md 的同时做非中文附译。"""
+    """enhance=true 时 .txt 保留扩展名的同时做非中文附译。"""
     root, Handler = assets_api_env
     import sources.docproc.word_to_md as w2m
 
@@ -450,8 +454,8 @@ def test_upload_txt_enhance_translates(assets_api_env, monkeypatch):
     monkeypatch.setattr(w2m, "get_translator", lambda: FakeTranslator())
     obj = _upload(Handler(), root, {"task_id": "t5", "enhance": "true"},
                   [("notes.txt", "Hello\r\n")])
-    assert "notes.md" in obj["uploaded"]
-    assert (root / "notes.md").read_text(encoding="utf-8") == "Hello（你好）\n"
+    assert "notes.txt" in obj["uploaded"]
+    assert (root / "notes.txt").read_text(encoding="utf-8") == "Hello（你好）\n"
 
 
 def test_asset_upload_pdf(assets_api_env, make_pdf):
@@ -655,8 +659,8 @@ def test_zip_upload_lrc_kept_raw(assets_api_env):
     assert not (root / "pkg" / "cfg" / "theme.md").exists()
 
 
-def test_zip_upload_txt_converted_to_md(assets_api_env):
-    """zip 内 .txt 成员转换为同名 .md（保留子目录结构）。"""
+def test_zip_upload_txt_kept_as_txt(assets_api_env):
+    """zip 内 .txt 成员保留 .txt（保留子目录结构）。"""
     root, Handler = assets_api_env
     zdata = _zip_bytes({"a.txt": "Hello\r\n", "sub/b.txt": "第二行"})
     body, ctype = _multipart(fields={"task_id": "t8"},
@@ -666,9 +670,9 @@ def test_zip_upload_txt_converted_to_md(assets_api_env):
     h._route_post_assets("/api/assets/s1/upload", body)
     obj = h.result
     assert obj["ok"] is True, obj["skipped"]
-    assert (root / "pkg" / "a.md").read_text(encoding="utf-8") == "Hello\n"
-    assert (root / "pkg" / "sub" / "b.md").read_text(encoding="utf-8") == "第二行"
-    assert not (root / "pkg" / "a.txt").exists()
+    assert (root / "pkg" / "a.txt").read_text(encoding="utf-8") == "Hello\n"
+    assert (root / "pkg" / "sub" / "b.txt").read_text(encoding="utf-8") == "第二行"
+    assert not (root / "pkg" / "a.md").exists()
 
 
 def test_upload_requires_multipart(assets_api_env):

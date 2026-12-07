@@ -256,6 +256,18 @@ def test_list_sessions_sorted_desc_without_messages(sess_env):
 
 # ---- 容错：损坏文件与旧会话迁移
 
+def test_list_sessions_handles_mixed_timestamp_types(sess_env):
+    """历史数据里 updated_at 可能是字符串或毫秒整数，列表排序不应崩溃。"""
+    sess_env.create_session("甲")
+    sess_env.create_session("乙")
+    data = sess_env._load_sessions()
+    data["sessions"][0]["updated_at"] = 1796626800000
+    data["sessions"][1]["updated_at"] = "2026-12-07T15:00:00"
+    sess_env._save_sessions(data)
+    items = sess_env.list_sessions()
+    assert len(items) == 2
+
+
 def test_corrupted_sessions_file_returns_empty(sess_env):
     """读取损坏的 sessions.json 时返回空会话列表而不崩溃。"""
     sess_env._SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)

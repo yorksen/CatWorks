@@ -163,9 +163,9 @@ const MODE_LABELS = {
 const DEEP_THINK_LEVELS = ['off', 'low', 'high', 'max'];
 const DEEP_THINK_LABELS = {off: '关闭', low: '低', high: '高', max: '最高'};
 let currentDeepThink = 'off';
-// 审批模式：人工（默认）→ AI 代答。按会话持久化到 ui_prefs.approvalMode。
+// 审批方式：手动审批（默认）/ 自动审批（AI 代答）。按会话持久化到 ui_prefs.approvalMode。
 const APPROVAL_MODES = ['manual', 'ai'];
-const APPROVAL_LABELS = {manual: '人工', ai: 'AI'};
+const APPROVAL_LABELS = {manual: '手动审批', ai: '自动审批'};
 let currentApprovalMode = 'manual';
 
 // ===== 输入区配置（按会话独立持久化）=====
@@ -310,7 +310,7 @@ function updateDeepThinkBtn() {
   });
 })();
 
-// 审批模式按钮：人工审批 ↔ AI 审批循环切换；仅影响之后产生的问题
+// 审批方式按钮：点击弹出菜单选择「手动审批 / 自动审批」，按会话持久化
 function applyApprovalMode(mode) {
   currentApprovalMode = APPROVAL_MODES.includes(mode)
     ? mode : INPUT_PREF_DEFAULTS.approvalMode;
@@ -318,23 +318,63 @@ function applyApprovalMode(mode) {
 }
 function updateApprovalModeBtn() {
   const btn = document.getElementById('approvalModeBtn');
-  if (!btn) return;
-  const label = btn.querySelector('.tool-label');
-  if (label) label.textContent = '审批：' + APPROVAL_LABELS[currentApprovalMode];
-  btn.title = currentApprovalMode === 'ai'
-    ? '审批模式：AI（普通问题由 AI 代答；安全/资金/隐私等关键问题仍会等待你确认）'
-    : '审批模式：人工（任务中的确认问题等待你选择；点击切换为 AI 代答）';
-  btn.classList.toggle('active', currentApprovalMode === 'ai');
+  const menu = document.getElementById('approvalMenu');
+  if (btn) {
+    const label = btn.querySelector('.tool-label');
+    if (label) label.textContent = APPROVAL_LABELS[currentApprovalMode];
+    btn.title = currentApprovalMode === 'ai'
+      ? '审批方式：自动审批（普通问题由 AI 代答；安全/资金/隐私等关键问题仍会等待你确认）'
+      : '审批方式：手动审批（任务中的确认问题等待你选择）';
+  }
+  if (menu) {
+    menu.querySelectorAll('.apm-item').forEach(item => {
+      const checked = item.dataset.mode === currentApprovalMode;
+      item.classList.toggle('checked', checked);
+      item.setAttribute('aria-checked', checked ? 'true' : 'false');
+    });
+  }
+}
+function setApprovalMenuOpen(open) {
+  const menu = document.getElementById('approvalMenu');
+  const btn = document.getElementById('approvalModeBtn');
+  if (!menu || !btn) return;
+  if (open) {
+    // 菜单左边缘对齐按钮，并避免超出输入卡片右侧
+    const wrap = document.getElementById('chatInputWrap');
+    const maxLeft = wrap ? Math.max(8, wrap.clientWidth - 244) : btn.offsetLeft;
+    menu.style.left = Math.max(8, Math.min(btn.offsetLeft, maxLeft)) + 'px';
+  }
+  menu.hidden = !open;
+  btn.classList.toggle('open', open);
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 (function setupApprovalModeBtn() {
   const btn = document.getElementById('approvalModeBtn');
-  if (!btn) return;
+  const menu = document.getElementById('approvalMenu');
+  if (!btn || !menu) return;
   updateApprovalModeBtn();
-  btn.addEventListener('click', () => {
-    const idx = APPROVAL_MODES.indexOf(currentApprovalMode);
-    currentApprovalMode = APPROVAL_MODES[(idx + 1) % APPROVAL_MODES.length];
-    updateApprovalModeBtn();
-    saveUiPrefs();
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setApprovalMenuOpen(menu.hidden);
+  });
+  menu.querySelectorAll('.apm-item').forEach(item => {
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const mode = item.dataset.mode;
+      if (!APPROVAL_MODES.includes(mode)) return;
+      applyApprovalMode(mode);
+      saveUiPrefs();
+      setApprovalMenuOpen(false);
+      showToast('审批方式已切换为' + APPROVAL_LABELS[mode]);
+    });
+  });
+  document.addEventListener('click', (e) => {
+    if (menu.hidden) return;
+    if (menu.contains(e.target) || btn.contains(e.target)) return;
+    setApprovalMenuOpen(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !menu.hidden) setApprovalMenuOpen(false);
   });
 })();
 

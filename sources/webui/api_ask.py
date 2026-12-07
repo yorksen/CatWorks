@@ -692,7 +692,7 @@ class AskApiMixin:
             intake_usage = None
             try:
                 plan = asyncio.run_coroutine_threadsafe(
-                    react_agent.task_intake(query), _get_stream_loop()).result()
+                    react_agent.task_intake(query, history), _get_stream_loop()).result()
             except Exception as e:
                 plan = None
                 print(f"[TaskIntake] 接入异常：{type(e).__name__}: {e}")

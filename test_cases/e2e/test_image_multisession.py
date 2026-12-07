@@ -133,6 +133,8 @@ def test_两会话并发上传与解析互相隔离(e2e_ws, helpers, png_bytes):
 
 def test_流式回答图片事件只属于本会话(e2e_ws, helpers, monkeypatch):
     """AC-32：A、B 两会话各自流式返回的事件互不串台。"""
+    # 禁止后台自动命名线程在 fixture 撤销路径后写入真实 Workspace
+    monkeypatch.setattr(sessions_mod, "_auto_name_session", lambda *a, **k: None)
     sid_a = helpers.post_json("/api/sessions", {"name": "A会话"}).json["session"]["id"]
     sid_b = helpers.post_json("/api/sessions", {"name": "B会话"}).json["session"]["id"]
 

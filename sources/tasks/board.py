@@ -218,8 +218,18 @@ def load_board(session_id: str, run_id: str):
     return data
 
 
+def all_tasks_succeeded(board: dict) -> bool:
+    """任务列表是否全部成功完成（用于完成后自动清空任务视图）。"""
+    tasks = board.get("tasks") or []
+    return bool(tasks) and all(t.get("status") == STATUS_COMPLETED for t in tasks)
+
+
 def find_active_run(session_id: str):
-    """返回该会话当前 running 的白板；没有则返回最近一次运行；均无返回 None。"""
+    """返回该会话当前 running 的白板；没有则返回最近一次运行；均无返回 None。
+
+    最近一次运行的所有任务均成功完成时返回 None，让前端任务列表自动清空；
+    只要存在失败/阻塞/停止/部分完成等情况，就保留整个列表供用户查看。
+    """
     root = SESSION_FILES_DIR / str(session_id) / "tasks"
     if not root.is_dir():
         return None
@@ -239,7 +249,10 @@ def find_active_run(session_id: str):
               if b.get("status") in (RUN_RUNNING, RUN_WAITING_FOR_USER)]
     if active:
         return sorted(active, key=lambda b: b.get("updated_at", 0))[-1]
-    return sorted(runs, key=lambda b: b.get("updated_at", 0))[-1]
+    latest = sorted(runs, key=lambda b: b.get("updated_at", 0))[-1]
+    if all_tasks_succeeded(latest):
+        return None
+    return latest
 
 
 def board_snapshot(board: dict) -> dict:

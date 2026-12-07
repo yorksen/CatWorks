@@ -11,8 +11,21 @@ def test_approval_capsule_in_input_row():
     html = _read("index.html")
     assert 'id="approvalModeBtn"' in html
     capsule = html.split('id="approvalModeBtn"', 1)[1].split("</button>", 1)[0]
-    assert "审批：人工" in capsule
-    assert "tool-label" in capsule
+    assert "手动审批" in capsule
+    assert "tool-label" in capsule and "tool-caret" in capsule
+    assert 'aria-haspopup="menu"' in capsule
+    # 审批胶囊位于联网搜索之前
+    assert html.index('id="approvalModeBtn"') < html.index('id="webSearchToggle"')
+    # 弹出菜单只提供手动审批 / 自动审批两项
+    assert 'id="approvalMenu"' in html
+    assert 'data-mode="manual"' in html and 'data-mode="ai"' in html
+    assert "重要操作由你确认" in html
+    assert "由 AI 审核，必要时再询问你" in html
+    # 菜单不显示多余标题与「了解更多」入口
+    assert "如何批准" not in html
+    assert "了解更多" not in html
+    assert "approvalMoreBtn" not in _read("app-core.js")
+    assert ".apm-head" not in _read("app.css")
 
 
 def test_approval_mode_is_session_pref_and_toggle():
@@ -21,10 +34,30 @@ def test_approval_mode_is_session_pref_and_toggle():
     assert "approvalMode: 'manual'" in defaults
     assert "{key: 'approvalMode', get: () => currentApprovalMode" in core
     assert "function applyApprovalMode" in core
+    assert "function setApprovalMenuOpen" in core
     assert "APPROVAL_LABELS" in core
+    assert "menu.querySelectorAll('.apm-item')" in core
+    assert "aria-expanded" in core
     # 审批模式随每轮请求发送，后端按会话持久化
     assert "approval_mode: currentApprovalMode" in core
     assert "saveUiPrefs();" in core
+
+
+def test_approval_menu_typography_matches_plus_menu():
+    """审批菜单的字体、图标与左侧＋号弹出菜单保持一致，不使用粗体。"""
+    css = _read("app.css")
+    menu = css.split(".approval-menu {", 1)[1].split("}", 1)[0]
+    assert "width: 232px" in menu
+    assert "padding: 4px" in menu
+    title = css.split(".apm-title {", 1)[1].split("}", 1)[0]
+    assert "font-size: 13px" in title
+    assert "font-weight: 400" in title
+    desc = css.split(".apm-desc {", 1)[1].split("}", 1)[0]
+    assert "font-size: 12px" in desc
+    icon = css.split(".apm-icon svg {", 1)[1].split("}", 1)[0]
+    assert "width: 14px" in icon and "height: 14px" in icon
+    core = _read("app-core.js")
+    assert "wrap.clientWidth - 244" in core
 
 
 def test_question_card_render_and_answer_flow():
