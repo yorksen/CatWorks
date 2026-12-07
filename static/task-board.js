@@ -96,12 +96,11 @@
       panel.classList.remove('expanded');
       return;
     }
-    // 视图选择：用户手动选过就尊重；否则有新任务运行时默认任务视图
+    // 视图选择：用户手动选过就尊重；否则有新任务运行时默认任务视图。
+    // 另一列表为空时也允许停留/切到该视图，显示空列表，不强制跳回。
     if (!userChosen) {
       activeView = tHas ? 'tasks' : 'queue';
     }
-    if (activeView === 'queue' && !qHas && tHas) activeView = 'tasks';
-    if (activeView === 'tasks' && !tHas && qHas) activeView = 'queue';
 
     panel.hidden = false;
     panel.classList.toggle('expanded', !collapsed);
@@ -123,7 +122,13 @@
     const view = document.getElementById('taskBoardView');
     if (!view) return;
     view.innerHTML = '';
-    if (!hasTasks(run)) return;
+    if (!hasTasks(run)) {
+      const empty = document.createElement('div');
+      empty.className = 'panel-empty';
+      empty.textContent = '暂无任务清单';
+      view.appendChild(empty);
+      return;
+    }
     const st = state(sid);
     run.tasks.forEach(t => {
       const row = document.createElement('div');
@@ -180,19 +185,18 @@
 
     qTab.classList.toggle('active', activeView === 'queue');
     tTab.classList.toggle('active', activeView === 'tasks');
-    qTab.disabled = !qHas;
-    tTab.disabled = !tHas;
+    // 列表为空时按钮仍可点击：允许切到对应空列表，而不是禁用或强制跳回另一视图
+    qTab.disabled = false;
+    tTab.disabled = false;
     qTab.title = qHas ? `${q.length} 个文件需要审查` : '暂无等待发送的消息';
     tTab.title = tHas ? `${counts(run).total - counts(run).done} 个任务待完成` : '暂无任务清单';
 
-    // 当前视图按钮在左、另一视图按钮在右
-    const left = activeView === 'queue' ? qTab : tTab;
-    const right = activeView === 'queue' ? tTab : qTab;
-    footer.insertBefore(left, summary);
-    footer.insertBefore(right, summary);
-
+    // 两个页签保持固定顺序（任务清单在前、等待发送在后），只切换高亮，
+    // 避免点击后按钮互换位置导致「第几个图标对应哪个列表」不稳定。
     if (activeView === 'queue') {
-      summary.textContent = '等待发送...';
+      summary.textContent = qHas ? '等待发送...' : '暂无等待发送的消息';
+    } else if (!tHas) {
+      summary.textContent = '暂无任务清单';
     } else if (run && run.status === 'waiting_for_user') {
       summary.textContent = '等待用户确认...';
     } else {
@@ -219,7 +223,13 @@
     const st = state(sid);
     const prevId = st.run && st.run.run_id;
     st.run = j.task_run || null;
-    if (st.run && prevId !== st.run.run_id && !userChosen) activeView = 'tasks';
+    // 新任务运行出现时切到任务视图，避免用户停留在空的队列视图而看不到新任务
+    if (st.run && prevId !== st.run.run_id) {
+      activeView = 'tasks';
+    } else if (!st.run && prevId && activeView === 'tasks') {
+      // 全部成功完成的运行已被清空：回到队列视图；队列也为空时浮框整体隐藏
+      activeView = 'queue';
+    }
     if (sid === currentSid()) render();
   }
 
@@ -234,14 +244,21 @@
       const st = state(sid);
       const prevId = st.run && st.run.run_id;
       st.run = ev.snapshot;
-      if (prevId !== st.run.run_id && !userChosen) activeView = 'tasks';
+      if (prevId !== st.run.run_id) activeView = 'tasks';
       render();
       return;
     }
     if (ev.type === 'done' && ev.task_run_id && sid) {
       const st = state(sid);
       if (st.run && st.run.run_id === ev.task_run_id) {
-        st.run.status = ev.task_run_status || st.run.status;
+        const status = ev.task_run_status || st.run.status;
+        if (status === 'completed') {
+          // 全部任务成功完成：自动清空任务列表；有失败/阻塞等情况则保留整个列表
+          st.run = null;
+          if (activeView === 'tasks') activeView = 'queue';
+        } else {
+          st.run.status = status;
+        }
         render();
       }
     }
@@ -277,8 +294,8 @@
       render();
     }
 
-    if (qTab) qTab.addEventListener('click', () => { if (!qTab.disabled) choose('queue'); });
-    if (tTab) tTab.addEventListener('click', () => { if (!tTab.disabled) choose('tasks'); });
+    if (qTab) qTab.addEventListener('click', () => choose('queue'));
+    if (tTab) tTab.addEventListener('click', () => choose('tasks'));
     if (collapse) collapse.addEventListener('click', () => {
       collapsed = !collapsed;
       persistCollapsed();

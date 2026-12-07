@@ -128,8 +128,8 @@ def test_enhance_asset_md_translates_body(tmp_path, monkeypatch):
     assert new_text == "# Hello（你好）\n"
 
 
-def test_extract_txt_converted_to_md_text(tmp_path):
-    """.txt 按纯文本读取并归一化换行，等价于 md 文本。"""
+def test_extract_txt_normalized_text(tmp_path):
+    """.txt 按纯文本读取并归一化换行（不再转换扩展名）。"""
     d = tmp_path / "w"
     d.mkdir()
     text, image_sub = uploads._extract_context_file_text(
@@ -438,6 +438,16 @@ def test_chinese_filename_with_spaces_roundtrip(sess_files):
     assert uploads.load_session_ext_file("s1", key) == "正文内容"
 
 
+def test_txt_session_ext_key_preserves_extension(sess_files):
+    """.txt 临时附件落盘保留 .txt 扩展名，可按 key 与按名回读。"""
+    key = uploads.save_session_ext_file("s1", "说明.txt", "第一行\n第二行")
+    assert key.startswith("说明.") and key.endswith(".txt")
+    assert (uploads.SESSION_FILES_DIR / "s1" / key).is_file()
+    assert uploads.load_session_ext_file("s1", key) == "第一行\n第二行"
+    text, matched_key, ambiguous = uploads.load_session_ext_by_name("s1", "说明.txt")
+    assert (text, matched_key, ambiguous) == ("第一行\n第二行", key, False)
+
+
 def test_chinese_filename_with_brackets_roundtrip(sess_files):
     """含全角括号的文件名：落盘后按 key 与按名均可正常回读。
 
@@ -656,6 +666,23 @@ def test_parse_with_session_id_saves_key_and_file(parse_env):
     doc = h.result["docs"][0]
     assert doc["key"].startswith("note.") and doc["key"].endswith(".md")
     assert (uploads_mod.SESSION_FILES_DIR / "s1" / doc["key"]).is_file()
+
+
+def test_parse_txt_with_session_id_keeps_txt_key(parse_env):
+    """聊天临时附件 .txt：落盘保留 .txt 扩展名，可直接回读/下载。"""
+    _, uploads_mod, Handler = parse_env
+    h = Handler()
+    body, ctype = _multipart(
+        fields={"task_id": "t2", "session_id": "s1"},
+        files=[("note.txt", "hi\r\n")],
+    )
+    h.headers["Content-Type"] = ctype
+    h._route_post_ask("/api/context/parse", body)
+    doc = h.result["docs"][0]
+    assert doc["key"].startswith("note.") and doc["key"].endswith(".txt")
+    path = uploads_mod.SESSION_FILES_DIR / "s1" / doc["key"]
+    assert path.is_file()
+    assert uploads.load_session_ext_file("s1", doc["key"]) == "hi\n"
 
 
 def test_parse_without_session_id_no_key(parse_env):

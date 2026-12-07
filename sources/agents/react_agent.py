@@ -2082,8 +2082,11 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
            "reasoning_content": reasoning_content}
 
 
-async def task_intake(query: str):
-    """用当前模型做结构化任务接入；失败时按保守降级规则返回。"""
+async def task_intake(query: str, history: list = None):
+    """用当前模型做结构化任务接入；失败时按保守降级规则返回。
+
+    history 仅用于理解「它们/继续/依次」等指代，source_spans 仍必须来自本次用户原文。
+    """
     async def _chat(prompt):
         resp = await llm.ainvoke([
             ("system", "你是任务接入器，只输出一个 JSON 对象，不要任何解释或代码块。"),
@@ -2095,7 +2098,7 @@ async def task_intake(query: str):
                 b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
         return {"text": str(content), "usage": _extract_token_usage(resp)}
 
-    return await task_intake_mod.classify(query, _chat)
+    return await task_intake_mod.classify(query, _chat, history)
 
 
 def _merge_usage(total: dict, usage):

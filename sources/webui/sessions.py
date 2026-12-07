@@ -132,7 +132,8 @@ def list_sessions() -> list:
          "msg_count": len(s.get("messages", []))}
         for s in data.get("sessions", [])
     ]
-    items.sort(key=lambda x: x.get("updated_at", ""), reverse=True)
+    # updated_at 历史上存在字符串与毫秒整数两种写法：统一转字符串排序，避免混合类型报错
+    items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
     return items
 
 

@@ -109,11 +109,32 @@ def test_create_directory_out_of_root_rejected(agent):
 # ---- create_file
 
 def test_create_file_auto_md_suffix(agent):
-    """文件扩展名始终为 .md（自动补全）。"""
+    """未指定或不支持的扩展名时自动补全为 .md。"""
     _, root = agent
     out = tf.create_file.func("notes", "内容")
     assert out == "已创建文件：notes.md"
     assert (root / "notes.md").read_text(encoding="utf-8") == "内容"
+
+
+def test_create_file_supports_txt_json_lrc(agent):
+    """create_file 支持 .txt/.json/.lrc 并原样保留扩展名与内容。"""
+    _, root = agent
+    assert tf.create_file.func("a.txt", "纯文本第一行\n第二行") == "已创建文件：a.txt"
+    assert tf.create_file.func("b.json", '{"k": "v"}') == "已创建文件：b.json"
+    assert tf.create_file.func("c.lrc", "[00:01.00]歌词") == "已创建文件：c.lrc"
+    assert (root / "a.txt").read_text(encoding="utf-8") == "纯文本第一行\n第二行"
+    assert (root / "b.json").read_text(encoding="utf-8") == '{"k": "v"}'
+    assert (root / "c.lrc").read_text(encoding="utf-8") == "[00:01.00]歌词"
+
+
+def test_create_file_non_md_keeps_markdown_like_text(agent):
+    """create_file 写 .json/.txt/.lrc 时不得扫描或改写类 Markdown 图片引用。"""
+    _, root = agent
+    raw = '{"img": "![x](images/missing.png)"}'
+    out = tf.create_file.func("data.json", raw)
+    assert out == "已创建文件：data.json"
+    assert (root / "data.json").read_text(encoding="utf-8") == raw
+
 
 
 def test_create_file_creates_parent_dirs(agent):

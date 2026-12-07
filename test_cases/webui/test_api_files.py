@@ -47,6 +47,33 @@ def _get(Handler, name, src=None):
     return h.responses[-1][0], h.responses[-1][1]
 
 
+def test_session_ext_txt_download_keeps_original_extension(tmp_path, monkeypatch):
+    """临时附件 .txt 支持 download=1 原文件下载。"""
+    from sources.webui import uploads
+
+    monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path)
+    key = uploads.save_session_ext_file("s1", "说明.txt", "第一行\n第二行\n")
+
+    class Handler(api_files.FilesApiMixin):
+        def __init__(self, path):
+            self.path = path
+            self.download = None
+
+        def _send_json(self, obj, status=200):
+            self.responses = [(obj, status)]
+
+        def _send_download(self, payload, name, content_type):
+            self.download = (payload, name, content_type)
+
+    h = Handler(f"/api/session_ext_file?sid=s1&key={key}&download=1")
+    assert h._route_get_files("/api/session_ext_file") is True
+    assert h.download is not None
+    payload, name, ctype = h.download
+    assert payload == "第一行\n第二行\n".encode("utf-8")
+    assert name == key and name.endswith(".txt")
+    assert "text/plain" in ctype
+
+
 def test_pdf_content_concatenates_pages(files_api_env):
     """PDF 双击查看：分页源文档按页码顺序拼接（并非 Raw 原文）。"""
     raw, source, Handler = files_api_env

@@ -133,11 +133,12 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         </div>
         <div class="task-view" id="taskBoardView" hidden></div>
         <div class="shared-panel-footer" id="sharedPanelFooter">
-          <button type="button" class="shared-tab" id="msgQueueTab" aria-label="等待发送" title="等待发送">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2h9l4 4v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z"/><path d="M14 2v5h5"/><line x1="12" y1="12" x2="12" y2="17"/><line x1="9.5" y1="14.5" x2="14.5" y2="14.5"/></svg>
-          </button>
+          <!-- 固定顺序：第一个图标=任务清单，第二个图标=等待发送；点击各自切换到对应列表 -->
           <button type="button" class="shared-tab" id="taskBoardTab" aria-label="任务清单" title="任务清单">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5h11"/><path d="M9 12h11"/><path d="M9 19h11"/><polyline points="3 5 4.5 6.5 7 4"/><polyline points="3 12 4.5 13.5 7 11"/><polyline points="3 19 4.5 20.5 7 18"/></svg>
+          </button>
+          <button type="button" class="shared-tab" id="msgQueueTab" aria-label="等待发送" title="等待发送">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2h9l4 4v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z"/><path d="M14 2v5h5"/><line x1="12" y1="12" x2="12" y2="17"/><line x1="9.5" y1="14.5" x2="14.5" y2="14.5"/></svg>
           </button>
           <span class="shared-panel-summary" id="sharedPanelSummary">等待发送...</span>
           <button type="button" class="shared-collapse" id="sharedPanelCollapse" title="展开/折叠">
@@ -156,15 +157,16 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         <button type="button" class="plus-btn" id="plusMenuBtn" title="添加附件 / 选择检索方式">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         </button>
+        <button type="button" class="web-toggle approval-mode-btn" id="approvalModeBtn" aria-haspopup="menu" aria-expanded="false" title="选择审批方式：手动审批或自动审批">
+          <span class="tool-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></span><span class="tool-label">手动审批</span>
+          <span class="tool-caret" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
+        </button>
         <label class="web-toggle" id="webSearchToggle" title="开启后，大模型可在本地知识库不足时联网搜索实时信息">
           <input type="checkbox" id="webSearchInput" hidden>
           <span class="tool-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></span><span class="tool-label">联网搜索</span>
         </label>
         <button type="button" class="web-toggle deep-think-btn" id="deepThinkBtn" title="点击循环切换思考强度：关闭→低→高→最高">
           <span class="tool-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 0-4 12.7V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-2.3A7 7 0 0 0 12 2z"/><line x1="9" y1="22" x2="15" y2="22"/></svg></span><span class="tool-label">深度思考：关闭</span>
-        </button>
-        <button type="button" class="web-toggle approval-mode-btn" id="approvalModeBtn" title="审批模式：人工（任务中的确认问题等待你选择；点击切换为 AI 代答）">
-          <span class="tool-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></span><span class="tool-label">审批：人工</span>
         </button>
         <label class="web-toggle" id="ttsReplyToggle" title="开启后，每条回答完成时自动朗读回答正文（不含表格、代码与图表）">
           <input type="checkbox" id="ttsReplyInput" hidden>
@@ -199,6 +201,19 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         </button>
         <button type="button" class="plus-menu-item pm-mode checked" data-mode="none" title="不使用知识库：不向大模型提供任何知识库检索工具">
           <svg class="pm-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg><span class="pm-label">无知识库</span><span class="pm-check">✓</span>
+        </button>
+      </div>
+      <!-- 审批方式弹出菜单：手动审批 / 自动审批 -->
+      <div class="approval-menu" id="approvalMenu" hidden role="menu" aria-label="选择审批方式">
+        <button type="button" class="apm-item" data-mode="manual" role="menuitemradio" aria-checked="true">
+          <span class="apm-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg></span>
+          <span class="apm-text"><span class="apm-title">手动审批</span><span class="apm-desc">重要操作由你确认</span></span>
+          <span class="apm-check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+        </button>
+        <button type="button" class="apm-item" data-mode="ai" role="menuitemradio" aria-checked="false">
+          <span class="apm-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></span>
+          <span class="apm-text"><span class="apm-title">自动审批</span><span class="apm-desc">由 AI 审核，必要时再询问你</span></span>
+          <span class="apm-check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
         </button>
       </div>
     </div>

@@ -114,6 +114,12 @@ class FilesApiMixin:
             if text is None:
                 self._send_json({"error": "文件不存在或已过期"}, 404)
                 return True
+            # download=1：按原文件下载（.txt 保留原扩展名），供临时附件另存到本地
+            if qs.get("download", [""])[0] == "1":
+                fname = (name or matched_key or key or "download.txt").split("/")[-1]
+                self._send_download(text.encode("utf-8"), fname,
+                                    "text/plain; charset=utf-8")
+                return True
             self._send_json({"ok": True, "name": matched_key or key, "text": text,
                              "ambiguous": ambiguous})
         elif path == "/api/session_ext_image":

@@ -64,6 +64,64 @@ def test_panel_between_input_column_and_input_card():
     assert "persistCollapsed();" in board
 
 
+def test_shared_tabs_keep_fixed_order_and_switch_views():
+    """页签固定：第一个图标任务清单、第二个图标等待发送；点击各自切换视图。"""
+    html = _html()
+    assert html.index('id="taskBoardTab"') < html.index('id="msgQueueTab"')
+    board = _task_board_js()
+    # 不再因当前视图把按钮换到左侧，避免图标位置与列表对应关系漂移
+    assert "insertBefore(left, summary)" not in board
+    assert "qTab.addEventListener('click'" in board
+    assert "tTab.addEventListener('click'" in board
+    assert "choose('queue')" in board and "choose('tasks')" in board
+
+
+def test_empty_list_tabs_stay_clickable_and_show_empty_state():
+    """列表为空时页签仍可点击，切过去显示空态，不自动跳回另一视图。"""
+    board = _task_board_js()
+    assert "qTab.disabled = false" in board
+    assert "tTab.disabled = false" in board
+    assert "qTab.disabled = !qHas" not in board
+    assert "tTab.disabled = !tHas" not in board
+    assert "if (!qTab.disabled)" not in board
+    assert "if (!tTab.disabled)" not in board
+    # 不再因当前视图为空而强制切回另一视图
+    assert "activeView === 'queue' && !qHas" not in board
+    assert "activeView === 'tasks' && !tHas" not in board
+    assert "暂无任务清单" in board
+    queue = _queue_js()
+    assert "暂无等待发送的消息" in queue
+    assert "panel-empty" in queue
+    assert ".panel-empty" in _css()
+
+
+def test_panel_hidden_when_task_and_queue_both_empty():
+    """任务列表与消息队列都为空时，共享浮框整体隐藏。"""
+    board = _task_board_js()
+    assert "if (!qHas && !tHas)" in board
+    assert "panel.hidden = true" in board
+    assert "panel.classList.remove('expanded')" in board
+
+
+def test_successful_task_run_clears_task_list():
+    """全部任务成功完成时自动清空任务列表；存在失败/阻塞则保留。"""
+    board = _task_board_js()
+    assert "if (status === 'completed')" in board
+    assert "st.run = null" in board
+    assert "st.run.status = status" in board
+    assert "activeView = 'queue'" in board
+
+
+def test_turn_end_autosends_after_finished_task_run():
+    """任务运行 completed / completed_with_errors 都自动续发；仅失败类保留队列。"""
+    js = _queue_js()
+    assert "taskStatus === 'completed'" in js
+    assert "taskStatus === 'completed_with_errors'" in js
+    assert "if (taskStatus && !taskFinished) return;" in js
+    assert "if (rec.hadError && !taskFinished) return;" in js
+    assert "if (rec.wasStopped) return;" in js
+
+
 def test_queue_script_loaded_after_core_and_attach():
     """队列脚本在 app-core.js / app-attach.js 之后加载（依赖其全局变量）。"""
     html = _html()
@@ -158,7 +216,8 @@ def test_restored_and_stopped_items_are_not_auto_sent():
     auto = queue.split("function maybeAutoSend", 1)[1].split("function ", 1)[0]
     assert "head.restored" in auto and "head.inserting" in auto
     turn_end = queue.split("function onTurnEnd", 1)[1].split("function ", 1)[0]
-    assert "rec.wasStopped || rec.hadError" in turn_end
+    assert "if (rec.wasStopped) return;" in turn_end
+    assert "taskFinished" in turn_end
     # 恢复出来的条目标记 restored，且不随刷新丢失
     refresh = queue.split("async function refresh", 1)[1].split("async function", 1)[0]
     assert "restored" in refresh
@@ -196,9 +255,11 @@ def test_error_turn_pauses_auto_send_and_later_success_resumes():
     queue = _queue_js()
     assert "if (ev.type === 'error') rec.hadError = true;" in core
     on_end = queue.split("function onTurnEnd", 1)[1].split("// ---", 1)[0]
-    assert "if (rec.wasStopped || rec.hadError) return;" in on_end
-    # 先判定出错/停止再续发：正常完成（无这两个标记）才会走到 maybeAutoSend
-    assert on_end.index("if (rec.wasStopped || rec.hadError) return;") < on_end.index("maybeAutoSend();")
+    assert "if (rec.wasStopped) return;" in on_end
+    # 任务运行已完成时，过程中可恢复的 error 不拦截续发；失败类终态才保留队列
+    assert "if (rec.hadError && !taskFinished) return;" in on_end
+    assert "if (taskStatus && !taskFinished) return;" in on_end
+    assert on_end.index("if (rec.hadError && !taskFinished) return;") < on_end.index("maybeAutoSend();")
 
 
 def test_turn_scoped_cancel_and_stopped_event():

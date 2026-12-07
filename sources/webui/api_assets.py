@@ -403,7 +403,7 @@ class AssetsApiMixin:
                     except Exception as e:
                         self._send_json({"ok": False, "error": str(e)}, 500)
             elif action == "save":
-                # 保存资产 .md 文件的编辑内容（仅允许已存在的 .md 文件）
+                # 保存资产 .md/.txt 文件的编辑内容（仅允许已存在的文本文件）
                 try:
                     data = json.loads(body.decode("utf-8"))
                 except Exception:
@@ -413,8 +413,8 @@ class AssetsApiMixin:
                 target = _safe_assets_path(root, rel) if rel else None
                 if target is None:
                     self._send_json({"ok": False, "error": "路径不合法"}, 400)
-                elif target.suffix.lower() != ".md":
-                    self._send_json({"ok": False, "error": "仅支持编辑 .md 文件"}, 400)
+                elif target.suffix.lower() not in (".md", ".txt"):
+                    self._send_json({"ok": False, "error": "仅支持编辑 .md / .txt 文件"}, 400)
                 elif not target.exists() or not target.is_file():
                     self._send_json({"ok": False, "error": "文件不存在"}, 404)
                 elif not isinstance(content, str):
@@ -848,8 +848,52 @@ class AssetsApiMixin:
                                    "pct": round(base + share)})
                             _emit({"type": "file_result", "task_id": task_id,
                                    "name": fname, "ok": True, "path": rel_out})
-                        elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS or suffix in (".doc", ".docx", ".txt"):
-                            # 统一走 _extract_context_file_text（已处理 pdf/doc/docx/txt 链路，带 A~D 进度检查点）
+                        elif suffix == ".txt":
+                            # 纯文本资产：保留 .txt 原扩展名，支持下载与简化编辑；
+                            # 「上传解析」开启时对非中文正文附译（与聊天临时附件一致）
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            out = _unique_path(target.parent, target.name)
+                            try:
+                                with tempfile.TemporaryDirectory(prefix="wiki_asset_") as tmp:
+                                    txt_text, _image_sub = _extract_context_file_text(
+                                        target.name, data, Path(tmp),
+                                        progress=_progress,
+                                        should_stop=lambda: (task["stop"].is_set()
+                                                             or _is_cancelled(fname)),
+                                        save_images=False,
+                                        translate=enhance,
+                                    )
+                                if task["stop"].is_set():
+                                    break
+                                if _is_cancelled(fname):
+                                    _emit_cancelled(fname, base, share)
+                                    continue
+                                atomic_write_text(out, txt_text)
+                                batch_files[rel_posix] = out
+                            except ParseAborted:
+                                if task["stop"].is_set():
+                                    break
+                                _emit_cancelled(fname, base, share)
+                                continue
+                            except Exception as e:
+                                skipped.append({"name": fname,
+                                                "reason": f"转换失败：{type(e).__name__}: {e}"})
+                                _emit({"type": "progress", "task_id": task_id,
+                                       "pct": round(base + share)})
+                                _emit({"type": "file_result", "task_id": task_id,
+                                       "name": fname, "ok": False,
+                                       "skipped": {"name": fname, "reason": f"转换失败：{type(e).__name__}: {e}"}})
+                                continue
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + 90 * share / 100)})
+                            uploaded.append(out.relative_to(root).as_posix())
+                            _emit({"type": "progress", "task_id": task_id,
+                                   "pct": round(base + share)})
+                            _emit({"type": "file_result", "task_id": task_id,
+                                   "name": fname, "ok": True,
+                                   "path": out.relative_to(root).as_posix()})
+                        elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS or suffix in (".doc", ".docx"):
+                            # 统一走 _extract_context_file_text（pdf/doc/docx 转 md 链路，带 A~D 进度检查点）
                             # enhance 开启时内嵌图片落盘到 <目标目录>/images/<stem>/，
                             # 子目录名与最终 .md 同 stem（out 已唯一化，同名不同内容不互相覆盖）
                             target.parent.mkdir(parents=True, exist_ok=True)

@@ -137,7 +137,7 @@ def test_人工审批等待后从当前任务恢复(e2e_ws, monkeypatch):
     _prepare(monkeypatch, e2e_ws, sid)
     plan = _plan([_answer("问题一", "问题一"), _answer("问题二", "问题二")])
 
-    async def fake_intake(_query):
+    async def fake_intake(_query, _history=None):
         return dict(plan)
 
     _install_agent(monkeypatch, [
@@ -215,7 +215,7 @@ def test_ai审批普通问题自动继续(e2e_ws, monkeypatch):
     _prepare(monkeypatch, e2e_ws, sid)
     plan = _plan([_answer("生成", "生成第二张图")])
 
-    async def fake_intake(_query):
+    async def fake_intake(_query, _history=None):
         return dict(plan)
 
     _install_agent(monkeypatch, [
@@ -243,7 +243,7 @@ def test_ai审批关键问题阻塞等待人工(e2e_ws, monkeypatch):
     _prepare(monkeypatch, e2e_ws, sid)
     plan = _plan([_answer("清理", "删除目录")])
 
-    async def fake_intake(_query):
+    async def fake_intake(_query, _history=None):
         return dict(plan)
 
     _install_agent(monkeypatch, [_ask_script("是否删除该目录？")])

@@ -255,7 +255,7 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
 
 - 工具一览
 - 目录类：create_directory(path)｜delete_directory(path)｜rename_directory(path,new_name)｜copy_directory(path,target_dir="")｜move_directory(path,target_dir="")｜list_directory(path="")｜list_session_files(path="")（只读，列会话临时目录）｜delete_session_file(path)（删除会话临时目录中的单个文件）
-- 文件类：create_file(path,content)（新建，已存在则报错）｜write_file_content(path,content)（按路径覆盖，不存在则创建；**若目标是当前打开的编辑态文件则只写内存**）｜append_file_content(path,content)（在文件末尾追加，不存在则创建；**长文档分段写入用**）｜read_file(path,offset=0,limit=8000)（可分页读取，长文件按 offset 续读）｜count_file_chars(path)（只统计资产文件的总字符数/字数，不返回正文）｜rename_file(path,new_name)｜copy_file(path,target_dir="")｜move_file(path,target_dir="")｜delete_file(path)
+- 文件类：create_file(path,content)（新建文本文件，支持 .md/.txt/.json/.lrc，未指定或其他扩展名补 .md，已存在则覆盖）｜write_file_content(path,content)（按路径覆盖，不存在则创建；**若目标是当前打开的编辑态文件则只写内存**）｜append_file_content(path,content)（在文件末尾追加，不存在则创建；**长文档分段写入用**）｜read_file(path,offset=0,limit=8000)（可分页读取，长文件按 offset 续读）｜count_file_chars(path)（只统计资产文件的总字符数/字数，不返回正文）｜rename_file(path,new_name)｜copy_file(path,target_dir="")｜move_file(path,target_dir="")｜delete_file(path)
 - 局部编辑类（只传差异、不传全文，改大文件优先用）：replace_text(path,old,new="",count=1)（精确字符串替换，count=1 要求唯一匹配、count=-1 替换全部、new 为空即删除）｜insert_after(path,anchor,content)（在唯一锚点字符串之后插入）｜insert_before(path,anchor,content)（在唯一锚点字符串之前插入）｜read_lines(path,start=1,end=0)（按行号读取，返回「行号| 正文」）｜replace_lines(path,start,end,content="")（按行号区间替换，content 为空即删除该区间）｜patch_file(path,diffs)（一次提交多处修改，任一失败整体回滚）
 - 协同编辑/当前文件：get_current_asset_file()（返回 path/filename/editing/dirty，**不含内容**）｜list_unsaved_files()（列出当前会话所有已编辑未保存文件的相对路径）｜save_current_edit_file()（存档**当前打开的资产文件**，无需路径）｜save_asset_file(path)（存档**指定文件**：该文件有未保存内容才写盘，否则什么都不做；可存档任意文件）
 
@@ -274,7 +274,7 @@ _FILE_OPS_GUIDE = """【文件操作工具指南（精简版）】
    用户明确要求删除某个临时文件时用 delete_session_file(path)；仍被回答或文档引用的
    临时文件不要删，用户上传的附件也仅在明确要求时删除。
 3. 改「当前打开的文件」：先 get_current_asset_file 取 **path**，再 write_file_content(path, content=完整内容)；切勿传 filename。若该文件有已编辑未保存内容（含面板已关闭但未存档），系统会只改内存缓存、不落盘，需再 save_asset_file(path) 才会写入磁盘；你无需关心当前写入内存还是磁盘。修改前用 read_file(path) 读取，它会优先返回未保存的最新内容。
-4. 改「其他指定文件」同样用 write_file_content(path,content)；新建文件用 create_file(path,content)。
+4. 改「其他指定文件」同样用 write_file_content(path,content)；新建文件用 create_file(path,content)。新建 .txt/.json/.lrc 时直接传入对应扩展名，系统原样保留；不传扩展名或其他扩展名会补成 .md。
 5. 重命名/删除文件用 rename_file / delete_file；目录操作同理。复制/移动到其他目录用 copy_file/copy_directory/move_file/move_directory（见上方规则，不要用 read+create 变通处理文件夹或非 Markdown 文件）。**rename_file 的 new_name 必须带扩展名**（如 "01_clip.mp4"、"笔记.md"），省略扩展名会报错，不会自动补全。
 6. 用户要求「保存/存档当前编辑内容」时：直接调用 save_current_edit_file()（无需先取路径）。
 7. 用户要求存档某个指定路径的文件时：调用 save_asset_file(path)。

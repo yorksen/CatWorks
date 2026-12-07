@@ -45,13 +45,46 @@ def test_atomic_save_load_and_find_active(tmp_path, monkeypatch):
     # running 优先返回
     assert bd.find_active_run("sid")["run_id"] == "r1"
 
-    # 完成后没有 running 时返回最近一次运行
+    # 全部任务成功完成后，任务列表自动清空
+    for t in b["tasks"]:
+        t["status"] = bd.STATUS_COMPLETED
     b["status"] = bd.RUN_COMPLETED
     bd.save_board(b, "sid")
+    assert bd.find_active_run("sid") is None
+
+    # 只要存在失败任务，就保留最近一次运行供用户查看
     b2 = bd.create_board("r2", "sid", "请求2", _mk_tasks())
-    b2["status"] = bd.RUN_COMPLETED
+    b2["tasks"][0]["status"] = bd.STATUS_FAILED
+    b2["tasks"][0]["error"] = "失败"
+    b2["status"] = bd.RUN_COMPLETED_WITH_ERRORS
     bd.save_board(b2, "sid")
     assert bd.find_active_run("sid")["run_id"] == "r2"
+
+
+def test_find_active_run_latest_success_does_not_fall_back(tmp_path, monkeypatch):
+    """最近一次运行全部成功时返回 None，不回退展示更早的失败列表。"""
+    monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
+    tick = [2000]
+
+    def _now():
+        tick[0] += 1
+        return tick[0]
+
+    monkeypatch.setattr(bd, "now_ms", _now)
+    failed = bd.create_board("r1", "sid", "失败请求", _mk_tasks())
+    failed["tasks"][0]["status"] = bd.STATUS_FAILED
+    failed["status"] = bd.RUN_COMPLETED_WITH_ERRORS
+    bd.save_board(failed, "sid")
+
+    ok = bd.create_board("r2", "sid", "成功请求", _mk_tasks())
+    for t in ok["tasks"]:
+        t["status"] = bd.STATUS_COMPLETED
+    ok["status"] = bd.RUN_COMPLETED
+    bd.save_board(ok, "sid")
+
+    assert bd.find_active_run("sid") is None
+    assert bd.all_tasks_succeeded(ok)
+    assert not bd.all_tasks_succeeded(failed)
 
 
 def test_corrupt_board_raises(tmp_path, monkeypatch):

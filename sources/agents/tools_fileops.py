@@ -317,9 +317,12 @@ def _safe_resolve(rel: str, must_exist: bool = False) -> Path | None:
     return target
 
 
-def _ensure_md(path: Path) -> Path:
-    """确保文件名以 .md 结尾。"""
-    if path.suffix.lower() != '.md':
+TEXT_EXTS = (".md", ".txt", ".json", ".lrc")
+
+
+def _ensure_text_ext(path: Path) -> Path:
+    """确保文件名使用受支持的文本扩展名，未指定或不支持时补全为 .md。"""
+    if path.suffix.lower() not in TEXT_EXTS:
         path = path.with_suffix('.md')
     return path
 
@@ -328,8 +331,9 @@ def _resolve_write_target(path: str, require_exist: bool):
     """解析写入/编辑目标文件（_write_asset_file 与局部编辑工具共用）。
 
     返回 (target, error)：error 非空时调用方直接作为结果返回；target 为资产目录内
-    的绝对 Path。统一处理路径安全（_safe_resolve）、.md 补全（.json/.lrc 原样保留）、
-    按文件名在资产树中兜底查找（兼容 LLM 只传文件名），避免多处重复实现。
+    的绝对 Path。统一处理路径安全（_safe_resolve）、扩展名补全（.md/.txt/.json/.lrc
+    原样保留，其余补 .md）、按文件名在资产树中兜底查找（兼容 LLM 只传文件名），
+    避免多处重复实现。
     require_exist=True 时目标必须是已存在的文件，否则返回错误。
     """
     if _get_assets_root() is None:
@@ -337,8 +341,7 @@ def _resolve_write_target(path: str, require_exist: bool):
     target = _safe_resolve(path)
     if target is None:
         return None, f"错误：路径「{path}」不合法或越出资产目录范围。"
-    if target.suffix.lower() not in (".json", ".lrc"):
-        target = _ensure_md(target)
+    target = _ensure_text_ext(target)
     if not target.exists():
         root = _get_assets_root().resolve()
         matches = [p for p in root.rglob(target.name) if p.is_file()]
@@ -512,26 +515,32 @@ def rename_directory(path: str, new_name: str) -> str:
 
 @tool
 def create_file(path: str, content: str = "") -> str:
-    """在当前会话的资产目录下创建新 Markdown 文件并写入内容。path 为相对路径（如 "notes.md" 或 "docs/plan.md"）。
-    文件扩展名始终为 .md（自动补全）。content 为 Markdown 格式的内容。
+    """在当前会话的资产目录下创建文本文件并写入内容。path 为相对路径（如 "notes.md" 或 "docs/plan.md"）。
+    支持 .md、.txt、.json、.lrc 扩展名并原样保留；未指定扩展名或其他扩展名时自动补全为 .md。
+    content 为对应格式的内容：.md 按 Markdown、.txt 按纯文本、.json 按 JSON、.lrc 按歌词时间标签写入，
+    .txt/.json/.lrc 不做格式化、图片扫描或内容转换。
     若文件已存在则覆盖写入。父目录不存在时自动创建。"""
     if _get_assets_root() is None:
         return "错误：未指定当前会话资产目录，无法操作。"
     target = _safe_resolve(path)
     if target is None:
         return f"错误：路径「{path}」不合法或越出资产目录范围。"
-    target = _ensure_md(target)
+    target = _ensure_text_ext(target)
     try:
         root = _get_assets_root().resolve()
         sid = _get_session_id()
         rel = target.relative_to(root).as_posix()
-        content, migrated = _migrate_session_images_in_md(content or "", root, sid, rel)
-        content = _localize_md_image_refs(content, root, rel)
+        content = content or ""
+        migrated = []
+        # 仅 Markdown 做图片迁移与引用实体化；其他文本格式必须按调用方原文写入。
+        if target.suffix.lower() == ".md":
+            content, migrated = _migrate_session_images_in_md(content, root, sid, rel)
+            content = _localize_md_image_refs(content, root, rel)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         _flag_file_ops({"tool": "create_file", "path": rel})
-        return (f"已创建文件：{rel}" + _image_migrated_note(migrated)
-                + _image_missing_hint(content, root, rel))
+        hint = _image_missing_hint(content, root, rel) if target.suffix.lower() == ".md" else ""
+        return (f"已创建文件：{rel}" + _image_migrated_note(migrated) + hint)
     except Exception as e:
         return f"创建文件失败：{type(e).__name__}: {e}"
 
@@ -584,7 +593,7 @@ def _write_asset_file(path: str, content: str, append: bool) -> str:
         else:
             new_content = content
         # 仅 Markdown 在写入前迁移 SessionFiles 图片并实体化引用；
-        # JSON/LRC 必须按调用方原文写入，不能扫描或改写其中的类 Markdown 字符串。
+        # .txt/.json/.lrc 必须按调用方原文写入，不能扫描或改写其中的类 Markdown 字符串。
         migrated = []
         if target.suffix.lower() == ".md":
             new_content, migrated = _migrate_session_images_in_md(new_content, root, sid, rel)
@@ -606,8 +615,9 @@ def write_file_content(path: str, content: str) -> str:
     """向当前会话资产目录下的文件写入内容（覆盖原有内容）。
     path：文件的**完整相对路径**（如 "docs/notes.md"）。若覆盖已打开的文件，
       必须使用 get_current_asset_file 返回的 path 字段，不要只传文件名。
-      文件扩展名支持 .md（非 .json/.lrc 路径沿用 .md 自动补全/替换规则）与 .json/.lrc（原样保留）。
-      content 分别为 Markdown、JSON 或 LRC 文本；JSON/LRC 不做格式化、图片扫描或内容转换。
+      文件扩展名支持 .md（非 .md/.txt/.json/.lrc 路径沿用 .md 自动补全/替换规则）与
+      .txt/.json/.lrc（原样保留）。content 分别为 Markdown、纯文本、JSON 或 LRC 文本；
+      .txt/.json/.lrc 不做格式化、图片扫描或内容转换。
     文件不存在时自动创建；父目录不存在时自动创建。
     本工具为**覆盖**语义，第二次调用会冲掉第一次内容；写长文档请改用
     「先 create_file 写首段，再逐段 append_file_content 追加」，切勿重复调用本工具追加。
@@ -622,8 +632,9 @@ def append_file_content(path: str, content: str) -> str:
     """在当前会话资产目录下的**文件末尾追加**内容（不覆盖原有内容）。
     path：文件的**完整相对路径**（如 "docs/notes.md"）。若追加到已打开的文件，
       必须使用 get_current_asset_file 返回的 path 字段，不要只传文件名。
-      文件扩展名支持 .md（非 .json/.lrc 路径沿用 .md 自动补全/替换规则）与 .json/.lrc（原样保留）。
-      content 分别为 Markdown、JSON 或 LRC 文本；JSON/LRC 不做格式化、图片扫描或内容转换。
+      文件扩展名支持 .md（非 .md/.txt/.json/.lrc 路径沿用 .md 自动补全/替换规则）与
+      .txt/.json/.lrc（原样保留）。content 分别为 Markdown、纯文本、JSON 或 LRC 文本；
+      .txt/.json/.lrc 不做格式化、图片扫描或内容转换。
     文件或父目录不存在时自动创建。与 write_file_content 的覆盖写入互补：
     写长文档时用「先 create_file 写首段，再用本工具逐段追加」，禁止用省略标记代替正文。
     写入位置由系统自动判断：若目标存在**未保存内容**（编辑中，或面板已关闭但改动尚未存档），

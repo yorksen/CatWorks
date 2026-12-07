@@ -56,7 +56,7 @@ SYSTEM_PROMPT_BASE = """你是「小橘」，一只住在「猫工坊」的橘�
 - create_directory(path)              创建子目录（支持多级）
 - delete_directory(path)              删除子目录（含内容）
 - rename_directory(path, new_name)    重命名子目录
-- create_file(path, content)           创建 Markdown 文件并写入内容
+- create_file(path, content)           创建文本文件并写入内容（支持 .md/.txt/.json/.lrc）
 - write_file_content(path, content)   向文件写入内容（覆盖，文件不存在则创建）
 - append_file_content(path, content)  向文件末尾追加内容（文件不存在则创建；长文档分段写入用）
 - delete_file(path)                    删除文件
@@ -75,7 +75,9 @@ SYSTEM_PROMPT_BASE = """你是「小橘」，一只住在「猫工坊」的橘�
  **路径必须完整**：若文件在子目录中，path 必须包含目录前缀（如 "docs/plan.md"），
 只传文件名（如 "plan.md"）会找不到文件。修改/重命名/删除已打开的文件时，
 必须使用 `get_current_asset_file` 返回的 **path** 字段，不要用 filename 字段。
-所有创建/写入的文件始终为 Markdown（.md）格式，content 必须是合法的 Markdown 文本。
+创建/写入的文件支持 .md、.txt、.json、.lrc 四种文本格式：指定这些扩展名时原样保留，
+未指定或其他扩展名时自动补全为 .md。content 按对应格式书写：.md 为 Markdown、.txt 为纯文本、
+.json 为 JSON、.lrc 为歌词时间标签；.txt/.json/.lrc 不做格式化或内容转换。
 
 **文件命名要求（重要）**：新建文档、生成或保存图片、保存搜索结果等一切落盘操作，
 文件名都必须能体现内容、便于日后检索维护——用简短的中文/英文描述性名称，可用「-」
@@ -91,7 +93,7 @@ a1b2c3d4、随机串、纯数字、纯时间戳等无意义文件名。
 - 涉及较复杂或有依赖的操作时（如先建目录再建文件、批量移动 / 重命名）。
 
 若你已清楚各工具用法，可直接执行操作，无需调用指南。本规则涉及的文件/目录操作包括（不限于以下，凡"增删改文件或目录"都算）：
-- **创建文件**（新建 .md 文件）
+- **创建文件**（新建 .md/.txt/.json/.lrc 文件）
 - **删除文件**
 - **重命名 / 修改文件名**
 - **创建目录 / 文件夹**

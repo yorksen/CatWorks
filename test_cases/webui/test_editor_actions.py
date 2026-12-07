@@ -56,6 +56,19 @@ def test_discard_clears_local_and_backend_dirty():
     assert "/api/editor/discard" in body
 
 
+def test_txt_uses_simplified_editor_and_downloads_as_file():
+    """资产 .txt 使用简化编辑工具条，并在下载菜单中按原文件处理。"""
+    js = _js()
+    assert "\\.(json|lrc|txt)" in js
+    assert "\\.(md|json|lrc|txt)$" in js
+    assert "编辑纯文本" in js
+    sidebar = (STATIC_DIR / "assets-sidebar.js").read_text(encoding="utf-8")
+    assert "\\.(json|lrc|txt)$" in sidebar
+    attach = (STATIC_DIR / "app-attach.js").read_text(encoding="utf-8")
+    assert "sessionExtDownloadUrl" in attach and "download=1" in attach
+    assert "下载文件" in js and "opts.downloadUrl" in js
+
+
 def test_toolbar_save_button_precedes_undo_with_separator():
     """工具条头部先「保存」再分隔符，之后才是撤销/重做。"""
     src = _js()
@@ -225,11 +238,12 @@ def test_enter_visual_mode_shows_hint_toast():
 
 
 def test_json_asset_has_edit_entry_but_no_markdown_only_requirement():
-    """资产 .md/.json/.lrc 共用打开与编辑入口，编辑按钮标题准确。"""
+    """资产 .md/.json/.lrc/.txt 共用打开与编辑入口，编辑按钮标题准确。"""
     body = _js_func("openAssetDocView")
-    assert r"/\.(md|json|lrc)$/i.test(relPath)" in body
+    assert r"/\.(md|json|lrc|txt)$/i.test(relPath)" in body
     assert "'编辑 JSON 源码'" in body
     assert "'编辑 LRC 源码'" in body
+    assert "编辑纯文本" in body
     assert "_docEdit = { ctx, sid, relPath" in body
 
 

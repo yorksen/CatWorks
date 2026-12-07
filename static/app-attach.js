@@ -597,6 +597,15 @@ document.getElementById('attachChips').addEventListener('dragstart', _attachChip
 // 截断），只适合做兜底；浏览/预览必须用这里的落盘完整副本，否则长文档只显示前半段。
 // key 为精确匹配；key 缺失（修复前的历史引用卡片）时由后端按 name 兜底：
 // 唯一匹配正常返回，同名多份返回明确提示
+// 外部临时附件的原文件下载地址（.txt/.md 等文本副本可直接另存到本地）
+function sessionExtDownloadUrl(sid, key, name) {
+  if (!sid || !key) return '';
+  return '/api/session_ext_file?sid=' + encodeURIComponent(sid)
+    + '&key=' + encodeURIComponent(key)
+    + '&name=' + encodeURIComponent(name || key)
+    + '&download=1';
+}
+
 async function readSessionExtFile(sid, key, name) {
   try {
     let url = '/api/session_ext_file?sid=' + encodeURIComponent(sid)
@@ -680,7 +689,12 @@ async function openAttachChipContent(chip) {
     // 回读失败（无落盘副本/会话已删）再退回内存，保证老数据仍可查看。
     if (currentSessionId) {
       const full = await readSessionExtFile(currentSessionId, key, name);
-      if (full !== null) { openTextDocView(name, rewriteExtImageRefs(full, currentSessionId)); return; }
+      if (full !== null) {
+        openTextDocView(name, rewriteExtImageRefs(full, currentSessionId), {
+          downloadUrl: sessionExtDownloadUrl(currentSessionId, key, name),
+        });
+        return;
+      }
     }
     const doc = externalDocs.find(d => _attIdent(d) === ident);
     const cached = extTextCache[ident];
@@ -690,7 +704,9 @@ async function openAttachChipContent(chip) {
       showToast('临时附件内容已不在内存，且无落盘副本可回读，请重新添加该文件查看', true);
       return;
     }
-    openTextDocView(name, rewriteExtImageRefs(text, currentSessionId));
+    openTextDocView(name, rewriteExtImageRefs(text, currentSessionId), {
+      downloadUrl: sessionExtDownloadUrl(currentSessionId, key, name),
+    });
     return;
   }
   openDocView(name);   // 知识库文件（气泡内引用同样按名打开）
