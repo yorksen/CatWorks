@@ -1,0 +1,299 @@
+/**
+ * task-board.js — 任务清单视图与共享浮框（等待发送 + 任务清单）。
+ *
+ * 复用 #msgQueuePanel 作为共享外壳：
+ *  - footer 左侧图标页签切换视图，当前视图按钮高亮且位于左侧；
+ *  - 摘要：等待发送视图“等待发送...”，任务视图“N/M 个任务已完成”；
+ *  - 折叠态沿用 /api/layout 的 msg_queue_collapsed，只折叠不清空；
+ *  - 任务行 Todo 风格，状态用图标形状 + aria-label 区分，点击展开只读详情。
+ */
+(function () {
+  'use strict';
+
+  const ACTIVE_API = '/api/tasks/active';
+  const states = new Map();   // sid -> {run: null, expanded: Set}
+  let activeView = null;      // 'queue' | 'tasks' | null（用户尚未选择）
+  let userChosen = false;
+  let collapsed = false;
+
+  function currentSid() {
+    return typeof currentSessionId !== 'undefined' ? currentSessionId : null;
+  }
+
+  function state(sid) {
+    if (!states.has(sid)) states.set(sid, {run: null, expanded: new Set()});
+    return states.get(sid);
+  }
+
+  function readJson(resp) {
+    return resp.json().catch(() => ({ok: false, error: 'HTTP ' + resp.status}));
+  }
+
+  function persistCollapsed() {
+    fetch('/api/layout').then(r => r.json()).then(data => {
+      data.msg_queue_collapsed = collapsed;
+      if (typeof _layoutData !== 'undefined') _layoutData.msg_queue_collapsed = collapsed;
+      return fetch('/api/layout', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(data),
+      });
+    }).catch(() => {});
+  }
+
+  // ---------------------------------------------------------------- 状态图标
+
+  const ICONS = {
+    completed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="8 12 11 15 16 9"/></svg>',
+    pending: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg>',
+    in_progress: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7a5 5 0 0 1 5 5"/></svg>',
+    failed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="9" y1="9" x2="15" y2="15"/><line x1="15" y1="9" x2="9" y2="15"/></svg>',
+    blocked: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="9" y1="9" x2="9" y2="15"/><line x1="15" y1="9" x2="15" y2="15"/></svg>',
+  };
+
+  const STATUS_LABEL = {
+    completed: '已完成', pending: '待执行', in_progress: '执行中',
+    failed: '失败', blocked: '阻塞',
+  };
+
+  function taskStatus(t) {
+    return STATUS_LABEL[t.status] ? t.status : 'pending';
+  }
+
+  // ---------------------------------------------------------------- 渲染
+
+  function queueItems() {
+    return typeof window.msgQueueItems === 'function' ? window.msgQueueItems() : [];
+  }
+
+  function taskRun(sid) {
+    const st = sid ? states.get(sid) : null;
+    return st ? st.run : null;
+  }
+
+  function hasTasks(run) {
+    return !!(run && Array.isArray(run.tasks) && run.tasks.length);
+  }
+
+  function counts(run) {
+    const tasks = (run && run.tasks) || [];
+    const done = tasks.filter(t => t.status === 'completed').length;
+    const bad = tasks.filter(t => t.status === 'failed' || t.status === 'blocked').length;
+    return {total: tasks.length, done: done, bad: bad};
+  }
+
+  function render() {
+    const panel = document.getElementById('msgQueuePanel');
+    if (!panel) return;
+    const sid = currentSid();
+    const q = queueItems();
+    const run = taskRun(sid);
+    const qHas = q.length > 0;
+    const tHas = hasTasks(run);
+
+    if (!qHas && !tHas) {
+      panel.hidden = true;
+      panel.classList.remove('expanded');
+      return;
+    }
+    // 视图选择：用户手动选过就尊重；否则有新任务运行时默认任务视图
+    if (!userChosen) {
+      activeView = tHas ? 'tasks' : 'queue';
+    }
+    if (activeView === 'queue' && !qHas && tHas) activeView = 'tasks';
+    if (activeView === 'tasks' && !tHas && qHas) activeView = 'queue';
+
+    panel.hidden = false;
+    panel.classList.toggle('expanded', !collapsed);
+
+    const qView = document.getElementById('msgQueueView');
+    const tView = document.getElementById('taskBoardView');
+    if (qView) qView.hidden = collapsed || activeView !== 'queue';
+    if (tView) tView.hidden = collapsed || activeView !== 'tasks';
+
+    renderTasks(sid, run);
+    renderFooter(sid, q, run);
+    // 等待确认：在聊天窗口恢复/校验问题卡片；非等待状态则清理等待态
+    if (typeof window.taskQuestionRestore === 'function') {
+      window.taskQuestionRestore(run);
+    }
+  }
+
+  function renderTasks(sid, run) {
+    const view = document.getElementById('taskBoardView');
+    if (!view) return;
+    view.innerHTML = '';
+    if (!hasTasks(run)) return;
+    const st = state(sid);
+    run.tasks.forEach(t => {
+      const row = document.createElement('div');
+      const status = taskStatus(t);
+      const waiting = run.status === 'waiting_for_user'
+        && t.step_id === run.current_step_id;
+      row.className = 'task-row' + (waiting ? ' task-row-waiting' : '');
+      row.dataset.status = status;
+      row.dataset.step = t.step_id;
+      row.setAttribute('role', 'button');
+      row.setAttribute('aria-label',
+        t.title + '（' + (waiting ? '等待用户确认' : STATUS_LABEL[status]) + '）');
+
+      const head = document.createElement('div');
+      head.className = 'task-row-head';
+      const ic = document.createElement('span');
+      ic.className = 'task-icon';
+      ic.setAttribute('aria-hidden', 'true');
+      ic.innerHTML = ICONS[status] || ICONS.pending;
+      head.appendChild(ic);
+      const title = document.createElement('span');
+      title.className = 'task-title';
+      title.textContent = (t.ordinal + 1) + '. ' + (t.title || '任务');
+      title.title = t.title || '';
+      head.appendChild(title);
+      row.appendChild(head);
+
+      const detail = document.createElement('div');
+      detail.className = 'task-detail';
+      const parts = [];
+      if (t.instruction) parts.push('指令：' + t.instruction);
+      if (t.result) parts.push('结果：' + t.result);
+      if (t.error) parts.push('原因：' + t.error);
+      detail.textContent = parts.join('\n') || '（无详情）';
+      detail.hidden = !st.expanded.has(t.step_id);
+      row.appendChild(detail);
+      row.addEventListener('click', () => {
+        if (st.expanded.has(t.step_id)) st.expanded.delete(t.step_id);
+        else st.expanded.add(t.step_id);
+        render();
+      });
+      view.appendChild(row);
+    });
+  }
+
+  function renderFooter(sid, q, run) {
+    const footer = document.getElementById('sharedPanelFooter');
+    const qTab = document.getElementById('msgQueueTab');
+    const tTab = document.getElementById('taskBoardTab');
+    const summary = document.getElementById('sharedPanelSummary');
+    if (!footer || !qTab || !tTab || !summary) return;
+    const qHas = q.length > 0;
+    const tHas = hasTasks(run);
+
+    qTab.classList.toggle('active', activeView === 'queue');
+    tTab.classList.toggle('active', activeView === 'tasks');
+    qTab.disabled = !qHas;
+    tTab.disabled = !tHas;
+    qTab.title = qHas ? `${q.length} 个文件需要审查` : '暂无等待发送的消息';
+    tTab.title = tHas ? `${counts(run).total - counts(run).done} 个任务待完成` : '暂无任务清单';
+
+    // 当前视图按钮在左、另一视图按钮在右
+    const left = activeView === 'queue' ? qTab : tTab;
+    const right = activeView === 'queue' ? tTab : qTab;
+    footer.insertBefore(left, summary);
+    footer.insertBefore(right, summary);
+
+    if (activeView === 'queue') {
+      summary.textContent = '等待发送...';
+    } else if (run && run.status === 'waiting_for_user') {
+      summary.textContent = '等待用户确认...';
+    } else {
+      const c = counts(run);
+      let text = `${c.done}/${c.total} 个任务已完成`;
+      if (c.bad) text += `，${c.bad} 项失败/阻塞`;
+      summary.textContent = text;
+    }
+  }
+
+  // ---------------------------------------------------------------- 接口交互
+
+  async function refresh(sid) {
+    if (!sid) { render(); return; }
+    let j;
+    try {
+      const r = await fetch(`${ACTIVE_API}?session_id=${encodeURIComponent(sid)}`);
+      j = await readJson(r);
+    } catch (e) {
+      console.warn('[task-board] 加载失败', e);
+      return;
+    }
+    if (!j.ok) return;
+    const st = state(sid);
+    const prevId = st.run && st.run.run_id;
+    st.run = j.task_run || null;
+    if (st.run && prevId !== st.run.run_id && !userChosen) activeView = 'tasks';
+    if (sid === currentSid()) render();
+  }
+
+  // ---------------------------------------------------------------- 事件与钩子
+
+  function applyEvent(ev) {
+    if (!ev) return;
+    const sid = currentSid();
+    if (ev.type === 'task_run_snapshot' && ev.snapshot) {
+      const snapSid = ev.snapshot.session_id || sid;
+      if (!snapSid || snapSid !== sid) return;
+      const st = state(sid);
+      const prevId = st.run && st.run.run_id;
+      st.run = ev.snapshot;
+      if (prevId !== st.run.run_id && !userChosen) activeView = 'tasks';
+      render();
+      return;
+    }
+    if (ev.type === 'done' && ev.task_run_id && sid) {
+      const st = state(sid);
+      if (st.run && st.run.run_id === ev.task_run_id) {
+        st.run.status = ev.task_run_status || st.run.status;
+        render();
+      }
+    }
+  }
+
+  function onSessionOpen(sid) {
+    if (!sid) { render(); return; }
+    state(sid);
+    render();
+    refresh(sid);
+  }
+
+  function onTurnEnd() {
+    refresh(currentSid());
+  }
+
+  // 由 msg-queue.js 在队列变化后调用：刷新共享浮框
+  function syncPanel() { render(); }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    const qTab = document.getElementById('msgQueueTab');
+    const tTab = document.getElementById('taskBoardTab');
+    const collapse = document.getElementById('sharedPanelCollapse');
+    const panel = document.getElementById('msgQueuePanel');
+
+    function choose(view) {
+      activeView = view;
+      userChosen = true;
+      if (collapsed) {
+        collapsed = false;
+        persistCollapsed();
+      }
+      render();
+    }
+
+    if (qTab) qTab.addEventListener('click', () => { if (!qTab.disabled) choose('queue'); });
+    if (tTab) tTab.addEventListener('click', () => { if (!tTab.disabled) choose('tasks'); });
+    if (collapse) collapse.addEventListener('click', () => {
+      collapsed = !collapsed;
+      persistCollapsed();
+      render();
+    });
+    if (panel) panel.hidden = true;
+
+    fetch('/api/layout').then(r => r.json()).then(data => {
+      if (typeof data.msg_queue_collapsed === 'boolean') collapsed = data.msg_queue_collapsed;
+      render();
+    }).catch(() => {});
+  });
+
+  window.taskBoardApplyEvent = applyEvent;
+  window.taskBoardOnSessionOpen = onSessionOpen;
+  window.taskBoardOnTurnEnd = onTurnEnd;
+  window.taskBoardSyncPanel = syncPanel;
+})();

@@ -324,8 +324,13 @@ def agent_stub(monkeypatch):
         return {"answer": "同步答案", "tool_calls": ["vector_retrieve"],
                 "metadata": [{"tool": "vector_retrieve"}]}
 
+    async def fake_task_intake(query):
+        # 链路用例默认走 direct，不发起真实模型接入调用
+        return {"mode": "direct", "tasks": [], "usage": None}
+
     monkeypatch.setattr(react_agent, "stream_query", fake_stream_query)
     monkeypatch.setattr(react_agent, "run_query", fake_run_query)
+    monkeypatch.setattr(react_agent, "task_intake", fake_task_intake)
     return calls
 
 

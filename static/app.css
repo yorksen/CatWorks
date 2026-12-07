@@ -826,6 +826,35 @@
   .mq-arrow svg { width: 14px; height: 14px; transition: transform .15s; }
   .msg-queue-panel.expanded .mq-arrow svg { transform: rotate(180deg); }
 
+  /* 共享浮框 footer：左侧图标页签 + 摘要 + 折叠箭头 */
+  .shared-panel-footer { display: flex; align-items: center; gap: 6px; padding: 6px 10px; }
+  .shared-tab { flex: none; width: 26px; height: 26px; padding: 0; border: none; border-radius: 7px; background: transparent; color: #99a0b3; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+  .shared-tab:hover { background: #e8ebf5; color: #5b6478; }
+  .shared-tab.active { background: #eef1ff; color: #667eea; }
+  .shared-tab:disabled { opacity: .35; cursor: default; background: transparent; }
+  .shared-tab svg { width: 15px; height: 15px; }
+  .shared-panel-summary { flex: 1 1 auto; min-width: 0; font-size: 12.5px; color: #7a8194; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .shared-collapse { flex: none; width: 24px; height: 24px; padding: 0; border: none; border-radius: 6px; background: transparent; color: #99a0b3; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+  .shared-collapse:hover { background: #e8ebf5; color: #5b6478; }
+  .shared-collapse svg { width: 14px; height: 14px; transition: transform .15s; }
+  .msg-queue-panel.expanded .shared-collapse svg { transform: rotate(180deg); }
+  #msgQueueView[hidden], .task-view[hidden] { display: none; }
+
+  /* 任务清单视图：Todo 风格逐行状态图标 + 标题，点击展开只读详情 */
+  .task-view { max-height: 230px; overflow-y: auto; }
+  .task-row { display: flex; flex-direction: column; padding: 7px 12px; font-size: 12.5px; color: #5b6478; cursor: pointer; user-select: none; }
+  .task-row + .task-row { border-top: 1px solid rgba(226,230,240,.75); }
+  .task-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .task-icon { flex: none; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: #b8bfd8; }
+  .task-icon svg { width: 15px; height: 15px; }
+  .task-row[data-status="completed"] .task-icon { color: #2e9e5b; }
+  .task-row[data-status="in_progress"] .task-icon { color: #667eea; }
+  .task-row[data-status="failed"] .task-icon { color: #d9534f; }
+  .task-row[data-status="blocked"] .task-icon { color: #9aa1b5; }
+  .task-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .task-detail { margin: 6px 0 0 24px; color: #7a8194; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  .task-detail[hidden] { display: none; }
+
   /* 卡片内底行：＋菜单按钮 / 联网搜索开关 / 发送按钮。
      nowrap + min-width:0：窄宽度下由胶囊收缩、文案省略，发送按钮始终留在卡片内 */
   .input-bottom-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 8px; min-width: 0; padding: 2px 10px 10px; }
@@ -1142,3 +1171,33 @@
   mark.find-hit { background: rgba(250, 204, 21, .38); color: inherit; font: inherit; line-height: inherit; padding: 0; margin: 0; border-radius: 2px; }
   mark.find-hit-current { background: rgba(249, 115, 22, .55); color: inherit; }
   .doc-preview-pane mark.find-hit, .chat-list mark.find-hit { color: inherit; }
+
+  /* ===== 任务确认问题与审批模式 ===== */
+  .approval-mode-btn { flex: 0 1 118px; min-width: 0; justify-content: flex-start;
+                       font-family: inherit; outline: none; }
+  .approval-mode-btn .tool-label { flex: 0 1 auto; text-align: left; }
+  .task-row-waiting .task-title { color: #667eea; }
+  .task-row-waiting .task-icon { color: #b8860b; }
+  .task-question-msg { margin: 8px 0; }
+  .task-question-card { border: 1px solid #dfe3ec; border-left: 3px solid #667eea;
+                        border-radius: 10px; background: #fbfcff; padding: 10px 12px;
+                        max-width: 560px; }
+  .tq-head { font-size: 12px; color: #667eea; font-weight: 600; }
+  .tq-title { font-size: 13.5px; color: #333a4d; margin: 4px 0 2px; word-break: break-word; }
+  .tq-summary { font-size: 12.5px; color: #6b7385; margin: 2px 0 6px; word-break: break-word; }
+  .tq-risk { font-size: 12px; color: #9a6b00; background: #fff8e6; border: 1px solid #f3e2b3;
+             border-radius: 6px; padding: 4px 8px; margin: 4px 0 8px; }
+  .tq-options { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 6px; }
+  .tq-option { border: 1px solid #c9d0ea; background: #fff; color: #3d4a6b;
+               border-radius: 16px; padding: 5px 14px; font-size: 12.5px; cursor: pointer;
+               font-family: inherit; transition: all .15s; }
+  .tq-option:hover:not(:disabled) { border-color: #667eea; color: #667eea; background: #f2f4ff; }
+  .tq-option:disabled { opacity: .55; cursor: default; }
+  .tq-option:focus-visible, .tq-ai:focus-visible { outline: 2px solid #667eea; outline-offset: 2px; }
+  .tq-hint { font-size: 11.5px; color: #9aa1b5; margin-top: 4px; }
+  .tq-ai { margin-top: 6px; border: none; background: transparent; color: #667eea;
+           font-size: 12px; cursor: pointer; padding: 2px 0; text-decoration: underline;
+           font-family: inherit; }
+  .tq-ai:hover:not(:disabled) { color: #5568d3; }
+  .tq-ai:disabled { opacity: .5; text-decoration: none; cursor: default; }
+  .tq-resolved { margin-top: 8px; font-size: 12px; color: #2e9e5b; }

@@ -21,11 +21,13 @@ INPUT_PREF_DEFAULTS = {
     "docParse": False,
     "ttsReply": False,
     "deepThink": "off",
+    "approvalMode": "manual",
 }
 # 布尔型配置键：读取时统一收敛为 bool
 _BOOL_KEYS = ("webSearch", "docParse", "ttsReply")
 _VALID_MODES = ("auto", "vector", "hybrid", "entity", "none")
 _VALID_DEEP_THINK = ("off", "low", "high", "max")
+_VALID_APPROVAL_MODES = ("manual", "ai")
 # 扩展字段约束：键名与字符串值的长度上限，防止异常数据无限膨胀
 _MAX_KEY_LEN = 40
 _MAX_STR_LEN = 200
@@ -56,6 +58,8 @@ def normalize_input_prefs(raw):
         prefs["mode"] = INPUT_PREF_DEFAULTS["mode"]
     if prefs.get("deepThink") not in _VALID_DEEP_THINK:
         prefs["deepThink"] = INPUT_PREF_DEFAULTS["deepThink"]
+    if prefs.get("approvalMode") not in _VALID_APPROVAL_MODES:
+        prefs["approvalMode"] = INPUT_PREF_DEFAULTS["approvalMode"]
     for key in _BOOL_KEYS:
         prefs[key] = bool(prefs.get(key))
     return prefs

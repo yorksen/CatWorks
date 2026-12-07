@@ -1,0 +1,150 @@
+"""任务白板单元测试（spec Agent任务清单与顺序执行保障机制 AC-2/5/8/15）。"""
+
+import json
+
+import pytest
+
+from sources.tasks import board as bd
+
+
+def _mk_tasks():
+    return [
+        {"step_id": "s1", "title": "甲", "instruction": "做甲", "source_spans": ["甲"],
+         "expects": "answer"},
+        {"step_id": "s2", "title": "乙", "instruction": "做乙", "source_spans": ["乙"],
+         "expects": "action", "targets": ["out/a.md"], "depends_on": [0]},
+        {"step_id": "s3", "title": "丙", "instruction": "做丙", "source_spans": ["丙"],
+         "expects": "answer"},
+    ]
+
+
+def test_create_board_fields_and_validation():
+    b = bd.create_board("r1", "sid", "原始请求", _mk_tasks())
+    bd.validate_board(b)
+    assert b["schema_version"] == bd.SCHEMA_VERSION
+    assert b["status"] == bd.RUN_RUNNING
+    assert [t["ordinal"] for t in b["tasks"]] == [0, 1, 2]
+    assert all(t["status"] == bd.STATUS_PENDING for t in b["tasks"])
+
+
+def test_atomic_save_load_and_find_active(tmp_path, monkeypatch):
+    monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
+    tick = [1000]
+
+    def _now():
+        tick[0] += 1
+        return tick[0]
+
+    monkeypatch.setattr(bd, "now_ms", _now)
+    b = bd.create_board("r1", "sid", "请求", _mk_tasks())
+    bd.save_board(b, "sid")
+    path = bd.board_path("sid", "r1")
+    assert path.is_file()
+    loaded = bd.load_board("sid", "r1")
+    assert loaded["run_id"] == "r1"
+    # running 优先返回
+    assert bd.find_active_run("sid")["run_id"] == "r1"
+
+    # 完成后没有 running 时返回最近一次运行
+    b["status"] = bd.RUN_COMPLETED
+    bd.save_board(b, "sid")
+    b2 = bd.create_board("r2", "sid", "请求2", _mk_tasks())
+    b2["status"] = bd.RUN_COMPLETED
+    bd.save_board(b2, "sid")
+    assert bd.find_active_run("sid")["run_id"] == "r2"
+
+
+def test_corrupt_board_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
+    path = bd.board_path("sid", "bad")
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(bd.BoardError):
+        bd.load_board("sid", "bad")
+
+
+def test_dependency_and_blocked_propagation():
+    b = bd.create_board("r1", None, "请求", _mk_tasks())
+    b["status"] = bd.RUN_COMPLETED_WITH_ERRORS
+    b["tasks"][0]["status"] = bd.STATUS_FAILED
+    assert bd.mark_blocked_dependents(b) == 1
+    assert b["tasks"][1]["status"] == bd.STATUS_BLOCKED
+    assert b["tasks"][2]["status"] == bd.STATUS_PENDING
+    assert bd.next_executable(b)["step_id"] == "s3"
+
+
+def test_compute_status_and_final_answer():
+    b = bd.create_board("r1", None, "请求", _mk_tasks())
+    for t in b["tasks"]:
+        t["status"] = bd.STATUS_COMPLETED
+        t["result"] = "已完成" + t["step_id"]
+    assert bd.compute_run_status(b) == bd.RUN_COMPLETED
+    text = bd.build_final_answer(b)
+    assert "全部 3 个任务已完成" in text
+    assert text.count("[完成]") == 3
+
+    b["tasks"][1]["status"] = bd.STATUS_FAILED
+    b["tasks"][1]["error"] = "网络错误"
+    b["tasks"][2]["status"] = bd.STATUS_BLOCKED
+    b["tasks"][2]["error"] = "依赖失败"
+    assert bd.compute_run_status(b) == bd.RUN_COMPLETED_WITH_ERRORS
+    text = bd.build_final_answer(b)
+    assert "[失败]" in text and "[阻塞]" in text
+    assert "全部" not in text
+
+
+def test_board_compact_text():
+    b = bd.create_board("r1", None, "请求", _mk_tasks())
+    b["tasks"][0]["status"] = bd.STATUS_COMPLETED
+    b["tasks"][0]["result"] = "甲已完成"
+    text = bd.board_compact_text(b)
+    assert "1. [已完成] 甲" in text
+    assert "3. [待执行] 丙" in text
+
+
+def test_waiting_board_fields_and_active_lookup(tmp_path, monkeypatch):
+    monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
+    b = bd.create_board("rw", "sid", "请求", _mk_tasks())
+    assert b["pending_input"] is None
+    assert b["approval_mode"] == bd.APPROVAL_MANUAL
+    assert b["resume_cursor"] is None
+    b["tasks"][0]["status"] = bd.STATUS_IN_PROGRESS
+    b["current_step_id"] = "s1"
+    b["pending_input"] = {
+        "step_id": "s1", "question_type": "yes_no", "question": "是否继续？",
+        "title": "是否继续？", "summary": "是否继续？", "options": [],
+        "allow_free_text": True, "risk": "normal", "risk_reason": "",
+        "source": "tool", "asked_at": 1, "approval_mode": "manual",
+        "ai_decision": None,
+    }
+    b["status"] = bd.RUN_WAITING_FOR_USER
+    bd.validate_board(b)
+    bd.save_board(b, "sid")
+    # 等待中的运行也属于 active，重启后仍能查询
+    assert bd.find_active_run("sid")["run_id"] == "rw"
+    loaded = bd.load_board("sid", "rw")
+    assert loaded["status"] == bd.RUN_WAITING_FOR_USER
+    assert loaded["pending_input"]["question"] == "是否继续？"
+
+
+def test_old_schema_board_is_migrated_on_load(tmp_path, monkeypatch):
+    monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
+    b = bd.create_board("rold", "sid", "请求", _mk_tasks())
+    data = bd.board_snapshot(b)
+    data["schema_version"] = 1
+    for key in ("pending_input", "resume_cursor", "last_question", "approval_mode"):
+        data.pop(key, None)
+    path = bd.board_path("sid", "rold")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    loaded = bd.load_board("sid", "rold")
+    assert loaded["schema_version"] == bd.SCHEMA_VERSION
+    assert loaded["approval_mode"] == bd.APPROVAL_MANUAL
+
+
+def test_validate_rejects_multiple_in_progress():
+    b = bd.create_board("r1", None, "请求", _mk_tasks())
+    b["tasks"][0]["status"] = bd.STATUS_IN_PROGRESS
+    b["tasks"][1]["status"] = bd.STATUS_IN_PROGRESS
+    with pytest.raises(bd.BoardError):
+        bd.validate_board(b)

@@ -15,11 +15,16 @@ from sources.agents import react_agent
 from sources.imggen import image_io
 from sources.media import cancel as media_cancel
 from sources.media.media_io import MEDIA_MAX_UPLOAD_BYTES, media_kind, validate_media
+from sources.tasks import board as task_board
+from sources.tasks import controller as task_controller_mod
+from sources.tasks import question as task_question
 
 from .assets import _assets_root
+from .execution_lock import release as _release_exec, try_acquire as _try_acquire_exec
 from .multipart import parse_multipart
 from .sessions import (
-    _persist_session_messages, append_session_log, create_session, get_session,
+    _persist_session_messages, append_session_log, append_session_messages,
+    create_session, get_session, get_session_ui_prefs,
 )
 from .uiprefs import load_session_prefs
 from .uploads import (
@@ -47,8 +52,24 @@ _ASK_TURNS = {}
 _ask_turns_lock = threading.Lock()
 _TURN_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
+# 任务确认问题答复：POST /api/tasks/runs/{run_id}/answer
+_ANSWER_ROUTE_RE = re.compile(r'^/api/tasks/runs/([A-Za-z0-9_-]{1,64})/answer$')
+_SESSION_ID_RE = _TURN_ID_RE
+
 # 手动停止提示：随已获取的部分输出一起写入会话历史，前端渲染为末尾灰色小字
 STOPPED_NOTE = "输出被手动终止"
+
+
+def _approval_mode_for_session(sid, fallback="manual"):
+    """运行中读取会话审批模式；会话从未保存过该配置时沿用本次请求快照。"""
+    if not sid:
+        return fallback
+    try:
+        raw = get_session_ui_prefs(sid) or {}
+        mode = raw.get("approvalMode")
+    except Exception:
+        mode = None
+    return mode if mode in ("manual", "ai") else fallback
 
 
 def _purge_parse_task_artifacts(task):
@@ -88,8 +109,186 @@ def _get_stream_loop():
 
 
 class AskApiMixin:
+    def _tasks_answer(self, run_id, body):
+        """POST /api/tasks/runs/{run_id}/answer — 提交选项/自由文本并恢复执行。"""
+        try:
+            data = json.loads(body.decode("utf-8")) if body else {}
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        sid = str(data.get("session_id") or "").strip()
+        if not sid or not _SESSION_ID_RE.match(sid):
+            self._send_json({"ok": False, "error": "缺少或非法的 session_id"}, 400)
+            return
+        try:
+            board = task_board.load_board(sid, run_id)
+        except task_board.BoardError as e:
+            self._send_json({"ok": False, "error": str(e)}, 500)
+            return
+        if board is None or str(board.get("session_id") or "") != sid:
+            self._send_json({"ok": False, "error": "任务运行不存在"}, 404)
+            return
+        if (board.get("status") != task_board.RUN_WAITING_FOR_USER
+                or not isinstance(board.get("pending_input"), dict)):
+            self._send_json({"ok": False, "code": "not_waiting",
+                             "error": "该任务当前没有待确认问题"}, 409)
+            return
+
+        action = str(data.get("action") or "").strip()
+        option_id = str(data.get("option_id") or "").strip()
+        text = str(data.get("text") or "").strip()
+        pending0 = board.get("pending_input") or {}
+        pending_key = (pending0.get("step_id"), pending0.get("asked_at"))
+        decision = None
+        if action == "ai":
+            try:
+                decision = asyncio.run_coroutine_threadsafe(
+                    react_agent.decide_task_question(board), _get_stream_loop()).result()
+            except Exception as e:
+                self._send_json({"ok": False, "error": f"AI 审批失败：{e}"}, 500)
+                return
+            if decision.get("needs_human"):
+                self._send_json({
+                    "ok": False, "code": "needs_human",
+                    "error": "该问题需人工确认：" + (decision.get("reason") or ""),
+                }, 409)
+                return
+        else:
+            answer, err = task_question.validate_answer(
+                board.get("pending_input"), option_id, text)
+            if err:
+                self._send_json({"ok": False, "error": err}, 400)
+                return
+
+        if not _try_acquire_exec(sid):
+            self._send_json({"ok": False, "code": "busy",
+                             "error": "该会话正在执行其他请求，请稍后再试"}, 409)
+            return
+        try:
+            # 取得执行权后重新读取，避免并发重复答复
+            fresh = task_board.load_board(sid, run_id)
+            if (fresh is None
+                    or fresh.get("status") != task_board.RUN_WAITING_FOR_USER
+                    or not isinstance(fresh.get("pending_input"), dict)):
+                _release_exec(sid)
+                self._send_json({"ok": False, "code": "not_waiting",
+                                 "error": "该问题已被处理"}, 409)
+                return
+            fresh_pending = fresh.get("pending_input") or {}
+            if ((fresh_pending.get("step_id"), fresh_pending.get("asked_at"))
+                    != pending_key):
+                _release_exec(sid)
+                self._send_json({"ok": False, "code": "not_waiting",
+                                 "error": "问题已更新，请刷新后重新确认"}, 409)
+                return
+            board = fresh
+            controller = task_controller_mod.TaskController(
+                board, sid, write_domains=react_agent._WRITE_TOOL_DOMAINS)
+            if action == "ai":
+                ok, msg = controller.resolve_ai(decision)
+                if not ok:
+                    _release_exec(sid)
+                    self._send_json({"ok": False, "error": msg}, 409)
+                    return
+                resolved_ev = {
+                    "type": "task_question_resolved", "run_id": run_id,
+                    "step_id": (board.get("last_question") or {}).get("step_id", ""),
+                    "option_id": decision.get("option_id", ""),
+                    "answer": decision.get("answer", ""),
+                    "source": "ai", "reason": decision.get("reason", ""),
+                }
+                resume_answer = {"option_id": decision.get("option_id", ""),
+                                 "answer": decision.get("answer", ""), "text": ""}
+            else:
+                answer, err = controller.accept_answer(option_id, text, "user")
+                if err:
+                    _release_exec(sid)
+                    self._send_json({"ok": False, "error": err}, 400)
+                    return
+                resolved_ev = {
+                    "type": "task_question_resolved", "run_id": run_id,
+                    "step_id": (board.get("last_question") or {}).get("step_id", ""),
+                    "option_id": answer.get("option_id", ""),
+                    "answer": answer.get("answer", ""),
+                    "source": "user", "reason": "",
+                }
+                resume_answer = answer
+
+            turn_id = uuid.uuid4().hex
+            stop_evt = threading.Event()
+            with _ask_turns_lock:
+                _ASK_TURNS[turn_id] = {"stop": stop_evt, "reason": "manual",
+                                       "sid": sid}
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.close_connection = True
+            self.end_headers()
+
+            answer_parts = []
+            turn_events = []
+
+            def _provider():
+                return _approval_mode_for_session(
+                    sid, board.get("approval_mode", "manual"))
+
+            async def _emit():
+                turn_events.append(resolved_ev)
+                self.wfile.write(
+                    ("data: " + json.dumps(resolved_ev, ensure_ascii=False) + "\n\n")
+                    .encode("utf-8"))
+                self.wfile.flush()
+                try:
+                    async for ev in react_agent.resume_task_run(
+                            board, should_stop=stop_evt.is_set,
+                            approval_mode_provider=_provider,
+                            resume_answer=resume_answer):
+                        turn_events.append(ev)
+                        if ev.get("type") == "finalize_answer":
+                            answer_parts.append(ev.get("text", ""))
+                        if ev.get("type") == "done":
+                            final = "".join(answer_parts).strip()
+                            if final:
+                                await asyncio.to_thread(
+                                    append_session_messages, sid, [{
+                                        "role": "assistant", "content": final,
+                                        "events": turn_events,
+                                    }])
+                        self.wfile.write(
+                            ("data: " + json.dumps(ev, ensure_ascii=False) + "\n\n")
+                            .encode("utf-8"))
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            try:
+                fut = asyncio.run_coroutine_threadsafe(_emit(), _get_stream_loop())
+                fut.result()
+            except Exception as e:
+                try:
+                    err = "data: " + json.dumps(
+                        {"type": "error", "message": f"{type(e).__name__}: {e}"},
+                        ensure_ascii=False) + "\n\n"
+                    self.wfile.write(err.encode("utf-8"))
+                    self.wfile.flush()
+                except Exception:
+                    pass
+            finally:
+                with _ask_turns_lock:
+                    _ASK_TURNS.pop(turn_id, None)
+        finally:
+            _release_exec(sid)
+
     def _route_post_ask(self, path, body):
-        """POST /api/context/parse | /api/context/parse/cancel | /api/ask | /api/ask/stream"""
+        """POST /api/context/parse | /api/context/parse/cancel | /api/ask | /api/ask/stream |
+        /api/tasks/runs/{run_id}/answer"""
+        m_answer = _ANSWER_ROUTE_RE.match(path)
+        if m_answer:
+            self._tasks_answer(m_answer.group(1), body)
+            return True
         if path == "/api/ask/stream/cancel":
             # 协作式取消：置位该轮停止标记，由流式循环在下一个事件边界退出；
             # 同时联动取消该会话正在跑的生图/生视频任务——否则工具在阻塞轮询期间
@@ -431,6 +630,7 @@ class AskApiMixin:
             web_search = bool(data.get("web_search", False))
             deep_think = data.get("deep_think", "off")
             session_id = (data.get("session_id") or "").strip() or None
+            approval_mode = str(data.get("approval_mode") or "").strip()
             turn_id = str(data.get("turn_id") or "").strip()
             if not _TURN_ID_RE.match(turn_id):
                 turn_id = uuid.uuid4().hex
@@ -468,6 +668,10 @@ class AskApiMixin:
                             msg_attachments.append(entry)
             if mode not in ("entity", "vector", "hybrid", "auto", "none"):
                 mode = "auto"
+            # 审批模式：请求显式携带优先，否则取该会话自己的配置（默认人工）
+            if approval_mode not in ("manual", "ai"):
+                approval_mode = ((load_session_prefs(session_id) or {}).get(
+                    "approvalMode", "manual") if session_id else "manual")
             # 本轮配置快照：随用户消息一起入库，供气泡重发/排队时原样复用
             _turn_options = {"mode": mode, "web_search": web_search,
                              "deep_think": deep_think or "off"}
@@ -478,6 +682,29 @@ class AskApiMixin:
                   + (f" 联网搜索: 开" if web_search else "")
                   + (f" 深度思考: {deep_think}" if deep_think != "off" else "")
                   + (f" 会话: {session_id}" if session_id else ""))
+            # 单会话执行权：普通发送、队列自动发送与强行插入共用；冲突返回 409
+            if not _try_acquire_exec(session_id):
+                self._send_json({"ok": False, "code": "busy",
+                                 "error": "该会话正在执行其他请求，请稍后再试"}, 409)
+                return True
+            # TaskIntake：任何任务副作用之前先做结构化接入（direct / task_run）
+            task_plan = None
+            intake_usage = None
+            try:
+                plan = asyncio.run_coroutine_threadsafe(
+                    react_agent.task_intake(query), _get_stream_loop()).result()
+            except Exception as e:
+                plan = None
+                print(f"[TaskIntake] 接入异常：{type(e).__name__}: {e}")
+            if plan is not None:
+                if plan.get("mode") == "error":
+                    _release_exec(session_id)
+                    self._send_json({"ok": False, "code": "intake_failed",
+                                     "error": plan.get("error") or "任务接入失败"}, 422)
+                    return True
+                intake_usage = plan.get("usage")
+                if plan.get("mode") == "task_run":
+                    task_plan = plan
             # 取消信号：必须在发送响应头前注册，避免前端极早取消时找不到 turn；
             # sid 用于「停止本轮 / 删除气泡」时联动取消该会话正在跑的生图/生视频任务
             _stop_evt = threading.Event()
@@ -500,6 +727,10 @@ class AskApiMixin:
             stream_meta = []
             turn_events = []  # 捕获本轮所有事件，用于会话恢复时重建工具调用块
             done_seen = False  # 是否已正常完成（避免取消请求晚到导致 stopped 覆盖已持久化结果）
+
+            def _approval_mode_now():
+                """运行中读取会话当前审批模式：切换只影响之后产生的问题。"""
+                return _approval_mode_for_session(session_id, approval_mode)
 
             async def _emit():
                 nonlocal stream_meta, done_seen
@@ -538,7 +769,11 @@ class AskApiMixin:
                                                              session_id=session_id,
                                                              deep_think=deep_think,
                                                              should_stop=_stop_evt.is_set,
-                                                             work_guide=work_guide):
+                                                             work_guide=work_guide,
+                                                             task_plan=task_plan,
+                                                             intake_usage=intake_usage,
+                                                             approval_mode=approval_mode,
+                                                             approval_mode_provider=_approval_mode_now):
                         turn_events.append(ev)
                         etype = ev.get("type")
                         if etype == "finalize_answer":
@@ -567,11 +802,15 @@ class AskApiMixin:
                             # 拦截 done：先完成会话持久化（保存消息 + 事件 + 附件；首条自动
                             # 命名已改为后台线程，不阻塞），再发给前端。持久化含磁盘 IO，
                             # 放到工作线程执行，避免阻塞共享流事件循环拖慢其它会话。
+                            # 等待用户确认时没有最终回答：仍保存用户消息，保证刷新后
+                            # 能带着原问题继续，但问题卡片由任务白板恢复。
+                            _waiting = (ev.get("task_run_status")
+                                        == task_board.RUN_WAITING_FOR_USER)
                             await asyncio.to_thread(
                                 _persist_session_messages,
                                 session_id, query, _final_answer, turn_events,
                                 msg_attachments, reasoning_content=_reasoning,
-                                options=_turn_options)
+                                options=_turn_options, allow_empty_answer=_waiting)
                         line = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
                         self.wfile.write(line.encode("utf-8"))
                         self.wfile.flush()
@@ -631,6 +870,7 @@ class AskApiMixin:
             finally:
                 with _ask_turns_lock:
                     _ASK_TURNS.pop(turn_id, None)
+                _release_exec(session_id)
             print(f"[完成·流式] {query}")
         else:
             return False

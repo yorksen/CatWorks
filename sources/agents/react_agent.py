@@ -69,6 +69,12 @@ from sources.agents.agent_context import (
     _set_reference_images, _set_session_id, _set_should_stop,
 )
 from sources.agents.tools_fileops import FILEOPS_TOOLS
+from sources.tasks import approval as task_approval_mod
+from sources.tasks import board as task_board
+from sources.tasks import controller as task_controller_mod
+from sources.tasks import intake as task_intake_mod
+from sources.tasks import question as task_question_mod
+from sources.tasks.controller import TASK_TOOLS
 from sources.imggen.tools import IMAGE_TOOLS
 from sources.mediaops.tools import MEDIA_TOOLS
 from sources.mtv.tools import MTV_TOOLS
@@ -716,13 +722,15 @@ _init_tavily_tool()
 _init_tavily_image_tool()
 
 # 内置系统提示词已迁移至 prompts.py 集中管理；此处保留薄封装以维持模块内调用方式不变。
-def _build_system_prompt(web_search: bool = False, kb_enabled: bool = True) -> str:
+def _build_system_prompt(web_search: bool = False, kb_enabled: bool = True,
+                         task_mode: bool = False) -> str:
     return prompts.build_system_prompt(
         web_search=web_search,
         web_search_available=_tavily_tool is not None,
         image_search_available=_tavily_image_tool is not None,
         kb_enabled=kb_enabled,
         custom=app_config.get("system_prompt"),
+        task_mode=task_mode,
     )
 
 
@@ -787,7 +795,8 @@ _MODE_ALLOWED_RETRIEVAL = {
 }
 
 
-def _build_tools(web_search: bool = False, mode: str = "auto") -> list:
+def _build_tools(web_search: bool = False, mode: str = "auto",
+                 task_mode: bool = False) -> list:
     allowed = _MODE_ALLOWED_RETRIEVAL.get(mode, _MODE_ALLOWED_RETRIEVAL["auto"])
     # 按模式过滤检索工具（文件/时间/mermaid 等非检索工具始终保留）
     tools = [t for t in TOOLS
@@ -797,18 +806,21 @@ def _build_tools(web_search: bool = False, mode: str = "auto") -> list:
         tools = tools + [_tavily_tool]
     if web_search and _tavily_image_tool is not None:
         tools = tools + [_tavily_image_tool]
+    # 任务模式额外注册 write_todos；direct 模式保持原工具集不变
+    if task_mode:
+        tools = tools + list(TASK_TOOLS)
     return tools
 
 
 def _build_agent(web_search: bool = False, mode: str = "auto", level: str = LEVEL_OFF,
-                 extra_body: dict = None):
+                 extra_body: dict = None, task_mode: bool = False):
     from langchain.agents import create_agent
     agent_llm = (_build_llm(level, extra_body)
                  if (level != LEVEL_OFF or extra_body is not None) else llm)
     return create_agent(
         agent_llm,
-        _build_tools(web_search, mode),
-        system_prompt=_build_system_prompt(web_search, mode != "none"),
+        _build_tools(web_search, mode, task_mode),
+        system_prompt=_build_system_prompt(web_search, mode != "none", task_mode),
     )
 
 
@@ -818,16 +830,22 @@ _agent_cache = {}
 
 
 def get_agent(web_search: bool = False, mode: str = "auto", level: str = LEVEL_OFF,
-              extra_body: dict = None):
+              extra_body: dict = None, task_mode: bool = False):
     # web_search=True 但 Tavily 不可用时回退到无联网档（与原行为一致）
     ws = bool(web_search and _tavily_tool is not None)
     if mode not in _MODE_ALLOWED_RETRIEVAL:
         mode = "auto"
     level = normalize_level(level)
-    key = (ws, mode, level, json.dumps(extra_body or {}, sort_keys=True))
+    key = (ws, mode, level, json.dumps(extra_body or {}, sort_keys=True), bool(task_mode))
     if key not in _agent_cache:
-        _agent_cache[key] = _build_agent(
-            web_search=ws, mode=mode, level=level, extra_body=extra_body)
+        if task_mode:
+            _agent_cache[key] = _build_agent(
+                web_search=ws, mode=mode, level=level, extra_body=extra_body,
+                task_mode=True)
+        else:
+            # 保持既有调用签名，兼容测试/调用方的 _build_agent 替身
+            _agent_cache[key] = _build_agent(
+                web_search=ws, mode=mode, level=level, extra_body=extra_body)
     return _agent_cache[key]
 
 
@@ -1723,7 +1741,8 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                        external_docs: list = None, web_search: bool = False,
                        assets_root: Path = None, session_id: str = None,
                        deep_think: str = LEVEL_OFF, extra_body: dict = None,
-                       should_stop=None, work_guide: dict = None):
+                       should_stop=None, work_guide: dict = None,
+                       task_controller=None, task_pass_prompt: str = None):
     """流式执行问答，逐条 yield 事件字典。
 
     事件类型：
@@ -1746,7 +1765,14 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
     _set_reference_images(_build_reference_registry(external_docs))
     # 取消信号注入请求上下文：工具（如视频生成轮询）可直接读取以尽快退出
     _set_should_stop(should_stop)
-    agent = get_agent(web_search=web_search, mode=mode, level=level, extra_body=extra_body)
+    # 任务模式：把控制器注入上下文，write_todos 据此校验并更新白板
+    if task_controller is not None:
+        task_controller_mod.set_active_controller(task_controller)
+        agent = get_agent(web_search=web_search, mode=mode, level=level,
+                          extra_body=extra_body, task_mode=True)
+    else:
+        agent = get_agent(web_search=web_search, mode=mode, level=level,
+                          extra_body=extra_body)
     pinned = build_pinned_context(files, external_docs)
     # 深度思考策略：用于提取思考过程（屏蔽各模型返回方式差异）
     lc = app_core.get_llm_config()
@@ -1789,7 +1815,8 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
 
     try:
         _events = agent.astream_events(
-            {"messages": _build_messages(query, mode, history, pinned, work_guide)},
+            {"messages": _build_messages(task_pass_prompt or query, mode, history,
+                                         pinned, work_guide)},
             version="v2",
             config={"recursion_limit": _recursion_limit()},
         )
@@ -1930,6 +1957,9 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                              "metadata": meta, "output": out_str}
                 # 记账：写工具的成功/失败决定回答里的完成声明是否成立
                 _record_tool_result(ok_domains, failed_domains, name, out_str)
+                # 任务模式：记录当前任务真实成功的写工具证据（含目标文本）
+                if task_controller is not None:
+                    task_controller.record_tool_evidence(name, out_str)
                 if name in _IMAGE_TOOL_NAMES:
                     start = img_run_start.pop(event.get("run_id") or "", None)
                     if start is not None:
@@ -1939,6 +1969,12 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                     if start is not None:
                         result_ev["video_elapsed"] = max(0, round(time.monotonic() - start))
                 yield result_ev
+                # write_todos 被接受或 ask_user 提出确认问题后，当前 pass 立即关闭：
+                # 同一 pass 内不再接受其他业务工具调用，保证证据与问题只归属当前任务
+                if task_controller is not None and (
+                        task_controller.accepted_this_pass
+                        or task_controller.question_asked):
+                    break
                 if name in _IMAGE_TOOL_NAMES and out_str.startswith("错误"):
                     image_fail_count += 1
                     if image_fail_count >= IMAGE_FAIL_LIMIT:
@@ -1964,6 +2000,14 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                     _safe_print("[react_agent] 视频工具失败，提前收尾")
                     yield {"type": "finalize_answer", "text": text}
                     break
+
+        # 任务模式：本 pass 只提供候选回答，不在这里 finalize；最终回答由服务端按白板生成
+        if task_controller is not None:
+            task_controller_mod.set_active_controller(None)
+            if callable(should_stop) and should_stop():
+                return
+            task_controller.note_pass(pending_final or final_answer or "")
+            return
 
         # 工具调用真实性校验：回答声称完成，但本轮没有对应写工具的成功结果（或工具失败）
         # 时，不下发这条虚假回答；先 retract 清空前端已流出的内容，再改为如实说明。
@@ -1996,6 +2040,11 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
             else:
                 yield {"type": "finalize_answer", "text": pending_final}
     except GraphRecursionError:
+        if task_controller is not None:
+            # 任务模式：本 pass 未产生明确结果，交由控制器计无进展并续跑
+            task_controller_mod.set_active_controller(None)
+            task_controller.note_pass("")
+            return
         # 达到单轮步数安全上限：把已流出内容作为最终回答下发，末尾追加提示（spec §5）
         hint = _recursion_limit_hint()
         base = final_answer or "".join(streamed_parts)
@@ -2013,7 +2062,14 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
         # LLM 调用异常（含安全管控、API Key 失效、网络错误等）统一翻译成可读提示，
         # 并继续 yield done 让前端正确收尾（不会卡死在"回答中"状态）
         _safe_print(f"[react_agent] LLM 调用异常：{type(e).__name__}: {e}")
-        yield {"type": "error", "message": _humanize_llm_exception(e)}
+        _msg = _humanize_llm_exception(e)
+        if task_controller is not None:
+            # 任务模式：模型调用异常属于运行级故障，交由控制器停止自动推进
+            task_controller_mod.set_active_controller(None)
+            task_controller.note_pass("", _msg)
+            yield {"type": "error", "message": _msg}
+            return
+        yield {"type": "error", "message": _msg}
 
     # 已请求取消：不再下发 done（上层会以 stopped 事件收尾，且不做持久化）
     if callable(should_stop) and should_stop():
@@ -2026,16 +2082,301 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
            "reasoning_content": reasoning_content}
 
 
+async def task_intake(query: str):
+    """用当前模型做结构化任务接入；失败时按保守降级规则返回。"""
+    async def _chat(prompt):
+        resp = await llm.ainvoke([
+            ("system", "你是任务接入器，只输出一个 JSON 对象，不要任何解释或代码块。"),
+            ("human", prompt),
+        ])
+        content = getattr(resp, "content", "") or ""
+        if isinstance(content, list):
+            content = "".join(
+                b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
+        return {"text": str(content), "usage": _extract_token_usage(resp)}
+
+    return await task_intake_mod.classify(query, _chat)
+
+
+def _merge_usage(total: dict, usage):
+    if not isinstance(usage, dict):
+        return
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        v = usage.get(k)
+        if isinstance(v, int):
+            total[k] = int(total.get(k) or 0) + v
+
+
+def build_task_pass_prompt(original: str, board: dict, task: dict,
+                           resume_note: str = "") -> str:
+    """构造单个 pass 的 user 消息：原始请求 + 完整白板 + 当前任务。
+
+    resume_note：用户/AI 对上一轮确认问题的答复，注入后从当前任务继续。
+    """
+    expect_label = ("动作型（必须真实调用写工具并取得成功结果）"
+                    if task.get("expects") == task_board.EXPECTS_ACTION else "回答型")
+    target_text = "、".join(task.get("targets") or []) or "（未声明）"
+    evidence = task.get("tool_evidence") or []
+    if evidence:
+        ev_lines = []
+        for e in evidence[-8:]:
+            text = " ".join(str(e.get("text") or "").split())[:160]
+            ev_lines.append(f"- {e.get('tool')}：{text}")
+        ev_text = "\n".join(ev_lines)
+    else:
+        ev_text = "（暂无）"
+    resume_block = ""
+    if (resume_note or "").strip():
+        last_q = board.get("last_question") or {}
+        q_text = (last_q.get("question") or last_q.get("title") or "").strip()
+        resume_block = (
+            "\n【已确认的问题】\n" + (q_text or "（上一轮确认问题）") + "\n"
+            f"【用户/AI 对确认问题的答复】\n{resume_note}\n"
+            "注意：该确认问题已经得到答复，本轮不得再次调用 ask_user 询问同一问题；"
+            "请据此直接继续当前任务。\n"
+        )
+    return f"""【原始请求】
+{original}
+{resume_block}
+{task_board.board_compact_text(board)}
+
+【当前任务】第 {task.get('ordinal', 0) + 1} 项：{task.get('title', '')}
+【指令】{task.get('instruction', '')}
+【任务类型】{expect_label}
+【目标】{target_text}
+【已有证据】
+{ev_text}
+【规则】
+- 只处理当前任务，不要提前处理后续任务，也不要输出最终总结。
+- 完成当前任务后调用 write_todos：一次提交完整任务列表（所有 step_id 都要出现），
+  把当前项置为 completed 并给出非空 result；失败则置为 failed 并给出非空 error。
+- 动作型任务必须在本轮真实调用写工具并取得成功结果，覆盖目标；文字摘要不能替代证据。
+- 未来任务只能保持 pending；不要新增、删除、改标题或改顺序。
+- 需要用户决定才能继续时，调用 ask_user 提出结构化问题，不要在正文里自行反问；
+  调用后本 pass 结束，等待用户答复或 AI 审批后再继续当前任务。"""
+
+
+async def _approval_chat(prompt: str):
+    """AI 审批的一次结构化模型调用；失败由 approval.decide 回落规则兜底。"""
+    resp = await llm.ainvoke([
+        ("system", "你是任务审批助手，只输出一个 JSON 对象，不要解释或代码块。"),
+        ("human", prompt),
+    ])
+    content = getattr(resp, "content", "") or ""
+    if isinstance(content, list):
+        content = "".join(
+            b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
+    return {"text": str(content)}
+
+
+def _resume_note_from_answer(resume_answer) -> str:
+    """把 API 恢复时携带的答复格式化为 pass 提示块。"""
+    if not isinstance(resume_answer, dict):
+        return ""
+    answer = str(resume_answer.get("answer") or "").strip()
+    text = str(resume_answer.get("text") or "").strip()
+    if answer and text and answer != text:
+        return f"{answer}（补充：{text}）"
+    return answer or text
+
+
+async def _stream_task_run(query: str, plan: dict, mode: str, history: list, files: list,
+                           external_docs: list, web_search: bool, assets_root: Path,
+                           session_id: str, deep_think: str, should_stop,
+                           work_guide: dict, intake_usage=None, board: dict = None,
+                           resume_answer: dict = None, approval_mode: str = "manual",
+                           approval_mode_provider=None):
+    """任务模式监督循环：逐项执行、自动推进、等待确认与白板汇总。
+
+    board 非空时表示恢复既有运行：复用同一白板与当前任务，不重跑已完成任务。
+    """
+    if board is None:
+        run_id = task_board.new_run_id()
+        board = task_board.create_board(run_id, session_id, query,
+                                        (plan or {}).get("tasks") or [])
+        board["approval_mode"] = (approval_mode
+                                  if approval_mode in task_board.APPROVAL_MODES
+                                  else task_board.APPROVAL_MANUAL)
+    else:
+        run_id = board.get("run_id") or task_board.new_run_id()
+    controller = task_controller_mod.TaskController(
+        board, session_id, write_domains=_WRITE_TOOL_DOMAINS,
+        approval_mode=approval_mode, approval_mode_provider=approval_mode_provider,
+        resume_note=_resume_note_from_answer(resume_answer))
+    token_total = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    _merge_usage(token_total, intake_usage)
+    usage_seen = isinstance(intake_usage, dict) and bool(intake_usage)
+
+    yield {"type": "task_run_snapshot", "run_id": run_id,
+           "snapshot": controller.snapshot()}
+
+    level = normalize_level(deep_think)
+    provider, model = _llm_identity()
+    body = _initial_extra_body(level, model, provider)
+    passes = 0
+    stopped = False
+    run_failed = False
+    pending_note = controller.resume_note
+
+    while True:
+        if callable(should_stop) and should_stop():
+            stopped = True
+            break
+        if passes >= task_controller_mod.PASS_SAFETY_LIMIT:
+            controller.finalize(task_board.RUN_BLOCKED)
+            break
+        task = controller.start_pass()
+        if task is None:
+            break
+        passes += 1
+        yield {"type": "task_run_snapshot", "run_id": run_id,
+               "snapshot": controller.snapshot()}
+        prompt = build_task_pass_prompt(query, controller.board, task,
+                                        resume_note=pending_note)
+        pending_note = ""
+
+        # 单个 pass：沿用现有自适应思考参数重试
+        param_tries = 0
+        while True:
+            try:
+                async for ev in _stream_once(
+                        query, mode=mode, history=history, files=files,
+                        external_docs=external_docs, web_search=web_search,
+                        assets_root=assets_root, session_id=session_id,
+                        deep_think=level, extra_body=body, should_stop=should_stop,
+                        work_guide=work_guide, task_controller=controller,
+                        task_pass_prompt=prompt):
+                    if ev.get("type") == "done":
+                        _merge_usage(token_total, ev.get("token_usage"))
+                        usage_seen = True
+                        continue
+                    yield ev
+                break
+            except _ParamRejection as rj:
+                param_tries += 1
+                body = rj.new_body
+                if param_tries > _MAX_ADAPTIVE_ATTEMPTS:
+                    controller.note_pass("", "模型参数不被支持")
+                    break
+
+        if callable(should_stop) and should_stop():
+            stopped = True
+            break
+        if controller._pass_error:
+            controller.finalize(task_board.RUN_FAILED)
+            run_failed = True
+            break
+        action = controller.finish_pass()
+        yield {"type": "task_run_snapshot", "run_id": run_id,
+               "snapshot": controller.snapshot()}
+
+        # 产生了待确认问题：AI 审批可代答，否则等待用户
+        if controller.question_asked:
+            question = controller.board.get("pending_input") or {}
+            qmode = question.get("approval_mode") or controller.approval_mode
+            if qmode == task_board.APPROVAL_AI:
+                decision = await task_approval_mod.decide(
+                    question, task, query, chat=_approval_chat)
+                if not decision.get("needs_human"):
+                    ok, _ = controller.resolve_ai(decision)
+                    if ok:
+                        yield {"type": "task_question_resolved", "run_id": run_id,
+                               "step_id": question.get("step_id", ""),
+                               "option_id": decision.get("option_id", ""),
+                               "answer": decision.get("answer", ""),
+                               "source": "ai",
+                               "reason": decision.get("reason", "")}
+                        yield {"type": "task_run_snapshot", "run_id": run_id,
+                               "snapshot": controller.snapshot()}
+                        pending_note = controller.resume_note
+                        continue
+                # 关键问题：标记风险并转人工等待
+                question["risk"] = decision.get("risk", question.get("risk", "normal"))
+                question["risk_reason"] = (decision.get("reason")
+                                           or question.get("risk_reason", ""))
+                controller.board["pending_input"] = question
+            controller.enter_waiting()
+            question = controller.board.get("pending_input") or question
+            qev = task_question_mod.question_event(question)
+            yield {"type": "task_run_snapshot", "run_id": run_id,
+                   "snapshot": controller.snapshot()}
+            yield {"type": "task_question", "run_id": run_id, "question": qev}
+            yield {"type": "done", "metadata": _metadata_list(),
+                   "file_ops": _file_ops_list(),
+                   "token_usage": token_total if usage_seen else {},
+                   "reasoning_content": "",
+                   "task_run_id": run_id,
+                   "task_run_status": task_board.RUN_WAITING_FOR_USER,
+                   "task_question": qev}
+            return
+
+        if action == "error":
+            controller.finalize(task_board.RUN_FAILED)
+            run_failed = True
+            break
+
+    if stopped:
+        controller.stop()
+        return
+
+    if not run_failed:
+        controller.finalize()
+    # 服务端按白板生成最终回答：先清空本轮过程文本，再下发逐项汇总
+    yield {"type": "task_run_reset"}
+    text = controller.final_answer()
+    yield {"type": "thinking_token", "text": text}
+    yield {"type": "finalize_answer", "text": text}
+    yield {"type": "done", "metadata": _metadata_list(),
+           "file_ops": _file_ops_list(),
+           "token_usage": token_total if usage_seen else {},
+           "reasoning_content": "",
+           "task_run_id": run_id,
+           "task_run_status": controller.status}
+
+
+async def decide_task_question(board: dict):
+    """对当前待确认问题执行一次 AI 审批裁决（供「让 AI 代答」使用）。"""
+    question = (board or {}).get("pending_input")
+    if not isinstance(question, dict):
+        return {"risk": "critical", "needs_human": True, "option_id": "",
+                "answer": "", "reason": "当前没有待确认问题", "source": "ai"}
+    task = task_board.current_task(board)
+    return await task_approval_mod.decide(
+        question, task, board.get("request") or "", chat=_approval_chat)
+
+
+async def resume_task_run(board: dict, should_stop=None,
+                          approval_mode_provider=None, resume_answer: dict = None):
+    """从等待状态恢复一次任务运行（同一白板、同一当前任务）。"""
+    async for ev in _stream_task_run(
+            board.get("request") or "", None, "auto", [], [], [], False, None,
+            board.get("session_id") or None, LEVEL_OFF, should_stop, None,
+            board=board, resume_answer=resume_answer,
+            approval_mode=board.get("approval_mode", "manual"),
+            approval_mode_provider=approval_mode_provider):
+        yield ev
+
+
 async def stream_query(query: str, mode: str = "auto", history: list = None, files: list = None,
                        external_docs: list = None, web_search: bool = False,
                        assets_root: Path = None, session_id: str = None,
                        deep_think: str = LEVEL_OFF, should_stop=None,
-                       work_guide: dict = None):
+                       work_guide: dict = None, task_plan: dict = None,
+                       intake_usage: dict = None, approval_mode: str = "manual",
+                       approval_mode_provider=None):
     """流式执行问答（自适应包装）。
 
     按当前模型生成理想思考参数；若接口明确拒绝其中某个参数/取值，
     自动降级重试（能力探测结果会被缓存，后续请求不再重复失败）。
     """
+    if task_plan:
+        async for ev in _stream_task_run(
+                query, task_plan, mode, history, files, external_docs, web_search,
+                assets_root, session_id, deep_think, should_stop, work_guide,
+                intake_usage=intake_usage, approval_mode=approval_mode,
+                approval_mode_provider=approval_mode_provider):
+            yield ev
+        return
     level = normalize_level(deep_think)
     provider, model = _llm_identity()
     body = _initial_extra_body(level, model, provider)

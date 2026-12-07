@@ -18,6 +18,7 @@ from .api_misc import MiscApiMixin
 from .api_msg_queue import MsgQueueApiMixin
 from .api_pages import PageApiMixin
 from .api_sessions import SessionsApiMixin
+from .api_tasks import TasksApiMixin
 from .api_tts import TtsApiMixin
 
 
@@ -30,6 +31,7 @@ class Handler(
     EditorApiMixin,
     AskApiMixin,
     MsgQueueApiMixin,
+    TasksApiMixin,
     FilesApiMixin,
     MiscApiMixin,
     BaseHTTPRequestHandler,
@@ -86,6 +88,8 @@ class Handler(
             if self._route_get_editor(path):
                 return
             if self._route_get_msg_queue(path):
+                return
+            if self._route_get_tasks(path):
                 return
             if self._route_get_files(path):
                 return

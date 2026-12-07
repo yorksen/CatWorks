@@ -1,0 +1,389 @@
+"""board.py — 任务白板：状态常量、结构校验、原子读写与依赖推进。
+
+白板是任务状态的唯一事实源，持久化在
+``Workspace/SessionFiles/<session_id>/tasks/<run_id>/run.json``。
+"""
+
+import json
+import os
+import time
+import uuid
+from pathlib import Path
+
+from sources.core.paths import SESSION_FILES_DIR
+
+SCHEMA_VERSION = 2
+# 兼容读取旧版白板；新板一律按当前版本写入
+_SUPPORTED_SCHEMA_VERSIONS = (1, SCHEMA_VERSION)
+
+STATUS_PENDING = "pending"
+STATUS_IN_PROGRESS = "in_progress"
+STATUS_COMPLETED = "completed"
+STATUS_FAILED = "failed"
+STATUS_BLOCKED = "blocked"
+
+TASK_STATUSES = (
+    STATUS_PENDING, STATUS_IN_PROGRESS, STATUS_COMPLETED,
+    STATUS_FAILED, STATUS_BLOCKED,
+)
+
+RUN_RUNNING = "running"
+RUN_WAITING_FOR_USER = "waiting_for_user"
+RUN_COMPLETED = "completed"
+RUN_COMPLETED_WITH_ERRORS = "completed_with_errors"
+RUN_BLOCKED = "blocked"
+RUN_STOPPED = "stopped"
+RUN_FAILED = "failed"
+
+RUN_STATUSES = (
+    RUN_RUNNING, RUN_WAITING_FOR_USER, RUN_COMPLETED, RUN_COMPLETED_WITH_ERRORS,
+    RUN_BLOCKED, RUN_STOPPED, RUN_FAILED,
+)
+
+APPROVAL_MANUAL = "manual"
+APPROVAL_AI = "ai"
+APPROVAL_MODES = (APPROVAL_MANUAL, APPROVAL_AI)
+
+EXPECTS_ANSWER = "answer"
+EXPECTS_ACTION = "action"
+EXPECTS_VALUES = (EXPECTS_ANSWER, EXPECTS_ACTION)
+
+_RUN_ID_RE_LEN = 64
+
+
+class BoardError(Exception):
+    """白板结构非法、版本不支持或损坏。"""
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def new_run_id() -> str:
+    return uuid.uuid4().hex[:16]
+
+
+def normalize_task(raw: dict, ordinal: int) -> dict:
+    """把 TaskIntake 的输出规整为白板任务结构（不含状态）。"""
+    raw = raw if isinstance(raw, dict) else {}
+    spans = raw.get("source_spans")
+    if not isinstance(spans, list):
+        spans = []
+    targets = raw.get("targets")
+    if not isinstance(targets, list):
+        targets = []
+    depends = raw.get("depends_on")
+    if not isinstance(depends, list):
+        depends = []
+    expects = raw.get("expects")
+    if expects not in EXPECTS_VALUES:
+        expects = EXPECTS_ANSWER
+    expected_writes = raw.get("expected_writes")
+    if not isinstance(expected_writes, int) or isinstance(expected_writes, bool) \
+            or expected_writes <= 0:
+        expected_writes = None
+    return {
+        "step_id": str(raw.get("step_id") or f"s{ordinal + 1}"),
+        "ordinal": ordinal,
+        "title": str(raw.get("title") or "").strip(),
+        "instruction": str(raw.get("instruction") or "").strip(),
+        "expects": expects,
+        "source_spans": [str(s) for s in spans if str(s).strip()],
+        "targets": [str(t) for t in targets if str(t).strip()],
+        "expected_writes": expected_writes,
+        "depends_on": [int(d) for d in depends if isinstance(d, int) and not isinstance(d, bool)],
+        "status": STATUS_PENDING,
+        "result": "",
+        "error": "",
+        "tool_evidence": [],
+        "updated_at": now_ms(),
+    }
+
+
+def create_board(run_id: str, session_id, request: str, tasks: list) -> dict:
+    """创建一块处于 running 状态的任务白板。"""
+    normalized = [normalize_task(t, i) for i, t in enumerate(tasks or [])]
+    ts = now_ms()
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "run_id": run_id,
+        "session_id": session_id or "",
+        "request": request or "",
+        "status": RUN_RUNNING,
+        "revision": 1,
+        "current_step_id": None,
+        "no_progress_count": 0,
+        "tasks": normalized,
+        "pending_input": None,
+        "resume_cursor": None,
+        "last_question": None,
+        "approval_mode": APPROVAL_MANUAL,
+        "created_at": ts,
+        "updated_at": ts,
+    }
+
+
+def validate_board(board: dict) -> None:
+    """校验白板结构；不合法时抛 BoardError（调用方据此把运行置为 failed）。"""
+    if not isinstance(board, dict):
+        raise BoardError("白板不是对象")
+    if board.get("schema_version") not in _SUPPORTED_SCHEMA_VERSIONS:
+        raise BoardError("白板版本不支持")
+    if not isinstance(board.get("run_id"), str) or not board["run_id"]:
+        raise BoardError("缺少 run_id")
+    if board.get("status") not in RUN_STATUSES:
+        raise BoardError("运行状态非法")
+    if board.get("approval_mode") not in APPROVAL_MODES:
+        raise BoardError("审批模式非法")
+    pending = board.get("pending_input")
+    if pending is not None:
+        if not isinstance(pending, dict):
+            raise BoardError("pending_input 非法")
+        if not isinstance(pending.get("options", []), list):
+            raise BoardError("pending_input.options 非法")
+    if not isinstance(board.get("revision"), int) or board["revision"] < 1:
+        raise BoardError("revision 非法")
+    tasks = board.get("tasks")
+    if not isinstance(tasks, list) or not tasks:
+        raise BoardError("任务列表为空")
+    seen = set()
+    for i, t in enumerate(tasks):
+        if not isinstance(t, dict):
+            raise BoardError("任务项不是对象")
+        sid = t.get("step_id")
+        if not isinstance(sid, str) or not sid or sid in seen:
+            raise BoardError("step_id 缺失或重复")
+        seen.add(sid)
+        if t.get("ordinal") != i:
+            raise BoardError("任务顺序非法")
+        if t.get("status") not in TASK_STATUSES:
+            raise BoardError("任务状态非法")
+        if t.get("expects") not in EXPECTS_VALUES:
+            raise BoardError("任务 expects 非法")
+        deps = t.get("depends_on")
+        if not isinstance(deps, list) or any(
+                not isinstance(d, int) or isinstance(d, bool) or d < 0 or d >= i for d in deps):
+            raise BoardError("depends_on 非法")
+        if not isinstance(t.get("tool_evidence"), list):
+            raise BoardError("tool_evidence 非法")
+    current = board.get("current_step_id")
+    if current is not None and current not in seen:
+        raise BoardError("current_step_id 非法")
+    in_progress = [t["step_id"] for t in tasks if t["status"] == STATUS_IN_PROGRESS]
+    if len(in_progress) > 1:
+        raise BoardError("同时存在多个执行中任务")
+    if in_progress and current != in_progress[0]:
+        raise BoardError("current_step_id 与执行中任务不一致")
+
+
+def board_dir(session_id: str, run_id: str) -> Path:
+    return SESSION_FILES_DIR / str(session_id) / "tasks" / str(run_id)
+
+
+def board_path(session_id: str, run_id: str) -> Path:
+    return board_dir(session_id, run_id) / "run.json"
+
+
+def save_board(board: dict, session_id) -> None:
+    """原子落盘：先写同目录临时文件，再 os.replace 覆盖。"""
+    if not session_id:
+        return
+    board["updated_at"] = now_ms()
+    path = board_path(session_id, board["run_id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".run.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+    text = json.dumps(board, ensure_ascii=False, indent=2)
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def load_board(session_id: str, run_id: str):
+    """读取白板；不存在返回 None，损坏抛 BoardError。"""
+    path = board_path(session_id, run_id)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as e:
+        raise BoardError(f"白板无法解析：{e}") from e
+    # 旧版白板缺少确认流程字段：补齐默认值后按当前结构使用（下次写入升版）
+    if isinstance(data, dict):
+        data.setdefault("pending_input", None)
+        data.setdefault("resume_cursor", None)
+        data.setdefault("last_question", None)
+        data.setdefault("approval_mode", APPROVAL_MANUAL)
+        if data.get("schema_version") in _SUPPORTED_SCHEMA_VERSIONS:
+            data["schema_version"] = SCHEMA_VERSION
+    validate_board(data)
+    return data
+
+
+def find_active_run(session_id: str):
+    """返回该会话当前 running 的白板；没有则返回最近一次运行；均无返回 None。"""
+    root = SESSION_FILES_DIR / str(session_id) / "tasks"
+    if not root.is_dir():
+        return None
+    runs = []
+    for child in root.iterdir():
+        if not child.is_dir():
+            continue
+        try:
+            b = load_board(session_id, child.name)
+        except BoardError:
+            continue
+        if b:
+            runs.append(b)
+    if not runs:
+        return None
+    active = [b for b in runs
+              if b.get("status") in (RUN_RUNNING, RUN_WAITING_FOR_USER)]
+    if active:
+        return sorted(active, key=lambda b: b.get("updated_at", 0))[-1]
+    return sorted(runs, key=lambda b: b.get("updated_at", 0))[-1]
+
+
+def board_snapshot(board: dict) -> dict:
+    """返回给前端的只读快照（深拷贝，避免外部修改内部状态）。"""
+    return json.loads(json.dumps(board, ensure_ascii=False))
+
+
+def task_by_id(board: dict, step_id: str):
+    for t in board.get("tasks") or []:
+        if t.get("step_id") == step_id:
+            return t
+    return None
+
+
+def current_task(board: dict):
+    sid = board.get("current_step_id")
+    return task_by_id(board, sid) if sid else None
+
+
+def _dep_status(board: dict, task: dict):
+    """返回依赖任务的状态列表。"""
+    tasks = board.get("tasks") or []
+    out = []
+    for d in task.get("depends_on") or []:
+        if 0 <= d < len(tasks):
+            out.append(tasks[d].get("status"))
+        else:
+            out.append(STATUS_FAILED)
+    return out
+
+
+def mark_blocked_dependents(board: dict) -> int:
+    """把直接或间接依赖失败/阻塞任务的 pending 任务标为 blocked，返回变更数。"""
+    changed = 0
+    tasks = board.get("tasks") or []
+    # 依赖只能指向更早任务，按顺序单遍即可传播阻塞
+    for i, t in enumerate(tasks):
+        if t.get("status") != STATUS_PENDING:
+            continue
+        deps = _dep_status(board, t)
+        if any(s in (STATUS_FAILED, STATUS_BLOCKED) for s in deps):
+            t["status"] = STATUS_BLOCKED
+            t["error"] = "依赖任务未成功完成，已阻塞"
+            t["updated_at"] = now_ms()
+            changed += 1
+    return changed
+
+
+def next_executable(board: dict):
+    """取第一个可执行的 pending 任务（依赖均已完成），无则返回 None。"""
+    tasks = board.get("tasks") or []
+    for t in tasks:
+        if t.get("status") != STATUS_PENDING:
+            continue
+        deps = _dep_status(board, t)
+        if all(s == STATUS_COMPLETED for s in deps):
+            return t
+    return None
+
+
+def all_terminal(board: dict) -> bool:
+    return all(t.get("status") in (STATUS_COMPLETED, STATUS_FAILED, STATUS_BLOCKED)
+               for t in board.get("tasks") or [])
+
+
+def compute_run_status(board: dict) -> str:
+    """按任务终态计算运行状态（仅在所有任务均已终态时调用）。"""
+    tasks = board.get("tasks") or []
+    if not tasks:
+        return RUN_COMPLETED_WITH_ERRORS
+    statuses = [t.get("status") for t in tasks]
+    if all(s == STATUS_COMPLETED for s in statuses):
+        return RUN_COMPLETED
+    return RUN_COMPLETED_WITH_ERRORS
+
+
+_STATUS_PREFIX = {
+    STATUS_COMPLETED: "[完成]",
+    STATUS_FAILED: "[失败]",
+    STATUS_BLOCKED: "[阻塞]",
+    STATUS_PENDING: "[待执行]",
+    STATUS_IN_PROGRESS: "[执行中]",
+}
+
+_STATUS_LABEL = {
+    STATUS_COMPLETED: "已完成",
+    STATUS_FAILED: "失败",
+    STATUS_BLOCKED: "阻塞",
+    STATUS_PENDING: "待执行",
+    STATUS_IN_PROGRESS: "执行中",
+}
+
+
+def board_compact_text(board: dict) -> str:
+    """生成注入模型上下文的紧凑任务白板。"""
+    lines = ["【任务白板】"]
+    for t in board.get("tasks") or []:
+        n = t.get("ordinal", 0) + 1
+        label = _STATUS_LABEL.get(t.get("status"), t.get("status"))
+        extra = ""
+        if t.get("status") == STATUS_COMPLETED and t.get("result"):
+            extra = f" —— 结果：{_one_line(t['result'])}"
+        elif t.get("status") in (STATUS_FAILED, STATUS_BLOCKED) and t.get("error"):
+            extra = f" —— 原因：{_one_line(t['error'])}"
+        lines.append(f"{n}. [{label}] {t.get('title', '')}{extra}")
+    pending = board.get("pending_input")
+    if isinstance(pending, dict):
+        lines.append(f"【等待用户确认】{pending.get('title') or pending.get('question', '')}")
+    return "\n".join(lines)
+
+
+def _one_line(text: str, limit: int = 160) -> str:
+    s = " ".join(str(text or "").split())
+    return s[:limit] + ("…" if len(s) > limit else "")
+
+
+def build_final_answer(board: dict) -> str:
+    """服务端按白板生成逐项最终回答。"""
+    tasks = board.get("tasks") or []
+    total = len(tasks)
+    ok = sum(1 for t in tasks if t.get("status") == STATUS_COMPLETED)
+    failed = sum(1 for t in tasks if t.get("status") == STATUS_FAILED)
+    blocked = sum(1 for t in tasks if t.get("status") == STATUS_BLOCKED)
+    if total and ok == total:
+        header = f"全部 {total} 个任务已完成："
+    elif failed or blocked:
+        header = (f"任务执行结果：共 {total} 项，成功 {ok} 项，"
+                  f"失败 {failed} 项，阻塞 {blocked} 项。")
+    else:
+        header = f"任务执行结果：共 {total} 项，成功 {ok} 项。"
+    lines = [header]
+    for t in tasks:
+        n = t.get("ordinal", 0) + 1
+        prefix = _STATUS_PREFIX.get(t.get("status"), "[未知]")
+        title = t.get("title") or f"任务 {n}"
+        if t.get("status") == STATUS_COMPLETED:
+            body = _one_line(t.get("result") or "已完成", 300)
+        elif t.get("status") == STATUS_FAILED:
+            body = _one_line(t.get("error") or "执行失败", 300)
+        elif t.get("status") == STATUS_BLOCKED:
+            body = _one_line(t.get("error") or "依赖任务未成功完成，未执行", 300)
+        elif t.get("status") == STATUS_IN_PROGRESS:
+            body = "本轮结束时仍在执行，结果未确认"
+        else:
+            body = "未执行"
+        lines.append(f"{prefix} {n}. {title}：{body}")
+    return "\n".join(lines)

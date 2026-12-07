@@ -240,6 +240,24 @@ a1b2c3d4、随机串、纯数字、纯时间戳等无意义文件名。
 - 回答末尾无需再说明信息来源，正文直接基于文档内容即可。
 - 当用户只是寒暄或询问与知识库无关的常识性问题，且你本身有把握时，可直接回答，无需调用工具。"""
 
+# 任务模式（task_run）追加：服务端已预建有序任务白板，模型只负责逐项执行并
+# 通过 write_todos 更新状态；最终回答由服务端按白板生成，不采用模型总结。
+SYSTEM_PROMPT_TASK = """
+
+## 任务清单模式（本轮已启用）
+本轮用户请求已被服务端拆解为有序任务白板，你每次只处理「当前任务」。
+- 必须完成当前任务后调用 `write_todos`：一次提交完整任务列表（所有 step_id 都要出现），
+  整表替换；把当前任务置为 completed 并给出非空 result，失败则置为 failed 并给出非空 error。
+- 未来任务只能保持 pending；不要修改标题、顺序、依赖，不要新增或删除任务，不要批量完成。
+- 动作型任务必须在本轮真实调用写工具并取得成功结果，覆盖任务要求的 targets；
+  只有文字摘要、计划或 `write_todos` 本身不能作为完成证据。
+- 需要用户决定才能继续时，调用 `ask_user` 提出结构化确认问题（是否类 / 选择类 /
+  补充信息类），不要在正文里自行反问；调用后本 pass 结束，等待用户答复或 AI 审批。
+- 若本轮提示中已包含「用户/AI 对确认问题的答复」，说明该问题已经解决：
+  不得再次询问同一问题，直接按答复继续当前任务。
+- 不要输出最终总结，也不要提前处理后续任务；完成当前任务后系统会自动推进下一项。"""
+
+
 # 开启联网搜索时追加到系统提示，告诉 LLM 可以使用 Tavily 工具
 SYSTEM_PROMPT_WEB = """
 
@@ -546,7 +564,8 @@ def build_none_system_prompt(append_web: bool = False, append_image_search: bool
 
 def build_system_prompt(web_search: bool = False, web_search_available: bool = False,
                         image_search_available: bool = False,
-                        kb_enabled: bool = True, custom: str = "") -> str:
+                        kb_enabled: bool = True, custom: str = "",
+                        task_mode: bool = False) -> str:
     """组装 ReAct 主 agent 的系统提示词。
 
     web_search:           用户设置中开启了联网搜索
@@ -554,6 +573,7 @@ def build_system_prompt(web_search: bool = False, web_search_available: bool = F
     image_search_available: Tavily 图片搜索工具实际可用（由调用方判断）
     kb_enabled:           知识库启用（False 时派生「禁用知识库」版）
     custom:               用户在设置页输入的自定义提示词，始终追加到内置提示词之后
+    task_mode:            任务模式（写入 write_todos 使用规则）
     """
     web_on = web_search and web_search_available
     image_on = web_search and image_search_available
@@ -567,6 +587,8 @@ def build_system_prompt(web_search: bool = False, web_search_available: bool = F
         base = SYSTEM_PROMPT_BASE
     # 视频工具始终注册，故该段始终追加（禁用知识库时同样保留）
     base += SYSTEM_PROMPT_VIDEO
+    if task_mode:
+        base += SYSTEM_PROMPT_TASK
     custom = (custom or "").strip()
     if custom:
         return base + "\n\n## 用户自定义系统提示词\n" + custom
