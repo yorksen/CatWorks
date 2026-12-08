@@ -143,7 +143,7 @@ Workspace/SessionFiles/<session_id>/tasks/<run_id>/run.json
 | `schema_version` | 数据结构版本 |
 | `run_id` / `session_id` | 运行与所属会话 |
 | `request` | 本次用户请求原文 |
-| `status` | `running` / `completed` / `completed_with_errors` / `blocked` / `stopped` / `failed` |
+| `status` | `running` / `waiting_for_user` / `completed` / `completed_with_errors` / `blocked` / `stopped` / `failed` |
 | `revision` | 单调递增版本，每次状态变化先落盘再公布 |
 | `current_step_id` | 当前 `in_progress` 任务；无则为 `null` |
 | `no_progress_count` | 当前任务连续无进展的续跑次数 |
@@ -179,6 +179,18 @@ pending -> blocked       # 所依赖任务失败，尚未执行
 - 每次任务状态、结果或错误变化递增 `revision`；
 - 白板损坏、版本不支持或结构不合法时，运行置为 `failed`，不得继续执行工具；
 - 会话删除时随 `SessionFiles/<session_id>` 整体清理，不新增独立清理入口。
+
+孤儿运行对账（防止退出后任务永远卡在「执行中」）：
+
+- 进程（重新）启动时不存在仍在推进任务的 worker，因此任何 `status == running` 的 run
+  都属于上一进程异常退出的残留，必须在启动时落为终态 `stopped`，其当前 `in_progress`
+  任务标记为 `failed` 并写入原因（「应用退出或异常中断，任务未完成，请重新发起」），
+  清除 `current_step_id`，使其不再被 `find_active_run` 当作活跃运行、也不会挡住本会话
+  后续的新请求。对账失败不得阻断应用启动。
+- `waiting_for_user` 是合法的等待用户暂停态，允许跨进程重启保留并在用户答复后续跑，
+  对账不得改动它；已终态运行同样不动。
+- 进程内兜底：任务执行生成器异常退出或被关闭时，若运行仍为 `running`，通过
+  `finally` 落为上述终态，避免同一次启动内也产生残留。
 
 ### 3.4 唯一 Agent 工具：write_todos
 
@@ -445,6 +457,7 @@ todos: [
 | 文件 | 改动 |
 | --- | --- |
 | `sources/webui/api_ask.py` | 流式入口接入 TaskIntake、执行权、任务控制器、`done` 字段与错误收尾 |
+| `sources/webui/app.py` | 启动时调用孤儿运行对账，把残留 `running` 的任务落为终态 |
 | `sources/webui/api_msg_queue.py` | `take` 前执行权预检，冲突时保留队列条目 |
 | `sources/webui/handler.py` | 组装 `TasksApiMixin` 并注册任务查询路由 |
 | `sources/agents/react_agent.py` | 任务模式下注册 `write_todos`、多 pass 续跑、跨 pass 工具账本、`task_run_snapshot` |
@@ -534,14 +547,19 @@ todos: [
   入队成功）后自动切到等待发送视图并展开折叠态；浮框当前不在任务视图时，白板新增子任务
   （新 Task Run 的首次快照，或同一运行内 `tasks` 数量增加的快照）后自动切到任务视图并展开。
   当前已在目标视图时不重复切换、不改变折叠态；会话恢复/查询刷新只切换页签不强制展开。
+- **AC-26 孤儿运行对账**：应用启动时必须扫描所有会话，把残留为 `running` 的运行落为
+  终态 `stopped`（当前 `in_progress` 任务标记 `failed` 并清除 `current_step_id`），
+  使其不再显示为执行中、也不阻挡后续新请求；`waiting_for_user` 与已终态运行不得被改动；
+  损坏/半写入的 `run.json` 被跳过且不抛异常，对账失败不阻断启动。任务执行生成器异常退出
+  或被关闭时，若运行仍为 `running`，同样通过 `finally` 落为终态。
 
 ## 六、测试映射建议
 
 | 测试文件 | 覆盖验收标准 |
 | --- | --- |
 | `test_cases/tasks/test_task_intake.py` | AC-1 至 AC-4 |
-| `test_cases/tasks/test_task_board.py` | AC-2、AC-5、AC-8、AC-15、AC-23 |
-| `test_cases/tasks/test_task_controller.py` | AC-5 至 AC-14、AC-20、AC-23 |
+| `test_cases/tasks/test_task_board.py` | AC-2、AC-5、AC-8、AC-15、AC-23、AC-26 |
+| `test_cases/tasks/test_task_controller.py` | AC-5 至 AC-14、AC-20、AC-23、AC-26 |
 | `test_cases/agents/test_agent_stream_events.py` | AC-4、AC-6、AC-9 至 AC-11、AC-19、AC-21、AC-23 |
 | `test_cases/webui/test_api_tasks.py` | AC-15 至 AC-18 |
 | `test_cases/webui/test_task_panel.py` | AC-17、AC-18 |

@@ -358,3 +358,38 @@ def test_finalize_all_completed():
         ctl.finish_pass()
     assert ctl.finalize() == bd.RUN_COMPLETED
     assert "全部 2 个任务已完成" in ctl.final_answer()
+
+
+def test_interrupt_orphan_running_to_stopped_and_persists(tmp_path, monkeypatch):
+    """进程内兜底：running 运行被打断为 stopped，当前任务标记 failed 并落盘。"""
+    monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
+    ctl = _ctl(sid="sid_interrupt")
+    ctl.start_pass()
+    assert ctl.board["status"] == bd.RUN_RUNNING
+    assert ctl.board["current_step_id"] == "s1"
+
+    ctl.interrupt_orphan()
+
+    assert ctl.board["status"] == bd.RUN_STOPPED
+    assert ctl.board["current_step_id"] is None
+    assert ctl.board["tasks"][0]["status"] == bd.STATUS_FAILED
+    on_disk = bd.load_board("sid_interrupt", "r1")
+    assert on_disk["status"] == bd.RUN_STOPPED
+    assert on_disk["tasks"][0]["status"] == bd.STATUS_FAILED
+
+    # 已终态后再调用幂等，不覆盖既有错误信息
+    ctl.board["tasks"][0]["error"] = "keep"
+    ctl.interrupt_orphan()
+    assert ctl.board["tasks"][0]["error"] == "keep"
+
+
+def test_interrupt_orphan_leaves_waiting_untouched(tmp_path, monkeypatch):
+    """合法的等待用户暂停态不能被兜底误收尾。"""
+    monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
+    ctl = _ctl(sid="sid_wait")
+    ctl.start_pass()
+    ctl.board["status"] = bd.RUN_WAITING_FOR_USER
+    ctl.interrupt_orphan()
+    assert ctl.board["status"] == bd.RUN_WAITING_FOR_USER
+    assert ctl.board["current_step_id"] == "s1"
+    assert ctl.board["tasks"][0]["status"] == bd.STATUS_IN_PROGRESS

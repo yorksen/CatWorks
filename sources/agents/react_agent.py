@@ -2216,131 +2216,137 @@ async def _stream_task_run(query: str, plan: dict, mode: str, history: list, fil
     _merge_usage(token_total, intake_usage)
     usage_seen = isinstance(intake_usage, dict) and bool(intake_usage)
 
-    yield {"type": "task_run_snapshot", "run_id": run_id,
-           "snapshot": controller.snapshot()}
-
-    level = normalize_level(deep_think)
-    provider, model = _llm_identity()
-    body = _initial_extra_body(level, model, provider)
-    passes = 0
-    stopped = False
-    run_failed = False
-    pending_note = controller.resume_note
-
-    while True:
-        if callable(should_stop) and should_stop():
-            stopped = True
-            break
-        if passes >= task_controller_mod.PASS_SAFETY_LIMIT:
-            controller.finalize(task_board.RUN_BLOCKED)
-            break
-        task = controller.start_pass()
-        if task is None:
-            break
-        passes += 1
+    try:
         yield {"type": "task_run_snapshot", "run_id": run_id,
                "snapshot": controller.snapshot()}
-        prompt = build_task_pass_prompt(query, controller.board, task,
-                                        resume_note=pending_note)
-        pending_note = ""
 
-        # 单个 pass：沿用现有自适应思考参数重试
-        param_tries = 0
+        level = normalize_level(deep_think)
+        provider, model = _llm_identity()
+        body = _initial_extra_body(level, model, provider)
+        passes = 0
+        stopped = False
+        run_failed = False
+        pending_note = controller.resume_note
+
         while True:
-            try:
-                async for ev in _stream_once(
-                        query, mode=mode, history=history, files=files,
-                        external_docs=external_docs, web_search=web_search,
-                        assets_root=assets_root, session_id=session_id,
-                        deep_think=level, extra_body=body, should_stop=should_stop,
-                        work_guide=work_guide, task_controller=controller,
-                        task_pass_prompt=prompt):
-                    if ev.get("type") == "done":
-                        _merge_usage(token_total, ev.get("token_usage"))
-                        usage_seen = True
-                        continue
-                    yield ev
+            if callable(should_stop) and should_stop():
+                stopped = True
                 break
-            except _ParamRejection as rj:
-                param_tries += 1
-                body = rj.new_body
-                if param_tries > _MAX_ADAPTIVE_ATTEMPTS:
-                    controller.note_pass("", "模型参数不被支持")
-                    break
-
-        if callable(should_stop) and should_stop():
-            stopped = True
-            break
-        if controller._pass_error:
-            controller.finalize(task_board.RUN_FAILED)
-            run_failed = True
-            break
-        action = controller.finish_pass()
-        yield {"type": "task_run_snapshot", "run_id": run_id,
-               "snapshot": controller.snapshot()}
-
-        # 产生了待确认问题：AI 审批可代答，否则等待用户
-        if controller.question_asked:
-            question = controller.board.get("pending_input") or {}
-            qmode = question.get("approval_mode") or controller.approval_mode
-            if qmode == task_board.APPROVAL_AI:
-                decision = await task_approval_mod.decide(
-                    question, task, query, chat=_approval_chat)
-                if not decision.get("needs_human"):
-                    ok, _ = controller.resolve_ai(decision)
-                    if ok:
-                        yield {"type": "task_question_resolved", "run_id": run_id,
-                               "step_id": question.get("step_id", ""),
-                               "option_id": decision.get("option_id", ""),
-                               "answer": decision.get("answer", ""),
-                               "source": "ai",
-                               "reason": decision.get("reason", "")}
-                        yield {"type": "task_run_snapshot", "run_id": run_id,
-                               "snapshot": controller.snapshot()}
-                        pending_note = controller.resume_note
-                        continue
-                # 关键问题：标记风险并转人工等待
-                question["risk"] = decision.get("risk", question.get("risk", "normal"))
-                question["risk_reason"] = (decision.get("reason")
-                                           or question.get("risk_reason", ""))
-                controller.board["pending_input"] = question
-            controller.enter_waiting()
-            question = controller.board.get("pending_input") or question
-            qev = task_question_mod.question_event(question)
+            if passes >= task_controller_mod.PASS_SAFETY_LIMIT:
+                controller.finalize(task_board.RUN_BLOCKED)
+                break
+            task = controller.start_pass()
+            if task is None:
+                break
+            passes += 1
             yield {"type": "task_run_snapshot", "run_id": run_id,
                    "snapshot": controller.snapshot()}
-            yield {"type": "task_question", "run_id": run_id, "question": qev}
-            yield {"type": "done", "metadata": _metadata_list(),
-                   "file_ops": _file_ops_list(),
-                   "token_usage": token_total if usage_seen else {},
-                   "reasoning_content": "",
-                   "task_run_id": run_id,
-                   "task_run_status": task_board.RUN_WAITING_FOR_USER,
-                   "task_question": qev}
+            prompt = build_task_pass_prompt(query, controller.board, task,
+                                            resume_note=pending_note)
+            pending_note = ""
+
+            # 单个 pass：沿用现有自适应思考参数重试
+            param_tries = 0
+            while True:
+                try:
+                    async for ev in _stream_once(
+                            query, mode=mode, history=history, files=files,
+                            external_docs=external_docs, web_search=web_search,
+                            assets_root=assets_root, session_id=session_id,
+                            deep_think=level, extra_body=body, should_stop=should_stop,
+                            work_guide=work_guide, task_controller=controller,
+                            task_pass_prompt=prompt):
+                        if ev.get("type") == "done":
+                            _merge_usage(token_total, ev.get("token_usage"))
+                            usage_seen = True
+                            continue
+                        yield ev
+                    break
+                except _ParamRejection as rj:
+                    param_tries += 1
+                    body = rj.new_body
+                    if param_tries > _MAX_ADAPTIVE_ATTEMPTS:
+                        controller.note_pass("", "模型参数不被支持")
+                        break
+
+            if callable(should_stop) and should_stop():
+                stopped = True
+                break
+            if controller._pass_error:
+                controller.finalize(task_board.RUN_FAILED)
+                run_failed = True
+                break
+            action = controller.finish_pass()
+            yield {"type": "task_run_snapshot", "run_id": run_id,
+                   "snapshot": controller.snapshot()}
+
+            # 产生了待确认问题：AI 审批可代答，否则等待用户
+            if controller.question_asked:
+                question = controller.board.get("pending_input") or {}
+                qmode = question.get("approval_mode") or controller.approval_mode
+                if qmode == task_board.APPROVAL_AI:
+                    decision = await task_approval_mod.decide(
+                        question, task, query, chat=_approval_chat)
+                    if not decision.get("needs_human"):
+                        ok, _ = controller.resolve_ai(decision)
+                        if ok:
+                            yield {"type": "task_question_resolved", "run_id": run_id,
+                                   "step_id": question.get("step_id", ""),
+                                   "option_id": decision.get("option_id", ""),
+                                   "answer": decision.get("answer", ""),
+                                   "source": "ai",
+                                   "reason": decision.get("reason", "")}
+                            yield {"type": "task_run_snapshot", "run_id": run_id,
+                                   "snapshot": controller.snapshot()}
+                            pending_note = controller.resume_note
+                            continue
+                    # 关键问题：标记风险并转人工等待
+                    question["risk"] = decision.get("risk", question.get("risk", "normal"))
+                    question["risk_reason"] = (decision.get("reason")
+                                               or question.get("risk_reason", ""))
+                    controller.board["pending_input"] = question
+                controller.enter_waiting()
+                question = controller.board.get("pending_input") or question
+                qev = task_question_mod.question_event(question)
+                yield {"type": "task_run_snapshot", "run_id": run_id,
+                       "snapshot": controller.snapshot()}
+                yield {"type": "task_question", "run_id": run_id, "question": qev}
+                yield {"type": "done", "metadata": _metadata_list(),
+                       "file_ops": _file_ops_list(),
+                       "token_usage": token_total if usage_seen else {},
+                       "reasoning_content": "",
+                       "task_run_id": run_id,
+                       "task_run_status": task_board.RUN_WAITING_FOR_USER,
+                       "task_question": qev}
+                return
+
+            if action == "error":
+                controller.finalize(task_board.RUN_FAILED)
+                run_failed = True
+                break
+
+        if stopped:
+            controller.stop()
             return
 
-        if action == "error":
-            controller.finalize(task_board.RUN_FAILED)
-            run_failed = True
-            break
-
-    if stopped:
-        controller.stop()
-        return
-
-    if not run_failed:
-        controller.finalize()
-    # 服务端按白板生成最终回答：先清空本轮过程文本，再下发逐项汇总
-    yield {"type": "task_run_reset"}
-    text = controller.final_answer()
-    yield {"type": "thinking_token", "text": text}
-    yield {"type": "finalize_answer", "text": text}
-    yield {"type": "done", "metadata": _metadata_list(),
-           "file_ops": _file_ops_list(),
-           "token_usage": token_total if usage_seen else {},
-           "reasoning_content": "",
-           "task_run_id": run_id,
-           "task_run_status": controller.status}
+        if not run_failed:
+            controller.finalize()
+        # 服务端按白板生成最终回答：先清空本轮过程文本，再下发逐项汇总
+        yield {"type": "task_run_reset"}
+        text = controller.final_answer()
+        yield {"type": "thinking_token", "text": text}
+        yield {"type": "finalize_answer", "text": text}
+        yield {"type": "done", "metadata": _metadata_list(),
+               "file_ops": _file_ops_list(),
+               "token_usage": token_total if usage_seen else {},
+               "reasoning_content": "",
+               "task_run_id": run_id,
+               "task_run_status": controller.status}
+    finally:
+        # 进程内兜底：若生成器异常退出/被关闭时运行仍为 running，
+        # 落为 stopped 避免白板永远卡在执行中；waiting_for_user 与
+        # 已终态运行 interrupt_orphan 不会改动。
+        controller.interrupt_orphan()
 
 
 async def decide_task_question(board: dict):

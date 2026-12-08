@@ -36,6 +36,16 @@ def main():
     _install_excepthooks()
     # 清理上次进程被强杀时遗留的解析临时目录与 .part 半成品（后台执行，不阻塞启动）
     cleanup_stale_artifacts_async()
+    # 对账：上一进程异常退出时残留为 running 的任务运行，落为终态 stopped，
+    # 避免白板永远卡在「执行中」并挡住本会话后续的新请求；失败不阻断启动
+    try:
+        from sources.tasks import board as _task_board
+        _fixed = _task_board.reconcile_orphaned_runs()
+        if _fixed:
+            print(f"[启动对账] 已清理 {len(_fixed)} 个残留为执行中的任务运行："
+                  + "、".join(f"{s}/{r}" for s, r in _fixed[:10]))
+    except Exception as _e:
+        sys.stderr.write(f"[启动对账失败] 不影响启动：{_e}\n")
     if not app_core.get_dashscope_key():
         raise SystemExit("未配置 DashScope API Key，请在设置页填写或设置 DASHSCOPE_API_KEY 环境变量。")
     if not app_core.DB_PATH.exists():

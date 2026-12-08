@@ -255,6 +255,88 @@ def find_active_run(session_id: str):
     return latest
 
 
+_INTERRUPT_REASON = "应用退出或异常中断，任务未完成，请重新发起"
+
+
+def interrupt_board(board: dict, reason: str = _INTERRUPT_REASON) -> bool:
+    """把仍处于 running 的白板置为终态 stopped，用于进程退出/异常后的对账兜底。
+
+    - 只处理 ``status == RUN_RUNNING`` 的运行；``waiting_for_user`` 是合法的
+      等待用户暂停态、以及已经终态的运行都不动，返回 ``False``。
+    - 把当前 ``in_progress`` 任务标记为 ``failed`` 并写入原因，清除
+      ``current_step_id``，使该运行不再被 ``find_active_run`` 当作活跃运行，
+      也不会卡住本会话后续的新请求。
+    返回是否对该白板做了变更。
+    """
+    if not isinstance(board, dict):
+        return False
+    if board.get("status") != RUN_RUNNING:
+        return False
+    for t in board.get("tasks") or []:
+        if isinstance(t, dict) and t.get("status") == STATUS_IN_PROGRESS:
+            t["status"] = STATUS_FAILED
+            t["error"] = str(reason or _INTERRUPT_REASON)
+            t["updated_at"] = now_ms()
+    board["status"] = RUN_STOPPED
+    board["current_step_id"] = None
+    board["updated_at"] = now_ms()
+    return True
+
+
+def reconcile_orphaned_runs(root=None):
+    """启动对账：扫描所有会话，把因进程退出残留为 running 的运行落为终态。
+
+    进程（重新）启动时不存在仍在推进任务的 worker，因此任何 ``status == running``
+    的 run 都属于上一进程的残留；``waiting_for_user`` 是合法暂停态，保留不动。
+    损坏/半写入的 run.json 会被跳过，下次启动仍会被发现，不会越修越坏。
+
+    ``root`` 默认为 ``SESSION_FILES_DIR``，传临时目录用于测试。
+    返回被修正的 ``(session_id, run_id)`` 列表。
+    """
+    base = Path(root) if root is not None else SESSION_FILES_DIR
+    fixed = []
+    if not base.is_dir():
+        return fixed
+    for session_dir in base.iterdir():
+        if not session_dir.is_dir():
+            continue
+        tasks_dir = session_dir / "tasks"
+        if not tasks_dir.is_dir():
+            continue
+        for run_dir in tasks_dir.iterdir():
+            if not run_dir.is_dir():
+                continue
+            path = run_dir / "run.json"
+            if not path.is_file():
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(data, dict) or data.get("status") != RUN_RUNNING:
+                continue
+            interrupt_board(data)
+            try:
+                validate_board(data)
+            except BoardError:
+                continue
+            tmp = path.with_name(
+                f".run.reconcile.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+            try:
+                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                               encoding="utf-8")
+                os.replace(tmp, path)
+            except Exception:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except Exception:
+                        pass
+                continue
+            fixed.append((session_dir.name, data.get("run_id") or run_dir.name))
+    return fixed
+
+
 def board_snapshot(board: dict) -> dict:
     """返回给前端的只读快照（深拷贝，避免外部修改内部状态）。"""
     return json.loads(json.dumps(board, ensure_ascii=False))
