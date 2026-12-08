@@ -515,8 +515,6 @@ def generate_video(prompt, *, base_url, template, duration=0, resolution="", rat
         if len(refs) > limit:
             raise VideoComfyError(f"当前模板最多支持 {limit} 张参考图")
         audio_limit, audio_unsupported = _audio_capacity(template)
-        if (template.get("audio") or {}).get("required") and not audio_files:
-            raise VideoComfyError("当前模板要求必须传入参考音频，请先传入本段音频切片")
         if audio_files:
             if audio_unsupported:
                 raise VideoComfyError(audio_unsupported)
@@ -600,16 +598,37 @@ def generate_video(prompt, *, base_url, template, duration=0, resolution="", rat
             _apply_media(graph, template, "audio", audio_names,
                          "audio", "ref_audios.ref_audio_", "REF_AUDIO")
         else:
+            # 无参考音频：断开 graph 中所有指向 LoadAudio 节点的连线，
+            # 让 _prune_graph 后续剪掉孤立的 LoadAudio / 音频 VAE 等节点，
+            # 保证 AddGuide / CreateVideo 等节点的可选 audio 输入也被清空。
+            load_audio_ids = {
+                str(nid) for nid, node in graph.items()
+                if isinstance(node, dict)
+                and str(node.get("class_type") or "") == "LoadAudio"
+            }
+            # 额外包含模板 metadata 声明的音频 load 节点
+            audio_branch = (template.get("audio") or {}).get("branch") or {}
+            branch_load = str(audio_branch.get("load") or "")
+            if branch_load and branch_load not in load_audio_ids and branch_load in graph:
+                load_audio_ids.add(branch_load)
+            for node in graph.values():
+                if not isinstance(node, dict):
+                    continue
+                inputs = node.get("inputs")
+                if not isinstance(inputs, dict):
+                    continue
+                for key in [k for k in inputs]:
+                    value = inputs[key]
+                    if (isinstance(value, list) and len(value) == 2
+                            and isinstance(value[0], str) and value[0] in load_audio_ids):
+                        inputs.pop(key, None)
+            # 最后清理 conditioning 节点上残留的 ref_audios.ref_audio_* 槽位
             descriptor = template.get("audio")
             cond_id = str((descriptor or {}).get("conditioning_node") or "")
-            cond_id = cond_id or next(
-                (str(nid) for nid, node in graph.items()
-                 if isinstance(node, dict)
-                 and any(str(k).startswith("ref_audios.ref_audio_")
-                         for k in (node.get("inputs") or {}))), "")
             if cond_id and cond_id in graph:
                 inputs = graph[cond_id].setdefault("inputs", {})
-                for key in [k for k in inputs if str(k).startswith("ref_audios.ref_audio_")]:
+                for key in [k for k in inputs
+                            if str(k).startswith("ref_audios.ref_audio_")]:
                     inputs.pop(key, None)
         prompt = _prompt_with_ref_tags(prompt, len(image_names), len(audio_names))
         values["{{PROMPT}}"] = prompt
