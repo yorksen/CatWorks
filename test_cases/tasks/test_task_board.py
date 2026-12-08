@@ -126,6 +126,18 @@ def test_compute_status_and_final_answer():
     assert "全部" not in text
 
 
+def test_final_answer_keeps_full_answer_text():
+    """回答型任务的 result 作为交付内容完整展示：保留换行且不截断。"""
+    b = bd.create_board("r1", None, "请求", _mk_tasks())
+    task = b["tasks"][0]
+    task["status"] = bd.STATUS_COMPLETED
+    long_answer = "\n".join(f"版本{i}：忽远忽近的温柔，我偏猜不透。" for i in range(1, 6))
+    task["result"] = long_answer
+    text = bd.build_final_answer(b)
+    assert long_answer in text
+    assert "版本1：忽远忽近的温柔，我偏猜不透。" in text
+
+
 def test_board_compact_text():
     b = bd.create_board("r1", None, "请求", _mk_tasks())
     b["tasks"][0]["status"] = bd.STATUS_COMPLETED

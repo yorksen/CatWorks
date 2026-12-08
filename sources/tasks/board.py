@@ -389,7 +389,12 @@ def build_final_answer(board: dict) -> str:
         prefix = _STATUS_PREFIX.get(t.get("status"), "[未知]")
         title = t.get("title") or f"任务 {n}"
         if t.get("status") == STATUS_COMPLETED:
-            body = _one_line(t.get("result") or "已完成", 300)
+            # 回答型任务的 result 就是交付内容，保留原文与换行、不截断；
+            # 动作型任务的结果只是完成情况摘要，压成一行并限长。
+            if t.get("expects") == EXPECTS_ANSWER:
+                body = str(t.get("result") or "").strip() or "已完成"
+            else:
+                body = _one_line(t.get("result") or "已完成", 300)
         elif t.get("status") == STATUS_FAILED:
             body = _one_line(t.get("error") or "执行失败", 300)
         elif t.get("status") == STATUS_BLOCKED:

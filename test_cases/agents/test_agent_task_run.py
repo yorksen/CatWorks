@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from sources.agents import react_agent as ra
+from sources.tasks import board as bd
 from sources.tasks import controller as task_controller_mod
 
 
@@ -246,6 +247,16 @@ def test_resume_prompt_forbids_repeating_answered_question():
     assert "【已确认的问题】" in prompt
     assert "是否继续生成第二张图？" in prompt
     assert "不得再次调用 ask_user 询问同一问题" in prompt
+
+
+def test_task_pass_prompt_requires_full_answer_in_result():
+    board = bd.create_board("r1", "sid", "原始请求", [
+        {"title": "写版本", "instruction": "写5个片尾诗句版本", "source_spans": ["写5个片尾诗句版本"],
+         "expects": "answer"},
+    ])
+    prompt = ra.build_task_pass_prompt("原始请求", board, board["tasks"][0])
+    assert "完整答案正文" in prompt
+    assert "不能只写「已完成/已生成」等摘要" in prompt
 
 
 def test_ask_user_not_registered_outside_task_mode():

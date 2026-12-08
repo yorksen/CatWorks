@@ -182,11 +182,14 @@ pending -> blocked       # 所依赖任务失败，尚未执行
 
 ```text
 todos: [
-  {"step_id": "s1", "status": "completed", "result": "已完成内容摘要"},
+  {"step_id": "s1", "status": "completed", "result": "回答型任务为完整答案正文；动作型任务为完成摘要"},
   {"step_id": "s2", "status": "pending"},
   {"step_id": "s3", "status": "pending"}
 ]
 ```
+
+说明：回答型任务的 `result` 就是最终交付内容本身，必须写完整答案正文（可含换行），
+不能只写「已完成/已生成」这类摘要或复述任务要求；最终回答直接取自 `result`。
 
 说明：`s1` 完成被接受后，服务端自动把下一项置为 `in_progress`，因此模型入参中下一项仍是
 `pending`；工具只负责提交当前项结果，不负责切换当前项。
@@ -211,7 +214,10 @@ todos: [
 3. 未来任务只能保持 `pending`；当前任务不得回退为 `pending`；依赖失败导致的 `blocked`
    由服务端自动设置，模型不得自行填写；
 4. `completed` 必须提供非空 `result`；`failed` 必须提供非空 `error`；
-5. `expects=action` 的任务变为 `completed` 时，按以下顺序校验：
+5. `expects=answer` 的任务变为 `completed` 时，`result` 必须是真实交付内容：若只是与
+   `title` 完全相同、或与 `instruction` 高度相似（近似复述任务要求），拒绝更新并要求模型
+   给出完整答案正文，避免任务显示完成但用户看不到答案；
+6. `expects=action` 的任务变为 `completed` 时，按以下顺序校验：
    - 当前任务至少有一条真实成功的写工具结果（沿用既有 `_WRITE_TOOL_DOMAINS` 与失败判定，
      不新增第二套工具分类；但排除只读检索类工具，至少排除 `search_images`）；
    - 若声明 `targets[]`，每个 target 必须被至少一条成功写工具证据覆盖；路径匹配前统一
@@ -220,9 +226,9 @@ todos: [
      默认取其数量，因此需同时满足“每个 target 被覆盖”和“证据数量达标”；
    - 未声明两者时，默认至少 1 条成功写工具证据；
    - 模型摘要、计划文字或 `write_todos` 自身不能替代上述证据；
-6. 校验失败时拒绝更新，白板保持不变，并把缺少的证据返回给模型；
-7. `write_todos` 本身不是文件、图片、媒体等业务写操作证据，不得计入真实性账本；
-8. 工具返回紧凑白板摘要与下一任务指令，供模型在同一轮内继续；它不是最终回答。
+7. 校验失败时拒绝更新，白板保持不变，并把缺少的证据返回给模型；
+8. `write_todos` 本身不是文件、图片、媒体等业务写操作证据，不得计入真实性账本；
+9. 工具返回紧凑白板摘要与下一任务指令，供模型在同一轮内继续；它不是最终回答。
 
 ### 3.5 监督执行循环与结束门禁
 
@@ -293,7 +299,8 @@ todos: [
   已流出的过程文本，再下发白板汇总，避免模型漏项或夸大；
 - 主流 Claude/LangChain 要求模型在最后一次 `write_todos` 之后另写最终文本；本项目改为
   服务端按白板生成，原因是弱模型可能漏项或夸大，且白板才是唯一事实源；
-- 任务专属结果保存在 `tasks[].result`，最终回答与白板一致。
+- 任务专属结果保存在 `tasks[].result`，最终回答与白板一致；回答型任务的 `result` 作为
+  交付内容原样展示（保留换行、不截断），动作型任务的结果压成一行并限长。
 
 ### 3.8 单会话执行权
 
@@ -498,15 +505,19 @@ todos: [
   已有工具结果与完成要求；注入内容并入 user 消息，不新增中途 `system` 消息，不写入用户气泡，
   不增加对话轮数。
 - **AC-22 全量验证**：每条 AC 至少对应自动化测试或明确 ST 用例，相关模块及项目全量测试通过。
+- **AC-23 回答型任务交付完整答案**：回答型任务的 `result` 必须写入完整答案正文（可含换行），
+  仅复述 `title`/`instruction` 或写「已完成/已生成」类摘要时 `write_todos` 拒绝将其置为
+  `completed`；最终回答完整展示该 `result`（保留换行、不截断），不得出现任务显示完成但
+  看不到答案的情况。
 
 ## 六、测试映射建议
 
 | 测试文件 | 覆盖验收标准 |
 | --- | --- |
 | `test_cases/tasks/test_task_intake.py` | AC-1 至 AC-4 |
-| `test_cases/tasks/test_task_board.py` | AC-2、AC-5、AC-8、AC-15 |
-| `test_cases/tasks/test_task_controller.py` | AC-5 至 AC-14、AC-20 |
-| `test_cases/agents/test_agent_stream_events.py` | AC-4、AC-6、AC-9 至 AC-11、AC-19、AC-21 |
+| `test_cases/tasks/test_task_board.py` | AC-2、AC-5、AC-8、AC-15、AC-23 |
+| `test_cases/tasks/test_task_controller.py` | AC-5 至 AC-14、AC-20、AC-23 |
+| `test_cases/agents/test_agent_stream_events.py` | AC-4、AC-6、AC-9 至 AC-11、AC-19、AC-21、AC-23 |
 | `test_cases/webui/test_api_tasks.py` | AC-15 至 AC-18 |
 | `test_cases/webui/test_task_panel.py` | AC-17、AC-18 |
 | `test_cases/webui/test_msg_queue_ui.py` | AC-16 至 AC-18 |

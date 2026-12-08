@@ -61,6 +61,23 @@ def test_answer_task_auto_accepts_candidate():
     assert ctl.board["tasks"][0]["result"] == "这是一个答案"
 
 
+def test_answer_task_rejects_restated_instruction():
+    """回答型任务把任务要求复述进 result 时拒绝完成，避免最终回答看不到答案。"""
+    instr = "根据《猜不透》歌词写5个两句式片尾诗句版本，每版第二句都包含猜不透"
+    ctl = _ctl([{"title": "写片尾诗句", "instruction": instr,
+                 "source_spans": ["写片尾诗句"], "expects": "answer"}])
+    ctl.start_pass()
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result=instr))
+    assert ok is False
+    assert "复述" in msg or "完整答案" in msg
+    # 给出真实答案内容后允许完成
+    ok, msg = ctl.apply_todos(_todos(
+        ctl, "completed",
+        result="版本1：\n忽远忽近的温柔，我偏猜不透。\n版本2：\n忽冷忽热的从前，谁都猜不透。"))
+    assert ok is True, msg
+    assert ctl.board["tasks"][0]["status"] == bd.STATUS_COMPLETED
+
+
 def test_action_task_requires_target_evidence():
     ctl = _ctl()
     ctl.start_pass()
