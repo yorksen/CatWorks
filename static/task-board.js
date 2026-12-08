@@ -82,6 +82,34 @@
     return {total: tasks.length, done: done, bad: bad};
   }
 
+  function taskCount(run) {
+    return (run && Array.isArray(run.tasks)) ? run.tasks.length : 0;
+  }
+
+  // 白板新增子任务（新运行创建，或同一运行内任务数增加）→ 需要把浮框切到任务视图
+  function tasksAdded(prevRun, nextRun) {
+    const n = taskCount(nextRun);
+    if (!n) return false;
+    if (!prevRun || prevRun.run_id !== nextRun.run_id) return true;
+    return n > taskCount(prevRun);
+  }
+
+  function expandPanel() {
+    if (!collapsed) return;
+    collapsed = false;
+    persistCollapsed();
+  }
+
+  // 自动切换视图：仅当当前不在目标页面时切换，并展开折叠的浮框，
+  // 让新入队的消息 / 新增的子任务立即可见；切换后按该视图停留，不被默认规则回跳。
+  function autoSwitch(view) {
+    if (activeView === view) { render(); return; }
+    activeView = view;
+    userChosen = true;
+    expandPanel();
+    render();
+  }
+
   function render() {
     const panel = document.getElementById('msgQueuePanel');
     if (!panel) return;
@@ -221,12 +249,13 @@
     }
     if (!j.ok) return;
     const st = state(sid);
-    const prevId = st.run && st.run.run_id;
+    const prevRun = st.run;
     st.run = j.task_run || null;
-    // 新任务运行出现时切到任务视图，避免用户停留在空的队列视图而看不到新任务
-    if (st.run && prevId !== st.run.run_id) {
+    // 白板新增子任务（新运行或同运行内任务数增加）时切到任务视图，
+    // 避免用户停留在队列视图而看不到新任务；会话恢复时只切页签，不强制展开
+    if (tasksAdded(prevRun, st.run)) {
       activeView = 'tasks';
-    } else if (!st.run && prevId && activeView === 'tasks') {
+    } else if (!st.run && prevRun && activeView === 'tasks') {
       // 全部成功完成的运行已被清空：回到队列视图；队列也为空时浮框整体隐藏
       activeView = 'queue';
     }
@@ -242,10 +271,11 @@
       const snapSid = ev.snapshot.session_id || sid;
       if (!snapSid || snapSid !== sid) return;
       const st = state(sid);
-      const prevId = st.run && st.run.run_id;
+      const prevRun = st.run;
       st.run = ev.snapshot;
-      if (prevId !== st.run.run_id) activeView = 'tasks';
-      render();
+      // 新增子任务时自动切到任务视图并展开浮框；已在任务视图则保持不动
+      if (tasksAdded(prevRun, st.run)) autoSwitch('tasks');
+      else render();
       return;
     }
     if (ev.type === 'done' && ev.task_run_id && sid) {
@@ -313,4 +343,6 @@
   window.taskBoardOnSessionOpen = onSessionOpen;
   window.taskBoardOnTurnEnd = onTurnEnd;
   window.taskBoardSyncPanel = syncPanel;
+  // 由内容变化方调用：自动切到指定页签（当前已是该页签时保持不动）
+  window.taskBoardShowView = autoSwitch;
 })();
