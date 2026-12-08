@@ -408,6 +408,73 @@ def _apply_media(graph, template, key, names, value_key, prefix, default_suffix)
     return bool(names)
 
 
+def _find_create_video_nodes(graph):
+    return [nid for nid, node in graph.items()
+            if isinstance(node, dict)
+            and str(node.get("class_type") or "") == "CreateVideo"]
+
+
+def _wire_create_video_audio_to_load(graph, template):
+    """有音频时把 CreateVideo.audio 从模型生成分支改接 LoadAudio 直通。
+
+    MTV 模板默认 CreateVideo.audio = VAEDecodeAudio(121)（模型原生生成），
+    有音频时改接 LoadAudio 让用户传入的音频直通成片音轨。
+    """
+    audio_branch = (template.get("audio") or {}).get("branch") or {}
+    load_id = str(audio_branch.get("load") or "")
+    if not load_id or load_id not in graph:
+        return
+    for nid in _find_create_video_nodes(graph):
+        graph[nid].setdefault("inputs", {})["audio"] = [load_id, 0]
+
+
+def _disconnect_load_audio_conditioning(graph, template):
+    """无音频时只断开条件引导链，保留 CreateVideo.audio 接模型生音频。
+
+    断开：AddGuide.audio / AddGuide.audio_vae / conditioning 节点的
+    ref_audios.ref_audio_* 槽位。这些是"引导模型音频锚定"的连线，
+    无音频时必须断掉。CreateVideo.audio 不动，保留模板默认接
+    VAEDecodeAudio(121)，让模型原生生成环境音。
+    """
+    # 收集所有 LoadAudio 类型节点 + metadata 声明的 load 节点
+    load_audio_ids = {
+        str(nid) for nid, node in graph.items()
+        if isinstance(node, dict)
+        and str(node.get("class_type") or "") == "LoadAudio"
+    }
+    audio_branch = (template.get("audio") or {}).get("branch") or {}
+    branch_load = str(audio_branch.get("load") or "")
+    if branch_load and branch_load in graph:
+        load_audio_ids.add(branch_load)
+    if not load_audio_ids:
+        return
+    # 只断开条件引导链：AddGuide / ReferenceToVideo 上指向 LoadAudio 的连线
+    # CreateVideo.audio 不动（保持接 VAEDecodeAudio）
+    for nid, node in graph.items():
+        if not isinstance(node, dict):
+            continue
+        ct = str(node.get("class_type") or "")
+        if ct not in ("MiniMaxH3AddGuide",):
+            # 只处理 AddGuide；ReferenceToVideo 的 ref_audios 槽位下面单独清
+            continue
+        inputs = node.get("inputs") or {}
+        for key in list(inputs):
+            value = inputs[key]
+            if (isinstance(value, list) and len(value) == 2
+                    and isinstance(value[0], str) and value[0] in load_audio_ids):
+                # 只断 audio / audio_vae，不动 positive / latent / vae / image / frame_idx
+                if key in ("audio", "audio_vae"):
+                    inputs.pop(key, None)
+    # 清理 conditioning 节点（MiniMaxH3ReferenceToVideo）的 ref_audios.ref_audio_* 槽位
+    descriptor = template.get("audio")
+    cond_id = str((descriptor or {}).get("conditioning_node") or "")
+    if cond_id and cond_id in graph:
+        inputs = graph[cond_id].setdefault("inputs", {})
+        for key in [k for k in inputs
+                    if str(k).startswith("ref_audios.ref_audio_")]:
+            inputs.pop(key, None)
+
+
 def _prune_graph(graph):
     """只保留从输出节点可达的节点，移除未使用的加载/中间节点。"""
     outputs = [nid for nid, node in graph.items()
@@ -597,39 +664,17 @@ def generate_video(prompt, *, base_url, template, duration=0, resolution="", rat
         if audio_names:
             _apply_media(graph, template, "audio", audio_names,
                          "audio", "ref_audios.ref_audio_", "REF_AUDIO")
+            # 模板默认 CreateVideo.audio 接 VAEDecodeAudio（模型原生生成），
+            # 有音频时改接 LoadAudio 输出，让用户传入的音频直通成片音轨。
+            _wire_create_video_audio_to_load(graph, template)
         else:
-            # 无参考音频：断开 graph 中所有指向 LoadAudio 节点的连线，
-            # 让 _prune_graph 后续剪掉孤立的 LoadAudio / 音频 VAE 等节点，
-            # 保证 AddGuide / CreateVideo 等节点的可选 audio 输入也被清空。
-            load_audio_ids = {
-                str(nid) for nid, node in graph.items()
-                if isinstance(node, dict)
-                and str(node.get("class_type") or "") == "LoadAudio"
-            }
-            # 额外包含模板 metadata 声明的音频 load 节点
-            audio_branch = (template.get("audio") or {}).get("branch") or {}
-            branch_load = str(audio_branch.get("load") or "")
-            if branch_load and branch_load not in load_audio_ids and branch_load in graph:
-                load_audio_ids.add(branch_load)
-            for node in graph.values():
-                if not isinstance(node, dict):
-                    continue
-                inputs = node.get("inputs")
-                if not isinstance(inputs, dict):
-                    continue
-                for key in [k for k in inputs]:
-                    value = inputs[key]
-                    if (isinstance(value, list) and len(value) == 2
-                            and isinstance(value[0], str) and value[0] in load_audio_ids):
-                        inputs.pop(key, None)
-            # 最后清理 conditioning 节点上残留的 ref_audios.ref_audio_* 槽位
-            descriptor = template.get("audio")
-            cond_id = str((descriptor or {}).get("conditioning_node") or "")
-            if cond_id and cond_id in graph:
-                inputs = graph[cond_id].setdefault("inputs", {})
-                for key in [k for k in inputs
-                            if str(k).startswith("ref_audios.ref_audio_")]:
-                    inputs.pop(key, None)
+            # 无参考音频：
+            #   1) 断开 AddGuide / ReferenceToVideo 上指向 LoadAudio 的条件引导连线
+            #      （让模型只靠视觉引导生视频）；
+            #   2) CreateVideo.audio 保持模板默认接 VAEDecodeAudio，让模型按提示词
+            #      原生生成环境音/音效；
+            #   3) 清理 LoadAudio 占位占位符，让 _prune_graph 剪掉孤立节点。
+            _disconnect_load_audio_conditioning(graph, template)
         prompt = _prompt_with_ref_tags(prompt, len(image_names), len(audio_names))
         values["{{PROMPT}}"] = prompt
 
