@@ -92,7 +92,8 @@
   - 若提示词已包含任意参考标签，则不自动追加，完全按用户写法执行。
 - 参考音频只做条件引导，不替换输出音轨；不以「复用原音频」为验收目标。
   - 模板 metadata 可声明 `audio.required` 强制音频、`audio.lock` 标记音轨直通语义；内置 MTV 模板（`minimax_h3_video_mtv_ref2v`）保留 `lock: true` 语义标记以标识「音轨直通 + AddGuide 口型锚定」能力，但不再强制 `required: true`，允许不传音频。
-  - 运行时无音频时，后端自动断开 graph 中所有指向 LoadAudio 节点的连线（包含 conditioning 节点的 `ref_audios.ref_audio_*` 槽位、AddGuide 的 audio/audio_vae 输入、CreateVideo 的 audio 输入），由 `_prune_graph` 后续剪掉孤立的 LoadAudio / 音频 VAE 等节点，保证 ComfyUI 节点输入类型校验通过。
+  - 运行时无音频时，后端自动断开 graph 中所有指向 LoadAudio 节点的连线（包含 conditioning 节点的 `ref_audios.ref_audio_*` 槽位、AddGuide 的 audio 输入、CreateVideo 的 audio 输入），由 `_prune_graph` 后续剪掉孤立的 LoadAudio / 音频 VAE 等节点，保证 ComfyUI 节点输入类型校验通过。
+  - 若同时无音频 **且** 无首帧衔接（`first_guide_image` 未传），AddGuide 节点的 image / audio 两个锚定输入会同时为空，而 AddGuide 自身要求至少有一个锚定（ComfyUI 报 "needs an image or an audio to anchor"）。后端此时自动旁路 AddGuide：把 BasicGuider 的 conditioning 输入改写为直接接 ReferenceToVideo 的 cond 输出（跳过 AddGuide），然后从 graph 中删除 AddGuide，后续 `_prune_graph` 清理所有孤立节点。
 
 ### 3.5 统一参数与能力校验
 

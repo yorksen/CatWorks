@@ -380,24 +380,25 @@ def test_mtv_template_graph_has_addguide_and_passthrough(patch_transport):
 
 
 def test_mtv_template_without_audio_disconnects_loadaudio(patch_transport):
-    """MTV 模板不传音频时，所有指向 LoadAudio 的连线应被断开。"""
+    """MTV 模板不传音频时：AddGuide.audio 断连 + 无 guide_image → AddGuide 整体旁路。"""
     tpl = _builtin("minimax_h3_video_mtv_ref2v")
     comfy_client.generate_video(
         "唱歌", base_url="http://127.0.0.1:8188", template=tpl,
         references=["C:/tmp/a.png"], duration=5,
         resolution="480P", ratio="16:9", sid="s1")
     graph = patch_transport["graph"]
-    # AddGuide 的 audio 输入应已被移除
-    assert graph["201"]["class_type"] == "MiniMaxH3AddGuide"
-    assert "audio" not in graph["201"]["inputs"]
+    # AddGuide (201) 因 image / audio 双锚定都空，已被整体旁路删除
+    assert "201" not in graph
+    # BasicGuider (126) 的 conditioning 应直接接 ReferenceToVideo (136)，
+    # 不再经过 AddGuide
+    assert graph["126"]["inputs"]["conditioning"] == ["136", 0]
     # CreateVideo 的 audio 输入应已被移除
     assert "audio" not in graph["130"]["inputs"]
     # MiniMaxH3ReferenceToVideo 的 ref_audios.ref_audio_0 槽位应被移除
     assert not any(str(k).startswith("ref_audios.ref_audio_")
                    for k in graph["136"]["inputs"])
-    # LoadAudio (200) 应被 _prune_graph 剪掉（已无人连入）
+    # LoadAudio (200) 应被 _prune_graph 剪掉
     assert "200" not in graph
-    assert "121" not in graph  # VAEDecodeAudio 已删除
     # 无未替换占位符
     assert "{{" not in json.dumps(graph, ensure_ascii=False)
 

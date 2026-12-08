@@ -637,6 +637,43 @@ def generate_video(prompt, *, base_url, template, duration=0, resolution="", rat
     _apply_guide_image(graph, template, first_guide_image,
                        lambda p: _ci._upload_image(base, p), values, notes)
 
+    # 如果 AddGuide 还在 graph 但它的所有锚定输入（image / audio / audio_vae）
+    # 都已经被上方"无音频断连"和"无 guide_image 断连"清掉了，ComfyUI 的
+    # MiniMaxH3AddGuide 会直接报错 "needs an image or an audio to anchor"。
+    # 此时旁路掉 AddGuide：让下游 BasicGuider 直接接 ReferenceToVideo 的
+    # cond 输出，然后删掉 AddGuide 节点，后续 _prune_graph 清理孤立节点。
+    for nid, node in list(graph.items()):
+        if not isinstance(node, dict):
+            continue
+        if str(node.get("class_type") or "") != "MiniMaxH3AddGuide":
+            continue
+        inputs = node.get("inputs") or {}
+        has_image = bool(inputs.get("image"))
+        has_audio = bool(inputs.get("audio"))
+        # 只检查 image / audio 两个真正的锚定输入；audio_vae 是辅助 VAE
+        # 加载节点，不参与锚定判断。两个锚定都空时才需要旁路 AddGuide。
+        if has_image or has_audio:
+            continue  # 至少有一个锚定，保留 AddGuide
+        # 取 AddGuide 的 positive 输入源（即 ReferenceToVideo 的 cond 输出）
+        positive_src = inputs.get("positive")
+        if isinstance(positive_src, list) and len(positive_src) == 2:
+            src_id = str(positive_src[0])
+            # 把所有下游节点中指向 AddGuide cond 输出（slot 0）的连线，
+            # 改写为直接指向 positive_src 的 cond 输出（slot 0）
+            for other in graph.values():
+                if not isinstance(other, dict):
+                    continue
+                oinputs = other.get("inputs") or {}
+                for key, val in list(oinputs.items()):
+                    if (isinstance(val, list) and len(val) == 2
+                            and str(val[0]) == nid and int(val[1]) == 0):
+                        oinputs[key] = [src_id, 0]
+        # 删掉 AddGuide，后续 _prune_graph 会清理孤立的 LoadAudio /
+        # LoadImage(guide) / AudioVAE 等不再被引用的节点
+        del graph[nid]
+        notes.append(
+            "AddGuide 无锚定输入（未传音频且无首帧衔接），已旁路并移除。")
+
     graph = _ci._substitute(graph, values)
     _prune_graph(graph)
 
