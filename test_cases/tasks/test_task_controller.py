@@ -78,6 +78,53 @@ def test_answer_task_rejects_restated_instruction():
     assert ctl.board["tasks"][0]["status"] == bd.STATUS_COMPLETED
 
 
+def test_answer_task_prefers_full_pass_text_over_pointer_summary():
+    """result 只是「已在上方给出」这类指代摘要时，用本 pass 正文中的完整答案覆盖。"""
+    ctl = _ctl([{"title": "写总结", "instruction": "给这首歌写一段总结，给5个方案",
+                 "source_spans": ["写总结"], "expects": "answer"}])
+    ctl.start_pass()
+    ok, msg = ctl.apply_todos(_todos(
+        ctl, "completed", result="五个总结方案已在上方给出，你可以挑一个。"))
+    assert ok is True, msg
+    full = "方案1：忽远忽近的温柔，像风穿过指缝。\n方案2：越是在乎的人，越是猜不透。"
+    ctl.note_pass(full)
+    assert ctl.finish_pass() == "advance"
+    assert ctl.board["tasks"][0]["result"] == full
+
+
+def test_identical_write_todos_rejections_stop_retry_and_keep_answer():
+    """同一错误连续被拒 3 次即停止重试；回答型任务已有正文时收编为结果。"""
+    ctl = _ctl([{"title": "生成方案", "instruction": "生成5个方案",
+                 "source_spans": ["生成5个方案"], "expects": "answer"}])
+    ctl.start_pass()
+    todos = _todos(ctl, "completed", result="生成5个方案")
+    for _ in range(2):
+        ok, _ = ctl.apply_todos(todos)
+        assert ok is False
+        assert ctl.reject_exhausted is False
+    ok, msg = ctl.apply_todos(todos)
+    assert ok is False
+    assert "停止重试" in msg
+    assert ctl.reject_exhausted is True
+    ctl.note_pass("方案1：忽远忽近的温柔。\n方案2：越是在乎的人，越是猜不透。")
+    assert ctl.finish_pass() == "advance"
+    assert "方案2" in ctl.board["tasks"][0]["result"]
+
+
+def test_identical_rejections_fail_action_task():
+    """动作任务反复提交无效证据时直接失败，避免无限重试。"""
+    ctl = _ctl()
+    ctl.start_pass()
+    todos = _todos(ctl, "completed", result="写好了")
+    for _ in range(3):
+        ok, _ = ctl.apply_todos(todos)
+        assert ok is False
+    assert ctl.reject_exhausted is True
+    assert ctl.finish_pass() == "failed"
+    assert ctl.board["tasks"][0]["status"] == bd.STATUS_FAILED
+    assert "停止重试" in ctl.board["tasks"][0]["error"]
+
+
 def test_action_task_requires_target_evidence():
     ctl = _ctl()
     ctl.start_pass()

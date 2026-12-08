@@ -590,12 +590,13 @@ def test_all_registered_write_tools_are_accounted():
     from sources.imggen.tools import IMAGE_TOOLS
     from sources.video.tools import VIDEO_TOOLS
     from sources.mediaops.tools import MEDIA_TOOLS
+    from sources.mtv.tools import MTV_TOOLS
 
     def names(lst):
         return {getattr(t, "name", None) or getattr(t, "__name__", "") for t in lst}
 
     registered = (names(FILEOPS_TOOLS) | names(IMAGE_TOOLS)
-                  | names(VIDEO_TOOLS) | names(MEDIA_TOOLS))
+                  | names(VIDEO_TOOLS) | names(MEDIA_TOOLS) | names(MTV_TOOLS))
     read_only = {
         # fileops：指南 / 列目录 / 读取 / 计数 / 查询，无副作用
         "file_ops_guide", "list_directory", "list_session_files", "read_file",
@@ -608,6 +609,8 @@ def test_all_registered_write_tools_are_accounted():
         "video_gen_guide",
         # mediaops：只读查询与排序（sort_media 明确不移动/复制/删除）
         "get_video_info", "get_audio_info", "sort_media",
+        # mtv：只解析歌词，不落盘（prepare_mtv_segments 会切出音频片段与 segments.json）
+        "parse_lrc",
     }
     # search_images 由工厂函数生成、按需装配，不在模块级工具清单里
     optional_write = {"search_images"}

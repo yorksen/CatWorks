@@ -145,6 +145,50 @@ def test_action_task_requires_real_write_then_write_todos(monkeypatch):
     assert "[完成]" in final
 
 
+def test_answer_task_full_text_survives_pointer_summary(monkeypatch):
+    """正文写出完整答案、result 只写「已在上方给出」时，最终回答仍展示完整正文。"""
+    full = "方案1：忽远忽近的温柔，像风穿过指缝。\n方案2：越是在乎的人，越是猜不透。"
+
+    def script():
+        ctl = task_controller_mod.get_active_controller()
+        todos = [{"step_id": t["step_id"], "status": "pending"}
+                 for t in ctl.board["tasks"]]
+        todos[0] = {"step_id": todos[0]["step_id"], "status": "completed",
+                    "result": "五个总结方案已在上方给出，你可以挑一个。"}
+        assert ctl.apply_todos(todos)[0] is True
+        return [_model_event(full),
+                _tool_start("write_todos"),
+                _tool_end("write_todos", "已更新任务白板")]
+
+    _install(monkeypatch, [script])
+    events = _collect(_plan(_answer("写总结", "给这首歌写总结，给5个方案")))
+    assert events[-1]["task_run_status"] == "completed"
+    final = [e for e in events if e["type"] == "finalize_answer"][-1]["text"]
+    assert "方案2：越是在乎的人，越是猜不透。" in final
+
+
+def test_repeated_invalid_write_todos_ends_pass(monkeypatch):
+    """同一错误连续被拒时立即结束本轮，不再无限调用 write_todos。"""
+    def script():
+        ctl = task_controller_mod.get_active_controller()
+        todos = [{"step_id": t["step_id"], "status": "pending"}
+                 for t in ctl.board["tasks"]]
+        todos[0] = {"step_id": todos[0]["step_id"], "status": "completed",
+                    "result": "写好了"}
+        for _ in range(10):
+            ctl.apply_todos(todos)
+            yield _tool_start("write_todos")
+            yield _tool_end("write_todos", "错误：动作任务缺少真实的成功写工具结果")
+
+    _install(monkeypatch, [script])
+    events = _collect(_plan(_action("写文件", "写 a.md", targets=["a.md"])))
+    calls = [e for e in events if e["type"] == "tool_call" and e["tool"] == "write_todos"]
+    assert len(calls) == 3
+    assert events[-1]["task_run_status"] == "completed_with_errors"
+    final = [e for e in events if e["type"] == "finalize_answer"][-1]["text"]
+    assert "[失败]" in final and "停止重试" in final
+
+
 def _apply_todos_script():
     def script():
         ctl = task_controller_mod.get_active_controller()

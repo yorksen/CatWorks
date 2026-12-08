@@ -23,6 +23,47 @@ def test_validate_direct():
     assert norm["tasks"] == []
 
 
+def test_tool_name_target_is_not_action_target():
+    """用户只说「用某工具生成方案」时，工具名不能当作动作目标，任务应为回答型。"""
+    query = "使用write_todo工具的方式生成这5个方案"
+    data = {"mode": "task_run", "tasks": [
+        {"title": "生成5个方案", "instruction": "生成这5个方案",
+         "source_spans": [query], "expects": "action",
+         "targets": ["write_todo"], "expected_writes": 1}]}
+    norm, err = ti.validate_intake(data, query)
+    assert not err, err
+    task = norm["tasks"][0]
+    assert task["expects"] == "answer"
+    assert task["targets"] == []
+    assert task["expected_writes"] is None
+
+
+def test_tool_name_target_with_punctuation_is_filtered():
+    query = "使用write_todo工具的方式生成这5个方案"
+    data = {"mode": "task_run", "tasks": [
+        {"title": "生成5个方案", "instruction": "生成这5个方案",
+         "source_spans": [query], "expects": "action",
+         "targets": ["`write_todo()`", "write_todos 工具", "upscale_video"]}]}
+    norm, err = ti.validate_intake(data, query)
+    assert not err, err
+    assert norm["tasks"][0]["targets"] == []
+    assert norm["tasks"][0]["expects"] == "answer"
+
+
+def test_real_path_target_is_kept_as_action():
+    query = "在 docs 下创建 my_plan.md 和 测试文件.txt"
+    data = {"mode": "task_run", "tasks": [
+        {"title": "创建文档", "instruction": "创建两个文档",
+         "source_spans": ["创建 my_plan.md"], "expects": "action",
+         "targets": ["docs/my_plan.md", "测试文件.txt"], "expected_writes": 2}]}
+    norm, err = ti.validate_intake(data, query)
+    assert not err, err
+    task = norm["tasks"][0]
+    assert task["expects"] == "action"
+    assert task["targets"] == ["docs/my_plan.md", "测试文件.txt"]
+    assert task["expected_writes"] == 2
+
+
 def test_validate_multi_task_with_exact_spans():
     query = "1. 修改文件\n2. 生成图片\n3. 整理总结"
     data = {"mode": "task_run", "tasks": [

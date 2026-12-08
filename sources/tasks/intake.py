@@ -20,6 +20,15 @@ MAX_HISTORY_CHARS = 500
 # 模型漏填 source_spans 时，从 title/instruction 与原文的最长公共片段兜底回填，
 # 片段过短（如仅共享「文件」）不足以证明任务有原文依据，仍判失败。
 MIN_INFERRED_SPAN = 3
+# 用户提到的工具名往往只是执行方式（如「用 write_todos 生成这 5 个方案」），
+# 不能当成动作任务要触及的目标，否则会因永远无法提供该「目标」的写证据而死循环。
+# 工具名统一是 snake_case：显式清单兜底，形状匹配覆盖后续新增工具。
+_TOOL_NAME_TARGETS = {
+    "write_todos", "write_todo", "ask_user", "create_file", "write_file_content",
+    "patch_file", "replace_text", "insert_after", "replace_lines", "read_file",
+    "search_images", "generate_image", "generate_video", "web_search",
+}
+_TOOL_NAME_SHAPE_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$")
 # 短句指代（如「依次删除它们」）本身不含任务细节，允许用整句作为原文锚点。
 _FOLLOWUP_MARKERS = ("它们", "他们", "这些", "那些", "上述", "以上", "刚才", "前面",
                      "继续", "依次", "逐个", "全部")
@@ -58,6 +67,20 @@ def _extract_json_object(text: str):
         except Exception:
             return None
     return None
+
+
+def _is_tool_name_target(value: str) -> bool:
+    """target 是否只是工具名（如 write_todos、`write_todo()`、write_todos 工具）。
+
+    真实目标通常是路径/产物名（含 . 或 / 或中文）；纯 snake_case 标识符按工具名处理，
+    这样后续新增工具也不需要同步维护清单。
+    """
+    s = str(value or "").strip().lower()
+    for ch in " \t\r\n`'\"()（）":
+        s = s.replace(ch, "")
+    if s.endswith("工具"):
+        s = s[:-2]
+    return s in _TOOL_NAME_TARGETS or bool(_TOOL_NAME_SHAPE_RE.match(s))
 
 
 def explicit_list_items(query: str):
@@ -203,6 +226,14 @@ def validate_intake(data, query: str, history=None):
             if (not isinstance(expected, int) or isinstance(expected, bool)
                     or expected <= 0):
                 return None, f"第 {i + 1} 个任务 expected_writes 必须是正整数"
+        # 工具名不是动作目标：过滤后若没有真实目标，说明用户只是指定执行方式，
+        # 按回答型任务处理，避免证据门禁永远无法满足
+        real_targets = [t for t in targets if not _is_tool_name_target(t)]
+        if len(real_targets) != len(targets):
+            targets = real_targets
+            if not targets:
+                expects = EXPECTS_ANSWER
+                expected = None
         depends = raw.get("depends_on")
         if depends is None:
             depends = []
@@ -285,6 +316,9 @@ task_run 的 tasks 必须是按用户原意顺序排列的有序列表，每项�
 3. 明确编号/项目符号清单的每个清单项都必须被至少一个任务覆盖，任务顺序与清单顺序一致。
 4. 不得输出任务状态、completed 或任何已完成声明。
 5. 只输出 JSON：{"mode":"direct"|"task_run","direct_reason":"","tasks":[...]}
+6. 用户提到某个工具名（如 write_todos、write_todo、create_file）只是说明执行方式，
+   不能写进 targets，也不能因此判为 action；生成文案、方案、总结、诗句等纯文本产出
+   属于 answer 型。targets 只填具体文件路径或产物名称。
 """
     text = base + _history_block(history) + "\n本次用户原文（最后一条用户消息）：\n" + (query or "")
     if repair_error:
