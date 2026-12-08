@@ -3,7 +3,7 @@
   "name": "MiniMax H3 MTV 参考图生视频（音频锚定 + 音轨直通）",
   "media": "video",
   "task": "ref2v",
-  "description": "面向 MTV/音乐短片：MiniMaxH3AddGuide 用本段音频锚定口型，CreateVideo 音轨直通输入音频（不再用模型生成音轨）。演唱段必须传本段同号人声切片；间奏段传本段原曲伴奏切片，同样使用本模板。",
+  "description": "面向 MTV/音乐短片：MiniMaxH3AddGuide 用本段音频锚定口型；有音频时 CreateVideo 音轨直通输入音频（覆盖模型生音轨）；无音频时 CreateVideo 接 VAEDecodeAudio 让模型原生生成环境音。演唱段传本段同号人声切片走直通；间奏段/B-roll 不传音频，模型按提示词生环境音。",
   "defaults": {
     "FRAMES": 124,
     "ASPECT_RATIO": "16:9 (Widescreen)",
@@ -70,6 +70,11 @@
       "class_type": "VAELoader",
       "_meta": {"title": "加载VAE"}
     },
+    "121": {
+      "inputs": {"samples": ["125", 0], "vae": ["120", 0]},
+      "class_type": "VAEDecodeAudio",
+      "_meta": {"title": "VAE解码（音频，模型原生生成）"}
+    },
     "122": {
       "inputs": {"samples": ["125", 0], "vae": ["119", 0]},
       "class_type": "VAEDecode",
@@ -131,10 +136,10 @@
         "chroma_subsampling": "auto",
         "codec": "none",
         "images": ["122", 0],
-        "audio": ["200", 0]
+        "audio": ["121", 0]
       },
       "class_type": "CreateVideo",
-      "_meta": {"title": "创建视频"}
+      "_meta": {"title": "创建视频（默认接模型生音频，有音频时代码改接 LoadAudio 直通）"}
     },
     "136": {
       "inputs": {
