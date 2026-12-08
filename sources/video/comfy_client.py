@@ -180,7 +180,14 @@ def _resolve_frames(template, duration, cover_seconds=0):
 
 
 def _resolution_values(template, resolution, ratio):
-    """解析分辨率档位与画幅，返回 (占位符取值, 提示文案, 错误)。"""
+    """解析分辨率档位与画幅，返回 (占位符取值, 提示文案, 错误)。
+
+    回退优先级：
+      1. 用户显式传入的 resolution / ratio
+      2. template.defaults 里声明的 ASPECT_RATIO / MEGAPIXELS / WIDTH / HEIGHT
+      3. 系统硬编码兜底（16:9 / 720P）
+    """
+    defaults = template.get("defaults") or {}
     limits = _limits(template)
     resolutions = limits.get("resolutions") or list(_SYSTEM_RESOLUTIONS)
     ratios = limits.get("ratios") or list(_SYSTEM_RATIOS)
@@ -209,18 +216,78 @@ def _resolution_values(template, resolution, ratio):
             values["{{HEIGHT}}"] = height
 
     if resolution and not ratio:
-        default_ratio = "16:9" if "16:9" in ratios else ratios[0]
+        # 优先从 template.defaults 取 ASPECT_RATIO，再硬编码兜底
+        default_label = defaults.get("ASPECT_RATIO")
+        default_ratio = None
+        if isinstance(default_label, str):
+            for short, label in _RATIO_LABELS.items():
+                if label == default_label or default_label == short:
+                    default_ratio = short
+                    break
+        if default_ratio is None:
+            default_ratio = "16:9" if "16:9" in ratios else ratios[0]
         values["{{ASPECT_RATIO}}"] = _RATIO_LABELS.get(default_ratio, default_ratio)
         width, height = _RESOLUTION_PIXELS[resolution][default_ratio]
         values["{{WIDTH}}"] = width
         values["{{HEIGHT}}"] = height
     if ratio and not resolution:
-        default_res = limits.get("resolutions") or []
-        default_res = "720P" if "720P" in default_res else (default_res[0] if default_res else "720P")
+        # 优先从 template.defaults.MEGAPIXELS 反推分辨率档位，再硬编码兜底
+        megapix = defaults.get("MEGAPIXELS")
+        default_res = None
+        if megapix is not None:
+            try:
+                mp_float = float(megapix)
+                for tag, val in _RESOLUTION_MEGAPIXELS.items():
+                    if abs(val - mp_float) < 0.01:
+                        default_res = tag
+                        break
+            except (TypeError, ValueError):
+                pass
+        if default_res is None:
+            pool = limits.get("resolutions") or []
+            default_res = "720P" if "720P" in pool else (pool[0] if pool else "720P")
         values["{{MEGAPIXELS}}"] = _RESOLUTION_MEGAPIXELS[default_res]
         width, height = _RESOLUTION_PIXELS[default_res][ratio]
         values["{{WIDTH}}"] = width
         values["{{HEIGHT}}"] = height
+
+    if not resolution and not ratio:
+        # 两个都没传：从 template.defaults 回退所有能取的值
+        default_ratio_label = defaults.get("ASPECT_RATIO")
+        default_megapixels = defaults.get("MEGAPIXELS")
+        fallback_ratio = None
+        fallback_resolution = None
+
+        if isinstance(default_ratio_label, str):
+            values["{{ASPECT_RATIO}}"] = default_ratio_label
+            for short, label in _RATIO_LABELS.items():
+                if label == default_ratio_label or default_ratio_label == short:
+                    fallback_ratio = short
+                    break
+        if default_megapixels is not None:
+            try:
+                values["{{MEGAPIXELS}}"] = float(default_megapixels)
+                mp_float = float(default_megapixels)
+                for tag, val in _RESOLUTION_MEGAPIXELS.items():
+                    if abs(val - mp_float) < 0.01:
+                        fallback_resolution = tag
+                        break
+            except (TypeError, ValueError):
+                pass
+
+        if fallback_ratio and fallback_resolution:
+            width, height = _RESOLUTION_PIXELS[fallback_resolution][fallback_ratio]
+            values["{{WIDTH}}"] = width
+            values["{{HEIGHT}}"] = height
+        else:
+            dw = defaults.get("WIDTH")
+            dh = defaults.get("HEIGHT")
+            if dw is not None and dh is not None:
+                try:
+                    values["{{WIDTH}}"] = int(dw)
+                    values["{{HEIGHT}}"] = int(dh)
+                except (TypeError, ValueError):
+                    pass
 
     if not values:
         placeholders = _ci._collect_placeholders(template.get("graph") or {})

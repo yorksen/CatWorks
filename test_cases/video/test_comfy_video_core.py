@@ -104,6 +104,80 @@ def test_template_without_resolution_placeholder_notes():
     assert any("未暴露分辨率" in n for n in notes)
 
 
+def test_both_omitted_falls_back_to_template_defaults():
+    """resolution 和 ratio 都省略时，从 template.defaults 回退（修复前此场景返回空值）。"""
+    tpl = {
+        "task": "ref2v",
+        "defaults": {"ASPECT_RATIO": "16:9 (Widescreen)", "MEGAPIXELS": 0.92},
+        "limits": {"resolutions": ["480P", "720P", "1080P"],
+                   "ratios": ["16:9", "9:16", "1:1"]},
+        "graph": {"115": {"class_type": "ResolutionSelector",
+                          "inputs": {"aspect_ratio": "{{ASPECT_RATIO}}",
+                                     "megapixels": "{{MEGAPIXELS}}"}},
+                  "92": {"class_type": "SaveVideo"}},
+    }
+    values, notes, err = comfy_client._resolution_values(tpl, "", "")
+    assert err is None, f"双空不应报错，实际 {err}"
+    assert values != {}, "values 不能为空——defaults 里有 ASPECT_RATIO 和 MEGAPIXELS"
+    assert values["{{ASPECT_RATIO}}"] == "16:9 (Widescreen)"
+    assert values["{{MEGAPIXELS}}"] == 0.92
+    assert values.get("{{WIDTH}}") == 1280
+    assert values.get("{{HEIGHT}}") == 720
+
+
+def test_both_omitted_uses_default_width_height_when_no_selector():
+    """模板只暴露 WIDTH/HEIGHT（非 ResolutionSelector）时，defaults.WIDTH/HEIGHT 也应回退。"""
+    tpl = {
+        "task": "t2v",
+        "defaults": {"WIDTH": 1280, "HEIGHT": 720},
+        "limits": {"resolutions": ["480P", "720P", "1080P"],
+                   "ratios": ["16:9", "9:16", "1:1"]},
+        "graph": {"136": {"class_type": "MiniMaxH3ImageToVideo",
+                          "inputs": {"width": "{{WIDTH}}", "height": "{{HEIGHT}}"}},
+                  "92": {"class_type": "SaveVideo"}},
+    }
+    values, notes, err = comfy_client._resolution_values(tpl, "", "")
+    assert err is None
+    assert values["{{WIDTH}}"] == 1280
+    assert values["{{HEIGHT}}"] == 720
+
+
+def test_resolution_only_prefers_defaults_ratio_over_hardcode():
+    """只传 resolution 时，ratio 优先从 defaults.ASPECT_RATIO 取，再硬编码兜底。"""
+    tpl = {
+        "task": "ref2v",
+        "defaults": {"ASPECT_RATIO": "9:16 (Portrait Widescreen)",
+                     "MEGAPIXELS": 0.92},
+        "limits": {"resolutions": ["480P", "720P", "1080P"],
+                   "ratios": ["16:9", "9:16", "1:1"]},
+        "graph": {},
+    }
+    values, notes, err = comfy_client._resolution_values(tpl, "720P", "")
+    assert err is None
+    # 应使用 defaults 里的 9:16，而不是硬编码 16:9
+    assert values["{{ASPECT_RATIO}}"] == "9:16 (Portrait Widescreen)"
+    assert values["{{WIDTH}}"] == 720
+    assert values["{{HEIGHT}}"] == 1280
+
+
+def test_ratio_only_prefers_defaults_megapixels_over_hardcode():
+    """只传 ratio 时，resolution 优先从 defaults.MEGAPIXELS 反推，再硬编码兜底。"""
+    tpl = {
+        "task": "ref2v",
+        "defaults": {"ASPECT_RATIO": "16:9 (Widescreen)",
+                     "MEGAPIXELS": 2.07},  # 1080P
+        "limits": {"resolutions": ["480P", "720P", "1080P"],
+                   "ratios": ["16:9", "9:16", "1:1"]},
+        "graph": {},
+    }
+    values, notes, err = comfy_client._resolution_values(tpl, "", "16:9")
+    assert err is None
+    # 应反推出 1080P（2.07 MP），而不是硬编码 720P（0.92 MP）
+    assert values["{{MEGAPIXELS}}"] == 2.07
+    assert values["{{WIDTH}}"] == 1920
+    assert values["{{HEIGHT}}"] == 1080
+
+
 def test_prompt_ref_tags():
     assert comfy_client._prompt_with_ref_tags("一只猫", 2, 1).startswith(
         "<Picture 1> <Picture 2> <Audio 1> 一只猫")
