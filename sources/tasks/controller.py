@@ -15,9 +15,14 @@ _active_controller = contextvars.ContextVar("task_controller", default=None)
 
 PASS_SAFETY_LIMIT = 30
 MAX_NO_PROGRESS = 2
+# 同一 pass 内 write_todos 连续以相同错误被拒的上限：达到即结束本轮，避免死循环
+MAX_IDENTICAL_REJECTS = 3
 
 # 只读检索类工具即使列在写工具表中也不能作为任务完成证据
 _READ_ONLY_EVIDENCE_TOOLS = {"search_images"}
+
+# result 中出现这些词说明它只是在指代正文（如「方案已在上方给出」），不是答案本身
+_POINTER_SUMMARY_MARKS = ("上方", "上面", "正文", "见上", "以上", "如下", "下面", "以下", "前面")
 
 
 def set_active_controller(ctl):
@@ -115,6 +120,9 @@ class TaskController:
         self._pass_candidate = ""
         self._pass_error = ""
         self._pass_evidence_start = 0
+        self._last_completed = None
+        self.reject_exhausted = False
+        self._reject_counts = {}
         self.accepted_this_pass = False
         self.question_asked = False
         self.pass_count = 0
@@ -264,6 +272,9 @@ class TaskController:
         self.question_asked = False
         self._pass_candidate = ""
         self._pass_error = ""
+        self._last_completed = None
+        self.reject_exhausted = False
+        self._reject_counts = {}
         self.board["no_progress_count"] = int(self.board.get("no_progress_count") or 0)
         cur = self.current()
         if cur is not None:
@@ -320,7 +331,19 @@ class TaskController:
             self.enter_waiting()
             return "waiting"
         if self.accepted_this_pass:
+            self._absorb_pass_answer()
             return "advance"
+        if self.reject_exhausted:
+            # 同一错误连续被拒：不再继续无效重试。回答型任务若本轮已有正文，
+            # 直接收编为结果；其余情况如实标记失败并继续后续独立任务。
+            cur = self.current()
+            if cur is not None:
+                candidate = str(self._pass_candidate or "").strip()
+                if cur.get("expects") == bd.EXPECTS_ANSWER and candidate:
+                    self._complete_current(cur, candidate)
+                    return "advance"
+                self._fail_current(cur, "连续多次提交无效的任务更新，已停止重试")
+                return "failed"
         cur = self.current()
         if cur is None:
             return "advance"
@@ -372,6 +395,26 @@ class TaskController:
     # ---------------------------------------------------------------- write_todos
 
     def apply_todos(self, todos):
+        """校验并应用一次 write_todos；返回 (ok, message)。
+
+        同一错误连续出现多次说明模型已陷入无效重试，立即标记结束本轮，
+        避免在一轮内反复调用 write_todos 直至步数上限。
+        """
+        ok, msg = self._apply_todos(todos)
+        if ok:
+            self._reject_counts = {}
+            return ok, msg
+        # 按错误类别计数（去掉动态内容），同一类错误反复出现即判定为无效重试
+        sig = str(msg).split("：", 1)[0][:40]
+        count = self._reject_counts.get(sig, 0) + 1
+        self._reject_counts[sig] = count
+        if count >= MAX_IDENTICAL_REJECTS:
+            self.reject_exhausted = True
+            return False, (msg + "\n【停止重试】同一错误已反复出现，本轮结束；"
+                           "请不要再用相同方式调用 write_todos。")
+        return ok, msg
+
+    def _apply_todos(self, todos):
         """校验并应用一次 write_todos；返回 (ok, message)。"""
         if not isinstance(todos, list):
             return False, "todos 必须是数组"
@@ -429,6 +472,7 @@ class TaskController:
             task["status"] = bd.STATUS_COMPLETED
             task["result"] = result
             task["error"] = ""
+            self._last_completed = task
         else:
             error = str(item.get("error") or "").strip()
             if not error:
@@ -442,6 +486,28 @@ class TaskController:
         self.accepted_this_pass = True
         self._persist()
         return True, "已更新任务白板。\n" + self.tool_message()
+
+    def _absorb_pass_answer(self):
+        """回答型任务经 write_todos 完成时，用本 pass 正文中的完整答案覆盖摘要式 result。
+
+        模型常在正文写出完整答案，却只在 result 里写「已在上面给出」这类指代摘要；
+        前端收尾会清空过程正文、只展示 result，导致用户看不到答案。正文明显更完整时
+        以正文为准。
+        """
+        task = self._last_completed
+        if not task or task.get("status") != bd.STATUS_COMPLETED:
+            return
+        if task.get("expects") != bd.EXPECTS_ANSWER:
+            return
+        candidate = str(self._pass_candidate or "").strip()
+        result = str(task.get("result") or "").strip()
+        if not candidate or len(candidate) <= len(result):
+            return
+        pointer = any(k in result for k in _POINTER_SUMMARY_MARKS)
+        if pointer or len(candidate) >= len(result) * 1.5:
+            task["result"] = candidate
+            task["updated_at"] = bd.now_ms()
+            self._persist()
 
     def _answer_content_error(self, task: dict, result: str) -> str:
         """回答型任务的内容门禁：result 必须是真实交付内容，而非任务要求的复述。

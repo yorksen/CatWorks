@@ -1376,7 +1376,7 @@ _WRITE_TOOL_DOMAINS = {
     "split_audio": "media", "clip_audio": "media", "clip_video": "media",
     "extract_video_audio": "media", "remove_video_audio": "media",
     "replace_video_audio": "media", "extract_video_frames": "media",
-    "merge_videos": "media",
+    "merge_videos": "media", "prepare_mtv_segments": "file",
 }
 
 # 跨域产出：工具名只标出主域，但一次成功调用还会产出其他类型的成果。
@@ -1973,7 +1973,8 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                 # 同一 pass 内不再接受其他业务工具调用，保证证据与问题只归属当前任务
                 if task_controller is not None and (
                         task_controller.accepted_this_pass
-                        or task_controller.question_asked):
+                        or task_controller.question_asked
+                        or task_controller.reject_exhausted):
                     break
                 if name in _IMAGE_TOOL_NAMES and out_str.startswith("错误"):
                     image_fail_count += 1
@@ -2006,7 +2007,9 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
             task_controller_mod.set_active_controller(None)
             if callable(should_stop) and should_stop():
                 return
-            task_controller.note_pass(pending_final or final_answer or "")
+            # 候选回答：优先无工具消息的正文；模型把答案与工具调用放在同一条消息时，
+            # 退回到本轮已流出的全部正文，避免完整答案被丢弃后只剩摘要
+            task_controller.note_pass(pending_final or final_answer or "".join(streamed_parts))
             return
 
         # 工具调用真实性校验：回答声称完成，但本轮没有对应写工具的成功结果（或工具失败）
