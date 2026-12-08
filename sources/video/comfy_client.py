@@ -428,6 +428,39 @@ def _wire_create_video_audio_to_load(graph, template):
         graph[nid].setdefault("inputs", {})["audio"] = [load_id, 0]
 
 
+def _strip_audio_track(graph):
+    """静音模式：移除所有视频合成/保存节点的 audio 输入，使成片完全没有音轨。
+
+    内置模板用 CreateVideo，用户上传的自定义工作流可能用 VHS_VideoCombine、
+    SaveWEBM 或其他 VideoCombine 系节点，因此按「视频输出节点」特征统一处理：
+      - 已知合成/保存类（CreateVideo / VHS_VideoCombine / SaveVideo / SaveWEBM 等）；
+      - 类名含 VideoCombine（覆盖各类第三方合并节点）；
+      - 类名以 Save 开头且不是 SaveAudio（覆盖自定义视频保存节点）。
+    这些节点的 audio 都是可选输入；移除后既不会直通用户音频，也不会走
+    VAEDecodeAudio 的模型生音轨，孤立的音频解码/加载节点随后被剪枝。
+    """
+    strip_classes = {"CreateVideo", "VHS_VideoCombine", "VideoCombine",
+                     "SaveVideo", "SaveVideoWebp", "SaveWEBM", "SaveWebM",
+                     "SaveWEBP", "SaveAnimatedWEBP"}
+    for node in graph.values():
+        if not isinstance(node, dict):
+            continue
+        cls = str(node.get("class_type") or "")
+        is_video_out = (cls in strip_classes
+                        or "VideoCombine" in cls
+                        or (cls.startswith("Save") and "Audio" not in cls))
+        if not is_video_out:
+            continue
+        inputs = node.get("inputs")
+        if isinstance(inputs, dict):
+            # 第三方节点可能把音轨输入叫 audio_input / audio_track 等，
+            # 统一清理所有 audio* 输入；audio_vae 是编码器而非音轨，保留。
+            for key in [k for k in inputs
+                        if (str(k) == "audio" or str(k).startswith("audio_"))
+                        and not str(k).endswith("vae")]:
+                inputs.pop(key, None)
+
+
 def _disconnect_load_audio_conditioning(graph, template):
     """无音频时只断开条件引导链，保留 CreateVideo.audio 接模型生音频。
 
@@ -557,7 +590,7 @@ def _prompt_with_ref_tags(prompt, ref_count, audio_count):
 
 def generate_video(prompt, *, base_url, template, duration=0, resolution="", ratio="",
                    first_frame=None, last_frame=None, references=None, audios=None,
-                   first_guide_image=None, cover_seconds=0,
+                   first_guide_image=None, cover_seconds=0, silent=False,
                    seed=None, timeout=1800, submit_timeout=60,
                    on_progress=None, sid=None) -> dict:
     """按视频模板生成视频，返回含 video_url 与生成元数据的字典。
@@ -572,6 +605,10 @@ def generate_video(prompt, *, base_url, template, duration=0, resolution="", rat
     task = str(template.get("task") or "")
     refs = [str(r) for r in (references or []) if r]
     audio_files = [str(a) for a in (audios or []) if a]
+    if silent and audio_files:
+        raise VideoComfyError("静音模式不能同时传入参考音频")
+    if silent:
+        audio_files = []
 
     if task == "ref2v":
         limit, unsupported = _reference_capacity(template)
@@ -719,6 +756,12 @@ def generate_video(prompt, *, base_url, template, duration=0, resolution="", rat
         notes.append(
             "AddGuide 无锚定输入（未传音频且无首帧衔接），已旁路并移除。")
 
+    # 静音模式：所有任务（t2v / fl2v / ref2v）统一移除 CreateVideo 的音频输入，
+    # 让成片完全无音轨（既无用户音频直通，也无模型生成的环境音）。
+    if silent:
+        _strip_audio_track(graph)
+        notes.append("已按要求生成完全静音的成片（无音轨）。")
+
     graph = _ci._substitute(graph, values)
     _prune_graph(graph)
 
@@ -787,6 +830,7 @@ def generate_video(prompt, *, base_url, template, duration=0, resolution="", rat
             "provider": "comfyui",
             "template": template.get("id") or "",
             "audio_note": bool(audio_names),
+            "silent": bool(silent),
             "notes": notes,
         }
     finally:

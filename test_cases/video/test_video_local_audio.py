@@ -211,3 +211,30 @@ def test_name_sanitizes_illegal_chars(env, monkeypatch):
     assert not out.startswith("错误")
     files = list((session_files / "s1" / "videos").glob("*.mp4"))
     assert files and all(x.name.startswith("a_b_c") for x in files)
+
+
+def test_silent_strips_audio_after_download(env, monkeypatch):
+    """DashScope 接入：silent=true 时落盘后用 ffmpeg 去音轨。"""
+    tools, ctx, _, _ = env
+    _install_gen(monkeypatch, tools)
+    removed = []
+
+    def fake_remove_audio(src, out_path):
+        removed.append(src)
+        out_path.write_bytes(MP4_BYTES)
+
+    monkeypatch.setattr(tools.media_ffmpeg, "remove_audio", fake_remove_audio)
+    out = tools.generate_video.invoke({"prompt": "无声空镜", "silent": True})
+    assert not out.startswith("错误")
+    assert "静音" in out
+    assert removed
+    meta = ctx._metadata_list()[0]
+    assert meta["videos"][0]["silent"] is True
+
+
+def test_silent_with_audio_rejected(env):
+    """silent=true 不能同时传参考音频：工具层直接拦截，不发起生成。"""
+    tools, _, _, _ = env
+    out = tools.generate_video.invoke({
+        "prompt": "猫", "audio_url": "https://example.com/a.mp3", "silent": True})
+    assert "静音模式" in out

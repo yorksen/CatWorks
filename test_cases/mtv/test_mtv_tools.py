@@ -326,6 +326,33 @@ def test_default_mtv_ref2v_without_audio_no_errors(env, monkeypatch):
     assert calls[0]["audios"] == []
 
 
+def test_generate_references_silent_passes_flag(env, monkeypatch):
+    """用户要求静音时：silent=true 透传到客户端，且不传音频。"""
+    from sources.core import app_core
+
+    tools, _ctx, calls, _a, _sf = env
+    cfg = dict(COMFY_CONFIG)
+    cfg["comfy_template_ref2v"] = "minimax_h3_video_mtv_ref2v"
+    monkeypatch.setattr(app_core, "get_video_config", lambda: cfg)
+    out = tools.generate_video_references.invoke({
+        "prompt": "纯视觉空镜", "references": ["a.png"], "duration": 5,
+        "silent": True})
+    assert "已生成视频" in out
+    assert "静音" in out
+    assert calls[0]["silent"] is True
+    assert calls[0]["audios"] == []
+
+
+def test_generate_references_silent_with_audio_rejected(env):
+    """silent=true 不能同时传参考音频，工具层直接拦截且不调用客户端。"""
+    tools, _ctx, calls, _a, _sf = env
+    out = tools.generate_video_references.invoke({
+        "prompt": "x", "references": ["a.png"], "audio_url": "a.wav",
+        "duration": 5, "silent": True})
+    assert "静音模式" in out
+    assert not calls
+
+
 # ---------- MTV 模板 graph 结构（AddGuide + 音轨直通） ----------
 
 class _DummyReporter:
@@ -417,3 +444,22 @@ def test_mtv_template_client_allows_missing_audio(patch_transport):
         resolution="480P", ratio="16:9", sid="s1")
     graph = patch_transport["graph"]
     assert "200" not in graph  # LoadAudio 已被剪枝
+
+
+def test_mtv_template_silent_removes_audio_track(patch_transport):
+    """MTV 模板 silent=true：CreateVideo 无音频输入，成片完全无音轨。"""
+    tpl = _builtin("minimax_h3_video_mtv_ref2v")
+    result = comfy_client.generate_video(
+        "纯视觉空镜", base_url="http://127.0.0.1:8188", template=tpl,
+        references=["C:/tmp/a.png"], duration=5, silent=True, sid="s1")
+    graph = patch_transport["graph"]
+    # CreateVideo 不再接任何音频（既无 LoadAudio 直通，也无 VAEDecodeAudio）
+    assert "audio" not in graph["130"]["inputs"]
+    # 模型生音频链与用户音频链都被剪掉
+    assert "121" not in graph
+    assert "200" not in graph
+    # AddGuide 无 image / audio 锚定被旁路
+    assert "201" not in graph
+    assert graph["126"]["inputs"]["conditioning"] == ["136", 0]
+    assert result["silent"] is True
+    assert "{{" not in json.dumps(graph, ensure_ascii=False)

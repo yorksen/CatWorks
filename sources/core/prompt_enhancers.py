@@ -491,12 +491,12 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 
 - 工具一览（按用途选，**一次只选一个**）
 1) generate_video(prompt, path="", duration=0, resolution="", ratio="",
-   audio_url="", name="") —— **文生视频**：只靠提示词生成，**不接受任何图片输入**。
+   audio_url="", name="", silent=False) —— **文生视频**：只靠提示词生成，**不接受任何图片输入**。
 2) generate_video_frames(prompt, first_frame, last_frame="", path="",
-   duration=0, resolution="", ratio="", audio_url="", name="")
+   duration=0, resolution="", ratio="", audio_url="", name="", silent=False)
    —— **首尾帧生视频**：以指定图片控制开场/结束画面，**不接受 references**。
 3) generate_video_references(prompt, references, path="", duration=0,
-   resolution="", ratio="", audio_url="", name="")
+   resolution="", ratio="", audio_url="", name="", silent=False)
    —— **参考图生视频**：提供 1 张或多张图片作主体/风格参考，**不接受 first_frame/last_frame**。
 4) save_video_to_assets(path, target_path="") —— 把已生成的临时视频复制到资产目录
    （用于事后「落盘 / 留档 / 放进资产」；不要重新生成，也不要改用写文件工具）。
@@ -552,6 +552,10 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    长音频不能整段提交，必须先 split_audio 切分后逐段引用。
 5. name：产物文件主名（不含目录与后缀）；分段成片时必须传 "<主题>_seg_NNN"，
    编号与所参考的子音频完全同号，便于后续按编号合并。
+6. silent：为 true 时成片完全不带音轨（既不会直通参考音频，也不会由模型生成环境音）；
+   仅在用户明确要求「静音 / 不要任何声音」时传 true，且此时禁止同时传 audio_url / audio_urls。
+   用户只是说「这一段不用配音」时不要传 silent——不传音频即可，模型会按提示词原生生环境音。
+   三个生成工具（generate_video / generate_video_frames / generate_video_references）都支持该参数。
 
 - 图片参数（按工具不同而不同）
 1. generate_video_frames 专属：
@@ -747,9 +751,12 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
      材质 / 层次 / 配饰 / 鞋履），写入分镜清单；subject_definitions 与 retention_analysis
      每段必须逐字复用该基准，不得省略、简写或因场景改写。衣着一旦与基准或上一段不符，
      该段人物即视为不是同一人、画面无意义，必须作废重生成，原片不得进入 merge_videos。
-4. 关键约束：所有段（含间奏）audio_url 都是硬性必填。调用 MTV 模板前必须确认该段 vocal_path 非空、
-   文件存在、段号一致；缺失、为空、错号、文件不存在或用整曲顶替都会直接报错，必须停止并报告，
-   不得降级为无音频生成；模板由用户选择，工具不会自动切换；单段音频 ≤15 秒
+4. 关键约束：所有段（含间奏）audio_url **默认必填**。调用 MTV 模板前必须确认该段 vocal_path 非空、
+   文件存在、段号一致；缺失、为空、错号、文件不存在或用整曲顶替都会直接报错，必须停止并报告。
+   例外仅两种，且都需用户明确说明：① 用户明确要求某段「静音」→ 传 silent=true 且不传 audio_url，
+   成片完全无音轨；② 用户明确说某段不需要声音但没要求静音 → 不传 audio_url，成片音轨由模型按
+   提示词生成（如海浪声、环境音）。Agent 不得自行判断某段「应该没声音」而省略音频；
+   模板由用户选择，工具不会自动切换；单段音频 ≤15 秒
    （prepare_mtv_segments 已保证）；提示词中每次引用人物设计图、场景背景图或上一段尾帧，
    都必须在引用后用括号写出实际完整资产相对路径（含目录、文件名与扩展名），且与 references
    逐项对应，不得只写用途、只写文件名或使用占位路径；非首段必须把上一段真实尾帧作为
