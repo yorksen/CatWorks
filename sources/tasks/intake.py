@@ -244,7 +244,7 @@ def _fallback_tasks(query: str):
     q = (query or "").strip()
     instruction = (
         "逐项完成用户在原始请求中提出的全部要求，不得只完成其中一部分；"
-        "完成后在 result 中逐项说明做了什么。原始请求：" + q
+        "完成后把完整答案正文（不是摘要）写入 result。原始请求：" + q
     )
     return [{
         "step_id": "s1",

@@ -1,6 +1,7 @@
 """controller.py — 监督执行循环、结束门禁与唯一任务工具 write_todos。"""
 
 import contextvars
+import difflib
 
 from langchain_core.tools import tool
 
@@ -67,6 +68,8 @@ def write_todos(todos: list) -> str:
        {"step_id":"s2","status":"pending"}]
     只有当前执行中的任务可以变为 completed 或 failed；未来任务保持 pending。
     completed 必须提供非空 result，failed 必须提供非空 error。
+    回答型任务的 result 必须是交付给用户的完整答案正文（保留换行），
+    不能只写「已完成/已生成」等摘要，也不能复述任务要求。
     工具只更新白板，不交付最终答案。
     """
     ctl = get_active_controller()
@@ -419,7 +422,8 @@ class TaskController:
             result = str(item.get("result") or "").strip()
             if not result:
                 return False, "completed 必须提供非空 result"
-            err = self._action_evidence_error(task)
+            err = (self._answer_content_error(task, result)
+                   or self._action_evidence_error(task))
             if err:
                 return False, err
             task["status"] = bd.STATUS_COMPLETED
@@ -438,6 +442,30 @@ class TaskController:
         self.accepted_this_pass = True
         self._persist()
         return True, "已更新任务白板。\n" + self.tool_message()
+
+    def _answer_content_error(self, task: dict, result: str) -> str:
+        """回答型任务的内容门禁：result 必须是真实交付内容，而非任务要求的复述。
+
+        弱模型常把「已完成+任务要求」写进 result，导致最终回答只有一句复述、
+        看不到任何答案；这里拒绝这类提交，迫使模型给出完整正文。
+        """
+        if task.get("expects") != bd.EXPECTS_ANSWER:
+            return ""
+        body = " ".join(str(result or "").split())
+        if not body:
+            return ""
+        for ref in (task.get("title") or "", task.get("instruction") or ""):
+            ref = " ".join(str(ref).split())
+            if not ref:
+                continue
+            if body == ref:
+                return ("回答型任务的 result 必须写交付给用户的完整答案，"
+                        "不能复述任务要求")
+            if len(body) <= len(ref) * 3 and difflib.SequenceMatcher(
+                    None, body, ref).ratio() >= 0.8:
+                return ("回答型任务的 result 只是复述任务要求，缺少实际答案；"
+                        "请先在正文给出完整答案，再把完整答案原文写入 result")
+        return ""
 
     def _action_evidence_error(self, task: dict) -> str:
         """动作任务完成前的真实写证据校验；返回错误串，通过返回空串。"""
