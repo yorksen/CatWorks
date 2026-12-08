@@ -710,7 +710,7 @@ function appendMsg(role, text, tools, msgId, attachments, extAttachments, reason
   } else {
     // AI 回复为非气泡全宽样式；工具记录也放入容器内，操作栏凭 order 始终沉底左对齐
     const toolsHtml = (tools && tools.length)
-      ? `<div class="msg-tools">调用工具：${tools.map(t => `<span class="tool-chip">${escapeHtml(t)}</span>`).join('')}</div>`
+      ? `<div class="msg-tools">调用工具：${tools.map(t => `<span class="tool-chip">${escapeHtml(TOOL_LABELS[t] || t)}</span>`).join('')}</div>`
       : '';
     // 深度思考过程：灰色小字可折叠块，仅当有内容时渲染
     const reasoningHtml = (role === 'ai' && reasoningContent)
@@ -866,7 +866,9 @@ const TOOL_LABELS = {
   merge_videos: '合并视频',
   // MTV / 音乐短片
   parse_lrc: '解析歌词',
-  prepare_mtv_segments: '生成 MTV 分段'
+  prepare_mtv_segments: '生成 MTV 分段',
+  // 任务模式
+  write_todos: '更新任务清单', ask_user: '向用户提问'
 };
 
 // 渲染工具结果元数据（改写问题 / 实体 / 关系图 / 召回&选用文档）
