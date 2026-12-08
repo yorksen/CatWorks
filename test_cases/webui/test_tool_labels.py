@@ -20,8 +20,9 @@ def _tool_labels():
 
 
 def _registered_tool_names():
-    """agent 实际会注册给大模型的全部工具名（含按配置动态构造的联网搜索）。"""
+    """agent 实际会注册给大模型的全部工具名（含任务模式工具与按配置动态构造的联网搜索）。"""
     names = {t.name for t in react_agent.TOOLS}
+    names |= {t.name for t in react_agent.TASK_TOOLS}  # 任务模式额外注册的工具
     names.add("tavily_search")  # 配置 Tavily Key 后才注册，但显示名应始终存在
     return names
 
@@ -30,6 +31,15 @@ def test_all_registered_tools_have_label():
     labels = _tool_labels()
     missing = sorted(n for n in _registered_tool_names() if n not in labels)
     assert not missing, f"以下工具缺少中文显示名：{missing}"
+
+
+def test_task_mode_tools_have_chinese_labels():
+    """任务模式页签里的工具也要中文名，不能裸露 write_todos / ask_user。"""
+    labels = _tool_labels()
+    assert labels.get("write_todos") == "更新任务清单"
+    assert labels.get("ask_user") == "向用户提问"
+    for name in ("write_todos", "ask_user"):
+        assert re.search(r"[\u4e00-\u9fff]", labels[name])
 
 
 def test_read_tools_have_distinct_labels():
