@@ -389,3 +389,39 @@ def test_deep_think_tooltip_reflects_current_level():
     assert "const levelText = DEEP_THINK_LABELS[currentDeepThink];" in fn
     assert ("btn.title = '深度思考：当前' + levelText + '（点击循环切换：关闭→低→高→最高）';"
             in fn)
+
+
+def test_enqueue_auto_switches_to_queue_view():
+    """新消息入队后，共享浮框自动切到等待发送页签（当前已是则不动）。"""
+    queue = _queue_js()
+    fn = queue.split("async function enqueuePayload", 1)[1].split("async function", 1)[0]
+    assert "window.taskBoardShowView('queue')" in fn
+    # 入队渲染后再切页签，保证列表已就绪
+    assert fn.index("render();") < fn.index("window.taskBoardShowView('queue')")
+    board = _task_board_js()
+    assert "window.taskBoardShowView = autoSwitch;" in board
+
+
+def test_restored_item_auto_switches_to_queue_view():
+    """取件途中被停止、消息写回队列后，同样自动切到等待发送页签。"""
+    queue = _queue_js()
+    # 第二个分支：take 取件完成后发现被取消，消息写回队列
+    seg = queue.split("if (item.cancelled) {", 2)[2].split("return;", 1)[0]
+    assert "let restored = false;" in seg
+    assert "if (restored" in seg
+    assert "window.taskBoardShowView('queue')" in seg
+
+
+def test_new_subtasks_auto_switch_to_task_view():
+    """新增子任务（新运行或同运行内任务数增加）时自动切到任务视图并展开浮框。"""
+    board = _task_board_js()
+    assert "function taskCount(run)" in board
+    assert "function tasksAdded(prevRun, nextRun)" in board
+    assert "return n > taskCount(prevRun);" in board
+    snap = board.split("if (ev.type === 'task_run_snapshot'", 1)[1].split("if (ev.type === 'done'", 1)[0]
+    assert "autoSwitch('tasks')" in snap
+    auto = board.split("function autoSwitch(view)", 1)[1].split("\n  }", 1)[0]
+    assert "if (activeView === view)" in auto       # 已是目标页签则保持不动
+    assert "activeView = view;" in auto
+    assert "userChosen = true;" in auto             # 防止默认规则把视图回跳
+    assert "expandPanel();" in auto                 # 折叠时展开，保证立即可见

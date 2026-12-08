@@ -255,6 +255,8 @@
     if (!j.ok) { toast(j.error || '加入队列失败', true); return false; }
     state(sid).items.push(Object.assign({}, j.item, {restored: false, inserting: false}));
     render();
+    // 新消息入队后，若共享浮框不在等待发送页签则自动切过去，保证用户立即看到
+    if (typeof window.taskBoardShowView === 'function') window.taskBoardShowView('queue');
     return true;
   }
 
@@ -339,6 +341,7 @@
       item.cancelled = false;
       item.inserting = false;
       removeLocal(sid, item.id);
+      let restored = false;
       try {
         const back = await postJson(`${API}/items`, {
           sid, text: j.text || '', options: j.options || {},
@@ -347,12 +350,17 @@
         if (back.ok) {
           state(sid).items.push(Object.assign({}, back.item,
             {restored: true, inserting: false}));
+          restored = true;
         }
         toast('已停止，消息保留在队列中');
       } catch (e) {
         toast('已停止，但消息写回队列失败', true);
       }
       render();
+      // 消息写回队列后，若浮框不在等待发送页签则自动切过去，保证用户看到条目
+      if (restored && typeof window.taskBoardShowView === 'function') {
+        window.taskBoardShowView('queue');
+      }
       return;
     }
     removeLocal(sid, item.id);
