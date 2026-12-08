@@ -21,6 +21,12 @@ _FPS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*fps")
 _AUDIO_CODEC_RE = re.compile(r"Audio:\s*([^,]+)")
 _SAMPLE_RATE_RE = re.compile(r"(\d+)\s*Hz")
 _CHANNEL_LAYOUT_RE = re.compile(r"\d+\s*Hz,\s*([^,]+)")
+# 视频流：编码名、像素格式（fourcc 之后、分辨率之前的 token）、时间基 tbn；
+# 用于判断多段 concat -c copy 是否兼容（采样率/声道/分辨率/帧率/像素格式/时间基任一不一致都会让
+# -c copy 静默产出在拼接处解码失败的损坏文件，必须主动检出后跳过重编码）。
+_VIDEO_CODEC_RE = re.compile(r"Video:\s*([a-zA-Z0-9_]+)")
+_PIX_FMT_RE = re.compile(r"0x[0-9a-fA-F]+\),\s*([a-zA-Z0-9_]+)")
+_TBN_RE = re.compile(r"(\d+)\s*tbn")
 
 # 常见声道布局 → 声道数；未知布局只显示名称，不猜数量
 _CHANNEL_COUNTS = {"mono": 1, "stereo": 2, "quad": 4, "5.1": 6, "7.1": 8}
@@ -157,6 +163,59 @@ def probe_audio_info(path):
     if info["duration"] is None:
         raise FFmpegError(f"无法读取音频信息：{_last_error_line(out)}")
     return info
+
+
+def probe_stream_signature(path):
+    """运行一次 ffmpeg -i，返回用于判断多段 concat -c copy 兼容性的流签名。
+
+    返回 (video_sig, audio_sig)：
+      - video_sig = (codec, width, height, fps, pix_fmt, tbn)，无视频流时为 None
+      - audio_sig = (codec, sample_rate, channels)，无音轨时为 None
+    各片段签名完全一致（含 None 对称，如全部无音轨）才允许走 -c copy 无损拼接；
+    任一字段不一致（最常见为音频采样率不同）都必须跳过重编码，否则 -c copy 会
+    静默产出在拼接处解码失败、播放卡住的损坏文件（如 AAC 44100Hz 与 32000Hz 混拼）。
+    解析不到的字段置 None：None 与具体值不等即视为不一致，保守走重编码。
+    探测失败（无视频流等）抛 FFmpegError，由调用方决定降级策略。
+    """
+    code, out = _run(["-i", str(path)], timeout=60)
+    stream_lines = [ln for ln in out.splitlines() if "Stream" in ln]
+    video_lines = [ln for ln in stream_lines if "Video:" in ln]
+    audio_lines = [ln for ln in stream_lines if "Audio:" in ln]
+
+    video_sig = None
+    if video_lines:
+        vln = video_lines[0]
+        cm = _VIDEO_CODEC_RE.search(vln)
+        rm = _RESOLUTION_RE.search(vln)
+        fm = _FPS_RE.search(vln)
+        pm = _PIX_FMT_RE.search(vln)
+        tm = _TBN_RE.search(vln)
+        video_sig = (
+            cm.group(1) if cm else None,
+            int(rm.group(1)) if rm else None,
+            int(rm.group(2)) if rm else None,
+            float(fm.group(1)) if fm else None,
+            pm.group(1) if pm else None,
+            int(tm.group(1)) if tm else None,
+        )
+    if video_sig is None:
+        raise FFmpegError(f"无法读取视频流信息：{_last_error_line(out)}")
+
+    audio_sig = None
+    if audio_lines:
+        aln = audio_lines[0]
+        cm = _AUDIO_CODEC_RE.search(aln)
+        codec = re.sub(r"\s*\(.*", "", cm.group(1)).strip() if cm else None
+        sm = _SAMPLE_RATE_RE.search(aln)
+        lm = _CHANNEL_LAYOUT_RE.search(aln)
+        channels = (_CHANNEL_COUNTS.get(lm.group(1).strip().split("(")[0])
+                    if lm else None)
+        audio_sig = (
+            codec,
+            int(sm.group(1)) if sm else None,
+            channels,
+        )
+    return video_sig, audio_sig
 
 
 def probe_duration(path):
@@ -471,33 +530,53 @@ def replace_audio(src, audio_src, out_path):
 
 
 def merge_videos(paths, out_path):
-    """按给定顺序合并视频；优先无损 copy，失败自动降级重编码。
+    """按给定顺序合并视频；流参数完全一致时 -c copy 无损拼接，否则统一重编码。
 
+    合并前先用 probe_stream_signature 比对各片段的视频/音频流参数：只有全部一致
+    （含无音轨对称，如所有片段都没有音轨）才走 -c copy。采样率、声道、分辨率、
+    帧率、像素格式、时间基任一不一致时，-c copy 虽可能退出码为 0，却会在拼接处
+    留下解码失败的损坏流，导致播放器在拼接点卡住（如 AAC 44100Hz 与 32000Hz 混
+    拼），因此必须主动跳过重编码；copy 尝试本身失败时同样降级重编码。重编码强制
+    统一音频为 AAC 44100Hz 立体声，保证拼接处参数连续、成片可正常播放。
     返回 True 表示发生了重编码；失败抛 FFmpegError（不留半成品）。
     """
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # 探测所有片段的流签名，判断能否安全 -c copy；任一探测失败就保守走重编码，
+    # 由 ffmpeg 在重编码阶段给出最终的可读错误
+    can_copy = False
+    try:
+        sigs = [probe_stream_signature(p) for p in paths]
+        can_copy = len(sigs) > 1 and all(s == sigs[0] for s in sigs)
+    except FFmpegError:
+        can_copy = False
+
     with tempfile.TemporaryDirectory(prefix="mediaops_merge_") as tmp:
         list_file = Path(tmp) / "concat.txt"
         _write_concat_list(paths, list_file)
         base = ["-y", "-f", "concat", "-safe", "0", "-i", str(list_file)]
-        code, out = _run(base + ["-c", "copy", str(out_path)], timeout=1800)
-        if code == 0 and out_path.is_file():
-            return False
-        try:
-            out_path.unlink()
-        except OSError:
-            pass
-        # 流参数不一致时 copy 会失败：改为统一重编码，保证至少能产出成片
+        copy_out = ""
+        if can_copy:
+            code, copy_out = _run(base + ["-c", "copy", str(out_path)], timeout=1800)
+            if code == 0 and out_path.is_file():
+                return False
+            try:
+                out_path.unlink()
+            except OSError:
+                pass
+        # 统一重编码：视频 libx264 yuv420p，音频强制 AAC 44100Hz 立体声，
+        # 消除各片段参数差异，保证拼接处解码连续、成片可正常播放
         code2, out2 = _run(
             base + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                    "-c:a", "aac", "-pix_fmt", "yuv420p", str(out_path)],
+                    "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)],
             timeout=3600)
         if code2 != 0 or not out_path.is_file():
             try:
                 out_path.unlink()
             except OSError:
                 pass
-            detail = _last_error_line(out2) if code2 != 0 else _last_error_line(out)
+            detail = _last_error_line(out2) if code2 != 0 else _last_error_line(copy_out)
             raise FFmpegError(f"视频合并失败：{detail}")
         return True

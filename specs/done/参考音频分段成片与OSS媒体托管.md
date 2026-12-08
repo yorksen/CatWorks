@@ -161,7 +161,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 
 - `sources`：视频引用列表（≥2 个），每项为会话临时视频 key（`videos/…mp4`）或资产相对路径，**允许两种来源混合**；逐个按现有两级根解析，任一不可读/非 mp4 → 「错误：」开头并列出失败项，不产生输出。
 - 合并顺序：内部仍按 §3.5 自然排序重排（**不信任传入顺序**，作为兜底）；返回正文列出实际合并顺序供核对；若传入顺序与排序结果不同，注明「已按编号重排」。
-- 合并实现：ffmpeg concat demuxer，优先 `-c copy` 无损拼接；任一源流参数不一致导致 copy 失败时自动降级重编码（H.264 + AAC），返回正文注明「已重编码」。
+- 合并实现：ffmpeg concat demuxer。合并前先用 `probe_stream_signature` 探测每段的视频（编码/分辨率/帧率/像素格式/时间基）与音频（编码/采样率/声道，含是否有音轨）流参数；**仅当所有片段签名完全一致**（含无音轨对称，如全部片段都没有音轨）时才走 `-c copy` 无损拼接。采样率、声道、分辨率、帧率、像素格式、时间基任一不一致，或有无音轨不对称时，`-c copy` 虽可能退出码为 0，却会在拼接处留下解码失败的损坏流（如 AAC 44100Hz 与 32000Hz 混拼，播放器在拼接点卡住），因此必须**主动跳过重编码**，不得依赖 copy 失败才降级；copy 尝试自身失败时同样降级重编码。重编码统一为 H.264 + AAC，并强制音频 44100Hz 立体声，保证拼接处参数连续、成片可正常播放；返回正文注明「已重编码」。
 - 输出位置：默认写会话临时目录 `SessionFiles/<sid>/videos/合并-<YYYYMMDD-HHmmss>.mp4`，storage=temp；`path` 非空（用户直接或间接要求落盘）写资产目录，规则与 `generate_video` 落盘一致（目录自动命名、同名避让、`file_ops` 刷新）。已生成的临时合并结果事后要求落盘时复用 `save_video_to_assets`。
 - 源文件不因合并被删除；合并失败不留半成品。
 
@@ -366,7 +366,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - [x] AC-25 `generate_video` 传 `name="舞剑_seg_001"` 时产物主名即为该值（临时与资产模式均生效）；非法字符清洗、超长截断、同名避让；缺省时现有时间戳命名不变。
 - [x] AC-26 自然排序：`seg_2` 排在 `seg_010` 前；无数字文件按字典序；排序只看文件名不看目录。
 - [x] AC-27 `merge_videos` 混合来源（临时 key + 资产路径）乱序传入 ≥2 个 mp4：按自然排序合并，返回正文列出实际顺序；默认写 `SessionFiles/<sid>/videos/合并-<时间戳>.mp4`（storage=temp），资产目录无新增。
-- [x] AC-28 源参数一致时 `-c copy` 无损合并；参数不一致自动重编码并在正文注明「已重编码」；合并结果可正常播放、时长为各段之和（ffmpeg mock 验证 concat 输入顺序与输出参数）。
+- [x] AC-28 源参数一致时 `-c copy` 无损合并；参数不一致（含 `-c copy` 会静默放行的音频采样率/声道差异、有无音轨不对称等）必须在合并前主动检出并重编码，**不得依赖 copy 失败才降级**；重编码统一音频为 44100Hz 立体声；合并结果可正常播放、时长为各段之和（ffmpeg mock 验证 concat 输入顺序、输出参数，以及采样率不一致时跳过重编码）。
 - [x] AC-29 `merge_videos` 传 `path` 落盘资产并刷新资产树；少于 2 个源、任一源不可读/非 mp4 → 「错误：」开头列出失败项，不产生输出；源文件合并后保留。
 - [x] AC-30 临时合并结果事后落盘可复用 `save_video_to_assets`。
 
@@ -384,6 +384,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - [x] AC-36 `sort_media` 对乱序传入的音频/视频混合列表返回按编号升序的清单（`seg_2` 在 `seg_010` 前），正文可被 LLM 直接照抄；传入顺序已正确时不标注「已重排」，乱序时标注。
 - [x] AC-37 `sort_media` 任一项不可读/后缀非音频视频 → 「错误：」开头列出失败项，不返回顺序；工具不移动/复制/删除任何文件（mock 断言无写操作）。
 - [x] AC-38 音乐类视频要求原音轨一致时，每段生成后逐段调用 `replace_video_audio` 写回同号 `seg_NNN` 原音频；全部替换成功后只对替换结果 `sort_media` → `merge_videos`，不混入生成版本。替换直接读取本地会话文件、不经过 OSS，未替换成功不得声称声音已与原音频一致。
+- [x] AC-39 `merge_videos` 合并前用 `probe_stream_signature` 比对每段视频（编码/分辨率/帧率/像素格式/时间基）与音频（编码/采样率/声道，含是否有音轨）流签名，仅全部一致才走 `-c copy`；当片段间存在 `-c copy` 会静默放行但破坏播放的差异（典型：音频采样率不同，如一段 44100Hz、一段 32000Hz，或声道数/有无音轨不一致）时，必须跳过重编码，且重编码强制 AAC 44100Hz 立体声；产物在拼接处不得出现解码错误（`ffmpeg -v error` 解码 0 错误），内置播放器可顺畅播过拼接点。回归覆盖：采样率不一致不触发 copy、全片段无音轨仍允许 copy、copy 失败降级重编码、copy 与重编码全失败抛错且不留半成品。
 
 ## 三、涉及文件
 
@@ -392,6 +393,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - `sources/mediaops/__init__.py`、`sources/mediaops/ffmpeg.py`（时长/规格探测 `probe_duration` / `probe_video_info` + 两条截取原语：`clip_media` 流复制（音频）与 `clip_video` 视频轨重编码（音频优先 copy、失败降级 aac，帧级精确）+ `extract_audio` 视频转音频（丢视频轨，按输出后缀选编码）+ 首尾帧与 `at_seconds` / `frame_index` 提取 + concat demuxer 合并）、`sources/mediaops/naming.py`（自然排序）、`sources/mediaops/resolve.py`（媒体引用解析）、`sources/mediaops/tools.py`（`split_audio` 等长切分 → 循环调 `ffmpeg.clip_media`、`clip_audio` / `clip_video` 两个截取 @tool、`extract_video_audio`（从视频提取音频）、`extract_video_frames`（which 支持 `first|last|both|at:<秒>|frame:<N>`，返回正文含视频时长，越界校验）、`get_video_info`、`sort_media`、`merge_videos`）
 - `sources/osshost/__init__.py`、`sources/osshost/client.py`（连接测试/创建、上传、删除）
 - `test_cases/mediaops/test_mediaops_tools.py`（编号/切分/排序/合并/提帧/配置归一）
+- `test_cases/mediaops/test_ffmpeg.py`（`probe_stream_signature` 流签名解析 + `merge_videos` 流参数预检路由：采样率/声道/有无音轨不一致跳过重编码、copy 失败降级、全失败抛错不留半成品、全片段无音轨仍允许 copy）
 - `test_cases/osshost/test_oss_client.py`（配置归一、缺项、签名 URL）
 - `test_cases/video/test_video_local_audio.py`（本地音频 OSS 即传即删、name 命名）
 
@@ -407,6 +409,7 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - `requirements.txt`（`imageio-ffmpeg`、`oss2`）、打包脚本（收集 imageio-ffmpeg 二进制）
 - `test_cases/video/test_video_local_audio.py`、`test_cases/webui/test_session_files.py`（切片联动删除）、`test_cases/agents/test_retrieval_mode_binding.py`
 - `specs/done/视频生成.md`（追加 `name` 参数与本地音频/合并入口说明）
+- `sources/mediaops/ffmpeg.py`（`merge_videos` 合并前用 `probe_stream_signature` 预检各段视频/音频流参数；采样率/声道/有无音轨/分辨率/帧率/像素格式/时间基任一不一致时主动跳过重编码并强制 AAC 44100Hz 立体声，避免 `-c copy` 静默产出拼接处解码失败、播放卡住的损坏文件）
 
 ## 四、设计决策（请评审确认）
 
