@@ -311,8 +311,8 @@ def test_default_ref2v_without_audio_still_works(env):
     assert calls[0]["audios"] == []
 
 
-def test_default_mtv_ref2v_without_audio_does_not_switch_template(env, monkeypatch):
-    """默认模板就是 MTV 时，无音频应直接报错，不得擅自切换到其他模板。"""
+def test_default_mtv_ref2v_without_audio_no_errors(env, monkeypatch):
+    """默认模板是 MTV 时，不传音频也应正常提交（MTV 模板已允许无音频）。"""
     from sources.core import app_core
 
     tools, _ctx, calls, _a, _sf = env
@@ -321,8 +321,9 @@ def test_default_mtv_ref2v_without_audio_does_not_switch_template(env, monkeypat
     monkeypatch.setattr(app_core, "get_video_config", lambda: cfg)
     out = tools.generate_video_references.invoke({
         "prompt": "间奏 B-roll", "references": ["a.png"], "duration": 9})
-    assert "必须传入参考音频" in out
-    assert not calls
+    assert "必须" not in out
+    assert len(calls) == 1
+    assert calls[0]["audios"] == []
 
 
 # ---------- MTV 模板 graph 结构（AddGuide + 音轨直通） ----------
@@ -359,8 +360,7 @@ def patch_transport(monkeypatch):
 
 def test_mtv_template_graph_has_addguide_and_passthrough(patch_transport):
     tpl = _builtin("minimax_h3_video_mtv_ref2v")
-    # 模板元数据声明必填 + 锁定
-    assert tpl["audio"].get("required") is True
+    # MTV 模板保留 lock 语义标记（音轨直通能力），但不再强制 required
     assert tpl["audio"].get("lock") is True
     assert tpl["audio"].get("max") == 1
 
@@ -377,15 +377,38 @@ def test_mtv_template_graph_has_addguide_and_passthrough(patch_transport):
     assert graph["126"]["inputs"]["conditioning"] == ["201", 0]
     # CreateVideo 音轨直通输入音频（不再走 VAEDecodeAudio）
     assert graph["130"]["inputs"]["audio"] == ["200", 0]
+
+
+def test_mtv_template_without_audio_disconnects_loadaudio(patch_transport):
+    """MTV 模板不传音频时，所有指向 LoadAudio 的连线应被断开。"""
+    tpl = _builtin("minimax_h3_video_mtv_ref2v")
+    comfy_client.generate_video(
+        "唱歌", base_url="http://127.0.0.1:8188", template=tpl,
+        references=["C:/tmp/a.png"], duration=5,
+        resolution="480P", ratio="16:9", sid="s1")
+    graph = patch_transport["graph"]
+    # AddGuide 的 audio 输入应已被移除
+    assert graph["201"]["class_type"] == "MiniMaxH3AddGuide"
+    assert "audio" not in graph["201"]["inputs"]
+    # CreateVideo 的 audio 输入应已被移除
+    assert "audio" not in graph["130"]["inputs"]
+    # MiniMaxH3ReferenceToVideo 的 ref_audios.ref_audio_0 槽位应被移除
+    assert not any(str(k).startswith("ref_audios.ref_audio_")
+                   for k in graph["136"]["inputs"])
+    # LoadAudio (200) 应被 _prune_graph 剪掉（已无人连入）
+    assert "200" not in graph
     assert "121" not in graph  # VAEDecodeAudio 已删除
     # 无未替换占位符
     assert "{{" not in json.dumps(graph, ensure_ascii=False)
 
 
-def test_mtv_template_client_rejects_missing_audio(patch_transport):
-    """comfy_client 层兜底：必填音频模板未传音频直接抛错。"""
+def test_mtv_template_client_allows_missing_audio(patch_transport):
+    """comfy_client 层：MTV 模板不再强制要求音频，不传也能正常生成。"""
     tpl = _builtin("minimax_h3_video_mtv_ref2v")
-    with pytest.raises(comfy_client.VideoComfyError):
-        comfy_client.generate_video(
-            "唱歌", base_url="http://127.0.0.1:8188", template=tpl,
-            references=["C:/tmp/a.png"], duration=5, sid="s1")
+    # 不传音频，graph 中 LoadAudio 相关连线应被断开，不抛错
+    comfy_client.generate_video(
+        "唱歌", base_url="http://127.0.0.1:8188", template=tpl,
+        references=["C:/tmp/a.png"], duration=5,
+        resolution="480P", ratio="16:9", sid="s1")
+    graph = patch_transport["graph"]
+    assert "200" not in graph  # LoadAudio 已被剪枝

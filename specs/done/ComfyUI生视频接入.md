@@ -91,6 +91,8 @@
   - 模板为 ref2v 时，若提示词中完全没有 `<Picture` 或 `<Audio` 标签，自动在提示词前追加 `<Picture 1> ... <Picture N> <Audio 1> ... <Audio M>`。
   - 若提示词已包含任意参考标签，则不自动追加，完全按用户写法执行。
 - 参考音频只做条件引导，不替换输出音轨；不以「复用原音频」为验收目标。
+  - 模板 metadata 可声明 `audio.required` 强制音频、`audio.lock` 标记音轨直通语义；内置 MTV 模板（`minimax_h3_video_mtv_ref2v`）保留 `lock: true` 语义标记以标识「音轨直通 + AddGuide 口型锚定」能力，但不再强制 `required: true`，允许不传音频。
+  - 运行时无音频时，后端自动断开 graph 中所有指向 LoadAudio 节点的连线（包含 conditioning 节点的 `ref_audios.ref_audio_*` 槽位、AddGuide 的 audio/audio_vae 输入、CreateVideo 的 audio 输入），由 `_prune_graph` 后续剪掉孤立的 LoadAudio / 音频 VAE 等节点，保证 ComfyUI 节点输入类型校验通过。
 
 ### 3.5 统一参数与能力校验
 
@@ -210,6 +212,7 @@
     "input_prefix": "ref_audios.ref_audio_",
     "index_base": 0,
     "audio_vae_node": "<VAELoader节点ID>",
+    "lock": true,
     "branch": { "load": "<LoadAudio节点ID>", "chain": [] }
   },
   "graph": {}
