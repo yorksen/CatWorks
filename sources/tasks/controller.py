@@ -582,6 +582,16 @@ class TaskController:
         self._persist()
         return self.board["status"]
 
+    def interrupt_orphan(self):
+        """进程退出/生成器异常关闭的兜底：running → stopped 并落盘。
+
+        只在运行仍为 running 时生效；waiting_for_user 与已终态运行不动，
+        避免把合法的「等待用户」暂停态误收尾。供 _stream_task_run 的 finally 调用。
+        """
+        if self.board.get("status") == bd.RUN_RUNNING:
+            bd.interrupt_board(self.board)
+            self._persist()
+
     def final_answer(self) -> str:
         return bd.build_final_answer(self.board)
 

@@ -193,3 +193,75 @@ def test_validate_rejects_multiple_in_progress():
     b["tasks"][1]["status"] = bd.STATUS_IN_PROGRESS
     with pytest.raises(bd.BoardError):
         bd.validate_board(b)
+
+
+def test_interrupt_board_only_acts_on_running():
+    b = bd.create_board("r1", None, "请求", _mk_tasks())
+    b["tasks"][0]["status"] = bd.STATUS_IN_PROGRESS
+    b["current_step_id"] = "s1"
+    assert b["status"] == bd.RUN_RUNNING
+
+    # running：打断为 stopped，当前任务标记 failed，清除 current_step_id
+    assert bd.interrupt_board(b) is True
+    assert b["status"] == bd.RUN_STOPPED
+    assert b["current_step_id"] is None
+    assert b["tasks"][0]["status"] == bd.STATUS_FAILED
+    assert "中断" in b["tasks"][0]["error"]
+    bd.validate_board(b)
+
+    # 已终态：不再变更
+    assert bd.interrupt_board(b) is False
+    assert b["tasks"][0]["status"] == bd.STATUS_FAILED
+
+    # waiting_for_user（合法等待用户）：不动
+    w = bd.create_board("r2", None, "请求", _mk_tasks())
+    w["status"] = bd.RUN_WAITING_FOR_USER
+    w["tasks"][0]["status"] = bd.STATUS_IN_PROGRESS
+    w["current_step_id"] = "s1"
+    assert bd.interrupt_board(w) is False
+    assert w["status"] == bd.RUN_WAITING_FOR_USER
+    assert w["tasks"][0]["status"] == bd.STATUS_IN_PROGRESS
+
+
+def test_reconcile_orphaned_runs_sweeps_only_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
+
+    def write(sid, rid, status, inprog=False):
+        b = bd.create_board(rid, sid, "请求", _mk_tasks())
+        b["status"] = status
+        if inprog:
+            b["tasks"][0]["status"] = bd.STATUS_IN_PROGRESS
+            b["current_step_id"] = "s1"
+        bd.save_board(b, sid)
+
+    write("sA", "r_stale", bd.RUN_RUNNING, inprog=True)
+    write("sA", "r_done", bd.RUN_COMPLETED)
+    write("sA", "r_wait", bd.RUN_WAITING_FOR_USER, inprog=True)
+    write("sB", "r_stale2", bd.RUN_RUNNING, inprog=True)
+
+    fixed = bd.reconcile_orphaned_runs()
+    fixed_set = set(fixed)
+    assert ("sA", "r_stale") in fixed_set
+    assert ("sB", "r_stale2") in fixed_set
+    assert ("sA", "r_done") not in fixed_set
+    assert ("sA", "r_wait") not in fixed_set
+
+    # 残留 running 已落终态，不再是活跃运行；活跃的只剩合法等待的 r_wait
+    active_a = bd.find_active_run("sA")
+    assert active_a is not None and active_a["run_id"] == "r_wait"
+    stale = bd.load_board("sA", "r_stale")
+    assert stale["status"] == bd.RUN_STOPPED
+    assert stale["tasks"][0]["status"] == bd.STATUS_FAILED
+
+    # waiting 未被误改
+    waiting = bd.load_board("sA", "r_wait")
+    assert waiting["status"] == bd.RUN_WAITING_FOR_USER
+    assert waiting["tasks"][0]["status"] == bd.STATUS_IN_PROGRESS
+
+    # 损坏/半写入文件被跳过，不抛异常
+    bad_path = bd.board_path("sC", "r_bad")
+    bad_path.parent.mkdir(parents=True)
+    bad_path.write_text("{not valid json", encoding="utf-8")
+    fixed2 = bd.reconcile_orphaned_runs()
+    assert ("sC", "r_bad") not in set(fixed2)
+
