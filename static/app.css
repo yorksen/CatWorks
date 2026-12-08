@@ -1175,13 +1175,18 @@
   .doc-preview-pane mark.find-hit, .chat-list mark.find-hit { color: inherit; }
 
   /* ===== 任务确认问题与审批模式 ===== */
+  /* 审批方式胶囊：无边框、默认透明背景（融入输入面板），图标跟随当前选项（手动=手型，自动=盾牌） */
   .approval-mode-btn { flex: 0 1 auto; min-width: 0; justify-content: flex-start;
+                       border: none; background: transparent; padding: 0 11px;
                        font-family: inherit; outline: none; gap: 6px; }
+  .approval-mode-btn .tool-icon .ic-ai { display: none; }
+  .approval-mode-btn.mode-ai .tool-icon .ic-manual { display: none; }
+  .approval-mode-btn.mode-ai .tool-icon .ic-ai { display: block; }
   .approval-mode-btn .tool-label { flex: 0 1 auto; text-align: left; max-width: 150px; }
   .approval-mode-btn .tool-caret { flex: none; display: inline-flex; align-items: center;
                                    opacity: .55; transition: transform .15s, opacity .15s; }
   .approval-mode-btn .tool-caret svg { width: 12px; height: 12px; display: block; }
-  .approval-mode-btn.open { border-color: #aab4d4; background: #eef1ff; }
+  .approval-mode-btn.open { background: #eef1ff; }
   .approval-mode-btn.open .tool-caret { transform: rotate(180deg); opacity: .85; }
 
   /* 审批方式弹出菜单：手动审批 / 自动审批（字体、图标、间距对齐左侧＋号弹出菜单） */

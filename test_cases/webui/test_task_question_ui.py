@@ -12,6 +12,7 @@ def test_approval_capsule_in_input_row():
     assert 'id="approvalModeBtn"' in html
     capsule = html.split('id="approvalModeBtn"', 1)[1].split("</button>", 1)[0]
     assert "手动审批" in capsule
+    assert "ic-manual" in capsule and "ic-ai" in capsule
     assert "tool-label" in capsule and "tool-caret" in capsule
     assert 'aria-haspopup="menu"' in capsule
     # 审批胶囊位于联网搜索之前
@@ -58,6 +59,19 @@ def test_approval_menu_typography_matches_plus_menu():
     assert "width: 14px" in icon and "height: 14px" in icon
     core = _read("app-core.js")
     assert "wrap.clientWidth - 244" in core
+
+
+def test_approval_capsule_borderless_and_mode_icon():
+    """胶囊无边框、默认透明背景，图标随当前审批方式切换：手动=手型，自动=盾牌。"""
+    css = _read("app.css")
+    btn = css.split(".approval-mode-btn {", 1)[1].split("}", 1)[0]
+    assert "border: none" in btn
+    assert "background: transparent" in btn
+    assert ".approval-mode-btn .tool-icon .ic-ai { display: none; }" in css
+    assert ".approval-mode-btn.mode-ai .tool-icon .ic-manual { display: none; }" in css
+    assert ".approval-mode-btn.mode-ai .tool-icon .ic-ai { display: block; }" in css
+    core = _read("app-core.js")
+    assert "btn.classList.toggle('mode-ai', currentApprovalMode === 'ai')" in core
 
 
 def test_question_card_render_and_answer_flow():

@@ -322,6 +322,8 @@ function updateApprovalModeBtn() {
   if (btn) {
     const label = btn.querySelector('.tool-label');
     if (label) label.textContent = APPROVAL_LABELS[currentApprovalMode];
+    // 胶囊图标跟随当前审批方式：手动审批=手型，自动审批=盾牌
+    btn.classList.toggle('mode-ai', currentApprovalMode === 'ai');
     btn.title = currentApprovalMode === 'ai'
       ? '审批方式：自动审批（普通问题由 AI 代答；安全/资金/隐私等关键问题仍会等待你确认）'
       : '审批方式：手动审批（任务中的确认问题等待你选择）';
