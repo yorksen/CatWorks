@@ -71,6 +71,20 @@ def test_narrow_container_collapses_to_icon_buttons():
     assert ".web-toggle .tool-label { max-width: 0; opacity: 0; }" in css
 
 
+def test_approval_pill_collapses_to_icon_in_narrow_container():
+    """审批方式胶囊在 ≤360px 时同样退化为纯图标圆钮：文案淡出、下拉箭头隐藏。"""
+    css = _css()
+    # 审批按钮的窄态覆盖必须写在其基准规则之后（同优先级靠源码顺序生效），
+    # 用 open 规则之后的片段断言，确保没有被后面的基准规则覆盖回去
+    tail = css.split(".approval-mode-btn.open .tool-caret", 1)[1]
+    assert "@container (max-width: 360px)" in tail
+    assert (".approval-mode-btn { flex: none; gap: 0; padding: 0 7px; "
+            "justify-content: center; }") in tail
+    assert ".approval-mode-btn .tool-label { max-width: 0; opacity: 0; }" in tail
+    # 不隐藏箭头的话，图标＋箭头仍会比其他圆钮宽
+    assert ".approval-mode-btn .tool-caret { display: none; }" in tail
+
+
 def test_extreme_narrow_hides_pills():
     """输入列 ≤220px 时收起三个胶囊，只留＋与发送，防止按钮外溢。"""
     css = _css()

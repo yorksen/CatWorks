@@ -1189,6 +1189,15 @@
   .approval-mode-btn.open { background: #eef1ff; }
   .approval-mode-btn.open .tool-caret { transform: rotate(180deg); opacity: .85; }
 
+  /* 窄容器（≤360px）：审批方式胶囊与其他胶囊一致退化为纯图标圆钮。
+     该按钮的文案/内边距基准规则写在上面且同优先级，窄态覆盖必须位于其后才能生效；
+     下拉箭头一并隐藏，否则「图标＋箭头」仍会让它比其他圆钮宽出一截 */
+  @container (max-width: 360px) {
+    .approval-mode-btn { flex: none; gap: 0; padding: 0 7px; justify-content: center; }
+    .approval-mode-btn .tool-label { max-width: 0; opacity: 0; }
+    .approval-mode-btn .tool-caret { display: none; }
+  }
+
   /* 审批方式弹出菜单：手动审批 / 自动审批（字体、图标、间距对齐左侧＋号弹出菜单） */
   .approval-menu { position: absolute; left: 10px; bottom: 50px; z-index: 7;
                    width: 232px; max-width: calc(100vw - 32px); box-sizing: border-box;
