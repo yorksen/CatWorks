@@ -113,6 +113,87 @@ def test_ref2v_without_audio_removes_audio_slot(patch_transport):
     assert "200" not in graph
 
 
+def test_t2v_silent_strips_audio_track(patch_transport):
+    """silent=true：t2v 的 CreateVideo 不再接任何音频，成片完全无音轨。"""
+    tpl = _builtin("minimax_h3_video_t2v")
+    result = comfy_client.generate_video(
+        "无声空镜", base_url="http://127.0.0.1:8188", template=tpl,
+        duration=5, silent=True, sid="s1")
+    graph = patch_transport["graph"]
+    assert "audio" not in graph["105:91"]["inputs"]
+    assert result["silent"] is True
+
+
+def test_fl2v_silent_strips_audio_track(patch_transport):
+    """silent=true：fl2v 同样移除 CreateVideo 音频输入。"""
+    tpl = _builtin("minimax_h3_video_fl2v")
+    comfy_client.generate_video(
+        "无声首帧", base_url="http://127.0.0.1:8188", template=tpl,
+        first_frame="C:/tmp/a.png", duration=5, silent=True, sid="s1")
+    graph = patch_transport["graph"]
+    assert "audio" not in graph["105:91"]["inputs"]
+
+
+def test_silent_works_for_user_converted_template(patch_transport):
+    """用户上传/转换的模板：合成节点换成 VideoCombine 系并带自定义音轨输入，静音同样生效。"""
+    user_tpl = json.loads(json.dumps(_builtin("minimax_h3_video_t2v")))
+    user_tpl["id"] = "user_custom_t2v"
+    node = user_tpl["graph"]["105:91"]
+    node["class_type"] = "MyVideoCombineExtended"
+    node["inputs"]["audio_input"] = node["inputs"].pop("audio")
+    comfy_client.generate_video(
+        "x", base_url="http://127.0.0.1:8188", template=user_tpl,
+        duration=5, silent=True, sid="s1")
+    graph = patch_transport["graph"]
+    assert "audio_input" not in graph["105:91"]["inputs"]
+
+
+def test_ref2v_silent_strips_audio_track(patch_transport):
+    """silent=true：ref2v 的 CreateVideo 不接模型生成音频，成片完全无音轨。"""
+    tpl = _builtin("minimax_h3_video_ref2v")
+    comfy_client.generate_video(
+        "无声参考图", base_url="http://127.0.0.1:8188", template=tpl,
+        references=["C:/tmp/a.png"], duration=5, silent=True, sid="s1")
+    graph = patch_transport["graph"]
+    assert "audio" not in graph["130"]["inputs"]
+
+
+def test_silent_with_audio_raises(patch_transport):
+    """silent=true 与参考音频互斥，同时传入直接报错不提交。"""
+    tpl = _builtin("minimax_h3_video_ref2v")
+    with pytest.raises(comfy_client.VideoComfyError):
+        comfy_client.generate_video(
+            "x", base_url="http://x", template=tpl,
+            references=["C:/tmp/a.png"], audios=["C:/tmp/a.wav"],
+            duration=5, silent=True)
+
+
+def test_strip_audio_track_covers_other_video_combine_nodes():
+    """静音裁剪覆盖 CreateVideo 之外的用户模板合成/保存节点。"""
+    graph = {
+        "1": {"class_type": "CreateVideo",
+              "inputs": {"images": ["2", 0], "audio": ["9", 0]}},
+        "2": {"class_type": "VHS_VideoCombine",
+              "inputs": {"images": ["1", 0], "audio": ["9", 0]}},
+        "3": {"class_type": "SaveWEBM",
+              "inputs": {"images": ["1", 0], "audio": ["9", 0]}},
+        "4": {"class_type": "MyVideoCombineExtended",
+              "inputs": {"images": ["1", 0], "audio_input": ["9", 0]}},
+        "5": {"class_type": "SaveMyVideo",
+              "inputs": {"video": ["1", 0], "audio": ["9", 0]}},
+        "6": {"class_type": "SaveAudio",
+              "inputs": {"audio": ["9", 0]}},
+        "9": {"class_type": "LoadAudio", "inputs": {"audio": "a.wav"}},
+    }
+    comfy_client._strip_audio_track(graph)
+    for nid in ("1", "2", "3", "5"):
+        assert "audio" not in graph[nid]["inputs"], nid
+    assert "audio_input" not in graph["4"]["inputs"]
+    # 纯音频保存节点不受影响
+    assert graph["6"]["inputs"]["audio"] == ["9", 0]
+    assert graph["9"]["inputs"]["audio"] == "a.wav"
+
+
 def test_requires_reference_images_and_rejects_too_many(patch_transport):
     tpl = _builtin("minimax_h3_video_ref2v")
     with pytest.raises(comfy_client.VideoComfyError):

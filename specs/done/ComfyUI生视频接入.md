@@ -92,9 +92,10 @@
   - 若提示词已包含任意参考标签，则不自动追加，完全按用户写法执行。
 - 参考音频只做条件引导，不替换输出音轨；不以「复用原音频」为验收目标。
   - 模板 metadata 可声明 `audio.required` 强制音频、`audio.lock` 标记音轨直通语义；内置 MTV 模板（`minimax_h3_video_mtv_ref2v`）保留 `lock: true` 语义标记以标识「音轨直通 + AddGuide 口型锚定」能力，但不再强制 `required: true`，允许不传音频。
-  - **MTV 模板音频链**：模板默认 CreateVideo.audio 接 `VAEDecodeAudio(121)`（接采样器输出，模型原生生成环境音/音效），不再硬接 LoadAudio(200) 直通。运行时根据是否传音频动态改写：
+  - **MTV 模板音频链**：模板默认 CreateVideo.audio 接 `VAEDecodeAudio(121)`（接采样器输出，模型原生生成环境音/音效），不再硬接 LoadAudio(200) 直通。运行时根据是否传音频与 `silent` 开关动态改写：
     - **有音频时**：代码把 CreateVideo.audio 改接 LoadAudio（直通用户音频，覆盖模型生成），同时 AddGuide / ReferenceToVideo 的音频条件引导链正常注入；
-    - **无音频时**：只断开**条件引导链**（AddGuide.audio / AddGuide.audio_vae / ReferenceToVideo.ref_audios.ref_audio_*），CreateVideo.audio 保持模板默认接 VAEDecodeAudio，让模型按提示词原生生成环境音（如海浪声、风声、城市白噪音等）。提示词中的 `overall_soundscape` 段可用来引导模型生成什么环境音。
+    - **无音频且未传 `silent` 时**：只断开**条件引导链**（AddGuide.audio / AddGuide.audio_vae / ReferenceToVideo.ref_audios.ref_audio_*），CreateVideo.audio 保持模板默认接 VAEDecodeAudio，让模型按提示词原生生成环境音（如海浪声、风声、城市白噪音等）。提示词中的 `overall_soundscape` 段可用来引导模型生成什么环境音。
+    - **`silent=true` 时**：移除 CreateVideo.audio 输入（t2v / fl2v / ref2v 三种任务统一处理），成片完全无音轨——既不会直通参考音频，也不会走 VAEDecodeAudio 的模型生音轨；孤立的音频解码 / 加载节点随后被 `_prune_graph` 清理。`silent=true` 与参考音频同时出现时直接报错「静音模式不能同时传入参考音频」，不提交工作流。
   - 若同时无音频 **且** 无首帧衔接（`first_guide_image` 未传），AddGuide 节点的 image / audio 两个锚定输入会同时为空，而 AddGuide 自身要求至少有一个锚定（ComfyUI 报 "needs an image or an audio to anchor"）。后端此时自动旁路 AddGuide：把 BasicGuider 的 conditioning 输入改写为直接接 ReferenceToVideo 的 cond 输出（跳过 AddGuide），然后从 graph 中删除 AddGuide，后续 `_prune_graph` 清理所有孤立节点。
 
 ### 3.5 统一参数与能力校验
@@ -400,6 +401,7 @@
 - **AC-39** 视频模板转换栏目支持 `t2v / fl2v / ref2v` 任务类型，上传 ComfyUI(API) JSON 后能推断任务并生成 `media=video`、任务正确的可下载草稿；非法 JSON、UI 格式、缺失关键节点时返回中文错误。
 - **AC-40** 视频转换草稿中的 `limits` 缺失项以「待用户填写」标记，补全前导入被拒绝；视频与图片的待转换缓存互相隔离，清空 / 重新上传只影响当前媒体。
 - **AC-41** 新增与修改的测试全部通过，生图相关既有测试不受影响。
+- **AC-42** 三个生成工具均支持 `silent` 参数：`silent=true` 时成片完全无音轨（ComfyUI 侧 t2v / fl2v / ref2v 及用户上传的自定义视频模板统一移除视频合成/保存节点的音轨输入，覆盖 `CreateVideo`、`VHS_VideoCombine`、各类 `*VideoCombine*`、`SaveVideo`、`SaveWEBM`、自定义 `Save*` 视频节点及 `audio_input` 等变体输入；DashScope 接入在落盘后用 ffmpeg 去音轨）；`silent=true` 与参考音频同时传入时返回中文错误且不提交；无音频且未传 `silent` 时成片仍带模型生成的环境音，与改动前一致。
 
 ## 5. 测试用例映射建议
 
@@ -407,10 +409,12 @@
 | --- | --- |
 | `test_cases/video/test_comfy_video_config.py` | AC-1、AC-33 |
 | `test_cases/video/test_video_provider_routing.py` | AC-2、AC-3、AC-7、AC-32 |
-| `test_cases/video/test_comfy_video_core.py` | AC-4~AC-6、AC-8~AC-11、AC-14、AC-15、AC-20、AC-28~AC-31 |
-| `test_cases/video/test_comfy_video_runtime.py` | AC-3~AC-7、AC-11、AC-14~AC-21、AC-28~AC-31 |
+| `test_cases/video/test_comfy_video_core.py` | AC-4~AC-6、AC-8~AC-11、AC-14、AC-15、AC-20、AC-28~AC-31、AC-42 |
+| `test_cases/video/test_comfy_video_runtime.py` | AC-3~AC-7、AC-11、AC-14~AC-21、AC-28~AC-31、AC-42 |
 | `test_cases/video/test_comfy_video_templates.py` | AC-22~AC-26、AC-34~AC-39 |
 | `test_cases/video/test_comfy_video_webapi.py` | AC-40 |
+| `test_cases/video/test_video_local_audio.py` | AC-42 |
+| `test_cases/mtv/test_mtv_tools.py` | AC-42 |
 | `test_cases/imggen/test_comfy_templates.py` | AC-22~AC-26、AC-36、AC-39、AC-40 |
 | `test_cases/`（全量） | AC-41 |
 | `ST/ST测试清单-ComfyUI生视频.md` | 全部 AC 的真机抽样验证 |

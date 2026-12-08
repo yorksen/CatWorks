@@ -354,7 +354,7 @@ _MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos", "clip_video",
 _MEDIA_LOG_FIELDS = (
     "source", "source_video", "audio_source", "sources", "start_second", "duration",
     "max_duration", "max_size_mb", "resolution", "ratio",
-    "first_frame", "last_frame", "references", "audio_url", "name",
+    "first_frame", "last_frame", "references", "audio_url", "name", "silent",
     "segment_seconds", "which", "target_path", "path",
     "lrc", "vocal_source", "min_seconds", "max_seconds",
     "gap_threshold", "offset",
@@ -1914,7 +1914,7 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                                             if k in ("prompt", "duration", "resolution", "ratio",
                                                      "path", "source_video", "name",
                                                      "first_frame", "last_frame",
-                                                     "first_guide_image",
+                                                     "first_guide_image", "silent",
                                                      "references", "audio_url")}
                     elif name == "patch_file":
                         # 批量编辑：前端展开后可逐条查看 op 类型与具体改动

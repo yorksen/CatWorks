@@ -381,7 +381,7 @@ def _comfy_template(cfg, task):
 
 def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
                         resolution, ratio, target, temp_root, asset_root,
-                        want_asset, tool_name, first_guide_image=""):
+                        want_asset, tool_name, first_guide_image="", silent=False):
     """ComfyUI 视频生成分支：校验能力 → 上传素材 → 提交 → 落盘。"""
     task = {"text": "t2v", "frames": "fl2v", "references": "ref2v"}[mode]
     tpl, err = _comfy_template(cfg, task)
@@ -406,6 +406,9 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
             return (f"错误：当前视频模板最多支持 {limit} 张参考图"
                     f"（当前 {len(refs)} 张{extra}共 {effective_refs} 张）。")
         audio_meta = tpl.get("audio") or {}
+        if audio_meta.get("required") and silent:
+            return (f"错误：当前模板（{tpl.get('id') or ''}）要求必须传入参考音频，"
+                    "无法生成静音成片。")
         if audio_meta.get("required") and not audios:
             return (f"错误：当前模板（{tpl.get('id') or ''}）要求必须传入参考音频。"
                     "请先 prepare_mtv_segments，再传本段同号切片"
@@ -490,7 +493,7 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
             duration=req_duration, resolution=resolution, ratio=ratio,
             first_frame=first_file, last_frame=last_file,
             references=ref_files, audios=audio_files,
-            first_guide_image=guide_file,
+            first_guide_image=guide_file, silent=silent,
             cover_seconds=audio_seconds if audio_files else 0,
             timeout=cfg.get("timeout") or 1800,
             submit_timeout=cfg.get("submit_timeout") or 60,
@@ -523,7 +526,9 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
     frames = int(result.get("frames") or 0)
     actual_seconds = round(frames / fps, 2) if frames and fps else 0
     audio_note = ""
-    if audio_files:
+    if silent:
+        audio_note = "静音成片：已移除所有音轨，成片完全无声"
+    elif audio_files:
         audio_meta = tpl.get("audio") or {}
         if audio_meta.get("lock"):
             audio_note = "音轨直通：成片音轨即输入音频（仅 AAC 转码，内容一致）"
@@ -546,6 +551,7 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
             "fps": fps,
             "seed": result.get("seed"),
             "audio_note": audio_note,
+            "silent": bool(silent),
             "elapsed": int(result.get("elapsed") or 0),
         }],
     })
@@ -554,7 +560,10 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
     ratio_text = ratio or "默认"
     where = "已保存到资产" if want_asset else "临时"
     ref_text = f"，参考图 {len(ref_files)} 张" if ref_files else ""
-    audio_text = f"，参考音频 {len(audio_files)} 段" if audio_files else ""
+    if silent:
+        audio_text = "，静音（无音轨）"
+    else:
+        audio_text = f"，参考音频 {len(audio_files)} 段" if audio_files else ""
     head = (f"已生成视频（{where}）：{rel}（时长 {duration_text}，"
             f"{frames} 帧 / {fps}fps，分辨率 {res_text}，画幅 {ratio_text}，"
             f"大小 {video_io.human_size(size_bytes)}，模板 {result.get('template') or tpl.get('id')}，"
@@ -577,7 +586,8 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
 
 @tool
 def generate_video(prompt: str, path: str = "", duration: float = 0, resolution: str = "",
-                   ratio: str = "", audio_url: str = "", name: str = "") -> str:
+                   ratio: str = "", audio_url: str = "", name: str = "",
+                   silent: bool = False) -> str:
     """文生视频：只根据提示词生成 MP4，不接受任何图片输入。
 
     若需要「从某张图开始 / 首尾帧」请改用 generate_video_frames；
@@ -587,18 +597,20 @@ def generate_video(prompt: str, path: str = "", duration: float = 0, resolution:
       prompt       视频描述（镜头、动作、风格）
       duration     可选，视频时长（秒），支持小数（如 6.93）；有参考音频时按精确
                    音频时长传入即可，工具会保证成片完整覆盖音频。
+      silent       可选，为 true 时成片完全不带音轨（既无参考音频、也无模型生成
+                   的环境音）；此时不得同时传 audio_url。
     """
     return _run_video_generate(
         mode="text", prompt=prompt, path=path, duration=duration,
         resolution=resolution, ratio=ratio, audio_url=audio_url, name=name,
-        first_frame="", last_frame="", references=None)
+        first_frame="", last_frame="", references=None, silent=silent)
 
 
 @tool
 def generate_video_frames(prompt: str, first_frame: str = "", last_frame: str = "",
                           path: str = "", duration: float = 0, resolution: str = "",
                           ratio: str = "", audio_url: str = "",
-                          name: str = "") -> str:
+                          name: str = "", silent: bool = False) -> str:
     """首尾帧生视频：以一张（或两张）指定图片控制视频的开场/结束画面。
 
     参数：
@@ -608,13 +620,15 @@ def generate_video_frames(prompt: str, first_frame: str = "", last_frame: str = 
                    ComfyUI 支持只首帧、只尾帧、首尾都给；DashScope 不支持只尾帧。
       duration     可选，视频时长（秒），支持小数（如 6.93）；有参考音频时按精确
                    音频时长传入即可，工具会保证成片完整覆盖音频。
+      silent       可选，为 true 时成片完全不带音轨；此时不得同时传 audio_url。
 
     与 generate_video_references 互斥：本工具里**不能**传参考图列表。
     """
     return _run_video_generate(
         mode="frames", prompt=prompt, path=path, duration=duration,
         resolution=resolution, ratio=ratio, audio_url=audio_url, name=name,
-        first_frame=first_frame, last_frame=last_frame, references=None)
+        first_frame=first_frame, last_frame=last_frame, references=None,
+        silent=silent)
 
 
 @tool
@@ -622,7 +636,8 @@ def generate_video_references(prompt: str, references: list,
                               path: str = "", duration: float = 0, resolution: str = "",
                               ratio: str = "", audio_url: str = "",
                               name: str = "", audio_urls: list = None,
-                              first_guide_image: str = "") -> str:
+                              first_guide_image: str = "",
+                              silent: bool = False) -> str:
     """参考图生视频：提供一张或多张图片作为主体/风格参考，生成的视频整体向参考图靠拢。
 
     参数：
@@ -642,6 +657,9 @@ def generate_video_references(prompt: str, references: list,
                    通过 AddGuide.image 在第 0 帧锚定首帧，使本段开头衔接上一段结尾。
                    首段（没有上一段）留空即可；当前模板/模型不支持 AddGuide 锚定时，
                    自动退化为参考图软约束，且该衔接帧计入参考图数量上限（超限报错）。
+      silent       可选，为 true 时成片完全不带音轨（既无参考音频口型锚定、也无模型
+                   生成的环境音）；此时不得同时传 audio_url / audio_urls。
+                   用户明确要求「静音 / 不要任何声音」时才传 true。
 
     与 generate_video_frames 互斥：本工具里**不能**传 first_frame / last_frame。
     只要用户没明确说「开场画面 / 从这张图开始」，即便是单张参考图也必须用本工具。
@@ -650,7 +668,8 @@ def generate_video_references(prompt: str, references: list,
         mode="references", prompt=prompt, path=path, duration=duration,
         resolution=resolution, ratio=ratio, audio_url=audio_url, name=name,
         first_frame="", last_frame="", references=references,
-        audio_urls=audio_urls, first_guide_image=first_guide_image)
+        audio_urls=audio_urls, first_guide_image=first_guide_image,
+        silent=silent)
 
 
 _NO_LINK_TAGS = ("[[不衔接]]", "[[不衔接上一段]]", "[[no_link]]",
@@ -671,7 +690,7 @@ def _strip_no_link_tag(text):
 
 def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
                         audio_url, name, first_frame, last_frame, references,
-                        audio_urls=None, first_guide_image=""):
+                        audio_urls=None, first_guide_image="", silent=False):
     """三个公开视频生成工具共用的内部实现。mode: text | frames | references。"""
     cfg, err = _config_or_error()
     if err:
@@ -708,6 +727,9 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
     audio_list = [str(a).strip() for a in (audio_urls or []) if str(a).strip()]
     if (audio_url or "").strip():
         audio_list.insert(0, (audio_url or "").strip())
+    if silent and audio_list:
+        return ("错误：静音模式（silent=true）不能同时传入参考音频；"
+                "如需静音请留空 audio_url / audio_urls。")
 
     # 模式专属校验（工具签名已保证，但运行时再防一次）
     if mode == "text":
@@ -738,7 +760,7 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
             audios=audio_list, duration=duration, resolution=resolution,
             ratio=ratio, target=target, temp_root=temp_root,
             asset_root=asset_root, want_asset=want_asset, tool_name=tool_name,
-            first_guide_image=first_guide_image)
+            first_guide_image=first_guide_image, silent=silent)
 
     if len(audio_list) > 1:
         return "错误：当前 DashScope 视频模型最多支持 1 段参考音频。"
@@ -876,6 +898,15 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
                 job, download_received=received, download_total=total))
         if err:
             return err
+        if silent:
+            # DashScope 侧无法在提交时关音频，落盘后统一用 ffmpeg 去音轨
+            stripped = final.with_name(final.stem + "_silent" + final.suffix)
+            try:
+                media_ffmpeg.remove_audio(final, stripped)
+                stripped.replace(final)
+            except media_ffmpeg.FFmpegError as e:
+                return f"错误：静音处理失败：{e}"
+            size_bytes = final.stat().st_size
         root = asset_root if want_asset else temp_root
         rel = asset_paths.rel_posix(root, final)
         if want_asset:
@@ -891,6 +922,7 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
                 "ratio": final_ratio,
                 "size_bytes": size_bytes,
                 "model": model,
+                "silent": bool(silent),
                 "elapsed": int(result.get("elapsed") or 0),
             }],
         })
@@ -901,6 +933,8 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
         head = (f"已生成视频（{where}）：{rel}（时长 {duration_text}，分辨率 {res_text}，"
                 f"画幅 {ratio_text}，大小 {video_io.human_size(size_bytes)}，"
                 f"模型 {model}，耗时 {int(result.get('elapsed') or 0)} 秒）")
+        if silent:
+            head += "\n提示：已按要求生成完全静音的成片（无音轨）。"
         if degradations:
             head += "\n已降级：" + "；".join(degradations) + "。"
         if not want_asset:
