@@ -442,8 +442,16 @@ function _downloadTargetPaths() {
 }
 // 同会话下载防重：前后双保险，前端 debounce 省一次往返，后端拒绝跨 tab/跨客户端并发。
 const _downloadInFlight = new Set();
-function _markDownload(sessionId, taskId) { _downloadInFlight.add(sessionId); }
-function _unmarkDownload(sessionId) { _downloadInFlight.delete(sessionId); }
+// 本次下载选中的相对路径：用于删除前提示「正在打包下载」的目标（后端仍权威拦截）
+const _downloadInFlightPaths = new Map();  // sid -> string[]
+function _markDownload(sessionId, paths) {
+  _downloadInFlight.add(sessionId);
+  if (Array.isArray(paths)) _downloadInFlightPaths.set(sessionId, paths.slice());
+}
+function _unmarkDownload(sessionId) {
+  _downloadInFlight.delete(sessionId);
+  _downloadInFlightPaths.delete(sessionId);
+}
 function _hasDownloadInFlight(sessionId) { return _downloadInFlight.has(sessionId); }
 
 // 判断某个相对路径在资产树中是否为目录（用于决定是否弹出压缩包命名）
@@ -706,86 +714,270 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
       else if (window.pywebview) input.setAttribute('webkitdirectory', '');
       input.click();
     } else if (action === 'delete') {
-      // 根目录不允许删除
-      if (!_assetsCtxPath) return;
-      // 批量删除：右键项在多选集合中→删除整个选中集合；否则仅删除右键项
-      let targets;
-      if (_assetsSelected.has(_assetsCtxPath) && _assetsSelected.size > 1) {
-        targets = [..._assetsSelected];
-      } else {
-        targets = _assetsCtxPath ? [_assetsCtxPath] : [];
+      // 一次删除批处理进行中（含确认框/降级框期间）忽略新的删除触发，避免两批交错
+      if (_assetsDeleteBusy) return;
+      _assetsDeleteBusy = true;
+      try {
+        await _runAssetsDelete(sid);
+      } finally {
+        _assetsDeleteBusy = false;
       }
-      if (!targets.length) return;
-      // 上传中的占位行：删除 = 取消该文件的上传与解析（同批其他文件不受影响）。
-      // 后端在文件边界 / 解析检查点观察取消集合，立即返回。
-      const uploadTargets = targets.filter(t => _assetsUploads.has(t));
-      const realTargets = targets.filter(t => !_assetsUploads.has(t));
-      if (uploadTargets.length) {
-        const upNames = uploadTargets.map(t => t.split('/').pop());
-        const upDesc = upNames.length === 1
-          ? `「${upNames[0]}」`
-          : ` ${upNames.length} 项（${upNames.slice(0, 3).join('、')}${upNames.length > 3 ? '…' : ''} ）`;
-        const okCancel = await appConfirm(
-          `${upDesc}正在上传/解析，删除将取消其处理。是否继续？`,
-          { okText: '取消上传', danger: true }
-        );
-        if (!okCancel) return;
-        let canceled = 0, failed = 0;
-        for (const key of uploadTargets) {
-          const up = _assetsUploads.get(key);
-          if (!up) continue;
-          try {
-            const r = await fetch(`/api/assets/${sid}/cancel_upload`, {
-              method: 'POST', headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({task_id: up.taskId, files: [up.rel]})
-            });
-            const j = await r.json();
-            if (!j.ok) throw new Error(j.error || '取消失败');
-            // 立即移除占位行；后端完成收尾后该文件也不会落盘
-            _assetsUploads.delete(key);
-            _assetsSelected.delete(key);
-            canceled++;
-          } catch (e) { failed++; }
-        }
-        renderAssetsTree();
-        if (canceled) showToast(`已取消 ${canceled} 项上传`);
-        if (failed) showToast(`${failed} 项取消失败`, true);
-      }
-      if (!realTargets.length) return;
-      const names = realTargets.map(t => t.split('/').pop());
-      const desc = names.length === 1
-        ? `「${names[0]}」`
-        : ` ${names.length} 项（${names.slice(0, 3).join('、')}${names.length > 3 ? '…' : ''} ）`;
-      const hasDir = realTargets.some(t => !t || _isDirPath(t));
-      const okDel = await appConfirm(
-        `确定删除${desc}？${hasDir ? '目录内所有文件将被删除。' : ''}`,
-        { okText: '删除', danger: true }
-      );
-      if (!okDel) return;
-      let okCount = 0, failCount = 0;
-      for (const p of realTargets) {
-        const isDir = _isDirPath(p);
-        try {
-          const r = await fetch(`/api/assets/${sid}/delete`, {
-            method: 'POST', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({path: p})
-          });
-          const j = await r.json();
-          if (j.ok) {
-            _assetsTree = j.tree; okCount++;
-            // 被删文件/目录若存在未保存内容：清除其未保存状态与缓存，
-            // 避免目录/会话标题残留红色星号（spec §1.9）
-            if (typeof purgeDeletedDirty === 'function') purgeDeletedDirty(currentSessionId, p, isDir);
-          } else failCount++;
-        } catch (e) { failCount++; }
-      }
-      _assetsSelected.clear();
-      renderAssetsTree();
-      if (failCount === 0) showToast(`已删除 ${okCount} 项`);
-      else showToast(`删除完成：${okCount} 成功，${failCount} 失败`, true);
     }
   });
 });
+
+// 删除批处理进行中标记：右键菜单再次触发时直接忽略（spec §6.7）
+let _assetsDeleteBusy = false;
+
+// 项目名称摘要：单个用「名称」，多个用 ` N 项（a、b、c… ）`（沿用现有截断写法）
+function _deleteNameDesc(names) {
+  return names.length === 1
+    ? `「${names[0]}」`
+    : ` ${names.length} 项（${names.slice(0, 3).join('、')}${names.length > 3 ? '…' : ''} ）`;
+}
+
+// 删除目录时其子树内正在上传的占位行 key（占位行 key 为相对资产根路径）
+function _uploadKeysWithinDirs(dirs) {
+  const keys = [];
+  for (const key of _assetsUploads.keys()) {
+    const hit = dirs.some(dir => {
+      const d = String(dir).replace(/\/+$/, '');
+      return !!d && (key === d || key.startsWith(d + '/'));
+    });
+    if (hit) keys.push(key);
+  }
+  return keys;
+}
+
+// 统计本次删除会波及的、存在未保存修改的文件数（目录下的未保存文件也计入）
+function _countDirtyWithinTargets(targets, dirtySet) {
+  let count = 0;
+  for (const p of targets) {
+    if (_isDirPath(p)) {
+      const dir = String(p).replace(/\/+$/, '');
+      for (const d of dirtySet) {
+        if (d === p || (dir && d.startsWith(dir + '/'))) count++;
+      }
+    } else if (dirtySet.has(p)) {
+      count++;
+    }
+  }
+  return count;
+}
+
+// 本次删除中与「正在打包下载」重叠的目标（前端已知选中路径的近似判断，
+// 后端仍以登记的绝对路径做权威拦截）
+function _busyDeleteTargets(targets) {
+  const out = new Set();
+  const inflight = _downloadInFlightPaths.get(currentSessionId) || [];
+  if (!inflight.length) return out;
+  for (const p of targets) {
+    if (inflight.some(d => d === p || p.startsWith(d + '/') || d.startsWith(p + '/'))) {
+      out.add(p);
+    }
+  }
+  return out;
+}
+
+// 从下标 start 起、尚未处理且不会被跳过的目标数量（用于降级框与停止汇总的计数）
+function _pendingDeleteCount(targets, start, busySet) {
+  let count = 0;
+  for (let i = start; i < targets.length; i++) {
+    if (!busySet.has(targets[i])) count++;
+  }
+  return count;
+}
+
+// 取消指定占位行的上传（删除目录前先取消其子树内的上传）；失败不阻塞后续删除
+async function _cancelUploadKeys(sid, keys) {
+  for (const key of keys) {
+    const up = _assetsUploads.get(key);
+    if (!up) continue;
+    try {
+      const r = await fetch(`/api/assets/${sid}/cancel_upload`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({task_id: up.taskId, files: [up.rel]})
+      });
+      const j = await r.json();
+      if (!j.ok) continue;
+      _assetsUploads.delete(key);
+      _assetsSelected.delete(key);
+    } catch (e) { /* 取消失败不阻塞目录删除 */ }
+  }
+  renderAssetsTree();
+}
+
+// 资产删除：桌面端优先移入系统回收站，机制不可用时询问一次后降级为直接删除；
+// 浏览器 / webapp 保持一次确认后直接删除。
+async function _runAssetsDelete(sid) {
+  // 根目录不允许删除
+  if (!_assetsCtxPath) return;
+  // 批量删除：右键项在多选集合中→删除整个选中集合；否则仅删除右键项
+  let targets;
+  if (_assetsSelected.has(_assetsCtxPath) && _assetsSelected.size > 1) {
+    targets = [..._assetsSelected];
+  } else {
+    targets = _assetsCtxPath ? [_assetsCtxPath] : [];
+  }
+  if (!targets.length) return;
+
+  const isDesktop = !!window.pywebview;
+
+  // 上传中的占位行：删除 = 取消该文件的上传与解析（同批其他文件不受影响）。
+  // 后端在文件边界 / 解析检查点观察取消集合，立即返回。
+  const uploadTargets = targets.filter(t => _assetsUploads.has(t));
+  const realTargets = targets.filter(t => !_assetsUploads.has(t));
+  if (uploadTargets.length) {
+    const upNames = uploadTargets.map(t => t.split('/').pop());
+    const upDesc = _deleteNameDesc(upNames);
+    const okCancel = await appConfirm(
+      `${upDesc}正在上传/解析，删除将取消其处理。是否继续？`,
+      { okText: '取消上传', danger: true }
+    );
+    if (!okCancel) return;
+    let canceled = 0, failed = 0;
+    for (const key of uploadTargets) {
+      const up = _assetsUploads.get(key);
+      if (!up) continue;
+      try {
+        const r = await fetch(`/api/assets/${sid}/cancel_upload`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({task_id: up.taskId, files: [up.rel]})
+        });
+        const j = await r.json();
+        if (!j.ok) throw new Error(j.error || '取消失败');
+        // 立即移除占位行；后端完成收尾后该文件也不会落盘
+        _assetsUploads.delete(key);
+        _assetsSelected.delete(key);
+        canceled++;
+      } catch (e) { failed++; }
+    }
+    renderAssetsTree();
+    if (canceled) showToast(`已取消 ${canceled} 项上传`);
+    if (failed) showToast(`${failed} 项取消失败`, true);
+  }
+  if (!realTargets.length) return;
+
+  const names = realTargets.map(t => t.split('/').pop());
+  const desc = _deleteNameDesc(names);
+  const hasDir = realTargets.some(t => !t || _isDirPath(t));
+  // 删除目录时其子树内正在上传的文件：确认框追加提示，确认后先取消上传
+  const inDirUploadKeys = isDesktop
+    ? _uploadKeysWithinDirs(realTargets.filter(t => _isDirPath(t)))
+    : [];
+  // 编辑中且有未保存修改的目标文件
+  const dirtySet = (typeof dirtyPathsOfSession === 'function')
+    ? dirtyPathsOfSession(currentSessionId) : new Set();
+  const dirtyCount = isDesktop ? _countDirtyWithinTargets(realTargets, dirtySet) : 0;
+  // 正在打包下载的目标（确认框提示用；后端仍会逐项拦截）
+  const busySet = isDesktop ? _busyDeleteTargets(realTargets) : new Set();
+
+  let message;
+  if (!isDesktop) {
+    // webapp：保持现状文案，不出现「回收站」字样
+    message = `确定删除${desc}？${hasDir ? '目录内所有文件将被删除。' : ''}`;
+  } else if (names.length === 1 && !hasDir) {
+    message = `确定删除${desc}？文件将被移动到系统回收站，可在回收站中还原。`;
+  } else if (names.length === 1 && hasDir) {
+    message = `确定删除${desc}？目录内的所有文件将一并移动到系统回收站，可在回收站中还原。`;
+  } else if (!hasDir) {
+    message = `确定删除${desc}？这些文件将被移动到系统回收站，可在回收站中还原。`;
+  } else {
+    message = `确定删除${desc}？其中目录内的所有文件将一并移动到系统回收站，可在回收站中还原。`;
+  }
+  if (busySet.size) {
+    message += `其中 ${busySet.size} 项正在打包下载，请稍后再删除。`;
+  }
+  if (inDirUploadKeys.length) {
+    message += `该目录内有 ${inDirUploadKeys.length} 个正在上传的文件，删除将先取消这些上传。`;
+  }
+  if (dirtyCount) {
+    message += `其中 ${dirtyCount} 个文件有未保存的修改，删除后将丢失。`;
+  }
+
+  const okDel = await appConfirm(message, { okText: '删除', danger: true });
+  if (!okDel) return;
+
+  // 先取消目录内正在上传的文件，再按正常流程删除目录
+  if (inDirUploadKeys.length) await _cancelUploadKeys(sid, inDirUploadKeys);
+
+  let trashMode = isDesktop;
+  let degradeAsked = false;
+  let stopped = false;
+  let trashCount = 0, directCount = 0, failCount = 0, skipCount = 0;
+  let index = 0;
+
+  for (; index < realTargets.length; index++) {
+    const p = realTargets[index];
+    if (busySet.has(p)) { skipCount++; continue; }
+    const isDir = _isDirPath(p);
+    try {
+      const r = await fetch(`/api/assets/${sid}/delete`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({path: p, trash: trashMode})
+      });
+      const j = await r.json();
+      if (j.ok) {
+        if (trashMode) trashCount++; else directCount++;
+        _assetsTree = j.tree;
+        // 被删文件/目录若存在未保存内容：清除其未保存状态与缓存，
+        // 避免目录/会话标题残留红色星号（spec §1.9）
+        if (typeof purgeDeletedDirty === 'function') purgeDeletedDirty(currentSessionId, p, isDir);
+        continue;
+      }
+      if (j.code === 'busy_download') { skipCount++; continue; }
+      if (j.code === 'trash_unavailable' && !degradeAsked) {
+        // 机制级不可用：询问一次是否降级为直接删除（取消是默认安全选项）
+        degradeAsked = true;
+        const remaining = _pendingDeleteCount(realTargets, index, busySet);
+        const goDirect = await appConfirm(
+          `系统回收站不可用（${j.error || '未知原因'}）。继续将直接删除当前及剩余共 `
+            + `${remaining} 项，删除后无法从回收站找回。是否继续？`,
+          { okText: '直接删除', danger: true }
+        );
+        if (!goDirect) { stopped = true; break; }
+        trashMode = false;
+        index--;   // 重试当前目标（改为直接删除）
+        continue;
+      }
+      failCount++;
+    } catch (e) { failCount++; }
+  }
+
+  _assetsSelected.clear();
+  renderAssetsTree();
+
+  if (stopped) {
+    // 降级取消：当前与剩余目标保持原样，已入回收站的不回滚
+    if (trashCount + directCount === 0) {
+      showToast('已取消删除，文件未做任何改动');
+    } else {
+      const done = [];
+      if (trashCount) done.push(`${trashCount} 项已移到回收站`);
+      if (directCount) done.push(`${directCount} 项已直接删除`);
+      const untouched = _pendingDeleteCount(realTargets, index, busySet);
+      showToast(`已停止：${done.join('，')}，${untouched} 项保持未动`);
+    }
+    return;
+  }
+
+  let base = '';
+  if (!isDesktop) {
+    if (directCount) base = `已删除 ${directCount} 项`;
+  } else if (trashCount && directCount) {
+    base = `${trashCount} 项已移到回收站，${directCount} 项已直接删除`;
+  } else if (trashCount) {
+    base = `已将 ${trashCount} 项移到回收站`;
+  } else if (directCount) {
+    base = degradeAsked ? `已直接删除 ${directCount} 项` : `已删除 ${directCount} 项`;
+  }
+  if (failCount) base = (base ? base + '，' : '') + `${failCount} 项失败`;
+  if (skipCount) {
+    base = (base ? base + '，' : '') + `${skipCount} 项正在打包下载，请稍后再删除`;
+  }
+  if (!base) base = '删除失败';
+  showToast(base, failCount > 0 || skipCount > 0);
+}
 
 // 资产上传占位行：key = 目标目录内相对路径（dir/base）→ {dir, base, pct}。
 // 占位行文件名灰色 + 括号文字进度，各文件独立刷新、独立收尾，完成后移除。
@@ -1294,7 +1486,7 @@ async function downloadAssets(paths, fmt, outputDir) {
   const startJ = await startResp.json().catch(() => ({ok: false, error: '启动任务失败'}));
   if (!startJ.ok) { showToast(startJ.error || '启动下载失败', true); return; }
   const taskId = startJ.task_id;
-  _markDownload(currentSessionId);
+  _markDownload(currentSessionId, paths);
   const filename = startJ.dl_name || (fmt === 'docx' ? '下载.docx' : '下载.md');
   showToast((fmt === 'docx' ? '正在转换并打包 ' : '正在打包 ') + parts.join('、') + '… 0%');
   // 取消或失败时主动清后端 task 与临时 zip（不等 5 分钟 TTL）+ 释放前端防重标记

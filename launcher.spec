@@ -38,6 +38,8 @@ COLLECT_PACKAGES = [
     # pypdfium2_raw 内的 pdfium 动态库，否则打包后图形与扫描页无法渲染。
     "pypdfium2",
     "pypdfium2_raw",
+    # send2trash：桌面端删除移入系统回收站（含 plat_osx / plat_win 平台子模块）
+    "send2trash",
     "webview",
     "pyobjc",
     "pyobjc_core",
@@ -64,6 +66,7 @@ project_modules = [
     "sources.core.vector_store", "sources.core.context_builder",
     "sources.core.chat_history",
     "sources.core.editor_state", "sources.core.parallel_utils",
+    "sources.core.recycle_bin",
     "sources.core.prompts", "sources.core.prompt_enhancers",
     # docproc 包（已迁移至 sources/docproc/）
     "sources.docproc.doc_to_md", "sources.docproc.word_to_md",

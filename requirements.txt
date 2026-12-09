@@ -55,6 +55,11 @@ pdfminer.six==20260107
 # pdfium 二进制（见 launcher*.spec）。
 pypdfium2==5.11.0
 
+# --- 系统回收站（桌面端资产删除优先移入回收站） ---
+# 纯 Python，Windows 走原生 IFileOperation/SHFileOperation，macOS 走原生废纸篓调用，
+# 无需 pywin32 / pyobjc 额外原生依赖；缺失时删除自动降级为直接删除。
+Send2Trash==1.8.3
+
 # 备注：
 # - 标准库 http.server 提供 Web 服务，无需额外 Web 框架。
 # - PyPDF2 仅被根目录“参考”示例脚本引用，主流程不使用。
