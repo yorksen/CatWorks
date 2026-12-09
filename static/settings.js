@@ -17,6 +17,7 @@ function showAboutView() {
   document.getElementById('logView').hidden = true;
   document.getElementById('settingsView').hidden = true;
   document.getElementById('aboutView').hidden = false;
+  renderAboutTools();
   // 未开过设置页时版本号仍是占位值，独立拉取一次
   fetch('/api/config').then(r => r.json()).then(j => {
     document.getElementById('cfgVersion').textContent = j.version || 'v1.0.0';
@@ -26,6 +27,140 @@ function hideAboutView() {
   document.getElementById('aboutView').hidden = true;
   document.getElementById('qaView').hidden = false;
 }
+
+// ===== 关于页「工具列表」 =====
+// 与 app-core.js 的 TOOL_LABELS 一一对应：新增工具时先在 TOOL_LABELS 补中文名，
+// 再到下方对应分类补一行功能简介（测试会校验两边工具名完全一致）。
+const ABOUT_TOOL_GROUPS = [
+  {
+    title: '搜索与知识库',
+    tools: [
+      { name: 'entity_retrieve', desc: '按知识库中已抽取的实体精确检索相关文档，适合询问具体人名、公司、产品、术语等。' },
+      { name: 'vector_retrieve', desc: '按语义相似度检索知识库文档，适合描述性、宽泛、不含明确名称的问题。' },
+      { name: 'hybrid_retrieve', desc: '同时结合关键词与语义相似度检索，兼顾专有名词命中与语义扩展。' },
+      { name: 'tavily_search', desc: '联网搜索实时或近期信息，返回摘要与来源链接（需开启联网搜索）。' },
+      { name: 'search_images', desc: '搜索互联网上的真实图片并落盘，返回可直接嵌入文档的图片引用（需开启联网搜索）。' },
+    ],
+  },
+  {
+    title: '文件与目录管理',
+    tools: [
+      { name: 'create_directory', desc: '在会话资产目录下创建子目录。' },
+      { name: 'delete_directory', desc: '删除会话资产目录下的子目录及其全部内容。' },
+      { name: 'rename_directory', desc: '重命名会话资产目录下的子目录。' },
+      { name: 'list_directory', desc: '列出会话资产目录中指定子目录的内容。' },
+      { name: 'copy_directory', desc: '递归复制目录及其全部子目录与文件到指定位置。' },
+      { name: 'move_directory', desc: '把目录及其全部内容移动到指定位置。' },
+      { name: 'create_file', desc: '在会话资产目录下创建文本文件并写入初始内容。' },
+      { name: 'delete_file', desc: '删除会话资产目录下的文件。' },
+      { name: 'rename_file', desc: '重命名会话资产目录下的文件。' },
+      { name: 'copy_file', desc: '复制资产文件到指定目录，适用于任意文件类型。' },
+      { name: 'move_file', desc: '把资产文件移动到另一个目录。' },
+      { name: 'list_session_files', desc: '列出当前会话临时目录中的文件。' },
+      { name: 'delete_session_file', desc: '删除当前会话临时目录中的单个文件。' },
+      { name: 'file_ops_guide', desc: '查询文件操作工具的完整使用指南与路径规则。' },
+    ],
+  },
+  {
+    title: '文档读取与编辑',
+    tools: [
+      { name: 'read_file', desc: '读取资产文件内容，支持按字符偏移分段读取。' },
+      { name: 'read_lines', desc: '按行号区间读取资产文件内容。' },
+      { name: 'read_ext_file', desc: '读取会话外部拖入附件的正文，支持分段读取。' },
+      { name: 'read_ext_lines', desc: '按行号区间读取外部附件正文。' },
+      { name: 'read_kb_file', desc: '读取知识库原始文档的派生正文，支持分段读取。' },
+      { name: 'count_file_chars', desc: '统计资产文件的总字数。' },
+      { name: 'count_ext_file_chars', desc: '统计外部附件的总字数。' },
+      { name: 'count_kb_file_chars', desc: '统计知识库文档的总字数。' },
+      { name: 'write_file_content', desc: '用新内容覆盖写入资产文件。' },
+      { name: 'append_file_content', desc: '在资产文件末尾追加内容，不覆盖原文。' },
+      { name: 'replace_text', desc: '精确替换文件中的指定文本片段，只传差异不传全文。' },
+      { name: 'replace_lines', desc: '按行号区间替换文件内容，只传差异不传全文。' },
+      { name: 'insert_after', desc: '在指定锚点文本之后插入内容，不删除原文。' },
+      { name: 'insert_before', desc: '在指定锚点文本之前插入内容，不删除原文。' },
+      { name: 'patch_file', desc: '一次提交多处局部修改，对文件做批量原子编辑。' },
+      { name: 'get_current_asset_file', desc: '获取当前已打开资产文件的信息。' },
+      { name: 'list_unsaved_files', desc: '列出所有已编辑但尚未保存的资产文件。' },
+      { name: 'save_asset_file', desc: '保存指定资产文件的未保存内容。' },
+      { name: 'save_current_edit_file', desc: '保存当前正在编辑的资产文件。' },
+    ],
+  },
+  {
+    title: '图片生成与理解',
+    tools: [
+      { name: 'generate_image', desc: '根据文字提示生成图片（文生图）。' },
+      { name: 'edit_image', desc: '以已有图片为参考，按提示生成新图片（图生图）。' },
+      { name: 'describe_image', desc: '调用视觉模型描述已有图片的内容。' },
+      { name: 'get_image_info', desc: '查询图片格式、像素尺寸、位深、色彩模式与文件大小。' },
+      { name: 'save_image_to_assets', desc: '把会话临时目录中的图片保存到资产目录。' },
+      { name: 'image_gen_guide', desc: '查询图像生成与识图工具的完整使用指南。' },
+    ],
+  },
+  {
+    title: '视频生成',
+    tools: [
+      { name: 'generate_video', desc: '仅根据提示词生成视频（文生视频），不接受图片输入。' },
+      { name: 'generate_video_frames', desc: '用首帧或尾帧图片控制视频的开场与结束画面。' },
+      { name: 'generate_video_references', desc: '用一张或多张参考图控制视频的主体与风格。' },
+      { name: 'extend_video', desc: '在已有视频基础上向前、向后或双向延长。' },
+      { name: 'upscale_video', desc: '用 SeedVR2 把已有视频提升到 720P 或 1080P。' },
+      { name: 'save_video_to_assets', desc: '把会话临时目录中的视频保存到资产目录。' },
+      { name: 'video_gen_guide', desc: '查询视频生成参数格式、模型能力差异与限制。' },
+    ],
+  },
+  {
+    title: '视频编辑',
+    tools: [
+      { name: 'edit_video', desc: '用自然语言指令修改视频，未被点名的部分保持不变。' },
+      { name: 'clip_video', desc: '截取视频指定时间段，按帧对齐并保留音频轨。' },
+      { name: 'merge_videos', desc: '按文件名编号顺序把多个子视频合并为长视频。' },
+      { name: 'extract_video_frames', desc: '把视频帧提取为 PNG 图片。' },
+      { name: 'get_video_info', desc: '读取视频时长、分辨率、帧率、码率与估算总帧数。' },
+    ],
+  },
+  {
+    title: '音频编辑',
+    tools: [
+      { name: 'split_audio', desc: '按固定秒数把音频切成编号子音频。' },
+      { name: 'clip_audio', desc: '无损截取音频的指定时间段。' },
+      { name: 'extract_video_audio', desc: '从视频中提取整条或指定时间段的音频。' },
+      { name: 'remove_video_audio', desc: '另存一份不含音轨的视频，源视频保持不变。' },
+      { name: 'replace_video_audio', desc: '用指定音频完整替换视频的全部原有音轨。' },
+      { name: 'get_audio_info', desc: '读取音频时长、编码格式、采样率、声道与码率。' },
+    ],
+  },
+  {
+    title: '音乐短片（MTV）',
+    tools: [
+      { name: 'parse_lrc', desc: '解析 .lrc 歌词时间轴，输出每行起止时间、歌词原文与间奏区间。' },
+      { name: 'prepare_mtv_segments', desc: '按歌词行边界切分歌曲并生成 segments.json，供逐段生成 MTV。' },
+    ],
+  },
+  {
+    title: '通用与任务',
+    tools: [
+      { name: 'get_current_datetime', desc: '获取当前日期、时间与星期。' },
+      { name: 'mermaid_syntax', desc: '查询 Mermaid 图表语法与示例，避免生成无法渲染的图表。' },
+      { name: 'sort_media', desc: '按文件名编号升序整理音频或视频引用顺序。' },
+      { name: 'write_todos', desc: '更新任务白板，一次提交完整任务列表。' },
+      { name: 'ask_user', desc: '需要用户决策时提出结构化问题并暂停等待答复。' },
+    ],
+  },
+];
+
+function renderAboutTools() {
+  const box = document.getElementById('aboutTools');
+  if (!box) return;
+  box.innerHTML = ABOUT_TOOL_GROUPS.map(group => {
+    const rows = group.tools.map(t => `
+      <div class="about-tool-row">
+        <div class="about-tool-name">${escapeHtml(TOOL_LABELS[t.name] || t.name)}</div>
+        <div class="about-tool-desc">${escapeHtml(t.desc)}</div>
+      </div>`).join('');
+    return `<section class="about-tool-group"><h3>${escapeHtml(group.title)}</h3>${rows}</section>`;
+  }).join('');
+}
+
 function hideSettingsView() {
   if (window.ttsStopAll) window.ttsStopAll();
   document.getElementById('settingsView').hidden = true;

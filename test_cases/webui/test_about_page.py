@@ -2,9 +2,13 @@
 
 覆盖 specs/关于页面.md 的验收标准：
 - Tab 栏设置齿轮上方有关于按钮；关于页 banner 为「关于」且复用设置页头部样式
+- 内容区与设置页同宽铺满，不再使用 640px 居中窄栏
 - 卡片标题「关于猫工坊」，含版本号/作者不屑猫/邮箱 yorksen@sina.com
+- 「工具列表」按分类展示全部工具，两列为中文名称与功能简介，且与 TOOL_LABELS 同步
 - 设置页不再有版本卡片；视图互斥与会话切换时的隐藏联动
 """
+
+import re
 
 from sources.core.paths import STATIC_DIR
 
@@ -19,6 +23,26 @@ def _settings_js() -> str:
 
 def _sessions_js() -> str:
     return (STATIC_DIR / "sessions.js").read_text(encoding="utf-8")
+
+
+def _css() -> str:
+    return (STATIC_DIR / "app.css").read_text(encoding="utf-8")
+
+
+def _tool_labels() -> set:
+    """解析 app-core.js 的 TOOL_LABELS 工具名集合。"""
+    js = (STATIC_DIR / "app-core.js").read_text(encoding="utf-8")
+    start = js.index("const TOOL_LABELS = {")
+    block = js[start:js.index("};", start)]
+    return set(re.findall(r"(\w+):\s*'", block))
+
+
+def _tool_catalog() -> list:
+    """解析 settings.js 的 ABOUT_TOOL_GROUPS，返回 [(工具名, 简介)]。"""
+    js = _settings_js()
+    start = js.index("const ABOUT_TOOL_GROUPS = [")
+    block = js[start:js.index("function renderAboutTools", start)]
+    return re.findall(r"\{\s*name:\s*'([^']+)',\s*desc:\s*'([^']+)'\s*\}", block)
 
 
 def test_about_button_above_settings_gear():
@@ -70,3 +94,37 @@ def test_sessions_hide_about_view():
     js = _sessions_js()
     assert js.count("document.getElementById('aboutView').hidden = true;") >= 3
     assert "av.hidden = true;" in js
+
+
+def test_about_body_matches_settings_width():
+    """关于页内容区取消 640px 居中窄栏，与设置页同宽铺满。"""
+    assert 'class="settings-body about-body"' in _html()
+    css = _css()
+    assert ".about-body { max-width: none;" in css
+
+
+def test_about_tool_catalog_matches_labels():
+    """工具列表与 TOOL_LABELS 完全同步，简介非空且工具名不重复。"""
+    labels = _tool_labels()
+    entries = _tool_catalog()
+    names = [name for name, _ in entries]
+    assert names, "工具列表为空"
+    assert len(names) == len(set(names)), "工具列表存在重复项"
+    assert set(names) == labels, (
+        f"工具列表与 TOOL_LABELS 不一致：缺少 {sorted(labels - set(names))}，"
+        f"多余 {sorted(set(names) - labels)}"
+    )
+    assert all(desc.strip() for _, desc in entries), "存在空的工具简介"
+
+
+def test_about_tools_rendered_on_open():
+    """打开关于页时按分类渲染工具列表，名称取自 TOOL_LABELS。"""
+    html = _html()
+    assert 'id="aboutTools"' in html
+    assert "工具列表" in html
+    js = _settings_js()
+    assert "function renderAboutTools()" in js
+    assert "renderAboutTools();" in js
+    assert "TOOL_LABELS[t.name] || t.name" in js
+    assert "class=\"about-tool-row\"" in js
+

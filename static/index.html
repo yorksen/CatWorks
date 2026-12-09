@@ -950,7 +950,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
     <button id="btnAboutBack" class="btn-back" title="返回聊天页面"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg><span>返回</span></button>
     <h1>关于</h1>
   </div>
-  <div class="settings-body">
+  <div class="settings-body about-body">
     <div class="settings-card">
       <h2>关于猫工坊</h2>
       <p class="card-sub">当前应用版本与作者信息。</p>
@@ -966,6 +966,11 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         <label>邮箱</label>
         <div class="version-value">yorksen@sina.com</div>
       </div>
+    </div>
+    <div class="settings-card">
+      <h2>工具列表</h2>
+      <p class="card-sub">猫工坊已提供给大模型的能力，按用途分类。</p>
+      <div class="about-tools" id="aboutTools"></div>
     </div>
   </div>
 </div>
