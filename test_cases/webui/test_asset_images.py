@@ -50,7 +50,16 @@ def assets_api_env(tmp_path, monkeypatch):
         def _send_json(self, obj, status=200):
             self.responses.append((obj, status))
 
-        def _send_download(self, payload, name, ctype):
+        def _send_download(self, payload=None, name=None, ctype=None,
+                           filepath=None, size=None,
+                           filename=None, content_type=None):
+            if name is None and filename is not None:
+                name = filename
+            if ctype is None and content_type is not None:
+                ctype = content_type
+            if filepath is not None:
+                with open(str(filepath), "rb") as fh:
+                    payload = fh.read()
             self.downloads.append((payload, name, ctype))
 
         def send_response(self, status):

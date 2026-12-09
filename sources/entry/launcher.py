@@ -158,13 +158,12 @@ class JsApi:
             return {"ok": False, "error": str(e)}
 
     def save_download(self, sid, paths_json, fmt, output_dir, suggested_name, md_texts_json=""):
-        """弹出系统保存对话框，将资产下载到用户选择的路径。"""
+        """弹出系统保存对话框，将资产下载到用户选择的路径（旧前端兼容）。"""
         import webview
         win = webview.windows[0] if webview.windows else None
         if not win:
             return {"ok": False, "error": "无可用窗口"}
 
-        # 弹出原生保存对话框
         result = win.create_file_dialog(
             webview.SAVE_DIALOG,
             save_filename=suggested_name or "download",
@@ -173,28 +172,76 @@ class JsApi:
             return {"ok": False, "cancelled": True}
         save_path = result if isinstance(result, str) else result[0]
 
-        # 从本地服务拉取下载内容并写入文件
         try:
             md_texts = {}
             if md_texts_json:
-                try:
-                    md_texts = json.loads(md_texts_json)
-                except Exception:
-                    md_texts = {}
+                try: md_texts = json.loads(md_texts_json)
+                except Exception: md_texts = {}
             data = json.dumps({
                 "paths": json.loads(paths_json) if isinstance(paths_json, str) else paths_json,
-                "format": fmt,
-                "output_dir": output_dir or "",
-                "md_texts": md_texts,
+                "format": fmt, "output_dir": output_dir or "", "md_texts": md_texts,
             }).encode("utf-8")
             req = urllib.request.Request(
                 f"http://127.0.0.1:{_port}/api/assets/{sid}/download",
                 data=data,
                 headers={"Content-Type": "application/json"},
             )
-            resp = urllib.request.urlopen(req, timeout=120)
+            resp = urllib.request.urlopen(req, timeout=600)
             with open(save_path, "wb") as f:
                 f.write(resp.read())
+            return {"ok": True, "path": save_path}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def save_download_task(self, task_id, suggested_name):
+        """新前端入口：前端已发 download_start 拿到 task_id，这里只负责弹保存框
+        + 轮询直到 ready + download_result 分块写入。打包进度前端并行轮询。"""
+        import webview, time as _time
+        win = webview.windows[0] if webview.windows else None
+        if not win:
+            return {"ok": False, "error": "无可用窗口"}
+        result = win.create_file_dialog(
+            webview.SAVE_DIALOG, save_filename=suggested_name or "download")
+        if not result:
+            return {"ok": False, "cancelled": True}
+        save_path = result if isinstance(result, str) else result[0]
+        return self._fetch_download_result(self._current_sid(), task_id, save_path)
+
+    def _current_sid(self):
+        """尽力猜当前会话 id：去 default.json 里找 opened_session。"""
+        default_conf = Path.home() / "MaoGongFang" / "Workspace" / "default.json"
+        if default_conf.is_file():
+            try:
+                d = json.loads(default_conf.read_text(encoding="utf-8"))
+                return d.get("opened_session") or ""
+            except Exception: pass
+        return ""
+
+    def _fetch_download_result(self, sid, task_id, save_path):
+        """轮询 status → ready → download_result 分块写 save_path。"""
+        import time as _time
+        deadline = _time.time() + 600  # 最多等 10 分钟打包
+        status_url = f"http://127.0.0.1:{_port}/api/assets/{sid}/download_status?task_id={task_id}"
+        while _time.time() < deadline:
+            try:
+                s = json.loads(urllib.request.urlopen(status_url, timeout=10).read())
+            except Exception as e:
+                return {"ok": False, "error": f"查询进度失败：{e}"}
+            st = s.get("status", "")
+            if st == "ready": break
+            if st == "error":
+                return {"ok": False, "error": s.get("error") or "打包失败"}
+            _time.sleep(0.2)
+        else:
+            return {"ok": False, "error": "等待打包超时"}
+        try:
+            result_url = f"http://127.0.0.1:{_port}/api/assets/{sid}/download_result?task_id={task_id}"
+            resp = urllib.request.urlopen(result_url, timeout=600)
+            with open(save_path, "wb") as f:
+                while True:
+                    chunk = resp.read(1024 * 64)
+                    if not chunk: break
+                    f.write(chunk)
             return {"ok": True, "path": save_path}
         except Exception as e:
             return {"ok": False, "error": str(e)}
