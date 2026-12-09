@@ -32,6 +32,17 @@ def _install_excepthooks():
     sys.excepthook = _on_sys_exc
 
 
+def _ensure_index_db():
+    """索引库缺失时自动创建空库（首次启动或知识库被清空后无需手动跑流水线）。"""
+    if app_core.DB_PATH.exists():
+        return
+    from sources.kb import build_index_db as _idx
+    for d in (_idx.SOURCE_DIR, _idx.ENTITY_DIR, _idx.CONCEPT_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+    _idx.build_index()
+    print(f"[启动] 未找到索引数据库，已自动创建空索引库: {app_core.DB_PATH}")
+
+
 def main():
     _install_excepthooks()
     # 清理上次进程被强杀时遗留的解析临时目录与 .part 半成品（后台执行，不阻塞启动）
@@ -48,8 +59,12 @@ def main():
         sys.stderr.write(f"[启动对账失败] 不影响启动：{_e}\n")
     if not app_core.get_dashscope_key():
         raise SystemExit("未配置 DashScope API Key，请在设置页填写或设置 DASHSCOPE_API_KEY 环境变量。")
-    if not app_core.DB_PATH.exists():
-        raise SystemExit(f"未找到索引数据库: {app_core.DB_PATH}\n请先运行 pipeline.py 构建索引。")
+    try:
+        _ensure_index_db()
+    except SystemExit:
+        raise
+    except Exception as _e:
+        raise SystemExit(f"索引数据库缺失且自动创建失败: {app_core.DB_PATH}\n{_e}")
 
     parser = argparse.ArgumentParser(description="猫工坊")
     parser.add_argument("--port", type=int, default=50051, help="服务端口")
