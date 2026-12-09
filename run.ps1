@@ -56,15 +56,27 @@ function Get-PortListenerPid {
 }
 
 function Wait-ServiceReady {
-    param([int]$PortNum, [int]$TimeoutSec = 60)
+    param([int]$PortNum, $Proc, [int]$TimeoutSec = 60)
     foreach ($i in 1..$TimeoutSec) {
+        # 进程提前退出（如配置缺失、索引库异常）则立即返回，不再空等
+        if ($null -ne $Proc -and $Proc.HasExited) { return 'exited' }
         Start-Sleep -Seconds 1
         try {
             $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$PortNum/" -UseBasicParsing -TimeoutSec 2
-            if ($resp.StatusCode -eq 200) { return $true }
+            if ($resp.StatusCode -eq 200) { return 'ready' }
         } catch { }
     }
-    return $false
+    return 'timeout'
+}
+
+function Show-LogTail {
+    param([string]$Path, [string]$Label, [int]$Lines = 10)
+    if (-not (Test-Path $Path)) { return }
+    $tail = Get-Content $Path -Encoding UTF8 -Tail $Lines -ErrorAction SilentlyContinue
+    if ($tail) {
+        Write-Host "[run] $Label 末尾 $Lines 行:"
+        $tail | ForEach-Object { Write-Host "      $_" }
+    }
 }
 
 function Start-Service {
@@ -114,11 +126,21 @@ function Start-Service {
         -PassThru
     $proc.Id | Out-File -FilePath $PidFile -Encoding ascii -NoNewline
 
-    # 5. 等待服务就绪
-    if (Wait-ServiceReady $Port) {
+    # 5. 等待服务就绪（进程提前退出则立即报错，不再空等超时）
+    $state = Wait-ServiceReady -PortNum $Port -Proc $proc
+    if ($state -eq 'ready') {
         Write-Host "[run] 启动成功 — PID=$($proc.Id), 端口=$Port"
+    } elseif ($state -eq 'exited') {
+        $code = $proc.ExitCode
+        Write-Host "[run] 启动失败 — 进程已退出 (退出码 $code)"
+        Show-LogTail -Path $ErrFile -Label '错误日志'
+        Show-LogTail -Path $LogFile -Label '日志'
+        Remove-Item $PidFile -Force -ErrorAction SilentlyContinue
+        exit 1
     } else {
-        Write-Host "[run] 启动中但未检测到就绪 — 查看日志: $LogFile"
+        Write-Host "[run] 启动超时未就绪 — 查看日志: $LogFile"
+        Show-LogTail -Path $ErrFile -Label '错误日志'
+        Show-LogTail -Path $LogFile -Label '日志'
     }
     Write-Host ""
     Write-Host "  访问地址: http://localhost:$Port"

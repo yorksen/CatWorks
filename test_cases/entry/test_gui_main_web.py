@@ -27,11 +27,8 @@ class TestPrechecks:
         with pytest.raises(SystemExit, match="DASHSCOPE_API_KEY"):
             gui_main.main()
 
-    def test_missing_index_db_exits(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(app_core, "get_dashscope_key", lambda: "test-key")
-        monkeypatch.setattr(app_core, "DB_PATH", tmp_path / "不存在.db")
-        with pytest.raises(SystemExit, match="索引数据库"):
-            gui_main.main()
+    # 索引库缺失不再退出：启动期自动补建空库，详见
+    # test_cases/webui/test_app_startup.py 的 _ensure_index_db 用例。
 
 
 # ---- 正常启动（全部打桩）----
