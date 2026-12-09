@@ -446,6 +446,18 @@
   .settings-header .btn-back { background: rgba(255,255,255,.15); color: #fff; border-color: rgba(255,255,255,.3); }
   .settings-header .btn-back:hover { background: rgba(255,255,255,.25); }
   .settings-body { max-width: 640px; margin: 24px auto; padding: 0 24px 40px; }
+  /* 关于页：与设置页内容区同宽铺满，不再使用居中的 640px 窄栏 */
+  .about-body { max-width: none; margin: 24px 0 0; padding: 0 28px 40px; }
+  /* 关于页工具列表：分类标题 + 两列（中文名称 / 功能简介） */
+  .about-tools { display: flex; flex-direction: column; gap: 22px; }
+  .about-tool-group h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: #4b5563; }
+  .about-tool-row { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px;
+    padding: 7px 0; border-top: 1px solid #eceef4; font-size: 13.5px; line-height: 1.6; }
+  .about-tool-name { color: #1f2937; font-weight: 600; }
+  .about-tool-desc { color: #6b7280; }
+  @media (max-width: 720px) {
+    .about-tool-row { grid-template-columns: 1fr; gap: 2px; }
+  }
   .settings-layout { flex: 1; min-height: 0; display: flex; }
   .settings-nav { flex: 0 0 196px; padding: calc(var(--settings-top-pad) + var(--settings-title-line) + var(--settings-title-gap)) 0 22px 20px; overflow-y: auto; }
   /* 分类导航项：整行可点，选中态为浅灰底 + 加粗 */

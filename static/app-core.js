@@ -806,7 +806,8 @@ const TOOL_LABELS = {
   // 检索 / 联网 / 通用
   entity_retrieve: '实体检索',
   vector_retrieve: '向量检索', hybrid_retrieve: 'BM25向量检索',
-  tavily_search: '联网搜索', get_current_datetime: '获取当前时间',
+  tavily_search: '联网搜索', search_images: '搜索图片',
+  get_current_datetime: '获取当前时间',
   mermaid_syntax: 'Mermaid 语法', file_ops_guide: '文件操作说明',
   // 目录操作
   create_directory: '创建目录', delete_directory: '删除目录',
