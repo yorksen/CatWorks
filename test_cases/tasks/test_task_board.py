@@ -145,6 +145,9 @@ def test_board_compact_text():
     text = bd.board_compact_text(b)
     assert "1. [已完成] 甲" in text
     assert "3. [待执行] 丙" in text
+    # step_id 必须显式渲染给模型，否则模型会按序号猜 "1" → 白板拒绝更新
+    assert "step_id: s1" in text
+    assert "step_id: s3" in text
 
 
 def test_waiting_board_fields_and_active_lookup(tmp_path, monkeypatch):

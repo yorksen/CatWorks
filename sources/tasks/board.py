@@ -439,7 +439,8 @@ def board_compact_text(board: dict) -> str:
             extra = f" —— 结果：{_one_line(t['result'])}"
         elif t.get("status") in (STATUS_FAILED, STATUS_BLOCKED) and t.get("error"):
             extra = f" —— 原因：{_one_line(t['error'])}"
-        lines.append(f"{n}. [{label}] {t.get('title', '')}{extra}")
+        lines.append(f"{n}. [{label}] {t.get('title', '')}"
+                     f"（step_id: {t.get('step_id')}）{extra}")
     pending = board.get("pending_input")
     if isinstance(pending, dict):
         lines.append(f"【等待用户确认】{pending.get('title') or pending.get('question', '')}")

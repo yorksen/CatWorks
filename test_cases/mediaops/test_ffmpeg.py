@@ -194,3 +194,88 @@ def test_merge_videos_all_silent_uses_copy(tmp_path, monkeypatch):
     assert reencoded is False
     assert len([c for c in calls if "-c" in c and "copy" in c]) == 1
     assert [c for c in calls if "libx264" in c] == []
+
+
+# --------------------------------------------------------------------------- #
+# 进程注册与取消（用户停止后不得残留 ffmpeg 后台进程）
+# --------------------------------------------------------------------------- #
+
+class _FakeProc:
+    def __init__(self, rc=0, out=b"ok", exc=None):
+        self.returncode = rc
+        self._out = out
+        self._exc = exc
+        self.killed = False
+
+    def communicate(self, timeout=None):
+        if self._exc is not None:
+            raise self._exc
+        return self._out, None
+
+    def kill(self):
+        self.killed = True
+
+
+def test_run_registers_then_clears_process(monkeypatch):
+    """_run 走 Popen 并在结束后清理注册表（否则停止按钮拿不到句柄）。"""
+    monkeypatch.setattr(ffmpeg, "ffmpeg_exe", lambda: "ffmpeg")
+    monkeypatch.setattr(ffmpeg, "_current_owner", lambda: "sX")
+    proc = _FakeProc(rc=0, out=b"hello")
+    monkeypatch.setattr(ffmpeg.subprocess, "Popen", lambda *a, **k: proc)
+
+    rc, out = ffmpeg._run(["-version"])
+
+    assert (rc, out) == (0, "hello")
+    assert ffmpeg._PROCS == {}
+
+
+def test_run_kills_process_on_timeout(monkeypatch):
+    """超时必须先杀掉子进程，不能留下继续跑的 ffmpeg。"""
+    monkeypatch.setattr(ffmpeg, "ffmpeg_exe", lambda: "ffmpeg")
+    monkeypatch.setattr(ffmpeg, "_current_owner", lambda: None)
+    proc = _FakeProc(exc=ffmpeg.subprocess.TimeoutExpired("ffmpeg", 1))
+    monkeypatch.setattr(ffmpeg.subprocess, "Popen", lambda *a, **k: proc)
+
+    with pytest.raises(ffmpeg.FFmpegError):
+        ffmpeg._run(["-i", "x"], timeout=1)
+
+    assert proc.killed
+    assert ffmpeg._PROCS == {}
+
+
+def test_cancel_session_kills_matching_and_unknown_owner():
+    """按会话终止：命中本会话与 owner 未知的进程，不误杀其他会话。"""
+    p_self, p_other, p_unknown = _FakeProc(), _FakeProc(), _FakeProc()
+    with ffmpeg._PROCS_LOCK:
+        ffmpeg._PROCS.update({
+            1: {"proc": p_self, "owner": "sA"},
+            2: {"proc": p_other, "owner": "sB"},
+            3: {"proc": p_unknown, "owner": None},
+        })
+    try:
+        n = ffmpeg.cancel_session("sA")
+    finally:
+        with ffmpeg._PROCS_LOCK:
+            ffmpeg._PROCS.clear()
+            ffmpeg._CANCELLED.clear()
+
+    assert n == 2
+    assert p_self.killed and p_unknown.killed
+    assert not p_other.killed
+
+
+def test_cancel_all_kills_every_process():
+    p1, p2 = _FakeProc(), _FakeProc()
+    with ffmpeg._PROCS_LOCK:
+        ffmpeg._PROCS.update({
+            1: {"proc": p1, "owner": "sA"},
+            2: {"proc": p2, "owner": "sB"},
+        })
+    try:
+        n = ffmpeg.cancel_all()
+    finally:
+        with ffmpeg._PROCS_LOCK:
+            ffmpeg._PROCS.clear()
+            ffmpeg._CANCELLED.clear()
+
+    assert n == 2 and p1.killed and p2.killed

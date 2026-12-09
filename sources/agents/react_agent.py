@@ -2146,7 +2146,7 @@ def build_task_pass_prompt(original: str, board: dict, task: dict,
 {resume_block}
 {task_board.board_compact_text(board)}
 
-【当前任务】第 {task.get('ordinal', 0) + 1} 项：{task.get('title', '')}
+【当前任务】第 {task.get('ordinal', 0) + 1} 项（step_id: {task.get('step_id', '')}）：{task.get('title', '')}
 【指令】{task.get('instruction', '')}
 【任务类型】{expect_label}
 【目标】{target_text}

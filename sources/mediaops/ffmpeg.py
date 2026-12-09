@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
@@ -56,19 +57,99 @@ def _subprocess_kwargs():
     return kwargs
 
 
-def _run(args, timeout=600):
-    """执行 ffmpeg，返回 (returncode, stdout+stderr)。"""
+# 运行中的 ffmpeg 子进程注册表：id(proc) → {"proc": Popen, "owner": 会话 ID}。
+# owner 取自 agent_context 的当前会话，用于用户停止时按会话精确终止，
+# 避免误杀其他会话正在跑的 ffmpeg。
+_PROCS_LOCK = threading.Lock()
+_PROCS = {}
+# 被外部取消的进程 id：_run 收尾时据此抛出「已被用户停止」，与普通失败区分
+_CANCELLED = set()
+
+
+def _current_owner():
+    """当前工具调用所属会话 ID；非问答上下文（资产接口等）返回 None。"""
     try:
-        proc = subprocess.run(
-            [ffmpeg_exe(), "-nostdin", "-hide_banner"] + list(args),
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            timeout=timeout, **(_subprocess_kwargs())
-        )
+        from sources.agents.agent_context import _get_session_id
+        return _get_session_id()
+    except Exception:
+        return None
+
+
+def _kill_procs(keys):
+    """终止指定进程并返回成功终止数量；单个进程异常不影响其余。"""
+    n = 0
+    for k in keys:
+        with _PROCS_LOCK:
+            entry = _PROCS.get(k)
+        if not entry:
+            continue
+        try:
+            entry["proc"].kill()
+            n += 1
+        except Exception:
+            pass
+    return n
+
+
+def cancel_session(sid):
+    """终止会话 sid 正在运行的 ffmpeg 子进程，返回终止数量。幂等。
+
+    owner 未知（None，例如在后台线程启动、拿不到会话上下文）的进程也一并终止：
+    宁可多停，也不留后台 ffmpeg 继续占用 CPU。
+    """
+    if not sid:
+        return 0
+    with _PROCS_LOCK:
+        keys = [k for k, v in _PROCS.items()
+                if v.get("owner") in (sid, None)]
+        _CANCELLED.update(keys)
+    return _kill_procs(keys)
+
+
+def cancel_all():
+    """终止所有运行中的 ffmpeg（会话未知时的兜底），返回终止数量。"""
+    with _PROCS_LOCK:
+        keys = list(_PROCS)
+        _CANCELLED.update(keys)
+    return _kill_procs(keys)
+
+
+def _run(args, timeout=600):
+    """执行 ffmpeg，返回 (returncode, stdout+stderr)。
+
+    用 Popen 保留进程句柄并登记到 _PROCS：前端「停止」时可通过 cancel_session
+    真正终止后台 ffmpeg（subprocess.run 拿不到句柄，停止后进程仍会继续跑）。
+    超时或被取消时先杀进程再收尾，避免孤儿进程继续占用 CPU。
+    """
+    cmd = [ffmpeg_exe(), "-nostdin", "-hide_banner"] + list(args)
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            **(_subprocess_kwargs()))
     except FileNotFoundError as e:
         raise FFmpegError(f"无法启动 ffmpeg：{e}")
-    except subprocess.TimeoutExpired:
-        raise FFmpegError("ffmpeg 处理超时。")
-    return proc.returncode, (proc.stdout or b"").decode("utf-8", errors="replace")
+    key = id(proc)
+    with _PROCS_LOCK:
+        _PROCS[key] = {"proc": proc, "owner": _current_owner()}
+    cancelled = False
+    try:
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.communicate(timeout=5)
+            except Exception:
+                pass
+            raise FFmpegError("ffmpeg 处理超时。")
+    finally:
+        with _PROCS_LOCK:
+            _PROCS.pop(key, None)
+            cancelled = key in _CANCELLED
+            _CANCELLED.discard(key)
+    if cancelled:
+        raise FFmpegError("ffmpeg 执行已被用户停止。")
+    return proc.returncode, (out or b"").decode("utf-8", errors="replace")
 
 
 def _last_error_line(text):
