@@ -440,6 +440,12 @@ function _downloadTargetPaths() {
   }
   return targets;
 }
+// 同会话下载防重：前后双保险，前端 debounce 省一次往返，后端拒绝跨 tab/跨客户端并发。
+const _downloadInFlight = new Set();
+function _markDownload(sessionId, taskId) { _downloadInFlight.add(sessionId); }
+function _unmarkDownload(sessionId) { _downloadInFlight.delete(sessionId); }
+function _hasDownloadInFlight(sessionId) { return _downloadInFlight.has(sessionId); }
+
 // 判断某个相对路径在资产树中是否为目录（用于决定是否弹出压缩包命名）
 // 空字符串代表根目录，视为目录。
 function _isDirPath(rel) {
@@ -1257,6 +1263,10 @@ function _internalDropDir(e, paths) {
 // - outputDir 非空时，ZIP 内所有内容放入该目录下
 async function downloadAssets(paths, fmt, outputDir) {
   if (!currentSessionId || !paths.length) return;
+  if (_hasDownloadInFlight(currentSessionId)) {
+    showToast('已有下载任务正在处理，请稍候');
+    return;
+  }
   const sid = encodeURIComponent(currentSessionId);
   const nDirs = paths.filter(p => _isDirPath(p)).length;
   const nFiles = paths.length - nDirs;
@@ -1284,12 +1294,14 @@ async function downloadAssets(paths, fmt, outputDir) {
   const startJ = await startResp.json().catch(() => ({ok: false, error: '启动任务失败'}));
   if (!startJ.ok) { showToast(startJ.error || '启动下载失败', true); return; }
   const taskId = startJ.task_id;
+  _markDownload(currentSessionId);
   const filename = startJ.dl_name || (fmt === 'docx' ? '下载.docx' : '下载.md');
   showToast((fmt === 'docx' ? '正在转换并打包 ' : '正在打包 ') + parts.join('、') + '… 0%');
-  // 取消或失败时主动清后端 task 与临时 zip（不等 5 分钟 TTL）
+  // 取消或失败时主动清后端 task 与临时 zip（不等 5 分钟 TTL）+ 释放前端防重标记
   const _cancelTask = () => {
     fetch(`/api/assets/${sid}/download_cancel?task_id=${taskId}`,
       {method: 'POST', keepalive: true}).catch(() => {});
+    _unmarkDownload(currentSessionId);
   };
 
   // ---- 2. 轮询打包进度（200ms） ----
@@ -1390,6 +1402,7 @@ async function downloadAssets(paths, fmt, outputDir) {
   }
 
   // ---- 5. 收尾 ----
+  _unmarkDownload(currentSessionId);
   const zipped = !(paths.length === 1 && nFiles === 1 && !outputDir);
   showToast((fmt === 'docx' ? '已下载 ' : '已下载 ') + parts.join('、')
     + (zipped ? '（ZIP 压缩包）' : '')

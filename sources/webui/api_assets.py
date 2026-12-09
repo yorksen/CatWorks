@@ -782,6 +782,19 @@ class AssetsApiMixin:
                                    else default_zip_name) + ".zip"
                         ctype = "application/zip"
 
+                # ---------- 防重入：同会话已有 packing 中的任务直接拒绝 ----------
+                _tidy_download_tasks()
+                with _DOWNLOAD_TASKS_LOCK:
+                    busy = [t for t in _DOWNLOAD_TASKS.values()
+                            if t.get("sid") == sid
+                            and t.get("status") == "packing"]
+                if busy:
+                    self._send_json({
+                        "ok": False,
+                        "error": "已有下载任务正在处理，请稍候",
+                    }, 409)
+                    return True
+
                 # ---------- 注册任务 + 起后台线程 ----------
                 import uuid as _uuid
                 task_id = _uuid.uuid4().hex
