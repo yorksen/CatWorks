@@ -313,6 +313,7 @@
     const tTab = document.getElementById('taskBoardTab');
     const collapse = document.getElementById('sharedPanelCollapse');
     const panel = document.getElementById('msgQueuePanel');
+    const footer = document.getElementById('sharedPanelFooter');
 
     function choose(view) {
       activeView = view;
@@ -324,12 +325,19 @@
       render();
     }
 
-    if (qTab) qTab.addEventListener('click', () => choose('queue'));
-    if (tTab) tTab.addEventListener('click', () => choose('tasks'));
-    if (collapse) collapse.addEventListener('click', () => {
+    function toggleCollapse() {
       collapsed = !collapsed;
       persistCollapsed();
       render();
+    }
+
+    if (qTab) qTab.addEventListener('click', () => choose('queue'));
+    if (tTab) tTab.addEventListener('click', () => choose('tasks'));
+    if (collapse) collapse.addEventListener('click', toggleCollapse);
+    // 整行（图标之间的空白、摘要文字等）点击也可折叠/展开；两个页签仍只切换视图
+    if (footer) footer.addEventListener('click', (e) => {
+      if (e.target.closest('.shared-tab') || e.target.closest('.shared-collapse')) return;
+      toggleCollapse();
     });
     if (panel) panel.hidden = true;
 
