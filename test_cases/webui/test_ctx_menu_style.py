@@ -210,3 +210,64 @@ def test_json_success_response_is_saved_not_treated_as_error():
     assert "if (!resp.ok)" in body         # HTTP 错误拦截
     assert "resp.body.getReader()" in body  # ReadableStream 分块下载
     assert "ctype.includes('application/json')" not in body  # 不按 Content-Type 误判错误
+
+
+def _css_z_index(selector: str) -> int:
+    """取某个类选择器规则体里的 z-index 数值。"""
+    css = _css()
+    m = re.search(re.escape(selector) + r"\s*\{[^}]*?z-index:\s*(\d+)", css, re.DOTALL)
+    assert m, f"{selector} 未定义 z-index"
+    return int(m.group(1))
+
+
+def test_ctx_menus_stack_above_every_modal_layer():
+    """自定义右键菜单必须盖过所有模态层，否则对话框内右键菜单被卡片遮挡。
+
+    boot.js 全局 preventDefault 原生 contextmenu 换成自定义 HTML 菜单，
+    因此菜单层级必须高于 .modal-overlay / .confirm-mask / 图片与媒体查看器。
+    """
+    z_ctx = _css_z_index(".ctx-menu")
+    z_assets = _css_z_index(".assets-ctx-menu")
+    assert z_ctx >= 3100, f".ctx-menu z-index={z_ctx}，应 ≥ 3100"
+    assert z_assets >= 3100, f".assets-ctx-menu z-index={z_assets}，应 ≥ 3100"
+    for selector in (".modal-overlay", ".confirm-mask", ".img-viewer", ".media-viewer"):
+        z = _css_z_index(selector)
+        assert z_ctx > z, f".ctx-menu({z_ctx}) 必须高于 {selector}({z})"
+        assert z_assets > z, f".assets-ctx-menu({z_assets}) 必须高于 {selector}({z})"
+
+
+def test_prompt_dialogs_use_modal_overlay():
+    """重命名会话 / 新建文件 / 新建目录都走 appPrompt（.modal-overlay）对话框。"""
+    history = (STATIC_DIR / "app-history.js").read_text(encoding="utf-8")
+    assert "function appPrompt" in history
+    assert "overlay.className = 'modal-overlay'" in history
+    sessions = (STATIC_DIR / "sessions.js").read_text(encoding="utf-8")
+    assert "appPrompt(" in sessions and "重命名会话" in sessions
+    assets = (STATIC_DIR / "assets-sidebar.js").read_text(encoding="utf-8")
+    assert "appPrompt(" in assets
+    assert "新建文件名称" in assets and "新建目录名称" in assets
+
+
+def _css_rule(selector: str) -> str:
+    """返回某个类选择器规则体的文本（不含选择器与花括号）。"""
+    css = _css()
+    m = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
+    assert m, f"{selector} 规则不存在"
+    return m.group(1)
+
+
+def test_modal_text_and_buttons_not_selectable():
+    """弹窗标签/按钮、顶栏工具按钮与文档标题仿传统 GUI，不可拖选；输入框仍可选。"""
+    # 三端共用 app.css，一处声明即对 Windows app / macOS app / web app 生效
+    for selector in (".modal-box", ".doc-header"):
+        rule = _css_rule(selector)
+        assert "-webkit-user-select: none" in rule, f"{selector} 缺 WKWebView 前缀禁选"
+        assert "user-select: none" in rule, f"{selector} 未禁止选中"
+    # 输入框必须恢复可选中/可编辑，否则无法拖选修改文字
+    rule = _css_rule(".modal-input")
+    assert "-webkit-user-select: text" in rule and "user-select: text" in rule
+    # 全局按钮文字禁选（覆盖 doc-header 之外的工具按钮）
+    m = re.search(r"(?:^|\n)\s*button\s*\{([^}]*)\}", _css())
+    assert m, "缺少全局 button 禁选规则"
+    assert "-webkit-user-select: none" in m.group(1)
+    assert "user-select: none" in m.group(1)

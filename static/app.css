@@ -260,7 +260,7 @@
   .main { margin-left: var(--sidebar-width); margin-right: calc(var(--assets-width) + var(--editor-width)); position: relative; height: calc(100vh / var(--zoom)); overflow: hidden; }
   /* 文档内容查看页：与问答页互斥显示（hidden 属性切换），随整页滚动 */
   .doc-view { height: 100%; overflow-y: auto; background: #fff; }
-  .doc-header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px; padding: 10px 18px; background: rgba(255,255,255,.96); border-bottom: 1px solid #e5e7eb; backdrop-filter: blur(4px); }
+  .doc-header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 14px; padding: 10px 18px; background: rgba(255,255,255,.96); border-bottom: 1px solid #e5e7eb; backdrop-filter: blur(4px); -webkit-user-select: none; user-select: none; }  /* 顶栏按钮与文档标题仿传统 GUI，不可拖选 */
   /* macOS WKWebView：滚动条滑块会被 sticky 顶栏盖住，且 WebKit 自绘滚动条同样
      在顶栏之后绘制（自绘滚动条不会覆盖在 sticky/backdrop-filter 元素之上），
      CSS 层叠无法把滑块提到顶栏前。改从布局上规避：给 .doc-header 右缘留 8px
@@ -1053,9 +1053,10 @@
   /* 删除结果轻提示 */
   .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #2c3e50; color: #fff; padding: 11px 20px; border-radius: 8px; font-size: 13px; line-height: 1.6; z-index: 100; opacity: 0; transition: opacity .25s; pointer-events: none; max-width: 70vw; box-shadow: 0 6px 20px rgba(0,0,0,0.2); white-space: pre-line; }
   .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 1000; display: flex; align-items: center; justify-content: center; }
-  .modal-box { background: #fff; border-radius: 10px; padding: 20px; min-width: 320px; max-width: 80vw; box-shadow: 0 10px 40px rgba(0,0,0,0.25); }
+  button { -webkit-user-select: none; user-select: none; }  /* 按钮文字一律不可拖选（传统 GUI 观感） */
+  .modal-box { background: #fff; border-radius: 10px; padding: 20px; min-width: 320px; max-width: 80vw; box-shadow: 0 10px 40px rgba(0,0,0,0.25); -webkit-user-select: none; user-select: none; }  /* 弹窗标签与按钮不可拖选，输入框由 .modal-input 恢复 */
   .modal-msg { font-size: 14px; color: #333; margin-bottom: 12px; }
-  .modal-input { width: 100%; padding: 8px 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px; box-sizing: border-box; margin-bottom: 14px; }
+  .modal-input { width: 100%; padding: 8px 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px; box-sizing: border-box; margin-bottom: 14px; -webkit-user-select: text; user-select: text; }
   .modal-input:focus { outline: none; border-color: #4a90d9; }
   .modal-btns { display: flex; justify-content: flex-end; gap: 8px; }
   .modal-btn { padding: 6px 16px; border-radius: 6px; border: none; font-size: 13px; cursor: pointer; }
