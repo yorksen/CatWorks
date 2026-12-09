@@ -10,6 +10,142 @@ import threading
 import time
 import zipfile
 
+# 视频/音频/图片等已高压缩过的二进制后缀，ZIP 里用 STORED 比 DEFLATED 快 1~2 个数量级，
+# 且压缩收益接近 0；文本类后缀才值得用 DEFLATED。
+_STORED_EXTS = frozenset(
+    ".mp4 .mov .mkv .avi .wmv .flv .webm .m4v .mpeg .mpg .ts .wav .mp3 .flac .m4a "
+    ".ogg .aac .wma .opus .jpg .jpeg .png .webp .gif .bmp .tiff .tif .psd .heic "
+    ".pdf .docx .pptx .xlsx .odt .ods .odp "
+    ".zip .7z .rar .bz2 .gz .xz .iso"
+    .split()
+)
+
+
+def _compression_for(path_like):
+    """按文件后缀选 ZIP 压缩方式。文本/代码走 DEFLATED，媒体/归档走 STORED。"""
+    if not path_like:
+        return zipfile.ZIP_DEFLATED
+    ext = Path(str(path_like)).suffix.lower()
+    return zipfile.ZIP_STORED if ext in _STORED_EXTS else zipfile.ZIP_DEFLATED
+
+
+# ==============================================================
+#  下载任务注册中心：异步打包 + 进度查询
+# --------------------------------------------------------------
+#  POST  /download_start → 立刻返回 task_id，后台线程打包
+#  GET   /download_status?task_id=... → 返回 {status, pct, ...}
+#  GET   /download_result?task_id=... → 流式返回临时 zip，用完清理
+#
+#  状态机： packing → ready → (result 消费后清理)
+#                       └───→ error
+#  5 分钟没被访问（没轮询 status/没拿 result）的任务会被清理线程扔了。
+# ==============================================================
+_DOWNLOAD_TASKS = {}          # task_id -> 任务状态字典
+_DOWNLOAD_TASKS_LOCK = threading.Lock()
+_DOWNLOAD_TASK_TTL = 300      # 秒
+
+
+def _tidy_download_tasks():
+    """删除超时任务（不在热路径上，每次查询顺便清）。"""
+    now = time.time()
+    with _DOWNLOAD_TASKS_LOCK:
+        dead = [tid for tid, t in _DOWNLOAD_TASKS.items()
+                if now - t.get("created_at", 0) > _DOWNLOAD_TASK_TTL]
+        for tid in dead:
+            t = _DOWNLOAD_TASKS.pop(tid, None)
+            if t is not None and t.get("ready_path"):
+                try:
+                    os.remove(t["ready_path"])
+                except OSError:
+                    pass
+
+
+def _spawn_pack_thread(task_id, items, final_arc, dl_name, ctype,
+                       single_direct, docx_converted, n_items):
+    """后台线程：把 items 打包成 zip，实时更新任务进度。
+
+    items 是收集阶段生成的 (top_name, inner_rel, Path) 三元组；
+    final_arc(top, inner) → ZIP 内完整路径字符串；
+    docx_converted 非空时（docx 格式走了 md→docx），直接用它而不是 items。
+    """
+    task = _DOWNLOAD_TASKS.get(task_id)
+    if task is None:
+        return
+    total_bytes = task["total_bytes"]
+    if single_direct:
+        # 单文件直传：直接把 payload 放好，跳过打包
+        try:
+            _, _, target = items[0]
+            task["payload"] = target.read_bytes()
+            task["status"] = "ready"
+            task["packed_bytes"] = total_bytes
+        except Exception as e:
+            task["status"] = "error"
+            task["error"] = f"读取文件失败：{type(e).__name__}: {e}"
+        return
+
+    try:
+        tf = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
+        tf_path = tf.name
+        tf.close()
+
+        packed = 0
+        with zipfile.ZipFile(tf_path, "w") as zf:
+            if docx_converted:
+                # docx 分支已经把 md→docx 转好，直接用 (arc, bytes, _ok) 三元组
+                for arc, data, _ok in docx_converted:
+                    zf.writestr(
+                        zipfile.ZipInfo(arc), data,
+                        compress_type=_compression_for(arc))
+                    packed += len(data)
+                    task["packed_bytes"] = packed
+            else:
+                for top_name, inner_rel, target in items:
+                    data = target.read_bytes()
+                    zf.writestr(
+                        zipfile.ZipInfo(final_arc(top_name, inner_rel)),
+                        data, compress_type=_compression_for(target))
+                    packed += len(data)
+                    task["packed_bytes"] = packed
+
+        task["ready_path"] = tf_path
+        task["dl_size"] = os.path.getsize(tf_path)
+        task["packed_bytes"] = total_bytes
+        task["status"] = "ready"
+    except Exception as e:
+        task["status"] = "error"
+        task["error"] = f"{type(e).__name__}: {e}"
+        # 失败也把临时文件清了
+        if tf_path:
+            try:
+                os.remove(tf_path)
+            except OSError:
+                pass
+
+
+# AssetsApiMixin 上挂一个辅助方法，让 download / download_result 分支共用
+def _api_assets_do_download_result(self, task_id, task):
+    """下发 ready 任务的最终字节流，下发后清理临时文件和注册条目。"""
+    if task.get("payload") is not None:
+        self._send_download(task["payload"], filename=task["dl_name"],
+                            content_type=task["ctype"])
+    elif task.get("ready_path"):
+        self._send_download(
+            filepath=task["ready_path"], filename=task["dl_name"],
+            content_type=task["ctype"], size=task.get("dl_size"))
+    else:
+        self._send_json(
+            {"ok": False, "error": "任务未生成可下载内容"}, 500)
+        return True
+    try:
+        path = task.get("ready_path")
+        if path:
+            os.remove(path)
+    except OSError:
+        pass
+    _DOWNLOAD_TASKS.pop(task_id, None)
+    return True
+
 from hashlib import md5
 from io import BytesIO
 from pathlib import Path
@@ -204,6 +340,46 @@ class AssetsApiMixin:
                             except Exception:
                                 pass
                     self._send_json({"ok": True, "type": "dir", "name": target.name, "files": files})
+        elif path.startswith("/api/assets/") and path.endswith("/download_status"):
+            # 异步下载任务：查询打包进度（前端轮询用，200ms 间隔）
+            qs = parse_qs(urlparse(self.path).query)
+            tid = (qs.get("task_id") or [""])[0]
+            if not tid or tid not in _DOWNLOAD_TASKS:
+                self._send_json({"ok": False, "error": "任务不存在"}, 404)
+                return True
+            _tidy_download_tasks()
+            task = _DOWNLOAD_TASKS.get(tid)
+            if not task:
+                self._send_json({"ok": False, "error": "任务不存在"}, 404)
+                return True
+            total = max(task["total_bytes"], 1)
+            pct = int(task["packed_bytes"] * 100 / total)
+            self._send_json({
+                "ok": True, "status": task["status"],
+                "pct": pct, "packed_bytes": task["packed_bytes"],
+                "total_bytes": task["total_bytes"],
+                "dl_name": task["dl_name"], "ctype": task["ctype"],
+                "ready": task["status"] == "ready",
+                "error": task.get("error"),
+            })
+        elif path.startswith("/api/assets/") and path.endswith("/download_result"):
+            # 异步下载任务：打包完成后流式拿 zip / 单文件 payload
+            qs = parse_qs(urlparse(self.path).query)
+            tid = (qs.get("task_id") or [""])[0]
+            if not tid or tid not in _DOWNLOAD_TASKS:
+                self._send_json({"ok": False, "error": "任务不存在"}, 404)
+                return True
+            task = _DOWNLOAD_TASKS.get(tid)
+            if not task:
+                self._send_json({"ok": False, "error": "任务不存在"}, 404)
+                return True
+            if task["status"] != "ready":
+                self._send_json(
+                    {"ok": False,
+                     "error": ("任务尚未准备好，请先查询 status 等到 ready "
+                               f"（当前：{task['status']}）")}, 409)
+                return True
+            self._do_download_result(tid, task)
         else:
             return False
         return True
@@ -464,12 +640,14 @@ class AssetsApiMixin:
                     else:
                         self._send_json(
                             {"ok": False, "error": "; ".join(errors) or "无有效复制"}, 400)
-            elif action == "download":
-                # 资产下载（远程部署时通过 HTTP 网络传输）：
-                #   支持选择文件与/或目录；目录递归收集其下所有子目录与文件。
+            elif action in ("download", "download_start"):
+                # 资产下载：支持选择文件与/或目录；目录递归收集其下所有子目录与文件。
                 #   format=md   原样打包全部文件（含子目录结构）；单文件直接下载 .md
                 #   format=docx .md 文件转 .docx，其他文件原样保留；单 .md 直接下载 .docx
-                #   output_dir  用户指定的压缩包文件名：ZIP 内所有内容放入该目录下
+                #
+                # 入口二选一：
+                #   download_start  —— 异步：立即返回 task_id，后台线程打包并写进度
+                #   download        —— 同步兼容：内部走 start → 轮询 → result，老调用方不改
                 try:
                     data = json.loads(body.decode("utf-8"))
                 except Exception:
@@ -477,162 +655,204 @@ class AssetsApiMixin:
                 rel_paths = data.get("paths") or []
                 fmt = (data.get("format") or "md").strip().lower()
                 output_dir = (data.get("output_dir") or "").strip().strip('/')
-                # docx 导出时前端预渲染的 md 文本（rel_path → 注入 Mermaid PNG
-                # 标记后的 md 内容）；未提供的文件回退为读取磁盘原文件
                 md_texts = data.get("md_texts") or {}
                 if not isinstance(md_texts, dict):
                     md_texts = {}
-                # output_dir 只允许单级目录名，防路径穿越
                 if output_dir and (
                     '/' in output_dir or '\\' in output_dir
                     or output_dir in ('.', '..')
                 ):
                     self._send_json({"ok": False, "error": "压缩包文件名不合法"}, 400)
                     return True
-
                 if fmt not in ("md", "docx"):
                     self._send_json({"ok": False, "error": "不支持的下载格式"}, 400)
+                    return True
                 elif not isinstance(rel_paths, list) or not rel_paths:
                     self._send_json({"ok": False, "error": "未选择下载项"}, 400)
-                else:
-                    # 资产根目录名：用于根目录下载时作为 ZIP 内顶层文件夹名
-                    root_name = (root.name or "").strip() or "全部资产"
-                    # 收集条目：每个选中项展开为若干文件
-                    # (top_name, inner_rel, target)
-                    #   top_name  = 选中项相对于资产根的路径（用于拼出 ZIP 内完整路径，
-                    #               保留目录结构以免不同目录下同名文件冲突）
-                    #   inner_rel = 该文件在选中项内部的相对路径（文件为空串）
-                    items, seen, errors = [], set(), []
-                    has_dir = False
-                    for p in rel_paths:
-                        if not isinstance(p, str):
-                            continue
-                        rel = p.strip().strip('/')
-                        if not rel:  # 根节点：下载整个资产目录
-                            target = root
-                        else:
-                            target = _safe_assets_path(root, rel)
-                            if target is None:
-                                errors.append(f"{p}: 路径越界")
-                                continue
-                            if not target.exists():
-                                errors.append(f"{p}: 不存在")
-                                continue
-                        if target.is_file():
-                            key = str(target.resolve())
-                            if key in seen:
-                                continue
-                            seen.add(key)
-                            # 用完整相对路径作为 arcname，保留目录结构
-                            items.append((rel, "", target))
-                        else:  # 目录（含根目录）：递归收集其下所有文件
-                            has_dir = True
-                            for fp in sorted(target.rglob("*")):
-                                if not fp.is_file():
-                                    continue
-                                key = str(fp.resolve())
-                                if key in seen:
-                                    continue
-                                seen.add(key)
-                                inner = fp.relative_to(target).as_posix()
-                                # 根目录且未指定 output_dir 时，用资产目录名作为
-                                # ZIP 内顶层文件夹，保证压缩包包含根目录本身
-                                top = rel
-                                if not rel and not output_dir:
-                                    top = root_name
-                                items.append((top, inner, fp))
-                    if errors:
-                        self._send_json({"ok": False, "error": "；".join(errors)}, 400)
-                    elif not items:
-                        self._send_json({"ok": False, "error": "未找到可下载的文件"}, 400)
+                    return True
+
+                # ---------- 收集文件条目（同步，秒级） ----------
+                root_name = (root.name or "").strip() or "全部资产"
+                items, seen, errors = [], set(), []
+                has_dir = False
+                for p in rel_paths:
+                    if not isinstance(p, str):
+                        continue
+                    rel = p.strip().strip('/')
+                    if not rel:
+                        target = root
                     else:
-                        # 计算默认压缩包名（未指定 output_dir 时使用）：
-                        #   单选目录 → 目录名；根目录 → 资产目录名；多选 → 资产文件
-                        if len(rel_paths) == 1:
-                            only = rel_paths[0].strip().strip('/')
-                            default_zip_name = root_name if not only \
-                                else Path(only).name
+                        target = _safe_assets_path(root, rel)
+                        if target is None:
+                            errors.append(f"{p}: 路径越界"); continue
+                        if not target.exists():
+                            errors.append(f"{p}: 不存在"); continue
+                    if target.is_file():
+                        key = str(target.resolve())
+                        if key in seen: continue
+                        seen.add(key)
+                        items.append((rel, "", target))
+                    else:
+                        has_dir = True
+                        for fp in sorted(target.rglob("*")):
+                            if not fp.is_file(): continue
+                            key = str(fp.resolve())
+                            if key in seen: continue
+                            seen.add(key)
+                            inner = fp.relative_to(target).as_posix()
+                            top = rel
+                            if not rel and not output_dir:
+                                top = root_name
+                            items.append((top, inner, fp))
+                if errors:
+                    self._send_json({"ok": False, "error": "；".join(errors)}, 400)
+                    return True
+                elif not items:
+                    self._send_json({"ok": False, "error": "未找到可下载的文件"}, 400)
+                    return True
+
+                if len(rel_paths) == 1:
+                    only = rel_paths[0].strip().strip('/')
+                    default_zip_name = root_name if not only else Path(only).name
+                else:
+                    default_zip_name = "资产文件"
+
+                def final_arc(top_name, inner_rel):
+                    if top_name and inner_rel:
+                        rel = f"{top_name}/{inner_rel}"
+                    elif top_name:
+                        rel = top_name
+                    else:
+                        rel = inner_rel
+                    return f"{output_dir}/{rel}" if output_dir else rel
+
+                single_direct = (len(items) == 1 and not has_dir and not output_dir)
+                total_bytes = sum(fp.stat().st_size for _, _, fp in items)
+
+                # ---------- docx 格式：预转换 md → docx ----------
+                docx_converted = None
+                dl_name = ""
+                ctype = ""
+                if fmt == "docx":
+                    docx_ctype = (
+                        "application/vnd.openxmlformats-officedocument."
+                        "wordprocessingml.document")
+                    converted = []
+                    for top_name, inner_rel, target in items:
+                        arc = final_arc(top_name, inner_rel)
+                        if target.suffix.lower() == ".md":
+                            rel_key = target.relative_to(root).as_posix()
+                            override = md_texts.get(rel_key)
+                            text = (override
+                                    if isinstance(override, str) and override
+                                    else target.read_text(encoding="utf-8",
+                                                          errors="replace"))
+                            out_buf = BytesIO()
+                            md_to_word.convert_md_text(
+                                text, out_buf, source_dir=target.parent)
+                            arc = str(Path(arc).with_suffix(".docx"))
+                            converted.append((arc, out_buf.getvalue(), True))
                         else:
-                            default_zip_name = "资产文件"
+                            converted.append((arc, target.read_bytes(), False))
+                    docx_converted = converted
+                    if single_direct and converted[0][2]:
+                        dl_name = Path(items[0][0]).stem + ".docx"
+                        ctype = docx_ctype
+                    else:
+                        dl_name = (output_dir if output_dir
+                                   else default_zip_name) + ".zip"
+                        ctype = "application/zip"
+                else:  # md
+                    if single_direct:
+                        _, _, target = items[0]
+                        dl_name = target.name
+                        ctype = mimetypes.guess_type(target.name)[0] \
+                            or "application/octet-stream"
+                    else:
+                        dl_name = (output_dir if output_dir
+                                   else default_zip_name) + ".zip"
+                        ctype = "application/zip"
 
-                        # 计算每个文件在 ZIP 中的最终路径（保留目录结构）
-                        def final_arc(top_name, inner_rel):
-                            if top_name and inner_rel:
-                                rel = f"{top_name}/{inner_rel}"
-                            elif top_name:
-                                rel = top_name
-                            else:
-                                rel = inner_rel
-                            return f"{output_dir}/{rel}" if output_dir else rel
+                # ---------- 注册任务 + 起后台线程 ----------
+                import uuid as _uuid
+                task_id = _uuid.uuid4().hex
+                with _DOWNLOAD_TASKS_LOCK:
+                    _DOWNLOAD_TASKS[task_id] = {
+                        "sid": sid, "dl_name": dl_name, "ctype": ctype,
+                        "total_bytes": total_bytes,
+                        "status": "packing", "packed_bytes": 0,
+                        "ready_path": None, "dl_size": None,
+                        "error": None, "payload": None,
+                        "created_at": time.time(),
+                        "single_direct": single_direct,
+                    }
+                t = threading.Thread(
+                    target=_spawn_pack_thread, daemon=True,
+                    args=(task_id, items, final_arc, dl_name, ctype,
+                          single_direct, docx_converted, len(items)),
+                )
+                t.start()
 
-                        # 单文件且无目录、无 output_dir → 直接下载，不打包
-                        single_direct = (len(items) == 1 and not has_dir
-                                         and not output_dir)
-                        try:
-                            if fmt == "md":
-                                if single_direct:
-                                    top_name, _inner, target = items[0]
-                                    payload = target.read_bytes()
-                                    dl_name = target.name
-                                    ctype = mimetypes.guess_type(target.name)[0] \
-                                        or "application/octet-stream"
-                                else:
-                                    buf = BytesIO()
-                                    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-                                        for top_name, inner_rel, target in items:
-                                            zf.writestr(
-                                                final_arc(top_name, inner_rel),
-                                                target.read_bytes())
-                                    payload = buf.getvalue()
-                                    dl_name = (output_dir if output_dir
-                                               else default_zip_name) + ".zip"
-                                    ctype = "application/zip"
-                            else:  # docx
-                                docx_ctype = (
-                                    "application/vnd.openxmlformats-officedocument."
-                                    "wordprocessingml.document"
-                                )
-                                # 先转换：.md → .docx 字节；其他文件原样
-                                converted = []  # (final_arc, bytes, is_docx)
-                                for top_name, inner_rel, target in items:
-                                    arc = final_arc(top_name, inner_rel)
-                                    if target.suffix.lower() == ".md":
-                                        rel_key = target.relative_to(root).as_posix()
-                                        override = md_texts.get(rel_key)
-                                        text = (
-                                            override
-                                            if isinstance(override, str) and override
-                                            else target.read_text(encoding="utf-8",
-                                                                  errors="replace")
-                                        )
-                                        out_buf = BytesIO()
-                                        md_to_word.convert_md_text(
-                                            text, out_buf, source_dir=target.parent)
-                                        arc = str(Path(arc).with_suffix(".docx"))
-                                        converted.append((arc, out_buf.getvalue(),
-                                                          True))
-                                    else:
-                                        converted.append((arc, target.read_bytes(),
-                                                          False))
-                                if single_direct and converted[0][2]:
-                                    # 单个 .md 文件：直接下载转换后的 .docx
-                                    _arc, payload, _ok = converted[0]
-                                    dl_name = Path(items[0][0]).stem + ".docx"
-                                    ctype = docx_ctype
-                                else:
-                                    buf = BytesIO()
-                                    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-                                        for arc, data, _ok in converted:
-                                            zf.writestr(arc, data)
-                                    payload = buf.getvalue()
-                                    dl_name = (output_dir if output_dir
-                                               else default_zip_name) + ".zip"
-                                    ctype = "application/zip"
-                            self._send_download(payload, dl_name, ctype)
-                        except Exception as e:
+                if action == "download_start":
+                    self._send_json({
+                        "ok": True, "task_id": task_id,
+                        "total_bytes": total_bytes, "n_files": len(items),
+                        "single_direct": single_direct,
+                        "dl_name": dl_name, "ctype": ctype,
+                    })
+                else:
+                    # 兼容旧 download：同步等 ready → 直接 result 流式下发
+                    import time as _time
+                    deadline = _time.time() + 180
+                    while _time.time() < deadline:
+                        task = _DOWNLOAD_TASKS.get(task_id)
+                        if not task:
                             self._send_json(
-                                {"ok": False,
-                                 "error": f"下载失败：{type(e).__name__}: {e}"}, 500)
+                                {"ok": False, "error": "任务已清理"}, 410)
+                            return True
+                        status = task["status"]
+                        if status == "ready": break
+                        if status == "error":
+                            err = task.get("error") or "打包失败"
+                            self._send_json({"ok": False, "error": err}, 500)
+                            _DOWNLOAD_TASKS.pop(task_id, None)
+                            return True
+                        _time.sleep(0.05)
+                    else:
+                        # 超时
+                        self._send_json(
+                            {"ok": False, "error": "打包超时"}, 504)
+                        _DOWNLOAD_TASKS.pop(task_id, None)
+                        return True
+                    # ready：用 result 的逻辑直接下发
+                    task = _DOWNLOAD_TASKS.get(task_id)
+                    if not task:
+                        self._send_json(
+                            {"ok": False, "error": "任务已清理"}, 410)
+                        return True
+                    self._do_download_result(task_id, task)
+            elif action == "download_cancel":
+                # 用户点取消 → 主动清理 ready 的临时 zip 和注册条目（不等 TTL）。
+                # POST 体或 query 参数任选；status/result 也会消费后清理。
+                try:
+                    data = json.loads(body.decode("utf-8"))
+                except Exception:
+                    data = {}
+                tid = str(data.get("task_id") or "").strip()
+                if not tid:
+                    qs = parse_qs(urlparse(self.path).query)
+                    tid = (qs.get("task_id") or [""])[0]
+                if not tid:
+                    self._send_json({"ok": False, "error": "缺少 task_id"}, 400)
+                    return True
+                task = _DOWNLOAD_TASKS.pop(tid, None)
+                if task is None:
+                    self._send_json({"ok": False, "error": "任务不存在或已清理"}, 404)
+                    return True
+                if task.get("ready_path"):
+                    try: os.remove(task["ready_path"])
+                    except OSError: pass
+                self._send_json({"ok": True})
             elif action == "upload":
                 # 资产上传（task_id 必填的流式 NDJSON）：
                 #   progress(task_id, pct) — 解析阶段进度（15/30/50/70/90，折算到多文件份额）
@@ -1133,3 +1353,7 @@ class AssetsApiMixin:
         else:
             return False
         return True
+
+
+# 在 AssetsApiMixin 类定义结束后把辅助函数挂为实例方法
+AssetsApiMixin._do_download_result = _api_assets_do_download_result

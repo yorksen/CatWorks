@@ -204,9 +204,9 @@ def test_json_success_response_is_saved_not_treated_as_error():
     m = re.search(r"async function downloadAssets\([^)]*\) \{.*?\n\}", js, re.S)
     assert m, "未找到资产下载函数"
     body = m.group(0)
-    assert "if (!resp.ok) {" in body
-    assert "ctype.includes('application/json') || !resp.ok" not in body
-    error_end = body.index("const blob = await resp.blob();")
-    assert "if (!resp.ok)" in body[:error_end]
-    assert "await resp.json()" in body[:error_end]
-    assert "await writable.write(blob)" in body[error_end:]
+    # 新实现：异步 start/status 轮询 + ReadableStream 分块写
+    assert "download_start" in body       # 启动异步打包
+    assert "download_status" in body       # 轮询进度
+    assert "if (!resp.ok)" in body         # HTTP 错误拦截
+    assert "resp.body.getReader()" in body  # ReadableStream 分块下载
+    assert "ctype.includes('application/json')" not in body  # 不按 Content-Type 误判错误

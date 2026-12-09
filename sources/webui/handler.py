@@ -45,11 +45,17 @@ class Handler(
         self.end_headers()
         self.wfile.write(json.dumps(data, ensure_ascii=False).encode("utf-8"))
 
-    def _send_download(self, data, filename,
-                       content_type="application/octet-stream"):
+    def _send_download(self, data=None, filename=None,
+                       content_type="application/octet-stream",
+                       filepath=None, size=None):
         """以附件形式返回二进制内容，触发浏览器下载（适配远程部署）。
 
         中文文件名同时给出 ASCII 回退名与 RFC 5987 编码名（filename*）。
+
+        两种传参方式：
+          - 旧：data=bytes, filename=str  —— 一次性把 data 塞进 socket
+          - 新：filepath=str|Path, size=int, filename=str  —— 从磁盘临时文件
+            分块读写 socket，避免大 zip 全塞内存导致进程 OOM 或 swap freeze。
         """
         ascii_name = filename.encode("ascii", "ignore").decode("ascii").strip()
         # 纯中文名去掉非 ASCII 后只剩扩展名（如 ".md"），回退为通用英文名；
@@ -64,13 +70,30 @@ class Handler(
             f"attachment; filename=\"{ascii_name}\"; "
             f"filename*=UTF-8''{quote(filename, safe='')}"
         )
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Disposition", disposition)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(data)
+        if filepath is not None:
+            # 磁盘流式：先拿 size 填 Content-Length 让浏览器/前端能算进度
+            if size is None:
+                size = os.path.getsize(str(filepath))
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Disposition", disposition)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with open(str(filepath), "rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        else:
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Disposition", disposition)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
 
     def do_GET(self):
         path = urlparse(self.path).path

@@ -1263,9 +1263,6 @@ async function downloadAssets(paths, fmt, outputDir) {
   const parts = [];
   if (nFiles) parts.push(`${nFiles} 个文件`);
   if (nDirs) parts.push(`${nDirs} 个目录`);
-  showToast((fmt === 'docx' ? '正在转换并下载 ' : '正在下载 ') + parts.join('、') + '…');
-  // docx 导出：先在前端把 mermaid 图渲染成 PNG（A1 方案），随请求传给后端
-  // 嵌入 Word；失败/未覆盖的文件由后端降级为普通代码块
   let mdTexts = {};
   if (fmt === 'docx' && typeof buildMermaidExportOverrides === 'function') {
     try {
@@ -1274,98 +1271,125 @@ async function downloadAssets(paths, fmt, outputDir) {
       if (nKeys) showToast(`已预渲染 ${nKeys} 个文件的 Mermaid 图`);
     } catch (e) { console.warn('[assets] mermaid override failed:', e); mdTexts = {}; }
   }
-  let resp;
+
+  // ---- 1. 开打包任务（后台线程） ----
+  let startResp;
   try {
-    resp = await fetch(`/api/assets/${sid}/download`, {
+    startResp = await fetch(`/api/assets/${sid}/download_start`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({paths, format: fmt, output_dir: outputDir || '', md_texts: mdTexts})
     });
-  } catch (e) {
-    showToast('下载失败：网络错误', true);
-    return;
-  }
-  // 仅 HTTP 失败按 JSON 错误响应解析；成功的 .json/.lrc 原文件同样可能是
-  // application/json 等文本类型，必须继续按 Blob 保存，不能误判为下载失败。
-  if (!resp.ok) {
-    let j = {};
-    try { j = await resp.json(); } catch (_) {}
-    showToast(j.error || `下载失败（HTTP ${resp.status}）`, true);
-    return;
-  }
-  const blob = await resp.blob();
-  // 文件名优先取 RFC 5987 filename*（UTF-8，支持中文），回退普通 filename
-  const cd = resp.headers.get('Content-Disposition') || '';
-  let filename = '';
-  let m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
-  if (m) {
-    try { filename = decodeURIComponent(m[1]); } catch (_) { filename = ''; }
-  }
-  if (!filename) {
-    m = /filename="?([^";]+)"?/i.exec(cd);
-    if (m) filename = m[1].trim();
-  }
-  if (!filename) filename = fmt === 'docx' ? '下载.docx' : '下载.md';
+  } catch (e) { showToast('下载失败：网络错误', true); return; }
+  const startJ = await startResp.json().catch(() => ({ok: false, error: '启动任务失败'}));
+  if (!startJ.ok) { showToast(startJ.error || '启动下载失败', true); return; }
+  const taskId = startJ.task_id;
+  const filename = startJ.dl_name || (fmt === 'docx' ? '下载.docx' : '下载.md');
+  showToast((fmt === 'docx' ? '正在转换并打包 ' : '正在打包 ') + parts.join('、') + '… 0%');
+  // 取消或失败时主动清后端 task 与临时 zip（不等 5 分钟 TTL）
+  const _cancelTask = () => {
+    fetch(`/api/assets/${sid}/download_cancel?task_id=${taskId}`,
+      {method: 'POST', keepalive: true}).catch(() => {});
+  };
 
-  let savedPath = '';
-  let savedByPicker = false;
-  // 优先用 File System Access API 弹出系统「另存为」让用户自选位置
+  // ---- 2. 轮询打包进度（200ms） ----
+  let handle = null, writable = null;
+  let packed = false, lastPct = -1, pywebviewTask = null;
+  while (!packed) {
+    let sj;
+    try {
+      const sr = await fetch(`/api/assets/${sid}/download_status?task_id=${taskId}`);
+      sj = await sr.json();
+    } catch (e) {
+      _cancelTask(); showToast('下载失败：网络错误', true); return;
+    }
+    if (!sj.ok) { _cancelTask(); showToast(sj.error || '打包失败', true); return; }
+    if (sj.status === 'error') { _cancelTask(); showToast('打包失败：' + (sj.error || '未知'), true); return; }
+    if (sj.pct !== lastPct) {
+      showToast((fmt === 'docx' ? '正在转换并打包 ' : '正在打包 ')
+        + parts.join('、') + '… ' + sj.pct + '%');
+      lastPct = sj.pct;
+    }
+    if (sj.status === 'ready') packed = true;
+    else await new Promise(r => setTimeout(r, 200));
+  }
+  showToast('打包完成，正在下载…');
+
+  // ---- 3. 选保存位置（优先 File System Access → pywebview 原生 → 回退） ----
+  let savedPath = '', savedByPicker = false, savedViaPywebview = false;
+  // 3a. showSaveFilePicker
   if (typeof window.showSaveFilePicker === 'function') {
     try {
       const ext = '.' + (filename.split('.').pop() || '');
-      const handle = await window.showSaveFilePicker({
+      handle = await window.showSaveFilePicker({
         suggestedName: filename,
-        types: [{
-          description: filename,
-          accept: { 'application/octet-stream': [ext] }
-        }]
+        types: [{ description: filename, accept: { 'application/octet-stream': [ext] } }]
       });
-      const writable = await handle.createWritable();
-      await writable.write(blob);
-      await writable.close();
       savedPath = handle.name;
       savedByPicker = true;
     } catch (e) {
-      // AbortError = 用户在「另存为」对话框里取消；其余错误走回退下载
-      if (e && e.name === 'AbortError') {
-        showToast('已取消下载');
-        return;
-      }
+      if (e && e.name === 'AbortError') { _cancelTask(); showToast('已取消下载'); return; }
     }
   }
-
-  // 不支持 showSaveFilePicker → 尝试 pywebview 原生保存对话框（.app 打包后可用）
+  // 3b. pywebview 原生保存框（接 task_id，Python 侧自己 result 拉并分块写）
   if (!savedByPicker && window.pywebview && window.pywebview.api) {
     try {
-      const r = await window.pywebview.api.save_download(
-        sid, JSON.stringify(paths), fmt, outputDir || '', filename, JSON.stringify(mdTexts)
-      );
-      if (r && r.ok) {
-        savedByPicker = true;
-        savedPath = r.path;
-      } else if (r && r.cancelled) {
-        showToast('已取消下载');
-        return;
-      } else if (r && r.error) {
-        showToast('下载失败：' + r.error, true);
-        return;
+      pywebviewTask = window.pywebview.api.save_download_task(taskId, filename);
+    } catch (e) {}
+  }
+
+  // ---- 4. 下载阶段 ----
+  if (savedByPicker && handle) {
+    // 4a. 浏览器 fetch + ReadableStream 算下载进度
+    try {
+      const resp = await fetch(`/api/assets/${sid}/download_result?task_id=${taskId}`);
+      if (!resp.ok) { _cancelTask(); showToast('下载失败（HTTP ' + resp.status + '）', true); return; }
+      const total = parseInt(resp.headers.get('Content-Length') || '0', 10);
+      const reader = resp.body.getReader();
+      writable = await handle.createWritable();
+      let received = 0, chunk, lastDlPct = -1;
+      while (!(chunk = await reader.read()).done) {
+        await writable.write(chunk.value);
+        received += chunk.value.length;
+        if (total > 0) {
+          const pct = Math.floor(received * 100 / total);
+          if (pct !== lastDlPct) {
+            showToast('正在下载… ' + pct + '%');
+            lastDlPct = pct;
+          }
+        }
       }
-    } catch (e) { /* pywebview 桥不可用，继续回退 */ }
+      await writable.close();
+      await reader.releaseLock();
+    } catch (e) {
+      if (writable) { try { await writable.close(); } catch (_) {} }
+      _cancelTask(); showToast('下载失败：' + (e && e.message || String(e)), true);
+      return;
+    }
+  } else if (pywebviewTask) {
+    // 4b. pywebview 路径：Python 侧同步执行 result 下载，前端等 Promise
+    showToast('正在下载…');
+    try {
+      const r = await pywebviewTask;
+      if (r && r.ok) { savedPath = r.path; savedByPicker = true; savedViaPywebview = true; }
+      else if (r && r.cancelled) { _cancelTask(); showToast('已取消下载'); return; }
+      else { _cancelTask(); showToast('下载失败：' + (r && r.error || '未知'), true); return; }
+    } catch (e) { _cancelTask(); showToast('下载失败：' + e.message, true); return; }
+  } else {
+    // 4c. 回退：直接 fetch result + createObjectURL 让浏览器存默认目录
+    try {
+      const resp = await fetch(`/api/assets/${sid}/download_result?task_id=${taskId}`);
+      if (!resp.ok) { _cancelTask(); showToast('下载失败（HTTP ' + resp.status + '）', true); return; }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) { _cancelTask(); showToast('下载失败：' + e.message, true); return; }
   }
 
-  // 不支持 showSaveFilePicker 且无 pywebview 桥 → 回退标准下载
-  if (!savedByPicker) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  // 单文件直传无 ZIP；其余为 ZIP 压缩包
+  // ---- 5. 收尾 ----
   const zipped = !(paths.length === 1 && nFiles === 1 && !outputDir);
   showToast((fmt === 'docx' ? '已下载 ' : '已下载 ') + parts.join('、')
     + (zipped ? '（ZIP 压缩包）' : '')
