@@ -425,9 +425,15 @@ class TaskController:
         for item in todos:
             if not isinstance(item, dict):
                 return False, "todos 中的每一项都必须是对象"
-            sid = str(item.get("step_id") or "")
+            sid = str(item.get("step_id") or "").strip()
             if sid not in board_ids:
-                return False, f"未知的 step_id：{sid}；不能新增或删除任务"
+                # 模型常按白板序号写 "1" 而漏掉前缀：等价换算为 "s1"，
+                # 否则会被整表拒绝，导致「完成写不进去 → 重做任务」。
+                if "s" + sid in board_ids:
+                    sid = "s" + sid
+                else:
+                    return False, (f"未知的 step_id：{sid}；"
+                                   f"可用：{'、'.join(board_ids)}")
             if sid in incoming:
                 return False, f"step_id 重复：{sid}"
             incoming[sid] = item

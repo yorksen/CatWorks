@@ -15,6 +15,7 @@ from sources.agents import react_agent
 from sources.imggen import image_io
 from sources.media import cancel as media_cancel
 from sources.media.media_io import MEDIA_MAX_UPLOAD_BYTES, media_kind, validate_media
+from sources.mediaops import ffmpeg as media_ffmpeg
 from sources.tasks import board as task_board
 from sources.tasks import controller as task_controller_mod
 from sources.tasks import question as task_question
@@ -310,6 +311,9 @@ class AskApiMixin:
                     sid = turn.get("sid")
             if sid:
                 media_cancel.cancel(sid)
+                # ffmpeg 是进程内阻塞子进程，停止本轮时一并终止，
+                # 否则合并/超分等长任务会在后台继续跑完（用户实测）。
+                media_ffmpeg.cancel_session(sid)
             self._send_json({"ok": True})
         elif path == "/api/media/cancel":
             # 取消指定会话正在跑的生图/生视频任务（删除气泡时调用）。
@@ -326,6 +330,8 @@ class AskApiMixin:
             if kind not in ("image", "video"):
                 kind = None
             cancelled = media_cancel.cancel(sid, kind=kind) if sid else []
+            if sid:
+                media_ffmpeg.cancel_session(sid)
             if turn_id:
                 with _ask_turns_lock:
                     turn = _ASK_TURNS.get(turn_id)

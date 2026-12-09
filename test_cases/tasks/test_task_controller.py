@@ -393,3 +393,30 @@ def test_interrupt_orphan_leaves_waiting_untouched(tmp_path, monkeypatch):
     assert ctl.board["status"] == bd.RUN_WAITING_FOR_USER
     assert ctl.board["current_step_id"] == "s1"
     assert ctl.board["tasks"][0]["status"] == bd.STATUS_IN_PROGRESS
+
+
+def test_apply_todos_accepts_bare_ordinal_step_id():
+    """模型把 step_id 写成 "1" 时按 s1 识别，避免整表被拒导致任务重做。"""
+    ctl = _ctl([
+        {"title": "问答", "instruction": "回答", "source_spans": ["问答"],
+         "expects": "answer"},
+        {"title": "后续", "instruction": "后续", "source_spans": ["后续"],
+         "expects": "answer"},
+    ])
+    ctl.start_pass()
+    ok, msg = ctl.apply_todos([
+        {"step_id": "1", "status": "completed", "result": "答案"},
+        {"step_id": "2", "status": "pending"},
+    ])
+    assert ok, msg
+    assert ctl.board["tasks"][0]["step_id"] == "s1"
+    assert ctl.board["tasks"][0]["status"] == bd.STATUS_COMPLETED
+
+
+def test_apply_todos_unknown_step_id_lists_valid_ids():
+    """未知 step_id 的报错要列出可用 id，帮助模型下一次写对。"""
+    ctl = _ctl()
+    ctl.start_pass()
+    ok, msg = ctl.apply_todos([{"step_id": "9", "status": "pending"}])
+    assert ok is False
+    assert "s1" in msg and "s2" in msg

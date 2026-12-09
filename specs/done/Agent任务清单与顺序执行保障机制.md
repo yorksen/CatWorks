@@ -225,7 +225,10 @@ todos: [
 服务端校验：
 
 1. 必须一次提交完整任务列表，`step_id` 集合必须与白板完全一致；不能新增、删除任务，
-   不能修改标题、顺序或依赖；
+   不能修改标题、顺序或依赖；注入模型的白板文本与【当前任务】必须显式标注 `step_id`
+   （如 `1. [执行中] 标题（step_id: s1）`、`【当前任务】第 1 项（step_id: s1）`），
+   否则模型会按序号猜 `"1"` 导致整表被拒、同一动作被重做；模型误用纯序号 `"1"` 时
+   等价识别为 `"s1"`，未知 id 的报错需列出可用 `step_id`；
 2. 只有当前 `in_progress` 任务可以变为 `completed` 或 `failed`；一次调用最多推进当前一项，
    禁止批量勾选多项，保证串行顺序与证据归属；
 3. 未来任务只能保持 `pending`；当前任务不得回退为 `pending`；依赖失败导致的 `blocked`
@@ -552,14 +555,18 @@ todos: [
   使其不再显示为执行中、也不阻挡后续新请求；`waiting_for_user` 与已终态运行不得被改动；
   损坏/半写入的 `run.json` 被跳过且不抛异常，对账失败不阻断启动。任务执行生成器异常退出
   或被关闭时，若运行仍为 `running`，同样通过 `finally` 落为终态。
+- **AC-27 step_id 可见与序号别名**：注入模型的白板文本每行必须带 `（step_id: sN）`，
+  【当前任务】行必须带 `（step_id: sN）`；`write_todos` 收到纯序号（如 `"1"`）时按
+  `"s1"` 等价识别并正常更新，收到未知 id 时报错须列出全部可用 `step_id`。目的是避免
+  模型因看不到 id 写错导致整表被拒、进而重复执行同一动作（如重复合并视频）。
 
 ## 六、测试映射建议
 
 | 测试文件 | 覆盖验收标准 |
 | --- | --- |
 | `test_cases/tasks/test_task_intake.py` | AC-1 至 AC-4 |
-| `test_cases/tasks/test_task_board.py` | AC-2、AC-5、AC-8、AC-15、AC-23、AC-26 |
-| `test_cases/tasks/test_task_controller.py` | AC-5 至 AC-14、AC-20、AC-23、AC-26 |
+| `test_cases/tasks/test_task_board.py` | AC-2、AC-5、AC-8、AC-15、AC-23、AC-26、AC-27 |
+| `test_cases/tasks/test_task_controller.py` | AC-5 至 AC-14、AC-20、AC-23、AC-26、AC-27 |
 | `test_cases/agents/test_agent_stream_events.py` | AC-4、AC-6、AC-9 至 AC-11、AC-19、AC-21、AC-23 |
 | `test_cases/webui/test_api_tasks.py` | AC-15 至 AC-18 |
 | `test_cases/webui/test_task_panel.py` | AC-17、AC-18 |
