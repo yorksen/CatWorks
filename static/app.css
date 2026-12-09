@@ -792,7 +792,7 @@
 
   /* 等待发送队列：容器透明悬浮于输入卡片上方，卡片淡灰底；
      下边距留出输入卡片抓手（14px 热区）的空间 */
-  .msg-queue-panel { position: relative; margin-bottom: 20px; }
+  .msg-queue-panel { position: relative; margin-bottom: 20px; -webkit-user-select: none; user-select: none; }
   .msg-queue-panel[hidden] { display: none; }
   .mq-card { background: rgba(245,246,250,.97); border: 1px solid #e2e6f0; border-radius: 16px; box-shadow: 0 6px 20px rgba(38,44,80,.10), 0 1px 3px rgba(38,44,80,.06); overflow: hidden; }
   .mq-list { max-height: 180px; overflow-y: auto; }
@@ -828,8 +828,8 @@
   .mq-arrow svg { width: 14px; height: 14px; transition: transform .15s; }
   .msg-queue-panel.expanded .mq-arrow svg { transform: rotate(180deg); }
 
-  /* 共享浮框 footer：左侧图标页签 + 摘要 + 折叠箭头 */
-  .shared-panel-footer { display: flex; align-items: center; gap: 6px; padding: 6px 10px; }
+  /* 共享浮框 footer：左侧图标页签 + 摘要 + 折叠箭头；整行可点击折叠/展开 */
+  .shared-panel-footer { display: flex; align-items: center; gap: 6px; padding: 6px 10px; cursor: pointer; }
   .shared-tab { flex: none; width: 26px; height: 26px; padding: 0; border: none; border-radius: 7px; background: transparent; color: #99a0b3; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
   .shared-tab:hover { background: #e8ebf5; color: #5b6478; }
   .shared-tab.active { background: #eef1ff; color: #667eea; }

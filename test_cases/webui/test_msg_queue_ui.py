@@ -425,3 +425,25 @@ def test_new_subtasks_auto_switch_to_task_view():
     assert "activeView = view;" in auto
     assert "userChosen = true;" in auto             # 防止默认规则把视图回跳
     assert "expandPanel();" in auto                 # 折叠时展开，保证立即可见
+
+
+def test_footer_row_click_toggles_collapse():
+    """整行 footer 可点击折叠/展开；页签只切换视图，箭头保持原行为。"""
+    board = _task_board_js()
+    assert "sharedPanelFooter" in board
+    assert "function toggleCollapse()" in board
+    footer = board.split("if (footer) footer.addEventListener('click'", 1)[1].split("});", 1)[0]
+    assert "closest('.shared-tab')" in footer
+    assert "closest('.shared-collapse')" in footer
+    assert "toggleCollapse();" in footer
+    css = _css()
+    footer_rule = _rule(css, ".shared-panel-footer {")
+    assert "cursor: pointer" in footer_rule
+
+
+def test_panel_text_not_selectable():
+    """任务清单与消息队列浮框内文字不可被光标选中（含摘要与空态）。"""
+    css = _css()
+    rule = _rule(css, ".msg-queue-panel {")
+    assert "-webkit-user-select: none" in rule
+    assert "user-select: none" in rule
