@@ -147,7 +147,7 @@
   .sess-item.selectable .sess-menu-btn { visibility: visible; }
   .sess-menu-btn:hover { background: #e5e7eb; color: #374151; }
   /* 弹出菜单 */
-  .ctx-menu { position: fixed; z-index: 200; background: #f8f9fa; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); min-width: 130px; width: max-content; padding: 4px; display: none; }
+  .ctx-menu { position: fixed; z-index: 3100; background: #f8f9fa; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); min-width: 130px; width: max-content; padding: 4px; display: none; }
   .ctx-menu.show { display: block; }
   .ctx-menu button { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; padding: 6px 10px; border: none; background: transparent; font-size: 13px; color: #374151; border-radius: 5px; cursor: pointer; column-gap: 8px; white-space: nowrap; overflow: visible; }
   .ctx-menu button:hover { background: #e9ecef; }
@@ -763,7 +763,7 @@
   /* 未保存文件的祖先目录标红（不加 *，便于折叠态下快速定位，spec §3.11） */
   .tree-label.dirty-dir { color: #dc2626; }
   /* 资产右键菜单 */
-  .assets-ctx-menu { position: fixed; z-index: 200; min-width: 160px; width: max-content; background: #f8f9fa; border: 1px solid #e5e7eb; border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,0.15); padding: 4px 0; display: none; }
+  .assets-ctx-menu { position: fixed; z-index: 3100; min-width: 160px; width: max-content; background: #f8f9fa; border: 1px solid #e5e7eb; border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,0.15); padding: 4px 0; display: none; }
   .assets-ctx-menu.show { display: block; }
   .assets-ctx-menu button { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; padding: 6px 10px; border: none; background: transparent; font-size: 13px; color: #374151; cursor: pointer; column-gap: 8px; white-space: nowrap; overflow: visible; }
   .assets-ctx-menu button:hover { background: #e9ecef; }
