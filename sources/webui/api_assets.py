@@ -125,25 +125,34 @@ def _spawn_pack_thread(task_id, items, final_arc, dl_name, ctype,
 
 # AssetsApiMixin 上挂一个辅助方法，让 download / download_result 分支共用
 def _api_assets_do_download_result(self, task_id, task):
-    """下发 ready 任务的最终字节流，下发后清理临时文件和注册条目。"""
-    if task.get("payload") is not None:
-        self._send_download(task["payload"], filename=task["dl_name"],
-                            content_type=task["ctype"])
-    elif task.get("ready_path"):
-        self._send_download(
-            filepath=task["ready_path"], filename=task["dl_name"],
-            content_type=task["ctype"], size=task.get("dl_size"))
-    else:
-        self._send_json(
-            {"ok": False, "error": "任务未生成可下载内容"}, 500)
-        return True
+    """下发 ready 任务的最终字节流，下发后清理临时文件和注册条目。
+
+    清理逻辑放在 finally 里：即使 wfile.write 到一半客户端断连（socket 抛异常），
+    临时文件也会立刻被删掉，不残留到 5 分钟 TTL。函数无论成功还是抛异常都
+    吞掉异常并 return True，避免 handler 把请求当成未处理的再走 404 分支。
+    """
     try:
+        if task.get("payload") is not None:
+            self._send_download(task["payload"], filename=task["dl_name"],
+                                content_type=task["ctype"])
+        elif task.get("ready_path"):
+            self._send_download(
+                filepath=task["ready_path"], filename=task["dl_name"],
+                content_type=task["ctype"], size=task.get("dl_size"))
+        else:
+            self._send_json(
+                {"ok": False, "error": "任务未生成可下载内容"}, 500)
+    except Exception as e:
+        # 客户端断连 / 写 socket 失败：日志后 return True，清理由 finally 兜底
+        import sys as _sys
+        print(f"[download_result] 下发中断：{type(e).__name__}: {e}",
+              file=_sys.stderr)
+    finally:
         path = task.get("ready_path")
         if path:
-            os.remove(path)
-    except OSError:
-        pass
-    _DOWNLOAD_TASKS.pop(task_id, None)
+            try: os.remove(path)
+            except OSError: pass
+        _DOWNLOAD_TASKS.pop(task_id, None)
     return True
 
 from hashlib import md5
