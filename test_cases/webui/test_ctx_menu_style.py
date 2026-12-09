@@ -257,9 +257,9 @@ def _css_rule(selector: str) -> str:
 
 
 def test_modal_text_and_buttons_not_selectable():
-    """弹窗标签/按钮、顶栏工具按钮与文档标题仿传统 GUI，不可拖选；输入框仍可选。"""
+    """弹窗标签/按钮、顶栏与媒体浏览工具条仿传统 GUI，不可拖选；输入框仍可选。"""
     # 三端共用 app.css，一处声明即对 Windows app / macOS app / web app 生效
-    for selector in (".modal-box", ".doc-header"):
+    for selector in (".modal-box", ".doc-header", ".mv-toolbar", ".iv-toolbar"):
         rule = _css_rule(selector)
         assert "-webkit-user-select: none" in rule, f"{selector} 缺 WKWebView 前缀禁选"
         assert "user-select: none" in rule, f"{selector} 未禁止选中"
