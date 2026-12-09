@@ -1,7 +1,8 @@
 """设置页「应用 / 确定」按钮行为测试（static/index.html、settings.js、app.css）。
 
 覆盖 specs/done/设置与模型配置.md：
-- 底部操作栏同时提供「应用」与「确定」，确定位于应用右侧；
+- 底部操作栏同时提供「应用」与「确定」；按钮顺序为「确定」「应用」「取消」，
+  「取消」始终在最右侧；
 - 应用：保存并生效后留在设置页；确定：保存并生效后关闭设置页；
 - 两者共用 saveSettings(btn, closeAfter)，保存中同时禁用。
 """
@@ -25,8 +26,9 @@ def test_both_buttons_in_actions_bar():
     html = _html()
     assert 'id="btnSettingsApply"' in html and ">应用</button>" in html
     assert 'id="btnSettingsConfirm"' in html and ">确定</button>" in html
-    # 确定在应用右侧
-    assert html.index('id="btnSettingsApply"') < html.index('id="btnSettingsConfirm"')
+    # 顺序：确定 → 应用 → 取消（取消始终在最右侧，避免误点）
+    assert html.index('id="btnSettingsConfirm"') < html.index('id="btnSettingsApply"')
+    assert html.index('id="btnSettingsApply"') < html.index('id="btnSettingsCancel"')
 
 
 def test_apply_stays_open_confirm_closes():

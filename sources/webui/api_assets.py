@@ -60,6 +60,35 @@ def _tidy_download_tasks():
                     pass
 
 
+def _download_busy_conflict(target):
+    """目标是否与 packing 中的下载任务冲突。
+
+    创建下载任务时登记了本次涉及的每个文件的绝对路径；删除前在下载任务锁内
+    检查：目标路径等于某个登记文件，或目标目录是某个登记文件的祖先目录，
+    即视为冲突（spec §6.3）。任务进入 ready / error 后不再拦截。
+    """
+    try:
+        target_abs = os.path.normcase(os.path.abspath(str(target)))
+    except OSError:
+        return False
+    with _DOWNLOAD_TASKS_LOCK:
+        files = []
+        for task in _DOWNLOAD_TASKS.values():
+            if task.get("status") == "packing":
+                files.extend(task.get("files") or [])
+    if not files:
+        return False
+    prefix = target_abs.rstrip(os.sep) + os.sep
+    for f in files:
+        try:
+            file_abs = os.path.normcase(os.path.abspath(str(f)))
+        except OSError:
+            continue
+        if file_abs == target_abs or file_abs.startswith(prefix):
+            return True
+    return False
+
+
 def _spawn_pack_thread(task_id, items, final_arc, dl_name, ctype,
                        single_direct, docx_converted, n_items):
     """后台线程：把 items 打包成 zip，实时更新任务进度。
@@ -163,6 +192,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from sources.docproc import doc_to_md
 from sources.docproc import pdf_to_md
 from sources.core import editor_state
+from sources.core import recycle_bin
 from sources.docproc import md_to_word
 from sources.imggen import image_io
 from sources.media import media_io
@@ -569,24 +599,49 @@ class AssetsApiMixin:
                 except Exception:
                     data = {}
                 rel = (data.get("path") or "").strip().strip('/')
+                trash = bool(data.get("trash", False))
                 target = _safe_assets_path(root, rel)
                 if target is None or not target.exists():
                     self._send_json({"ok": False, "error": "路径不存在"}, 404)
                 elif target == root:
                     self._send_json({"ok": False, "error": "不能删除根目录"}, 400)
+                elif _download_busy_conflict(target):
+                    # 文件正在被下载打包读取：保留目标，由前端跳过该项并提示稍后再删
+                    self._send_json({
+                        "ok": False,
+                        "code": "busy_download",
+                        "error": "正在打包下载，请稍后再删除",
+                    }, 409)
                 else:
-                    try:
-                        is_dir = target.is_dir()
-                        if is_dir:
-                            shutil.rmtree(target, ignore_errors=False)
-                        else:
-                            target.unlink()
-                        # 被删文件/目录若处于打开（浏览或编辑）状态：通知前端关闭面板，
-                        # 并清除其未保存内容缓存（避免内存泄漏）
-                        editor_state.on_deleted(sid, rel, is_dir)
-                        self._send_json({"ok": True, "tree": _build_tree(root)})
-                    except Exception as e:
-                        self._send_json({"ok": False, "error": str(e)}, 500)
+                    is_dir = target.is_dir()
+                    if trash:
+                        try:
+                            recycle_bin.move_to_trash(target)
+                        except recycle_bin.TrashUnavailable as e:
+                            # 机制级不可用：不删除任何内容，由前端弹降级确认框
+                            self._send_json({
+                                "ok": False,
+                                "code": "trash_unavailable",
+                                "error": str(e) or "回收站不可用",
+                            }, 409)
+                            return True
+                        except recycle_bin.TrashFailed as e:
+                            # 单项失败：按普通失败处理，不返回 code
+                            self._send_json({"ok": False, "error": str(e)}, 500)
+                            return True
+                    else:
+                        try:
+                            if is_dir:
+                                shutil.rmtree(target, ignore_errors=False)
+                            else:
+                                target.unlink()
+                        except Exception as e:
+                            self._send_json({"ok": False, "error": str(e)}, 500)
+                            return True
+                    # 被删文件/目录若处于打开（浏览或编辑）状态：通知前端关闭面板，
+                    # 并清除其未保存内容缓存（避免内存泄漏）
+                    editor_state.on_deleted(sid, rel, is_dir)
+                    self._send_json({"ok": True, "tree": _build_tree(root)})
             elif action == "save":
                 # 保存资产 .md/.txt 文件的编辑内容（仅允许已存在的文本文件）
                 try:
@@ -807,6 +862,9 @@ class AssetsApiMixin:
                         "error": None, "payload": None,
                         "created_at": time.time(),
                         "single_direct": single_direct,
+                        # 登记本次涉及的每个文件绝对路径：删除前据此拦截
+                        # 「正在打包下载」的目标（spec §6.3）
+                        "files": [str(fp) for _, _, fp in items],
                     }
                 t = threading.Thread(
                     target=_spawn_pack_thread, daemon=True,

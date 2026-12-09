@@ -2,6 +2,7 @@
 
 覆盖：
 - specs/done/界面布局与偏好持久化.md 第 2 节：滚动容器铺满问答区，滚动条贴右缘；
+- specs/done/通用界面组件约定.md 第 2 节：确认弹窗操作按钮在左、「取消」始终在最右；
 - specs/done/通用界面组件约定.md 第 4 节：可点击控件禁用文字选中，WKWebView 需前缀写法。
 """
 
@@ -12,6 +13,12 @@ from sources.core.paths import STATIC_DIR
 
 def _css() -> str:
     return (STATIC_DIR / "app.css").read_text(encoding="utf-8")
+
+
+def test_confirm_dialog_cancel_is_rightmost():
+    """确认弹窗（含回收站降级「直接删除」）操作按钮在左、取消在最右，避免误点。"""
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert html.index('id="confirmOk"') < html.index('id="confirmCancel"')
 
 
 def _rule(css: str, selector: str) -> str:

@@ -56,6 +56,8 @@ COLLECT_PACKAGES = [
     "edge_tts",
     # certifi：HTTPS 请求的根证书包，macOS urllib 默认不自带，必须收集
     "certifi",
+    # send2trash：桌面端删除移入系统回收站（Windows 走 plat_win 原生调用）
+    "send2trash",
     # ── Windows 原生 WebView 后端 ─────────────────────────────────────
     # webview：含 webview/lib 下的 WebView2 交互 DLL 与 js 资源
     "webview",
@@ -101,6 +103,7 @@ project_modules = [
     "sources.core.vector_store", "sources.core.context_builder",
     "sources.core.chat_history",
     "sources.core.editor_state", "sources.core.parallel_utils",
+    "sources.core.recycle_bin",
     "sources.core.prompts", "sources.core.prompt_enhancers",
     # docproc 包（已迁移至 sources/docproc/）
     "sources.docproc.doc_to_md", "sources.docproc.word_to_md",
