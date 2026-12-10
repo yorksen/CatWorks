@@ -2304,7 +2304,10 @@ async function importAssetFiles(paths) {
 // 支持两种来源：外部文件（Files）与资产库文件（application/x-asset-file）
 (function setupSidebarDrop() {
   const sidebar = document.getElementById('sidebar');
-  let dragDepth = 0;  // dragenter/leave 在子元素间冒泡，用计数器判断是否真正离开侧边栏
+  // 仅「知识库文件列表」区域接收拖拽上传：侧边栏同时承载会话管理与知识库两个面板，
+  // 若把事件绑到 #sidebar，文件拖到会话列表也会被误上传到知识库。
+  const zone = document.getElementById('paneFiles') || sidebar;
+  let dragDepth = 0;  // dragenter/leave 在子元素间冒泡，用计数器判断是否真正离开拖拽区
 
   function hasFiles(e) {
     return e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
@@ -2312,23 +2315,23 @@ async function importAssetFiles(paths) {
   function hasAssetFile(e) {
     return e.dataTransfer && [...(e.dataTransfer.types || [])].includes('application/x-asset-file');
   }
-  sidebar.addEventListener('dragenter', (e) => {
+  zone.addEventListener('dragenter', (e) => {
     if (!hasFiles(e) && !hasAssetFile(e)) return;
     e.preventDefault();
     dragDepth++;
     sidebar.classList.add('drag-over');
   });
-  sidebar.addEventListener('dragover', (e) => {
+  zone.addEventListener('dragover', (e) => {
     if (!hasFiles(e) && !hasAssetFile(e)) return;
     e.preventDefault();  // 必须阻止默认行为，否则不触发 drop
     e.dataTransfer.dropEffect = 'copy';
   });
-  sidebar.addEventListener('dragleave', (e) => {
+  zone.addEventListener('dragleave', (e) => {
     if (!hasFiles(e) && !hasAssetFile(e)) return;
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) sidebar.classList.remove('drag-over');
   });
-  sidebar.addEventListener('drop', async (e) => {
+  zone.addEventListener('drop', async (e) => {
     const isAsset = hasAssetFile(e);
     if (!hasFiles(e) && !isAsset) return;
     e.preventDefault();
@@ -2370,9 +2373,9 @@ async function importAssetFiles(paths) {
   // 兜底：拖出窗口/异常中断时复位状态
   window.addEventListener('dragend', () => { dragDepth = 0; sidebar.classList.remove('drag-over'); });
 
-  // 阻止浏览器默认行为：文件拖到侧边栏以外的区域时，不应直接在浏览器中打开文件
+  // 阻止浏览器默认行为：文件拖到知识库列表以外的区域时，不应直接在浏览器中打开文件
   ['dragover', 'drop'].forEach(ev => window.addEventListener(ev, (e) => {
-    if ((hasFiles(e) || hasAssetFile(e)) && !sidebar.contains(e.target)) e.preventDefault();
+    if ((hasFiles(e) || hasAssetFile(e)) && !zone.contains(e.target)) e.preventDefault();
   }));
 })();
 
@@ -2407,6 +2410,10 @@ document.getElementById('btnDelete').addEventListener('click', async () => {
       showToast(msg, failed.length > 0);
     }
     selected.clear();
+    // 若正在浏览被删除的知识库文件，自动关闭文档并回到聊天页（与资产删除行为一致）
+    if (typeof closeDocViewIfDeleted === 'function') {
+      closeDocViewIfDeleted((data.results || []).filter(r => r.ok).map(r => r.file));
+    }
     loadRawFiles();
     baseStatus();
   } catch (err) {

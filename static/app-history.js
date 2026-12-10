@@ -78,8 +78,8 @@ function appPrompt(message, defaultValue) {
         '<div class="modal-msg">' + escapeHtml(message) + '</div>' +
         '<input type="text" class="modal-input" />' +
         '<div class="modal-btns">' +
-          '<button class="modal-btn cancel" type="button">取消</button>' +
           '<button class="modal-btn ok" type="button">确定</button>' +
+          '<button class="modal-btn cancel" type="button">取消</button>' +
         '</div>' +
       '</div>';
     document.body.appendChild(overlay);
@@ -381,6 +381,10 @@ sbCtxMenu.querySelectorAll('button').forEach(btn => {
         if (data.succeeded) showToast('删除完成');
         else showToast('删除失败：' + ((data.results || [{}])[0].error || '未知原因'), true);
         selected.delete(name);
+        // 若正在浏览被删除的知识库文件，自动关闭文档并回到聊天页（与资产删除行为一致）
+        if (data.succeeded && typeof closeDocViewIfDeleted === 'function') {
+          closeDocViewIfDeleted([name]);
+        }
         loadRawFiles();
         baseStatus();
       } catch (err) { showToast('删除失败：' + err.message, true); }

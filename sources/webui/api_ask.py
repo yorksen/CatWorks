@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 from sources.core import chat_history
+from sources.core import fs_atomic
 from sources.agents import react_agent
 from sources.imggen import image_io
 from sources.media import cancel as media_cancel
@@ -29,7 +30,7 @@ from .sessions import (
 )
 from .uiprefs import load_session_prefs
 from .uploads import (
-    CONTEXT_EXTENSIONS, CONTEXT_MAX_DOCS, CONTEXT_MAX_TEXT_CHARS,
+    CONTEXT_EXTENSIONS, CONTEXT_MAX_TEXT_CHARS,
     CONTEXT_MAX_UPLOAD_BYTES, ParseAborted, _extract_context_file_text,
     _parse_external_docs, _parse_pinned_files,
     delete_session_ext_file, resolve_ref_docs, save_session_ext_file,
@@ -283,7 +284,7 @@ class AskApiMixin:
         finally:
             _release_exec(sid)
 
-    def _route_post_ask(self, path, body):
+    def _route_post_ask(self, path, body, staged_files=None, fields=None):
         """POST /api/context/parse | /api/context/parse/cancel | /api/ask | /api/ask/stream |
         /api/tasks/runs/{run_id}/answer"""
         m_answer = _ANSWER_ROUTE_RE.match(path)
@@ -365,7 +366,12 @@ class AskApiMixin:
             if not ctype.startswith("multipart/form-data"):
                 self._send_json({"ok": False, "error": "需要 multipart/form-data"}, 400)
                 return True
-            pairs, mfields = parse_multipart(body, ctype)
+            if staged_files is not None:
+                pairs = staged_files
+                mfields = fields or {}
+            else:
+                parsed, mfields = parse_multipart(body, ctype)
+                pairs = [(name, None, data) for name, data in parsed]
             session_id = (mfields.get("session_id") or "").strip() or None
             task_id = (mfields.get("task_id") or "").strip()
             enhance = (mfields.get("enhance") or "").strip().lower() == "true"
@@ -406,7 +412,8 @@ class AskApiMixin:
                 docs, skipped = [], []
                 seen = set()
                 aborted = False
-                for idx, (fname, payload) in enumerate(pairs):
+                for idx, (fname, staged, inline) in enumerate(pairs):
+                    payload = staged.read_bytes() if staged is not None else inline
                     safe = Path(fname).name
                     if not safe or safe.startswith(("~$", ".")):
                         skipped.append({"file": fname, "reason": "不合法的文件名"})
@@ -429,10 +436,6 @@ class AskApiMixin:
                         kind, reason = image_io.validate_image(payload, safe)
                         if reason:
                             skipped.append({"file": safe, "reason": reason})
-                            continue
-                        if len(docs) >= CONTEXT_MAX_DOCS:
-                            skipped.append({"file": safe,
-                                            "reason": f"最多 {CONTEXT_MAX_DOCS} 个"})
                             continue
                         _progress(15)
                         if task["stop"].is_set():
@@ -466,10 +469,6 @@ class AskApiMixin:
                         if reason:
                             skipped.append({"file": safe, "reason": reason})
                             continue
-                        if len(docs) >= CONTEXT_MAX_DOCS:
-                            skipped.append({"file": safe,
-                                            "reason": f"最多 {CONTEXT_MAX_DOCS} 个"})
-                            continue
                         _progress(20)
                         if task["stop"].is_set():
                             aborted = True
@@ -494,9 +493,6 @@ class AskApiMixin:
                     if len(payload) > CONTEXT_MAX_UPLOAD_BYTES:
                         skipped.append({"file": safe, "reason": "超过 20MB 大小限制"})
                         continue
-                    if len(docs) >= CONTEXT_MAX_DOCS:
-                        skipped.append({"file": safe, "reason": f"最多 {CONTEXT_MAX_DOCS} 个"})
-                        continue
                     sub = Path(work_root) / f"f{idx}"
                     sub.mkdir(parents=True, exist_ok=True)
                     try:
@@ -513,8 +509,9 @@ class AskApiMixin:
                         aborted = True
                         break
                     except Exception as e:
-                        skipped.append({"file": safe,
-                                        "reason": f"解析失败：{type(e).__name__}: {e}"})
+                        reason = ("磁盘空间不足" if fs_atomic.is_disk_full(e)
+                                  else f"解析失败：{type(e).__name__}: {e}")
+                        skipped.append({"file": safe, "reason": reason})
                         continue
                     if not text.strip():
                         skipped.append({"file": safe, "reason": "未解析出文本内容"})

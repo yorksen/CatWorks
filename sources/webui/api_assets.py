@@ -192,6 +192,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from sources.docproc import doc_to_md
 from sources.docproc import pdf_to_md
 from sources.core import editor_state
+from sources.core import fs_atomic
 from sources.core import recycle_bin
 from sources.docproc import md_to_word
 from sources.imggen import image_io
@@ -212,6 +213,7 @@ from .assets import (
     move_asset_paths,
 )
 from .multipart import parse_multipart
+from sources.core.fs_atomic import is_disk_full
 from .uploads import (
     ParseAborted,
     _extract_context_file_text,
@@ -226,7 +228,6 @@ from .uploads import (
 
 # 资产上传安全限制（模块级常量，便于测试 monkeypatch）
 ASSET_MAX_UPLOAD_BYTES = 100 * 1024 * 1024   # 单文件 100MB
-ASSET_MAX_FILES = 10000                      # 单次最多 10000 个文件
 
 # 资产上传「按文件取消」预登记：删除上传占位行的取消请求，可能先于上传 handler
 # 读完 multipart body（此时 task 尚未注册）到达本地服务，先按 task_id 记下来，
@@ -276,6 +277,26 @@ def _read_asset_content(path, suffix):
         return path.read_text(encoding="utf-8", errors="replace")
     except Exception as e:
         raise RuntimeError(f"该类型文件 {suffix} 暂不支持文本读取: {e}")
+
+
+def _unique_create_path(target, is_dir):
+    """新建时的同名冲突处理：追加 (1)、(2)…。
+
+    文件保留扩展名（新建文件(1).txt）；目录整体追加（新建目录(1)）。
+    与上传用的 _unique_path 不同，这里按用户要求不加空格。
+    """
+    if not target.exists():
+        return target
+    if is_dir or not target.suffix:
+        stem, suffix = target.name, ""
+    else:
+        stem, suffix = target.stem, target.suffix
+    i = 1
+    while True:
+        cand = target.with_name(f"{stem}({i}){suffix}")
+        if not cand.exists():
+            return cand
+        i += 1
 
 
 class AssetsApiMixin:
@@ -498,7 +519,7 @@ class AssetsApiMixin:
         })
         return True
 
-    def _route_post_assets(self, path, body):
+    def _route_post_assets(self, path, body, staged_files=None, fields=None):
         """POST /api/assets/<sid>/{create,rename,delete,save,move,download,upload,cancel_upload}
         | /api/assets/split_audio | /api/assets/merge_videos"""
         if path in ("/api/assets/split_audio", "/api/assets/merge_videos"):
@@ -519,24 +540,35 @@ class AssetsApiMixin:
                     data = {}
                 rel = (data.get("path") or "").strip().strip('/')
                 is_dir = bool(data.get("is_dir", False))
+                # 界面「新建文件/新建目录」传 auto_suffix=True：同名时自动
+                # 追加 (1)(2)…；其他内部调用保持原 409「已存在」语义
+                auto_suffix = bool(data.get("auto_suffix", False))
                 target = _safe_assets_path(root, rel)
                 if target is None:
                     self._send_json({"ok": False, "error": "路径不合法"}, 400)
                 elif is_dir:
+                    final = _unique_create_path(target, True) if auto_suffix else target
                     try:
-                        target.mkdir(parents=True, exist_ok=False)
-                        self._send_json({"ok": True, "tree": _build_tree(root)})
+                        final.mkdir(parents=True, exist_ok=False)
+                        self._send_json({"ok": True, "path": final.relative_to(root).as_posix(),
+                                         "renamed": final.name != target.name,
+                                         "tree": _build_tree(root)})
                     except FileExistsError:
                         self._send_json({"ok": False, "error": "已存在"}, 409)
                     except Exception as e:
                         self._send_json({"ok": False, "error": str(e)}, 500)
-                elif target.exists():
+                elif target.exists() and not auto_suffix:
                     self._send_json({"ok": False, "error": "文件已存在"}, 409)
                 else:
+                    final = _unique_create_path(target, False) if auto_suffix else target
                     try:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.touch()
-                        self._send_json({"ok": True, "tree": _build_tree(root)})
+                        final.parent.mkdir(parents=True, exist_ok=True)
+                        final.touch(exist_ok=False)
+                        self._send_json({"ok": True, "path": final.relative_to(root).as_posix(),
+                                         "renamed": final.name != target.name,
+                                         "tree": _build_tree(root)})
+                    except FileExistsError:
+                        self._send_json({"ok": False, "error": "文件已存在"}, 409)
                     except Exception as e:
                         self._send_json({"ok": False, "error": str(e)}, 500)
             elif action == "rename":
@@ -661,10 +693,15 @@ class AssetsApiMixin:
                     self._send_json({"ok": False, "error": "内容不合法"}, 400)
                 else:
                     try:
-                        target.write_text(content, encoding="utf-8")
+                        # 原子写入：磁盘写满时保留修改前的完整旧内容
+                        atomic_write_text(target, content)
                         self._send_json({"ok": True})
                     except Exception as e:
-                        self._send_json({"ok": False, "error": str(e)}, 500)
+                        if is_disk_full(e):
+                            self._send_json({"ok": False, "code": "disk_full",
+                                             "error": str(e)}, 507)
+                        else:
+                            self._send_json({"ok": False, "error": str(e)}, 500)
             elif action == "move":
                 # 批量移动文件/目录到目标目录（移动不自动改名，同名冲突报错）
                 try:
@@ -945,7 +982,12 @@ class AssetsApiMixin:
                 if not ctype.startswith("multipart/form-data"):
                     self._send_json({"ok": False, "error": "需要 multipart/form-data"}, 400)
                     return True
-                files, fields = parse_multipart(body, ctype)
+                if staged_files is not None:
+                    files = staged_files
+                else:
+                    parsed, fields = parse_multipart(body, ctype)
+                    files = [(name, None, data) for name, data in parsed]
+                fields = fields or {}
                 # 可选字段 enhance=true：开启「上传解析」富解析档位（doc/docx/pdf
                 # 落盘内嵌图片 + 视觉描述 + 英译中；md 解析图片引用、复制图片并
                 # 生成视觉描述，正文不翻译）
@@ -962,29 +1004,56 @@ class AssetsApiMixin:
                 else:
                     target_dir = root
                 # 空目录清单（拖拽/原生目录选择提交）：即使所选目录内没有任何
-                # 文件，也按相对路径创建出来，避免「空目录不会被上传」
+                # 文件，也按相对路径创建出来，避免「空目录不会被上传」。
+                # 实际建目录延后到空间预检之后，确保磁盘不足时资产目录零改动。
                 dirs_created = 0
                 dirs_raw = (fields.get("dirs") or "").strip()
+                dir_list = []
                 if dirs_raw:
                     try:
                         dir_list = json.loads(dirs_raw)
                     except Exception:
                         dir_list = []
-                    for d in (dir_list if isinstance(dir_list, list) else []):
-                        dpath, _ = _safe_upload_rel_path(str(d), target_dir)
-                        if dpath is None:
-                            continue
-                        try:
-                            existed = dpath.exists()
-                            dpath.mkdir(parents=True, exist_ok=True)
-                            if not existed:
-                                dirs_created += 1
-                        except OSError:
-                            continue
+                    if not isinstance(dir_list, list):
+                        dir_list = []
                 task_id = (fields.get("task_id") or "").strip()
                 if not _TASK_ID_RE.match(task_id):
                     self._send_json({"ok": False, "error": "缺少或非法的 task_id"}, 400)
                     return True
+                # 空间预检（尽力而为）：本批实际字节数 + 保留量不足时整批拒绝，
+                # 不写任何文件、不建任何目录；预检通过后仍可能写满，由逐项原子写兜底。
+                need_bytes = 0
+                for _fname, _staged, _inline in files:
+                    if _staged is not None:
+                        # 流式：_staged 是暂存路径，_inline 是文件大小(int)
+                        if isinstance(_inline, int):
+                            need_bytes += _inline
+                        else:
+                            try:
+                                need_bytes += _staged.stat().st_size
+                            except OSError:
+                                pass
+                    elif _inline is not None:
+                        # 非流式：_inline 是文件内容(bytes)
+                        need_bytes += len(_inline)
+                try:
+                    fs_atomic.ensure_free_space(root, need_bytes)
+                except fs_atomic.DiskFull as exc:
+                    self._send_json({
+                        "ok": False, "code": "disk_full",
+                        "error": f"磁盘空间不足，未上传任何文件（{exc}）"}, 507)
+                    return True
+                for d in dir_list:
+                    dpath, _ = _safe_upload_rel_path(str(d), target_dir)
+                    if dpath is None:
+                        continue
+                    try:
+                        existed = dpath.exists()
+                        dpath.mkdir(parents=True, exist_ok=True)
+                        if not existed:
+                            dirs_created += 1
+                    except OSError:
+                        continue
                 task = {"stop": threading.Event(), "sid": sid, "cancel": set()}
                 with _parse_tasks_lock:
                     # 若 cancel 已先到达（stop 事件已被设置），保留其状态
@@ -1007,7 +1076,13 @@ class AssetsApiMixin:
                 self.close_connection = True
                 self.end_headers()
 
+                # 已产生 file_result 的文件名：提交阶段磁盘写满时据此区分
+                # 已处理项与未处理项，保证 NDJSON 同时给出成功与失败清单
+                finished_names = set()
+
                 def _emit(obj):
+                    if obj.get("type") == "file_result" and obj.get("name"):
+                        finished_names.add(obj["name"])
                     self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
                     self.wfile.flush()
 
@@ -1041,13 +1116,14 @@ class AssetsApiMixin:
                            "name": name, "ok": False, "skipped": skipped[-1]})
 
                 try:
-                    for idx, (fname, data) in enumerate(files):
+                    for idx, (fname, staged, inline) in enumerate(files):
                         if task["stop"].is_set():
                             break
                         base = 30 + idx * share  # 该文件解析进度 0% 对应的总进度
                         if _is_cancelled(fname):
                             _emit_cancelled(fname, base, share)
                             continue
+                        data = staged.read_bytes() if staged is not None else inline
                         # 单文件内部 progress 回调：把 0-100% 折算到 base → base+share
                         def _progress(p, base=base, share=share):
                             if not task["stop"].is_set():
@@ -1055,17 +1131,7 @@ class AssetsApiMixin:
                                 _emit({"type": "progress", "task_id": task_id, "pct": total_pct})
 
                         # A 检查点（15% 内部 → base + 15*share/100 总进度）：文件字节已随请求体读入
-                        # —— 前置安全校验：文件数、空文件、单文件大小（与聊天框 parse 入口一致的防御）
-                        if idx >= ASSET_MAX_FILES:
-                            skipped.append({"name": fname,
-                                            "reason": f"最多 {ASSET_MAX_FILES} 个文件"})
-                            _emit({"type": "progress", "task_id": task_id,
-                                   "pct": round(base + share)})
-                            _emit({"type": "file_result", "task_id": task_id,
-                                   "name": fname, "ok": False,
-                                   "skipped": {"name": fname,
-                                               "reason": f"最多 {ASSET_MAX_FILES} 个文件"}})
-                            continue
+                        # —— 前置安全校验：空文件、单文件大小（不限制文件数量）
                         if not data:
                             skipped.append({"name": fname, "reason": "空文件"})
                             _emit({"type": "progress", "task_id": task_id,
@@ -1102,7 +1168,9 @@ class AssetsApiMixin:
                                 # 与占位行并存造成「同名文件重复」的观感
                                 pending_md.append({
                                     "fname": fname, "rel": rel_posix,
-                                    "target": target, "data": data,
+                                    "target": target,
+                                    "data": data if staged is None else None,
+                                    "staged": staged,
                                     "base": base, "share": share,
                                 })
                                 _emit({"type": "progress", "task_id": task_id,
@@ -1355,8 +1423,11 @@ class AssetsApiMixin:
                                 continue
                             out = None
                             try:
+                                md_bytes = item.get("data")
+                                if md_bytes is None:
+                                    md_bytes = item["staged"].read_bytes()
                                 out = _unique_path(item["target"].parent, item["target"].name)
-                                md_text = item["data"].decode("utf-8", errors="replace")
+                                md_text = md_bytes.decode("utf-8", errors="replace")
                                 new_text, n = enhance_asset_md_images(
                                     md_text, item["rel"], out, root,
                                     batch_files=batch_files,
@@ -1380,7 +1451,7 @@ class AssetsApiMixin:
                                             f"[上传解析] {item['fname']} 正文附译")
                                 else:
                                     # 无图片引用、无外文：按原字节直存，不改动换行/编码
-                                    atomic_write_bytes(out, item["data"])
+                                    atomic_write_bytes(out, md_bytes)
                             except Exception as e:
                                 # 富解析失败降级：原样落盘，文件仍算上传成功
                                 safe_print(
@@ -1390,7 +1461,7 @@ class AssetsApiMixin:
                                     if out is None:
                                         out = _unique_path(item["target"].parent,
                                                            item["target"].name)
-                                    atomic_write_bytes(out, item["data"])
+                                    atomic_write_bytes(out, md_bytes)
                                 except Exception as e2:
                                     skipped.append({
                                         "name": item["fname"],
@@ -1421,8 +1492,20 @@ class AssetsApiMixin:
                     pass
                 except Exception as e:
                     try:
-                        _emit({"type": "error", "task_id": task_id,
-                               "error": f"{type(e).__name__}: {e}"})
+                        if is_disk_full(e):
+                            # 提交阶段写满：已提交项完整保留并如实上报，未处理项
+                            # 记为「磁盘空间不足」，不再继续写盘（AC-7）
+                            for fname, _staged, _inline in files:
+                                if fname not in finished_names:
+                                    skipped.append({"name": fname,
+                                                    "reason": "磁盘空间不足"})
+                            _emit({"type": "result", "task_id": task_id, "ok": True,
+                                   "uploaded": uploaded, "skipped": skipped,
+                                   "dirs_created": dirs_created,
+                                   "tree": _build_tree(root)})
+                        else:
+                            _emit({"type": "error", "task_id": task_id,
+                                   "error": f"{type(e).__name__}: {e}"})
                     except Exception:
                         pass
                 finally:

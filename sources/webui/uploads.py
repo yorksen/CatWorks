@@ -37,35 +37,11 @@ UPLOAD_EXTENSIONS = {".md", ".txt", ".doc", ".docx", ".pdf"}
 
 _PART_SUFFIX = ".part"
 
-
-def atomic_write_bytes(path, data):
-    """原子写入字节：先写同目录隐藏临时文件，再 os.replace 覆盖目标。
-
-    桌面壳关闭窗口等于直接退出进程（无 finally、无 atexit），写入途中被杀时
-    目录里只会残留 ``.<name>.part`` 隐藏文件：目标文件要么是完整旧内容、
-    要么不存在，不会出现「文件名正常但内容为空/被截断」的静默损坏。
-    残留 .part 由 cleanup_stale_artifacts() 在下次启动时清理。
-    """
-    path = Path(path)
-    tmp = path.with_name("." + path.name + _PART_SUFFIX)
-    try:
-        with open(tmp, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
-    return path
-
-
-def atomic_write_text(path, text, encoding="utf-8"):
-    """原子写入文本：编码后复用 atomic_write_bytes。"""
-    return atomic_write_bytes(path, text.encode(encoding))
+# 原子写入统一由 core.fs_atomic 提供；此处保留同名导入，兼容既有调用方与测试。
+from sources.core.fs_atomic import (  # noqa: E402
+    atomic_write_bytes,
+    atomic_write_text,
+)
 
 
 # 解析工作目录前缀（api_ask 的 wiki_ctx_、api_assets 的 wiki_asset_）
@@ -119,6 +95,36 @@ def cleanup_stale_artifacts(min_age=_STALE_MIN_AGE):
                     continue
         except OSError:
             continue
+
+    # 统一暂存目录：超过阈值的 op_id 目录可安全删除
+    try:
+        from sources.core import fs_atomic
+        removed += fs_atomic.sweep_staging(min_age)
+    except Exception:
+        pass
+
+    # 会话创建事务：清理「有 .creating 标记且无 sessions.json 记录」的孤儿目录
+    try:
+        from .sessions import reconcile_creating_dirs
+        removed += reconcile_creating_dirs()
+    except Exception:
+        pass
+
+    # 知识库写时复制的切换残留（新库未接替、旧库备份未删）
+    try:
+        from sources.core import app_core
+        for stale in (app_core.WIKI_DIR / "vector_db.next",
+                      app_core.WIKI_DIR / "vector_db.old"):
+            if stale.exists() and now - stale.stat().st_mtime >= min_age:
+                shutil.rmtree(stale, ignore_errors=True)
+                removed += 1
+        for suffix in (".next.db", ".next.db-wal", ".next.db-shm"):
+            p = app_core.WIKI_DIR / f"wiki_index{suffix}"
+            if p.exists() and now - p.stat().st_mtime >= min_age:
+                p.unlink(missing_ok=True)
+                removed += 1
+    except Exception:
+        pass
     return removed
 
 
@@ -130,14 +136,14 @@ def cleanup_stale_artifacts_async():
 def _parse_pinned_files(data):
     """从问答请求体中提取用户拖拽指定的文件名白名单。
 
-    仅保留 Raw 目录中真实存在的基名（防路径穿越），去重并限制数量。
+    仅保留 Raw 目录中真实存在的基名（防路径穿越），去重；不限制数量。
     """
     raw = data.get("files", []) if isinstance(data, dict) else []
     if not isinstance(raw, list):
         return []
     existing = {p.name for p in doc_rebuilder.RAW_DIR.glob("*") if p.is_file()}
     out, seen = [], set()
-    for f in raw[:10]:
+    for f in raw:
         if not isinstance(f, str) or f in seen:
             continue
         if f in existing:
@@ -150,7 +156,6 @@ def _parse_pinned_files(data):
 CONTEXT_EXTENSIONS = {".md", ".txt", ".doc", ".docx", ".pdf", ".json", ".lrc"}
 CONTEXT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024   # 单文件上传大小上限 20MB
 CONTEXT_MAX_TEXT_CHARS = 20000                # 单篇解析文本回传上限
-CONTEXT_MAX_DOCS = 20
 
 
 def _parse_external_docs(data):
@@ -167,7 +172,7 @@ def _parse_external_docs(data):
     if not isinstance(raw, list):
         return []
     out, seen = [], set()
-    for d in raw[:CONTEXT_MAX_DOCS]:
+    for d in raw:
         if not isinstance(d, dict):
             continue
         name = d.get("name", "")
@@ -223,8 +228,11 @@ def _parse_external_docs(data):
 # sid -> {key: 解析文本}。引用型附件发送时只带名字/key，内容从这里取回，
 # 避免同一文件的内容在请求中重复传输。仅存内存，随进程退出销毁；
 # 跨启动的持久化由 SessionFiles 落盘（见下方 save/load_session_ext_file）。
+# 缓存按「总字节」设上限（不是按文档数）：磁盘上的 SessionFiles 才是权威源，
+# 淘汰只影响读取性能，不影响任何附件能否被引用/解析。
 _SESSION_DOC_CACHE = {}
-_SESSION_DOC_MAX = 20   # 每会话缓存的文档数上限（超出淘汰最早存入的）
+_SESSION_DOC_BYTES = {}
+_SESSION_DOC_CACHE_BYTES = 256 * 1024 * 1024
 
 
 def store_session_docs(sid, docs):
@@ -236,19 +244,26 @@ def store_session_docs(sid, docs):
     if not sid:
         return
     bucket = _SESSION_DOC_CACHE.setdefault(sid, {})
+    total = _SESSION_DOC_BYTES.get(sid, 0)
     for d in docs:
         name, text = d.get("name"), d.get("text")
         if name and isinstance(text, str) and text:
             k = d.get("key") if isinstance(d.get("key"), str) and d.get("key") else name
-            bucket.pop(k, None)      # 重新存入即移到末尾（近似 LRU）
+            old = bucket.pop(k, None)      # 重新存入即移到末尾（近似 LRU）
+            if old is not None:
+                total -= len(old.encode("utf-8"))
             bucket[k] = text
-    while len(bucket) > _SESSION_DOC_MAX:
-        bucket.pop(next(iter(bucket)))
+            total += len(text.encode("utf-8"))
+    while total > _SESSION_DOC_CACHE_BYTES and bucket:
+        oldest = next(iter(bucket))
+        total -= len(bucket.pop(oldest).encode("utf-8"))
+    _SESSION_DOC_BYTES[sid] = total
 
 
 def drop_session_docs(sid):
     """会话删除时清理其缓存。"""
     _SESSION_DOC_CACHE.pop(sid, None)
+    _SESSION_DOC_BYTES.pop(sid, None)
 
 
 # ============================== 会话外部文件落盘（SessionFiles） ==============================

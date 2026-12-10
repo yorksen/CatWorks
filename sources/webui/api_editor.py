@@ -104,7 +104,13 @@ class EditorApiMixin:
                 self._send_json({"ok": False, "error": "内容不合法"}, 400)
                 return True
             res = editor_state.save(sid, rel, content=content)
-            self._send_json(res, 200 if res.get("ok") else 400)
+            if res.get("ok"):
+                status = 200
+            elif res.get("code") == "disk_full":
+                status = 507
+            else:
+                status = 400
+            self._send_json(res, status)
         elif action == "close":
             editor_state.clear_current(sid)
             self._send_json({"ok": True})

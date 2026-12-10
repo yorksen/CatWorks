@@ -280,7 +280,10 @@ def test_save_version_conflict_rejected(editor_state_module, tmp_path):
 
 def test_save_disk_failure_backfills_dirty(editor_state_module, tmp_path):
     es = editor_state_module.EditorState
-    missing = tmp_path / "no_such_dir" / "a.md"
+    # 父路径被同名文件占用 → 无法创建目录，写盘必然失败（模拟磁盘异常）
+    blocker = tmp_path / "blocked"
+    blocker.write_text("", encoding="utf-8")
+    missing = blocker / "a.md"
     es.set_current("s1", "a.md", "a.md", True, missing)
     es.mark_dirty("s1", "a.md", "内容", missing)
 

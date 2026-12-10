@@ -304,7 +304,6 @@ def parse_env(tmp_path, monkeypatch):
     monkeypatch.setattr(uploads, "SESSION_FILES_DIR", sf)
     monkeypatch.setattr(api_ask, "CONTEXT_MAX_UPLOAD_BYTES", 1024)
     monkeypatch.setattr(api_ask, "CONTEXT_MAX_TEXT_CHARS", 500)
-    monkeypatch.setattr(api_ask, "CONTEXT_MAX_DOCS", 4)
     monkeypatch.setattr(api_ask, "CONTEXT_EXTENSIONS",
                         {".md", ".doc", ".docx", ".pdf"})
 

@@ -53,8 +53,10 @@ def test_save_all_failure_keeps_dirty_and_reports(editor_state_module, tmp_path)
     es = editor_state_module
     # 好文件：可正常写盘
     fa = _dirty_file(es, tmp_path, "s1", "a.md", "A新内容")
-    # 坏文件：abs 指向已被删除的目录 → 写盘 OSError
-    gone = tmp_path / "gone" / "b.md"
+    # 坏文件：父路径被同名文件占用 → 无法建目录，写盘失败
+    blocker = tmp_path / "gone"
+    blocker.write_text("", encoding="utf-8")
+    gone = blocker / "b.md"
     es.EditorState.mark_dirty("s2", "b.md", "B新内容", gone)
 
     res = es.EditorState.save_all()
@@ -134,7 +136,9 @@ def test_api_save_all_route(editor_state_module, tmp_path):
 def test_api_save_all_route_failure_status(editor_state_module, tmp_path):
     """存在写盘失败时返回 500，且 ok=False。"""
     es = editor_state_module
-    gone = tmp_path / "gone" / "b.md"
+    blocker = tmp_path / "gone"
+    blocker.write_text("", encoding="utf-8")
+    gone = blocker / "b.md"
     es.EditorState.mark_dirty("s2", "b.md", "B新内容", gone)
 
     from sources.webui.api_editor import EditorApiMixin

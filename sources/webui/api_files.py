@@ -8,6 +8,9 @@ from email.utils import formatdate
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
+from sources.core import fs_atomic
+from sources.core.fs_atomic import (atomic_write_bytes, atomic_write_text,
+                                    is_disk_full)
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
 from sources.docproc import txt_to_md
@@ -260,7 +263,7 @@ class FilesApiMixin:
         else:
             return False
         return True
-    def _route_post_files(self, path, body):
+    def _route_post_files(self, path, body, staged_files=None, fields=None):
         """POST /api/raw_files/upload | /api/raw_files/delete_batch
         | /api/session_ext_file/unlink"""
         if path == "/api/session_ext_file/unlink":
@@ -340,7 +343,35 @@ class FilesApiMixin:
             image_pool = {}
             image_basename_map = {}
             # 先分流：文档落盘，图片暂存
-            for fname, payload in parse_multipart_files(body, ctype):
+            if staged_files is not None:
+                upload_pairs = staged_files
+            else:
+                upload_pairs = [(name, None, data)
+                                for name, data in parse_multipart_files(body, ctype)]
+            # 空间预检（尽力而为）：不足时整批拒绝，Raw 目录零改动
+            need_bytes = 0
+            for _fname, _staged, _inline in upload_pairs:
+                if _staged is not None:
+                    # 流式：_staged 是暂存路径，_inline 是文件大小(int)
+                    if isinstance(_inline, int):
+                        need_bytes += _inline
+                    else:
+                        try:
+                            need_bytes += _staged.stat().st_size
+                        except OSError:
+                            pass
+                elif _inline is not None:
+                    # 非流式：_inline 是文件内容(bytes)
+                    need_bytes += len(_inline)
+            try:
+                fs_atomic.ensure_free_space(doc_rebuilder.RAW_DIR, need_bytes)
+            except fs_atomic.DiskFull as exc:
+                self._send_json({
+                    "ok": False, "code": "disk_full",
+                    "error": f"磁盘空间不足，未上传任何文件（{exc}）"}, 507)
+                return True
+            for fname, staged, inline in upload_pairs:
+                payload = staged.read_bytes() if staged is not None else inline
                 # 统一用正斜杠，保留可能的相对路径（webkitRelativePath）
                 rel = str(fname).replace("\\", "/")
                 safe = sanitize_upload_name_for_os(Path(rel).name)
@@ -361,11 +392,12 @@ class FilesApiMixin:
                         skipped.append({"file": safe, "reason": "同名文件已存在"})
                         continue
                     try:
-                        (doc_rebuilder.RAW_DIR / md_name).write_text(
-                            txt_to_md.convert_txt_to_md(payload), encoding="utf-8")
+                        atomic_write_text(
+                            doc_rebuilder.RAW_DIR / md_name,
+                            txt_to_md.convert_txt_to_md(payload))
                     except (OSError, UnicodeError) as e:
-                        skipped.append({"file": safe,
-                                        "reason": f"写入失败：{e}"})
+                        reason = "磁盘空间不足" if is_disk_full(e) else f"写入失败：{e}"
+                        skipped.append({"file": safe, "reason": reason})
                         continue
                     saved.append(md_name)
                     saved_rel[md_name] = rel
@@ -381,10 +413,11 @@ class FilesApiMixin:
                         skipped.append({"file": safe, "reason": "同名文件已存在"})
                         continue
                     try:
-                        (doc_rebuilder.RAW_DIR / safe).write_bytes(payload)
+                        atomic_write_bytes(doc_rebuilder.RAW_DIR / safe, payload)
                     except OSError as e:
-                        skipped.append({"file": safe,
-                                        "reason": f"写入失败：{e.strerror or e}"})
+                        reason = ("磁盘空间不足" if is_disk_full(e)
+                                  else f"写入失败：{e.strerror or e}")
+                        skipped.append({"file": safe, "reason": reason})
                         continue
                     saved.append(safe)
                     saved_rel[safe] = rel
@@ -436,7 +469,7 @@ class FilesApiMixin:
                     target = img_dir / Path(src).name
                     try:
                         target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_bytes(data)
+                        atomic_write_bytes(target, data)
                     except OSError:
                         continue
                     rewrite_map[src] = encode_md_image_url(
@@ -444,7 +477,7 @@ class FilesApiMixin:
                 if rewrite_map:
                     new_text = rewrite_md_image_refs(md_text, rewrite_map)
                     try:
-                        md_path.write_text(new_text, encoding="utf-8")
+                        atomic_write_text(md_path, new_text)
                     except OSError:
                         pass
                     safe_print(f"[上传] {name} 收集图片 {len(rewrite_map)} 张")

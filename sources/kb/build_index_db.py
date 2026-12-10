@@ -21,6 +21,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from sources.core import fs_atomic
 from sources.core import parallel_utils
 
 
@@ -135,12 +136,29 @@ def build_index(covered_sources=None):
 
     link_map = build_link_to_term_map(entity_terms, concept_terms)
 
-    conn = connect_db()
-    init_db(conn)
+    # 写时复制：先在临时库完整重建并通过完整性校验，再原子替换正式库。
+    # 磁盘写满或校验失败时正式库保持原样，不会出现空表/半套索引。
+    next_path = DB_PATH.with_name("wiki_index.next.db")
+    sidecars = [Path(str(next_path) + s) for s in ("-wal", "-shm")]
+    next_path.unlink(missing_ok=True)
+    for p in sidecars:
+        p.unlink(missing_ok=True)
+    conn = sqlite3.connect(str(next_path), timeout=5.0)
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 5000;")
     try:
+        init_db(conn)
         _build_index_inner(conn, entity_terms, concept_terms, source_files, link_map)
+        check = conn.execute("PRAGMA integrity_check").fetchone()
+        if not check or check[0] != "ok":
+            raise RuntimeError(f"索引库完整性校验失败：{check}")
+        conn.commit()
+        conn.execute("PRAGMA journal_mode = DELETE;")
     finally:
         conn.close()
+    for p in sidecars:
+        p.unlink(missing_ok=True)
+    fs_atomic.swap_file(next_path, DB_PATH, retries=10, delay=0.1)
 
 
 def _build_index_inner(conn, entity_terms, concept_terms, source_files, link_map):
@@ -229,7 +247,6 @@ def _build_index_inner(conn, entity_terms, concept_terms, source_files, link_map
     if n_unmapped:
         print(f"  警告：{n_unmapped} 个链接文本未匹配到术语文件（死链残留）")
     print(f"  数据库: {DB_PATH}")
-    conn.close()
 
 
 # ---------- 检索 ----------

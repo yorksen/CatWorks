@@ -27,6 +27,7 @@ import sys
 import time
 from pathlib import Path
 
+from sources.core import fs_atomic
 from sources.core import parallel_utils
 from sources.core import app_config
 from sources.core import vector_store
@@ -147,13 +148,16 @@ def build_vector_db():
         doc = vectorstore.docstore.search(docstore_id)
         doc_map[row_idx] = doc.metadata.get("source", "")
 
-    # 干净重建：删除旧目录后保存
-    if VECTOR_DB_DIR.exists():
-        shutil.rmtree(VECTOR_DB_DIR)
-    VECTOR_DB_DIR.mkdir(parents=True, exist_ok=True)
-    vector_store.faiss_save_local(vectorstore, str(VECTOR_DB_DIR))
-    with open(VECTOR_DB_DIR / "doc_map.pkl", "wb") as f:
+    # 写时复制：先在新目录完整构建并校验，再整体切换；磁盘写满时旧库不受影响
+    next_dir = VECTOR_DB_DIR.with_name(VECTOR_DB_DIR.name + ".next")
+    shutil.rmtree(next_dir, ignore_errors=True)
+    next_dir.mkdir(parents=True, exist_ok=True)
+    vector_store.faiss_save_local(vectorstore, str(next_dir))
+    with open(next_dir / "doc_map.pkl", "wb") as f:
         pickle.dump(doc_map, f)
+    if not (next_dir / "index.faiss").exists():
+        raise RuntimeError("向量库构建产物缺失，已保留旧库")
+    fs_atomic.swap_directory(next_dir, VECTOR_DB_DIR)
 
     elapsed = time.time() - t0
     print(f"\n向量数据库已保存到: {VECTOR_DB_DIR}")

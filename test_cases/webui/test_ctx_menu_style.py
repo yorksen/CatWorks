@@ -248,6 +248,14 @@ def test_prompt_dialogs_use_modal_overlay():
     assert "新建文件名称" in assets and "新建目录名称" in assets
 
 
+def test_prompt_dialog_ok_before_cancel():
+    """新建/重命名弹框：确定在左，取消固定最右（避免误操作）。"""
+    history = (STATIC_DIR / "app-history.js").read_text(encoding="utf-8")
+    ok_idx = history.index("modal-btn ok")
+    cancel_idx = history.index("modal-btn cancel")
+    assert ok_idx < cancel_idx, "「确定」应在「取消」左侧，取消固定最右"
+
+
 def _css_rule(selector: str) -> str:
     """返回某个类选择器规则体的文本（不含选择器与花括号）。"""
     css = _css()

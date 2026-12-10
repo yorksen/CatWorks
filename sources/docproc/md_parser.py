@@ -24,6 +24,8 @@ import shutil
 import sys
 from pathlib import Path
 
+from sources.core.fs_atomic import atomic_write_text
+
 from sources.core import parallel_utils
 from sources.core.paths import BASE
 from sources.docproc import image_describer
@@ -160,7 +162,7 @@ def process_one(md_file):
             return copied[src_path]
         target = _unique_target(images_dir, src_path.name, src_path)
         if not target.exists():
-            shutil.copy2(src_path, target)
+            _atomic_copy(src_path, target)
         copied[src_path] = target
         return target
 
@@ -168,8 +170,22 @@ def process_one(md_file):
         content, _resolve, lambda _src, target: f"{img_rel_prefix}/{target.name}")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / md_file.name).write_text(new_text, encoding="utf-8")
+    atomic_write_text(OUT_DIR / md_file.name, new_text)
     return md_file.name
+
+
+def _atomic_copy(src, target):
+    """复制图片到目标：同目录临时文件写完再原子替换，磁盘写满不留半截图。"""
+    tmp = target.with_name("." + target.name + ".part")
+    try:
+        with open(src, "rb") as rf, open(tmp, "wb") as wf:
+            shutil.copyfileobj(rf, wf, 1024 * 1024)
+            wf.flush()
+            os.fsync(wf.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def convert_all(raw_dir=RAW_DIR):

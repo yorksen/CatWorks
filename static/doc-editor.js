@@ -1561,6 +1561,44 @@ async function closeOpenAssetPanels(skipFlush) {
   }
 }
 
+// 知识库文件被删除后，若主面板正在浏览该文件（或其派生产物），自动关闭文档回到聊天页。
+// 与删除资产文件时自动关闭文档的行为保持一致。
+function _escapeRe(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function _kbNameMatchesDeleted(title, names) {
+  return names.some(n => {
+    if (!n) return false;
+    if (title === n) return true;           // .md 原名
+    const dot = n.lastIndexOf('.');
+    if (dot <= 0) return false;
+    const stem = n.slice(0, dot);
+    const ext = n.slice(dot + 1).toLowerCase();
+    if (ext === 'txt') return title === stem + '_txt.md';
+    if (ext === 'doc' || ext === 'docx' || ext === 'pdf') {
+      const paged = new RegExp('^' + _escapeRe(stem) + '_' + _escapeRe(ext) + '_page_\\d+\\.md$');
+      const legacy = new RegExp('^' + _escapeRe(stem) + '_page_\\d+\\.md$');
+      return paged.test(title) || legacy.test(title);
+    }
+    return false;
+  });
+}
+
+// 返回是否关闭了文档
+function closeDocViewIfDeleted(names) {
+  const dv = document.getElementById('docView');
+  if (!dv || dv.hidden || !names || !names.length) return false;
+  const rawTitle = document.getElementById('docTitle').textContent || '';
+  const suffixRe = /\s*-\s*知识库\s*$/;
+  if (!suffixRe.test(rawTitle)) return false;   // 只处理知识库文档，资产/外部预览不介入
+  const title = rawTitle.replace(suffixRe, '').trim();
+  if (!title || !_kbNameMatchesDeleted(title, names)) return false;
+  if (typeof window.findBarClose === 'function') window.findBarClose();
+  _closeAssetPanel('main');
+  return true;
+}
+
 // 双击资产文件 → 打开内容：按模式（或显式 ctx）选择主面板 / 独立编辑面板
 async function openAssetDocView(relPath, opts = {}) {
   if (!relPath) return;

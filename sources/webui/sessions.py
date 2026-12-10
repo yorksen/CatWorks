@@ -5,6 +5,7 @@
 """
 
 import json
+import os
 import re
 import shutil
 import threading
@@ -110,12 +111,15 @@ def _load_sessions() -> dict:
 
 
 def _save_sessions(data: dict):
-    """原子写回会话数据（带锁）。"""
+    """原子写回会话数据（带锁）：临时文件 + fsync + 原子替换。"""
     with _sessions_lock:
         _SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp = _SESSIONS_FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(_SESSIONS_FILE)
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, ensure_ascii=False, indent=2))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, _SESSIONS_FILE)
 
 
 def _now_iso() -> str:
@@ -174,25 +178,66 @@ EMPTY_SESSION_NAME = "空会话"
 
 
 def create_session(name: str = "新会话", sid: str | None = None) -> dict:
-    """创建会话；sid 缺省时随机生成，传入时按指定 id 补建（问答路由自动补建用）。"""
+    """创建会话；sid 缺省时随机生成，传入时按指定 id 补建（问答路由自动补建用）。
+
+    事务语义：资产目录与 sessions.json 记录要么同时存在，要么同时不存在。
+    目录内先放 .creating 标记，元数据写成功后才删除；进程若在中间被杀，
+    下次启动对账会把「有标记且无记录」的孤儿目录清掉。
+    """
     data = _load_sessions()
     sid = sid or uuid.uuid4().hex
     now = _now_iso()
     sess = {"id": sid, "name": name, "created_at": now, "updated_at": now, "messages": []}
-    # 创建与会话名对应的资产目录
+    # 创建与会话名对应的资产目录（_unique_assets_dir 保证是新建目录）
     assets_dir = _unique_assets_dir(name)
     assets_dir.mkdir(parents=True, exist_ok=True)
-    sess["assets_dir"] = assets_dir.name
-    # 创建会话外部临时文件子目录（Workspace/SessionFiles/<sid>/，拖入的外部
-    # 文件解析文本存放处；Workspace 不存在时随 parents 一并创建）
+    marker = assets_dir / ".creating"
+    created = True
     try:
-        from .uploads import session_ext_dir
-        session_ext_dir(sid)
-    except Exception:
-        pass
-    data.setdefault("sessions", []).append(sess)
-    _save_sessions(data)
+        marker.touch()
+        sess["assets_dir"] = assets_dir.name
+        # 创建会话外部临时文件子目录（Workspace/SessionFiles/<sid>/，拖入的外部
+        # 文件解析文本存放处；Workspace 不存在时随 parents 一并创建）
+        try:
+            from .uploads import session_ext_dir
+            session_ext_dir(sid)
+        except Exception:
+            pass
+        data.setdefault("sessions", []).append(sess)
+        _save_sessions(data)
+        marker.unlink(missing_ok=True)
+    except BaseException:
+        # 元数据未落盘：回滚刚建的资产目录，避免孤儿目录
+        if created:
+            shutil.rmtree(assets_dir, ignore_errors=True)
+        raise
     return sess
+
+
+def reconcile_creating_dirs(data: dict | None = None) -> int:
+    """清理「有 .creating 标记且 sessions.json 无记录」的孤儿资产目录。
+
+    有记录的目录保留并删除标记（说明元数据已写成功，只是清理标记前被中断）。
+    """
+    data = data if isinstance(data, dict) else _load_sessions()
+    known = {s.get("assets_dir") for s in data.get("sessions", [])}
+    removed = 0
+    try:
+        entries = list(ASSETS_DIR.iterdir())
+    except OSError:
+        return 0
+    for d in entries:
+        if not d.is_dir():
+            continue
+        marker = d / ".creating"
+        if not marker.exists():
+            continue
+        if d.name in known:
+            marker.unlink(missing_ok=True)
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+        removed += 1
+    return removed
 
 
 def rename_session(sid: str, name: str) -> bool:
