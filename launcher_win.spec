@@ -103,7 +103,7 @@ project_modules = [
     "sources.core.vector_store", "sources.core.context_builder",
     "sources.core.chat_history",
     "sources.core.editor_state", "sources.core.parallel_utils",
-    "sources.core.recycle_bin",
+    "sources.core.recycle_bin", "sources.core.delete_audit",
     "sources.core.prompts", "sources.core.prompt_enhancers",
     # docproc 包（已迁移至 sources/docproc/）
     "sources.docproc.doc_to_md", "sources.docproc.word_to_md",
