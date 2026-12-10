@@ -36,6 +36,49 @@ class Handler(
     MiscApiMixin,
     BaseHTTPRequestHandler,
 ):
+    # 需要流式解析 multipart 的上传入口（文件直接写暂存，不整体读入内存）
+    _STREAM_ASSET_UPLOAD = re.compile(r"^/api/assets/[^/]+/upload$")
+
+    def _is_stream_multipart(self, path):
+        return bool(self._STREAM_ASSET_UPLOAD.match(path)) or path in (
+            "/api/context/parse", "/api/raw_files/upload")
+
+    def _handle_stream_multipart(self, path, length, ctype):
+        """流式读取 multipart 到暂存目录，再交给对应路由处理。"""
+        from sources.core import fs_atomic
+        from .multipart import parse_multipart_stream
+
+        op_id = fs_atomic.new_op_id()
+        staging = fs_atomic.staging_dir(op_id)
+        try:
+            try:
+                files, fields = parse_multipart_stream(
+                    self.rfile, ctype, length, staging)
+            except Exception as exc:
+                if fs_atomic.is_disk_full(exc):
+                    self._send_json({"ok": False, "code": "disk_full",
+                                     "error": f"磁盘空间不足，未创建任何文件（{exc}）"}, 507)
+                else:
+                    self._send_json({"ok": False,
+                                     "error": f"上传数据解析失败：{exc}"}, 400)
+                return
+            try:
+                if self._STREAM_ASSET_UPLOAD.match(path):
+                    self._route_post_assets(path, b"", staged_files=files, fields=fields)
+                elif path == "/api/context/parse":
+                    self._route_post_ask(path, b"", staged_files=files, fields=fields)
+                else:
+                    self._route_post_files(path, b"", staged_files=files, fields=fields)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                try:
+                    self._send_json({"ok": False, "error": "服务器内部错误"}, 500)
+                except Exception:
+                    pass
+        finally:
+            fs_atomic.cleanup_staging(op_id)
+
     def log_message(self, format, *args):
         pass  # 静默日志
 
@@ -129,7 +172,12 @@ class Handler(
 
     def do_POST(self):
         path = urlparse(self.path).path
-        length = int(self.headers.get("Content-Length", 0))
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        ctype = self.headers.get("Content-Type", "")
+        if length and ctype.startswith("multipart/form-data") \
+                and self._is_stream_multipart(path):
+            self._handle_stream_multipart(path, length, ctype)
+            return
         body = self.rfile.read(length) if length else b""
         try:
             if self._route_post_sessions(path, body):

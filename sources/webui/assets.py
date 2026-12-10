@@ -1,8 +1,11 @@
 """webui.assets — 会话资产目录：读取、安全路径解析、文件树、索引状态。"""
 
+import errno
+import os
 import shutil
 from pathlib import Path
 
+from sources.core import fs_atomic
 from sources.core import vector_store
 from sources.kb import build_index_db
 from sources.docproc import doc_deleter
@@ -130,11 +133,21 @@ def copy_asset_paths(root: Path, rel_paths, target_rel: str):
             if dest.exists():
                 dest = _copy_unique_dest(dest_dir, src.name, is_dir)
         try:
-            if is_dir:
-                shutil.copytree(src, dest)
-            else:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dest)
+            # 先在与目标同卷的暂存区完成完整复制，再原子改名到目标；磁盘写满时
+            # 目标位置不会出现半个目录/半截文件。
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            op_id = fs_atomic.new_op_id()
+            staging = dest.parent / f".staging-{op_id}"
+            staging.mkdir(parents=True, exist_ok=True)
+            staged = staging / ("tree" if is_dir else "file")
+            try:
+                if is_dir:
+                    shutil.copytree(src, staged)
+                else:
+                    shutil.copy2(src, staged)
+                os.replace(staged, dest)
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
             created.append(dest.relative_to(root).as_posix())
         except Exception as e:  # 单项失败不中断整批
             errors.append(f"{src.name}: {e}")
@@ -183,7 +196,29 @@ def move_asset_paths(root: Path, rel_paths, target_rel: str):
             errors.append(f"{src.name}: 目标已存在同名项")
             continue
         try:
-            shutil.move(str(src), str(dest))
+            try:
+                os.replace(src, dest)   # 同卷原子改名，不复制数据
+            except OSError as exc:
+                if getattr(exc, "errno", None) != errno.EXDEV:
+                    raise
+                # 跨卷：先完整复制到目标同卷暂存，再原子改名，最后删源
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                op_id = fs_atomic.new_op_id()
+                staging = dest.parent / f".staging-{op_id}"
+                staging.mkdir(parents=True, exist_ok=True)
+                staged = staging / ("tree" if src.is_dir() else "file")
+                try:
+                    if src.is_dir():
+                        shutil.copytree(src, staged)
+                    else:
+                        shutil.copy2(src, staged)
+                    os.replace(staged, dest)
+                finally:
+                    shutil.rmtree(staging, ignore_errors=True)
+                if src.is_dir():
+                    shutil.rmtree(src)
+                else:
+                    src.unlink()
             moved.append(dest.relative_to(root).as_posix())
         except Exception as e:
             errors.append(f"{src.name}: {e}")

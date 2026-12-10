@@ -18,6 +18,8 @@
 import threading
 from pathlib import Path
 
+from sources.core import fs_atomic
+
 
 def _key(session_id, path):
     """内存字典键：会话 ID + 文件相对路径（会话间无交集）。"""
@@ -417,11 +419,16 @@ class EditorState:
                     "unchanged": True, "version": version}
 
         try:
-            Path(abs_str).write_text(payload, encoding="utf-8")
+            # 原子写入：磁盘写满时保留修改前的完整旧内容，不产生半截文件
+            fs_atomic.atomic_write_text(Path(abs_str), payload)
         except Exception as e:
             # 写盘失败：按版本回填未保存内容（若期间已被更新的版本覆盖则不覆盖）
             cls.mark_dirty(session_id, path, payload, abs_str, expect_version=None)
-            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            if fs_atomic.is_disk_full(e):
+                res["code"] = "disk_full"
+                res["error"] = "磁盘空间不足，保存失败，原文件未改动"
+            return res
 
         with cls._lock:
             cls._mtimes[_key(session_id, path)] = _mtime_of(abs_str)

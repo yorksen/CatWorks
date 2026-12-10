@@ -27,14 +27,17 @@ cancel_event，收到即立即返回。停止延迟上限 = 当前步骤耗时�
 import pickle
 import queue
 import re
+import shutil
 import sqlite3
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 
 from sources.core import app_core
 from sources.core import app_config
+from sources.core import fs_atomic
 from sources.docproc import doc_deleter
 from sources.docproc import md_parser
 from sources.docproc import pdf_to_md
@@ -593,9 +596,17 @@ def _phase_b_commit_batch(items):
                 row_idx: store.docstore.search(ds_id).metadata.get("source", "")
                 for row_idx, ds_id in store.index_to_docstore_id.items()
             }
-            faiss_save_local(store, str(VECTOR_DB_DIR))
-            with open(VECTOR_DB_DIR / "doc_map.pkl", "wb") as f:
+            # 写时复制：新库在同卷 .next 目录完整落盘后整体切换；
+            # 磁盘写满/异常时旧向量库保持可用，不会被截断。
+            next_dir = VECTOR_DB_DIR.with_name(VECTOR_DB_DIR.name + ".next")
+            shutil.rmtree(next_dir, ignore_errors=True)
+            next_dir.mkdir(parents=True, exist_ok=True)
+            faiss_save_local(store, str(next_dir))
+            with open(next_dir / "doc_map.pkl", "wb") as f:
                 pickle.dump(doc_map, f)
+            if not (next_dir / "index.faiss").exists():
+                raise RuntimeError("向量库构建产物缺失，已保留旧库")
+            fs_atomic.swap_directory(next_dir, VECTOR_DB_DIR)
             covered = set(doc_map.values())
 
         # SQLite 按"向量库覆盖 + 无正文"收敛
@@ -632,14 +643,47 @@ def _ingest_one(raw_name, cancel_event=None):
     if suffix == ".md":
         md_parser.process_one(raw_path)
     elif suffix in word_to_md.SUPPORTED_EXTENSIONS:
-        word_to_md.convert_word_to_md(raw_path, out_stem=out_stem)
+        _ingest_staged(raw_name, raw_path, out_stem,
+                       lambda stage: word_to_md.convert_word_to_md(
+                           raw_path, out_stem=out_stem, out_dir=stage,
+                           images_root=stage / "images"))
     elif suffix in pdf_to_md.SUPPORTED_EXTENSIONS:
-        pdf_to_md.convert_pdf_to_md(raw_path, out_stem=out_stem)
+        _ingest_staged(raw_name, raw_path, out_stem,
+                       lambda stage: pdf_to_md.convert_pdf_to_md(
+                           raw_path, out_stem=out_stem, out_dir=stage,
+                           images_root=stage / "images"))
     else:
         raise RuntimeError(f"不支持的文件类型: {suffix}")
     if cancel_event and cancel_event.is_set():
         return []
     return [p.name for p in doc_deleter._derive_source_files(raw_name, SOURCE_DIR)]
+
+
+def _ingest_staged(raw_name, raw_path, out_stem, producer):
+    """在 source 下的临时目录完成解析，成功后逐文件原子改名到正式目录。
+
+    磁盘写满/解析异常时删除临时目录，正式目录不会出现半截 md 或残缺图片。
+    """
+    stage = SOURCE_DIR / f".staging-{uuid.uuid4().hex}"
+    stage.mkdir(parents=True, exist_ok=True)
+    try:
+        old_names = {p.name for p in doc_deleter._derive_source_files(raw_name, SOURCE_DIR)}
+        producer(stage)
+        new_names = set()
+        for p in stage.glob("*.md"):
+            fs_atomic.commit_staged_file(p, SOURCE_DIR / p.name)
+            new_names.add(p.name)
+        img_src = stage / "images"
+        if img_src.is_dir():
+            for p in sorted(img_src.rglob("*")):
+                if p.is_file():
+                    rel = p.relative_to(img_src)
+                    fs_atomic.commit_staged_file(p, SOURCE_DIR / "images" / rel)
+        # 清理本次不再产出的旧分页文件（与新产物同名的不动）
+        for name in old_names - new_names:
+            (SOURCE_DIR / name).unlink(missing_ok=True)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
 
 
 _DOT_SPACE_RE = re.compile(r"[·・‧ ]")

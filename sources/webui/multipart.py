@@ -7,7 +7,9 @@
 纯标准库实现，无额外依赖。
 """
 
+import io
 import re
+from pathlib import Path
 from urllib.parse import unquote
 
 
@@ -74,3 +76,123 @@ def parse_multipart_files(body, content_type):
     """
     files, _ = parse_multipart(body, content_type)
     return files
+
+
+class _StreamReader:
+    """按 Content-Length 从 rfile 分块读取，维护一个可搜索的滚动缓冲。"""
+
+    def __init__(self, rfile, length, chunk_size=64 * 1024):
+        self.rfile = rfile
+        self.remaining = max(0, int(length))
+        self.chunk_size = chunk_size
+        self.buf = b""
+
+    def _fill(self):
+        if self.remaining <= 0:
+            return False
+        chunk = self.rfile.read(min(self.chunk_size, self.remaining))
+        if not chunk:
+            self.remaining = 0
+            return False
+        self.remaining -= len(chunk)
+        self.buf += chunk
+        return True
+
+    def read_until(self, delim, limit):
+        """读到 delim（不含）为止；超过 limit 未找到则报错。"""
+        while True:
+            idx = self.buf.find(delim)
+            if idx >= 0:
+                out = self.buf[:idx]
+                self.buf = self.buf[idx + len(delim):]
+                return out
+            if len(self.buf) > limit:
+                raise ValueError("multipart 分段过大")
+            if not self._fill():
+                out, self.buf = self.buf, b""
+                return out
+
+    def copy_until(self, delim, sink):
+        """把 delim 之前的数据分块写入 sink，内存只保留 delim 长度的尾巴。"""
+        keep = len(delim) - 1
+        while True:
+            idx = self.buf.find(delim)
+            if idx >= 0:
+                sink.write(self.buf[:idx])
+                self.buf = self.buf[idx + len(delim):]
+                return True
+            if len(self.buf) > keep:
+                sink.write(self.buf[:-keep])
+                self.buf = self.buf[-keep:]
+            if not self._fill():
+                raise ValueError("multipart 请求体不完整")
+
+
+def _part_identity(headers):
+    """从 part 头中提取 (name, filename)，与 parse_multipart 的规则保持一致。"""
+    name, fname = None, None
+    for line in headers.split("\r\n"):
+        if not line.lower().startswith("content-disposition"):
+            continue
+        nm = re.search(r'name="([^"]*)"', line)
+        if nm:
+            name = nm.group(1)
+        star = re.search(r"filename\*=(?:utf-8|UTF-8)''([^;\r\n]+)", line)
+        if star:
+            fname = unquote(star.group(1)).strip('"')
+        else:
+            fm = re.search(r'filename="([^"]*)"', line)
+            if fm is None:
+                fm = re.search(r"filename=([^;\r\n]+)", line)
+            if fm:
+                fname = fm.group(1).strip('"')
+        break
+    return name, fname
+
+
+def parse_multipart_stream(rfile, content_type, length, staging_dir,
+                           field_limit=64 * 1024 * 1024):
+    """流式解析 multipart/form-data，文件 part 直接写入 staging_dir。
+
+    返回 (files, fields)：
+      files  : [(filename, staged_path, size), ...] 带 filename 的文件 part
+      fields : {name: value} 普通表单字段
+
+    内存占用与文件数量无关：每个文件分块写入磁盘，只有单个表单字段会读入内存。
+    文件名规则与 parse_multipart 完全一致。
+    """
+    m = re.search(r'boundary="?([^";]+)"?', content_type)
+    if not m:
+        return [], {}
+    delim = b"--" + m.group(1).encode("latin-1")
+    part_delim = b"\r\n" + delim
+    reader = _StreamReader(rfile, length)
+    staging = Path(staging_dir)
+    staging.mkdir(parents=True, exist_ok=True)
+    files, fields = [], {}
+
+    # 第一个 boundary 之前可能有 preamble，直接丢弃
+    reader.read_until(delim, limit=1024 * 1024)
+    index = 0
+    while True:
+        tail = reader.read_until(b"\r\n", limit=2)
+        if tail == b"--":
+            break
+        headers_raw = reader.read_until(b"\r\n\r\n", limit=64 * 1024)
+        headers = headers_raw.decode("utf-8", "replace")
+        name, fname = _part_identity(headers)
+        if fname:
+            staged = staging / f"part-{index}"
+            index += 1
+            with open(staged, "wb") as sink:
+                reader.copy_until(part_delim, sink)
+            files.append((fname, staged, staged.stat().st_size))
+        else:
+            buf = io.BytesIO()
+            reader.copy_until(part_delim, buf)
+            value = buf.getvalue()
+            if len(value) > field_limit:
+                raise ValueError("multipart 表单字段过大")
+            if name is not None and name not in fields:
+                fields[name] = value.decode("utf-8", "replace")
+    return files, fields

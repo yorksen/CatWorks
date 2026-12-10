@@ -475,7 +475,6 @@ def parse_env(tmp_path, monkeypatch):
     monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
     monkeypatch.setattr(mod, "CONTEXT_MAX_UPLOAD_BYTES", 10)
     monkeypatch.setattr(mod, "CONTEXT_MAX_TEXT_CHARS", 5)
-    monkeypatch.setattr(mod, "CONTEXT_MAX_DOCS", 2)
 
     class Handler(mod.AskApiMixin):
         def __init__(self):
@@ -744,17 +743,17 @@ def test_upload_accepts_pdf(parse_env, make_pdf, monkeypatch):
     assert "Second page body" in doc["text"]
 
 
-def test_parse_max_docs_limit(parse_env):
-    """一次最多 CONTEXT_MAX_DOCS 个，超出部分 skipped。"""
+def test_parse_no_doc_count_limit(parse_env):
+    """附件数量不设应用上限：超过 20 个也全部解析，不再出现「最多 N 个」。"""
     mod, _, Handler = parse_env
     h = Handler()
-    files = [(f"f{i}.md", str(i)) for i in range(mod.CONTEXT_MAX_DOCS + 1)]
+    files = [(f"f{i}.md", str(i)) for i in range(25)]
     body, ctype = _multipart(fields={"task_id": "t1"}, files=files)
     h.headers["Content-Type"] = ctype
     h._route_post_ask("/api/context/parse", body)
     obj = h.result
-    assert len(obj["docs"]) == mod.CONTEXT_MAX_DOCS
-    assert any("最多" in s["reason"] for s in obj["skipped"])
+    assert len(obj["docs"]) == 25
+    assert not any("最多" in s["reason"] for s in obj["skipped"])
 
 
 # ---- 取消与中止（task_id 机制）

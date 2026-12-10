@@ -609,7 +609,7 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
       const path = dirPath ? `${dirPath}/${name.trim()}` : name.trim();
       const r = await fetch(`/api/assets/${sid}/create`, {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({path, is_dir: false})
+        body: JSON.stringify({path, is_dir: false, auto_suffix: true})
       });
       const j = await r.json();
       if (j.ok) { _assetsTree = j.tree; renderAssetsTree(); }
@@ -620,11 +620,12 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
       const path = dirPath ? `${dirPath}/${name.trim()}` : name.trim();
       const r = await fetch(`/api/assets/${sid}/create`, {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({path, is_dir: true})
+        body: JSON.stringify({path, is_dir: true, auto_suffix: true})
       });
       const j = await r.json();
       if (j.ok) {
-        _assetsExpanded.add(path);
+        // 同名目录自动改名为 xxx(1)：按服务端返回的实际路径展开
+        _assetsExpanded.add(j.path || path);
         _assetsTree = j.tree; renderAssetsTree();
       } else showToast(j.error || '创建失败', true);
     } else if (action === 'rename') {
@@ -1107,7 +1108,15 @@ async function _uploadAssetEntries(targetDir, entries, dirs = []) {
     xhr.onprogress = drain;
     xhr.onload = () => {
       drain();
-      if (!done) finish(xhr.status === 200 ? '上传中断' : 'HTTP ' + xhr.status);
+      if (!done) {
+        // 非流式响应（如 507 disk_full）为纯 JSON：优先展示后端中文错误
+        let msg = xhr.status === 200 ? '上传中断' : 'HTTP ' + xhr.status;
+        try {
+          const j = JSON.parse(xhr.responseText || '{}');
+          if (j && j.error) msg = j.error;
+        } catch (_) {}
+        finish(msg);
+      }
       else if (resultEv) finish('上传中断');
       else finish(errEv?.error || '上传中断');
     };

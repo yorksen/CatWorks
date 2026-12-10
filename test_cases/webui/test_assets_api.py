@@ -304,6 +304,42 @@ def test_create_existing_conflict(assets_api_env):
     assert h.responses[-1][1] == 409
 
 
+def test_create_auto_suffix_file(assets_api_env):
+    """界面新建：同名文件自动追加 (1)，保留扩展名。"""
+    root, Handler = assets_api_env
+    (root / "新文件.md").write_text("x", encoding="utf-8")
+    h = Handler()
+    _post(h, "create", {"path": "新文件.md", "auto_suffix": True})
+    obj, status = h.responses[-1]
+    assert status == 200 and obj["ok"] is True
+    assert obj["path"] == "新文件(1).md" and obj["renamed"] is True
+    assert (root / "新文件(1).md").is_file()
+    assert (root / "新文件.md").read_text(encoding="utf-8") == "x"  # 原文件不动
+
+
+def test_create_auto_suffix_dir(assets_api_env):
+    """界面新建：同名目录自动追加 (1)，目录名整体追加。"""
+    root, Handler = assets_api_env
+    (root / "新目录").mkdir()
+    h = Handler()
+    _post(h, "create", {"path": "新目录", "is_dir": True, "auto_suffix": True})
+    obj, status = h.responses[-1]
+    assert status == 200 and obj["path"] == "新目录(1)" and obj["renamed"] is True
+    assert (root / "新目录(1)").is_dir()
+
+
+def test_create_auto_suffix_increments(assets_api_env):
+    """连续新建同名：依次得到 (1)、(2)。"""
+    root, Handler = assets_api_env
+    h = Handler()
+    _post(h, "create", {"path": "a.txt", "auto_suffix": True})
+    _post(h, "create", {"path": "a.txt", "auto_suffix": True})
+    _post(h, "create", {"path": "a.txt", "auto_suffix": True})
+    names = sorted(p.name for p in root.iterdir())
+    assert names == ["a(1).txt", "a(2).txt", "a.txt"]
+    assert h.responses[-1][0]["path"] == "a(2).txt"
+
+
 def test_create_traversal_rejected(assets_api_env):
     _, Handler = assets_api_env
     h = Handler()
@@ -1014,11 +1050,9 @@ def test_upload_oversize_file_skipped(assets_api_env, monkeypatch):
     assert any("超过" in s["reason"] for s in h.result["skipped"])
 
 
-def test_upload_max_files_limit(assets_api_env, monkeypatch):
-    """超过文件数上限 → 前 N 个正常处理，之后的被跳过。"""
+def test_upload_no_file_count_limit(assets_api_env):
+    """文件数量不设应用上限：一次 7 个文件全部处理，不再按 10000 截断。"""
     _, Handler = assets_api_env
-    from sources.webui import api_assets
-    monkeypatch.setattr(api_assets, "ASSET_MAX_FILES", 3)
 
     files = [(f"f{i}.md", f"内容{i}".encode("utf-8")) for i in range(7)]
     body, ctype = _multipart(fields={"task_id": "te3"}, files=files)
@@ -1026,9 +1060,9 @@ def test_upload_max_files_limit(assets_api_env, monkeypatch):
     h.headers["Content-Type"] = ctype
     h._route_post_assets("/api/assets/s1/upload", body)
     res = h.result
-    assert len(res["uploaded"]) == 3
-    assert len(res["skipped"]) == 4
-    assert any("最多 3 个" in s["reason"] for s in res["skipped"])
+    assert len(res["uploaded"]) == 7
+    assert res["skipped"] == []
+    assert not any("最多" in s["reason"] for s in res["skipped"])
 
 
 def test_upload_path_traversal_filename_rejected(assets_api_env):
