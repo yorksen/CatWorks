@@ -51,6 +51,19 @@ def test_delete_batch_closes_open_kb_doc_with_succeeded_names():
     assert "filter(r => r.ok)" in arg and ".map(r => r.file)" in arg
 
 
+def test_kb_menu_button_toggles_current_menu():
+    """同一文档的「⋯」按钮再次点击关闭菜单；其他文档按钮仍切换打开目标。"""
+    js = _js("app-history.js")
+    start = js.index("document.getElementById('sbList').addEventListener('click'")
+    block = js[start:js.index("\n});", start)]
+    guard = "if (_sbMenuName === name && sbCtxMenu.classList.contains('show')) {"
+    assert guard in block
+    close_idx = block.index("hideSbMenu();", block.index(guard))
+    return_idx = block.index("return;", close_idx)
+    show_idx = block.index("showSbMenu(name,", return_idx)
+    assert close_idx < return_idx < show_idx
+
+
 def test_ctx_menu_delete_closes_open_kb_doc():
     """右键菜单单文件删除成功后同样关闭正在浏览的文档。"""
     js = _js("app-history.js")
