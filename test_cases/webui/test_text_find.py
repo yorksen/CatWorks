@@ -40,12 +40,30 @@ def test_shortcut_platform_and_scope():
     assert "IS_MAC ? (e.metaKey || e.ctrlKey) : e.ctrlKey" in js
     assert "key !== 'f'" in js
     assert "e.preventDefault();" in js and "e.stopPropagation();" in js
-    # 非目标视图不响应
-    assert "settingsView" in js and "logView" in js and "aboutView" in js
+    # 非目标视图不响应：设置页、日志页、图片查看器、确认弹窗；关于页支持查找
+    blocked = js[js.index("function _blockedView()"):
+                 js.index("document.addEventListener('keydown'")]
+    assert "settingsView" in blocked and "logView" in blocked
+    assert "aboutView" not in blocked
     assert "imgViewer" in js and "confirmModal" in js and "mediaViewer" in js
     # 已打开时只聚焦并全选，不重建会话
     assert "const fresh = !_session;" in js
     assert "input.select()" in js
+
+
+# AC-1 / AC-18：关于页作为独立查找窗口
+def test_about_view_supports_find():
+    js = _find_js()
+    # 窗口判定与内容根容器：搜索正文 .about-body，头部 banner 不参与
+    assert "if (win === 'about') return document.getElementById('aboutView');" in js
+    assert "view.querySelector('.about-body')" in js
+    assert "if (node.closest('#aboutView')) return 'about';" in js
+    assert "if (_winVisible('about')) return 'about';" in js
+    # 查找框停靠在关于页 banner 下方，与文档窗口一致
+    assert "target.winEl.querySelector('.settings-header')" in js
+    # 关于页被隐藏时自动结束查找
+    assert "'aboutView'" in js[js.index("['qaView', 'docView'"):
+                               js.index("window.addEventListener('resize'")]
 
 
 # AC-2
