@@ -52,8 +52,9 @@ def test_panel_layout_below_new_session_button():
     # 全选/删除默认隐藏，删除初始置灰
     assert 'id="btnSessSelectAll" class="sb-link-btn sess-edit-only"' in html
     assert 'id="btnSessDelete" class="sb-link-btn sb-link-del sess-edit-only disabled"' in html
-    # 编辑态按钮顺序：全选 → 删除 → 完成（编辑按钮位于删除之后）
-    assert html.index('id="btnSessSelectAll"') < html.index('id="btnSessDelete"')
+    # 编辑态按钮顺序：全选 → 导入 → 删除 → 完成（编辑按钮位于删除之后）
+    assert html.index('id="btnSessSelectAll"') < html.index('id="btnSessImport"')
+    assert html.index('id="btnSessImport"') < html.index('id="btnSessDelete"')
     assert html.index('id="btnSessDelete"') < html.index('id="btnSessEdit"')
 
 
@@ -101,8 +102,11 @@ def test_select_all_invert_semantics():
 
 def test_delete_only_enabled_with_selection():
     js = _js()
-    assert "delBtn.classList.toggle('disabled', _sessSelected.size === 0);" in js
-    assert "if (_sessSelected.size) deleteSelectedSessions();" in js
+    # 「删除」在选中真实会话或勾选导入行（用于取消导入）时均可用
+    assert "delBtn.classList.toggle('disabled', _sessSelected.size === 0 && _selectedImports.size === 0);" in js
+    # 按钮点击：先取消勾选的导入任务，再删除勾选的真实会话
+    assert "if (_selectedImports.size) {" in js
+    assert "if (_sessSelected.size) await deleteSelectedSessions();" in js
 
 
 def test_batch_delete_confirms_and_reuses_single_delete():

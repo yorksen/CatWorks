@@ -110,6 +110,13 @@ def cleanup_stale_artifacts(min_age=_STALE_MIN_AGE):
     except Exception:
         pass
 
+    # 会话导入事务：清理进程重启遗留的 .importing 半拉子会话
+    try:
+        from .session_transfer import reconcile_import_markers
+        removed += reconcile_import_markers()
+    except Exception:
+        pass
+
     # 知识库写时复制的切换残留（新库未接替、旧库备份未删）
     try:
         from sources.core import app_core

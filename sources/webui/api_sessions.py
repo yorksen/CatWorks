@@ -1,13 +1,15 @@
 """webui.api_sessions — 会话 / 历史 / 布局 / UI 偏好路由。"""
 
 import json
+import os
 
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlparse
 
 from sources.core import chat_history
 from sources.core import editor_state
 from sources.core.paths import BASE
 
+from . import session_transfer
 from .sessions import (
     create_session, delete_session, get_session, list_sessions,
     read_session_log, rename_session,
@@ -15,6 +17,15 @@ from .sessions import (
 from .uiprefs import (
     load_session_prefs, save_last_session_id, save_session_prefs,
 )
+
+
+def _query_one(raw_path, key):
+    """从请求路径的查询串中取单个参数值。"""
+    try:
+        vals = parse_qs(urlparse(raw_path).query).get(key) or [""]
+        return vals[0]
+    except Exception:
+        return ""
 
 
 class SessionsApiMixin:
@@ -34,6 +45,14 @@ class SessionsApiMixin:
                     self._send_json({})
         elif path == "/api/sessions":
             self._send_json({"sessions": list_sessions()})
+        elif path == "/api/sessions/import_status":
+            task_id = _query_one(self.path, "task_id")
+            info = session_transfer.import_status(task_id)
+            if info is None:
+                self._send_json({"ok": False, "error": "导入任务不存在或已结束"}, 404)
+            else:
+                info["ok"] = True
+                self._send_json(info)
         elif path.startswith("/api/sessions/"):
             _rest = path[len("/api/sessions/"):]
             _parts = _rest.split("/", 1)
@@ -47,6 +66,32 @@ class SessionsApiMixin:
                     _sess = get_session(sid)
                     self._send_json({"ok": True, "name": _sess.get("name", ""),
                                      "entries": read_session_log(sid)})
+            elif _sub == "export_status":
+                task_id = _query_one(self.path, "task_id")
+                info = session_transfer.export_status(task_id)
+                if info is None:
+                    self._send_json({"ok": False, "error": "导出任务不存在或已结束"}, 404)
+                else:
+                    info["ok"] = True
+                    self._send_json(info)
+            elif _sub == "export_result":
+                task_id = _query_one(self.path, "task_id")
+                task = session_transfer.take_export_task(task_id)
+                if task is None:
+                    self._send_json({"ok": False, "error": "导出任务不存在或已结束"}, 404)
+                elif task.get("status") != "ready" or not task.get("ready_path"):
+                    self._send_json({"ok": False, "error": "会话包尚未就绪"}, 409)
+                else:
+                    ready = task["ready_path"]
+                    try:
+                        size = os.path.getsize(ready)
+                        self._send_download(
+                            filepath=ready,
+                            filename=task.get("dl_name") or "会话导出.zip",
+                            content_type="application/zip", size=size)
+                    finally:
+                        # 无论下发成功与否都清理临时 zip 与暂存目录
+                        session_transfer.cleanup_export_path(task_id, ready)
             else:
                 sess = get_session(sid)
                 if sess:
@@ -56,8 +101,22 @@ class SessionsApiMixin:
         else:
             return False
         return True
-    def _route_post_sessions(self, path, body):
-        """POST /api/ui_prefs | /api/sessions（新建）| /api/sessions/<sid>/{rename,delete}"""
+    def _route_post_sessions(self, path, body, staged_files=None, fields=None):
+        """POST /api/ui_prefs | /api/sessions（新建）| /api/sessions/<sid>/{rename,delete,export_start}
+        | /api/sessions/{import_start,import_cancel}"""
+        if path == "/api/sessions/import_start":
+            # 会话导入：zip 由流式 multipart 落盘到暂存目录，这里只取路径
+            if not staged_files:
+                self._send_json({"ok": False, "error": "未收到会话导出包文件"}, 400)
+            else:
+                res = session_transfer.start_import(staged_files[0][1])
+                self._send_json(res, 200 if res.get("ok") else 400)
+            return True
+        if path == "/api/sessions/import_cancel":
+            task_id = _query_one(self.path, "task_id")
+            res = session_transfer.cancel_import(task_id)
+            self._send_json(res, 200 if res.get("ok") else 400)
+            return True
         if path == "/api/ui_prefs":
             # 保存「当前会话」与（可选）该会话的输入区配置
             try:
@@ -108,13 +167,23 @@ class SessionsApiMixin:
                     self._send_json({"ok": False, "error": (
                         "重命名失败：会话不存在，或资产目录正被预览/播放占用，"
                         "请关闭相关文件后重试")})
+            elif sub == "export_start":
+                res = session_transfer.start_export(sid)
+                self._send_json(res, 200 if res.get("ok") else 400)
             elif sub == "delete":
-                res = delete_session(sid)
-                if res.get("ok"):
-                    # 资产目录随会话删除：兜底清理该会话的全部编辑器内存状态，
-                    # 防止残留的「当前打开文件」/未保存内容成为孤儿并干扰工具
-                    editor_state.purge_session(sid)
-                self._send_json(res)
+                target = get_session(sid)
+                if target is not None and session_transfer.is_name_importing(
+                        target.get("name") or ""):
+                    # 同名会话正在导入：拒绝删除，避免破坏导入事务
+                    self._send_json({"ok": False,
+                                     "error": "该会话正在导入中，无法删除，请稍候"}, 409)
+                else:
+                    res = delete_session(sid)
+                    if res.get("ok"):
+                        # 资产目录随会话删除：兜底清理该会话的全部编辑器内存状态，
+                        # 防止残留的「当前打开文件」/未保存内容成为孤儿并干扰工具
+                        editor_state.purge_session(sid)
+                    self._send_json(res)
             else:
                 self._send_json({"ok": False, "error": "不支持的操作"}, 404)
         elif path == "/api/layout":
