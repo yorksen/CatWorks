@@ -25,7 +25,7 @@
   const btnClose = document.getElementById('findClose');
   if (!bar || !input || !btnCase || !btnRegex || !btnPrev || !btnNext || !btnClose) return;
 
-  // 当前活动窗口：'chat' | 'main' | 'editor'
+  // 当前活动窗口：'chat' | 'main' | 'editor' | 'about'
   let _activeWin = 'chat';
   // 查找会话：{ win, kind, contentEl, query, caseSensitive, regex, matches, marks,
   //             index, error, timer, recomputeTimer, composing }
@@ -39,6 +39,7 @@
     if (win === 'chat') return document.getElementById('qaView');
     if (win === 'main') return document.getElementById('docView');
     if (win === 'editor') return document.getElementById('editorView');
+    if (win === 'about') return document.getElementById('aboutView');
     return null;
   }
 
@@ -52,9 +53,10 @@
     return !!el && !el.hidden;
   }
 
-  // 活动窗口被隐藏时按「编辑面板 → 主面板文档 → 聊天」回退
+  // 活动窗口被隐藏时按「关于页 → 编辑面板 → 主面板文档 → 聊天」回退
   function _effectiveWin() {
     if (_winVisible(_activeWin)) return _activeWin;
+    if (_winVisible('about')) return 'about';
     if (_winVisible('editor')) return 'editor';
     if (_winVisible('main')) return 'main';
     if (_winVisible('chat')) return 'chat';
@@ -69,6 +71,13 @@
       const list = document.getElementById('chatList');
       if (!list) return null;
       return { win, winEl: document.getElementById('qaView'), contentEl: list, kind: 'chat' };
+    }
+    if (win === 'about') {
+      // 关于页：搜索正文区域，头部 banner（返回/标题）不参与匹配
+      const view = document.getElementById('aboutView');
+      const body = view && view.querySelector('.about-body');
+      if (!view || !body) return null;
+      return { win, winEl: view, contentEl: body, kind: 'text' };
     }
     const view = document.getElementById(win === 'editor' ? 'editorView' : 'docView');
     const content = document.getElementById(win === 'editor' ? 'editorContent' : 'docContent');
@@ -90,6 +99,7 @@
     if (node.closest('#findBar')) return null;   // 查找框自身不改变活动窗口
     if (node.closest('#editorView')) return 'editor';
     if (node.closest('#docView')) return 'main';
+    if (node.closest('#aboutView')) return 'about';
     if (node.closest('#qaView')) return 'chat';
     return null;
   }
@@ -104,7 +114,7 @@
   // 打开文档 / 进入编辑 / 切换预览时由对应逻辑显式设置活动窗口；
   // 活动窗口变化视为切换到另一个窗口，立即结束旧窗口的查找会话。
   function _setActiveWindow(win) {
-    if (!win || (win !== 'chat' && win !== 'main' && win !== 'editor')) return;
+    if (!win || (win !== 'chat' && win !== 'main' && win !== 'editor' && win !== 'about')) return;
     _activeWin = win;
     if (_session && _session.win !== win) _close();
   }
@@ -126,7 +136,8 @@
       top = r.top + 12;
       right = window.innerWidth - r.right + 20;
     } else {
-      const header = target.winEl.querySelector('.doc-header');
+      const header = target.winEl.querySelector('.doc-header')
+        || target.winEl.querySelector('.settings-header');
       const hr = header ? header.getBoundingClientRect() : rootRect;
       top = hr.bottom + 8;
       right = window.innerWidth - rootRect.right + 16;
@@ -564,7 +575,6 @@
     };
     if (viewOpen(document.getElementById('settingsView'))) return true;
     if (viewOpen(document.getElementById('logView'))) return true;
-    if (viewOpen(document.getElementById('aboutView'))) return true;
     if (overlayOpen(document.getElementById('imgViewer'))) return true;
     if (overlayOpen(document.getElementById('mediaViewer'))) return true;
     if (overlayOpen(document.getElementById('confirmModal'))) return true;
@@ -678,8 +688,8 @@
     }, 120);
   };
 
-  // 目标窗口被隐藏（返回聊天、关闭文档、收起编辑面板、进入设置页等）时自动结束查找
-  ['qaView', 'docView', 'editorPanel'].forEach(id => {
+  // 目标窗口被隐藏（返回聊天、关闭文档、收起编辑面板、进入设置/关于页等）时自动结束查找
+  ['qaView', 'docView', 'editorPanel', 'aboutView'].forEach(id => {
     const el = document.getElementById(id);
     if (!el || !window.MutationObserver) return;
     new MutationObserver(() => {
