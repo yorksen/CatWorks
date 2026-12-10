@@ -247,8 +247,13 @@ function renderSessions() {
   list.querySelectorAll('.sess-menu-btn').forEach(btn => {
     btn.addEventListener('click', e => {
       e.stopPropagation();
+      const sid = btn.dataset.sid;
+      if (_menuSid === sid && sessCtxMenu.classList.contains('show')) {
+        hideSessionMenu();
+        return;
+      }
       const rect = btn.getBoundingClientRect();
-      showSessionMenu(btn.dataset.sid, rect.left, rect.bottom + 4);
+      showSessionMenu(sid, rect.left, rect.bottom + 4);
     });
   });
 }

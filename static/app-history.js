@@ -298,6 +298,10 @@ document.getElementById('sbList').addEventListener('click', e => {
     e.stopPropagation();
     const name = btn.dataset.name;
     if (!name) return;
+    if (_sbMenuName === name && sbCtxMenu.classList.contains('show')) {
+      hideSbMenu();
+      return;
+    }
     const rect = btn.getBoundingClientRect();
     showSbMenu(name, rect.left, rect.bottom + 4);
     return;

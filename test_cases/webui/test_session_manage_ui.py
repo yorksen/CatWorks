@@ -143,6 +143,20 @@ def test_edit_mode_click_only_toggles_selection():
     assert '<button class="sess-menu-btn" data-sid="${s.id}" title="更多操作">⋯</button>' in js
 
 
+def test_session_menu_button_toggles_current_menu():
+    """同一会话的「⋯」按钮再次点击关闭菜单；其他会话按钮仍切换打开目标。"""
+    js = _js()
+    start = js.index("list.querySelectorAll('.sess-menu-btn')")
+    block = js[start:js.index("\n}", start)]
+    assert "const sid = btn.dataset.sid;" in block
+    guard = "if (_menuSid === sid && sessCtxMenu.classList.contains('show')) {"
+    assert guard in block
+    close_idx = block.index("hideSessionMenu();", block.index(guard))
+    return_idx = block.index("return;", close_idx)
+    show_idx = block.index("showSessionMenu(sid,", return_idx)
+    assert close_idx < return_idx < show_idx
+
+
 def test_render_signature_includes_filter_mode_and_selection():
     js = _js()
     sig = js[js.index("const sig = JSON.stringify({"):js.index("// 渲染输入未变")]
