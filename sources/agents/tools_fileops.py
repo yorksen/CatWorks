@@ -29,8 +29,10 @@ from langchain_core.tools import tool
 
 from sources.core import asset_paths
 from sources.core import context_builder
+from sources.core import delete_audit
 from sources.core import editor_state
 from sources.core import prompt_enhancers
+from sources.core import recycle_bin
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
 from sources.webui.assets import copy_asset_paths, move_asset_paths
@@ -451,10 +453,34 @@ def create_directory(path: str) -> str:
         return f"创建目录失败：{type(e).__name__}: {e}"
 
 
+def _remove_prefer_trash(target: Path, tool_name: str) -> str:
+    """删除资产文件/目录：优先移入系统回收站，不可用时降级直接删除。
+
+    返回 "trash"（已移入回收站）或 "direct"（回收站不可用，已直接删除）。
+    - 回收站机制不可用（TrashUnavailable）：先直接删除，成功后写审计日志留痕，
+      便于回溯「哪次删除是因为回收站不可用而直接删的」；
+    - 单项移入失败（TrashFailed，如文件被占用）：原样抛出，由调用方转成工具错误，
+      不退化为直接删除（避免把单项问题误判成机制不可用而永久删除）。
+    """
+    try:
+        recycle_bin.move_to_trash(target)
+        return "trash"
+    except recycle_bin.TrashUnavailable as e:
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+        delete_audit.log_direct_delete(
+            target, str(e) or "回收站不可用",
+            tool=tool_name, session_id=_get_session_id() or "")
+        return "direct"
+
+
 @tool
 def delete_directory(path: str) -> str:
     """删除当前会话资产目录下的子目录（含其全部内容）。path 为相对路径。
-    不允许删除根目录本身。请谨慎使用：删除不可恢复。
+    不允许删除根目录本身。删除会优先把整个目录移动到系统回收站，可在回收站中还原；
+    回收站不可用时才直接删除，此时不可恢复。
     若该目录下的文件正在被用户查看或编辑，删除后其查看/编辑面板会自动关闭，未保存内容一并清除。"""
     if _get_assets_root() is None:
         return "错误：未指定当前会话资产目录，无法操作。"
@@ -466,7 +492,9 @@ def delete_directory(path: str) -> str:
     if not target.is_dir():
         return f"错误：「{path}」不是目录。"
     try:
-        shutil.rmtree(target)
+        mode = _remove_prefer_trash(target, "delete_directory")
+    except recycle_bin.TrashFailed as e:
+        return f"删除目录失败：{e}"
     except Exception as e:
         return f"删除目录失败：{type(e).__name__}: {e}"
     _flag_file_ops({"tool": "delete_directory", "path": path})
@@ -474,7 +502,8 @@ def delete_directory(path: str) -> str:
     sid = _get_session_id()
     if sid:
         editor_state.on_deleted(sid, path, True)
-    return f"已删除目录：{path}"
+    suffix = "（已移入系统回收站）" if mode == "trash" else "（回收站不可用，已直接删除）"
+    return f"已删除目录：{path}{suffix}"
 
 
 @tool
@@ -550,6 +579,7 @@ def delete_file(path: str) -> str:
     """删除当前会话资产目录下的文件。
     path：文件的**完整相对路径**（如 "docs/notes.md"），必须来自
       get_current_asset_file 返回的 path 字段，不要只传文件名。仅删除文件，不删除目录。
+    删除会优先把文件移动到系统回收站，可在回收站中还原；回收站不可用时才直接删除。
     若该文件正在被用户查看或编辑，删除后其查看/编辑面板会自动关闭，未保存内容一并清除。"""
     if _get_assets_root() is None:
         return "错误：未指定当前会话资产目录，无法操作。"
@@ -559,7 +589,9 @@ def delete_file(path: str) -> str:
     if not target.is_file():
         return f"错误：「{path}」不是文件。"
     try:
-        target.unlink()
+        mode = _remove_prefer_trash(target, "delete_file")
+    except recycle_bin.TrashFailed as e:
+        return f"删除文件失败：{e}"
     except Exception as e:
         return f"删除文件失败：{type(e).__name__}: {e}"
     _flag_file_ops({"tool": "delete_file", "path": path})
@@ -568,7 +600,8 @@ def delete_file(path: str) -> str:
     if sid:
         rel = target.relative_to(_get_assets_root().resolve()).as_posix()
         editor_state.on_deleted(sid, rel, False)
-    return f"已删除文件：{path}"
+    suffix = "（已移入系统回收站）" if mode == "trash" else "（回收站不可用，已直接删除）"
+    return f"已删除文件：{path}{suffix}"
 
 
 def _write_asset_file(path: str, content: str, append: bool) -> str:

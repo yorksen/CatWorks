@@ -36,6 +36,22 @@ def agent(editor_state_module, tmp_path):
     ra._reset_file_ops_ctx()
 
 
+@pytest.fixture(autouse=True)
+def _no_real_trash(monkeypatch, tmp_path):
+    """删除类用例不得把测试文件丢进真实系统回收站。
+
+    默认模拟「回收站不可用」（工具走降级直接删除），并把审计日志写到临时目录；
+    需要验证回收站可用分支的用例可在用例内再次 monkeypatch 覆盖。
+    """
+    from sources.core import delete_audit, recycle_bin
+
+    def _unavailable(path):
+        raise recycle_bin.TrashUnavailable("回收站组件不可用")
+
+    monkeypatch.setattr(recycle_bin, "move_to_trash", _unavailable)
+    monkeypatch.setattr(delete_audit, "LOG_PATH", tmp_path / "deletions.log")
+
+
 def _make_file(tmp_path, name="a.md", text="old", past=False):
     f = tmp_path / name
     f.write_text(text, encoding="utf-8")
@@ -434,6 +450,97 @@ def test_delete_unopened_file_keeps_panel(agent):
     assert "已删除文件" in tf.delete_file.func("b.md")
     assert es.get_current("s1")["path"] == "a.md"
     assert es.pop_closed("s1") is None
+
+
+# ---------------------------------------------------------------- 删除：回收站优先
+
+def test_delete_file_prefers_trash(agent, monkeypatch):
+    """回收站可用时移动文件到回收站，不直接删除。"""
+    ra, tf, tmp_path = agent
+    from sources.core import recycle_bin
+
+    moved = []
+    monkeypatch.setattr(recycle_bin, "move_to_trash", lambda p: moved.append(p))
+    f = _make_file(tmp_path, "a.md")
+
+    msg = tf.delete_file.func("a.md")
+
+    assert moved == [f.resolve()]
+    assert "已删除文件" in msg and "已移入系统回收站" in msg
+    assert f.exists()                      # 移动交给回收站，工具不直接删文件
+    assert not (tmp_path / "deletions.log").exists()
+
+
+def test_delete_file_falls_back_to_direct_and_logs(agent):
+    """回收站不可用时直接删除文件，并写审计日志记录降级原因。"""
+    ra, tf, tmp_path = agent
+    ra._set_session_id("s1")
+    f = _make_file(tmp_path, "a.md")
+
+    msg = tf.delete_file.func("a.md")
+
+    assert "已删除文件" in msg and "回收站不可用，已直接删除" in msg
+    assert not f.exists()
+    entry = json.loads(
+        (tmp_path / "deletions.log").read_text(encoding="utf-8").splitlines()[-1])
+    assert entry["event"] == "asset_delete_direct"
+    assert entry["tool"] == "delete_file"
+    assert entry["path"] == str(f.resolve())
+    assert entry["session_id"] == "s1"
+    assert entry["reason"] == "回收站组件不可用"
+
+
+def test_delete_file_trash_failed_keeps_file(agent, monkeypatch):
+    """单项移入失败（被占用等）不降级直删，文件保留并返回失败。"""
+    ra, tf, tmp_path = agent
+    from sources.core import recycle_bin
+
+    def _failed(path):
+        raise recycle_bin.TrashFailed("移动失败：文件被占用")
+
+    monkeypatch.setattr(recycle_bin, "move_to_trash", _failed)
+    f = _make_file(tmp_path, "a.md")
+
+    msg = tf.delete_file.func("a.md")
+
+    assert "删除文件失败" in msg
+    assert f.exists()
+    assert not (tmp_path / "deletions.log").exists()
+
+
+def test_delete_directory_prefers_trash(agent, monkeypatch):
+    """回收站可用时整目录移动到回收站，目录内容保留。"""
+    ra, tf, tmp_path = agent
+    from sources.core import recycle_bin
+
+    moved = []
+    monkeypatch.setattr(recycle_bin, "move_to_trash", lambda p: moved.append(p))
+    (tmp_path / "docs").mkdir()
+    f = _make_file(tmp_path, "docs/a.md")
+
+    msg = tf.delete_directory.func("docs")
+
+    assert moved == [(tmp_path / "docs").resolve()]
+    assert "已删除目录" in msg and "已移入系统回收站" in msg
+    assert f.exists()
+
+
+def test_delete_directory_falls_back_to_direct_and_logs(agent):
+    """回收站不可用时整目录直接删除，并写审计日志。"""
+    ra, tf, tmp_path = agent
+    ra._set_session_id("s2")
+    (tmp_path / "docs").mkdir()
+    _make_file(tmp_path, "docs/a.md")
+
+    msg = tf.delete_directory.func("docs")
+
+    assert "已删除目录" in msg and "回收站不可用，已直接删除" in msg
+    assert not (tmp_path / "docs").exists()
+    entry = json.loads(
+        (tmp_path / "deletions.log").read_text(encoding="utf-8").splitlines()[-1])
+    assert entry["tool"] == "delete_directory"
+    assert entry["path"] == str((tmp_path / "docs").resolve())
+    assert entry["session_id"] == "s2"
 
 
 # ---------------------------------------------------------------- 路径越界防护
