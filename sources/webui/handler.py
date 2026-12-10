@@ -41,7 +41,8 @@ class Handler(
 
     def _is_stream_multipart(self, path):
         return bool(self._STREAM_ASSET_UPLOAD.match(path)) or path in (
-            "/api/context/parse", "/api/raw_files/upload")
+            "/api/context/parse", "/api/raw_files/upload",
+            "/api/sessions/import_start")
 
     def _handle_stream_multipart(self, path, length, ctype):
         """流式读取 multipart 到暂存目录，再交给对应路由处理。"""
@@ -67,6 +68,8 @@ class Handler(
                     self._route_post_assets(path, b"", staged_files=files, fields=fields)
                 elif path == "/api/context/parse":
                     self._route_post_ask(path, b"", staged_files=files, fields=fields)
+                elif path == "/api/sessions/import_start":
+                    self._route_post_sessions(path, b"", staged_files=files, fields=fields)
                 else:
                     self._route_post_files(path, b"", staged_files=files, fields=fields)
             except Exception:

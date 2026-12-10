@@ -86,6 +86,49 @@ let _sessSelectMode = false;
 let _sessFilter = '';
 const _sessSelected = new Set();
 
+// 会话导入进度行：导入期间在列表顶部以灰色条目呈现（样式同资产上传解析进度）。
+// 每个行的 status 取值：pending（排队等待）/ uploading（上传中）/ importing（还原中）
+// / error / cancelled；客户端严格串行，同一时刻最多一个 uploading/importing。
+let _importRows = [];
+
+// 编辑态下被勾选的导入行（taskId 集合）：勾选后可用工具条「删除」取消导入
+const _selectedImports = new Set();
+
+// 正在导出的会话集合：避免同一会话重复触发打包
+const _exportInFlight = new Set();
+
+function _sessionImportRowsHtml() {
+  return _importRows.map(t => {
+    const failed = t.status === 'error';
+    const cancelled = t.status === 'cancelled';
+    const bad = failed || cancelled;
+    const pending = t.status === 'pending';
+    const pct = Math.max(0, Math.min(100, t.pct || 0));
+    let label;
+    if (failed) label = `导入失败：${escapeHtml(t.name)}`;
+    else if (cancelled) label = `已取消导入：${escapeHtml(t.name)}`;
+    else if (pending) label = `等待导入：${escapeHtml(t.name)}`;
+    else label = `正在导入：${escapeHtml(t.name)} — ${pct}%`;
+    // 排队中 / 已结束不显示进度条
+    const bar = (bad || pending) ? '' : `<span class="sess-import-bar"><span style="width:${pct}%"></span></span>`;
+    const cancel = bad ? '' : `<button class="sess-import-cancel" data-import-task="${t.taskId}" title="取消导入">×</button>`;
+    const cls = ['sess-item', 'sess-importing'];
+    if (_sessSelectMode) cls.push('selectable');
+    if (_selectedImports.has(t.taskId)) cls.push('selected');
+    if (bad) cls.push('sess-import-error');
+    const check = _sessSelectMode
+      ? `<span class="sb-check">${_selectedImports.has(t.taskId) ? '✓' : ''}</span>` : '';
+    return `<div class="${cls.join(' ')}" data-import-task="${t.taskId}">
+      ${check}<span class="sess-import-label">${label}</span>${bar}${cancel}
+    </div>`;
+  }).join('');
+}
+
+// 生成稳定的本地 taskId：pending/uploading 阶段用，拿到后端 task_id 后会替换
+function _localImportTaskId() {
+  return 'local-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+}
+
 function _visibleSessions() {
   if (!_sessFilter) return sessions;
   // 支持 * 任意长度、? 单个字符的通配符（复用全局 matchWildcard）
@@ -107,12 +150,18 @@ function updateSessionToolbar() {
       ? '反选' : '全选';
   }
   const delBtn = document.getElementById('btnSessDelete');
-  if (delBtn) delBtn.classList.toggle('disabled', _sessSelected.size === 0);
+  // 「删除」在选中了真实会话或勾选了导入行（用于取消导入）时均可用
+  if (delBtn) delBtn.classList.toggle('disabled', _sessSelected.size === 0 && _selectedImports.size === 0);
   const text = document.getElementById('sessStatusText');
   if (text) {
     let suffix = '';
     if (_sessFilter) suffix += ` · 匹配 ${visible.length} 个`;
-    if (_sessSelectMode && _sessSelected.size) suffix += ` · 已选 ${_sessSelected.size} 个`;
+    if (_sessSelectMode && (_sessSelected.size || _selectedImports.size)) {
+      const parts = [];
+      if (_sessSelected.size) parts.push(`会话 ${_sessSelected.size}`);
+      if (_selectedImports.size) parts.push(`导入 ${_selectedImports.size}`);
+      suffix += ` · 已选 ${parts.join('、')}`;
+    }
     text.innerHTML = `共 <span id="sessCount">${sessions.length}</span> 个会话${suffix}`;
   }
 }
@@ -120,9 +169,12 @@ function updateSessionToolbar() {
 function renderSessions() {
   const list = document.getElementById('sessList');
   if (!list) return;
-  // 已删除会话的选中项及时清理，避免工具条计数与删除目标残留
+  // 已删除会话 / 已结束导入行的选中项及时清理，避免工具条计数与删除目标残留
   for (const sid of [..._sessSelected]) {
     if (!sessions.some(s => s.id === sid)) _sessSelected.delete(sid);
+  }
+  for (const tid of [..._selectedImports]) {
+    if (!_importRows.some(r => r.taskId === tid)) _selectedImports.delete(tid);
   }
   updateSessionToolbar();
   const visible = _visibleSessions();
@@ -130,23 +182,27 @@ function renderSessions() {
     filter: _sessFilter,
     mode: _sessSelectMode ? 1 : 0,
     picked: [..._sessSelected].sort(),
+    importsSel: [..._selectedImports].sort(),
     rows: visible.map(s => [
       s.id, s.name || '',
       s.id === currentSessionId ? 1 : 0,
       (typeof hasDirty === 'function' && hasDirty(s.id)) ? 1 : 0
     ]),
+    imports: _importRows.map(t => [t.taskId, t.name, t.pct, t.status]),
   });
   // 渲染输入未变且 DOM 条目数吻合：保留现有节点（含 :hover 态与事件绑定），不重建
   if (sig === _sessionsRenderSig &&
-      list.querySelectorAll('.sess-item').length === visible.length) return;
+      list.querySelectorAll('.sess-item').length === visible.length + _importRows.length) return;
   _sessionsRenderSig = sig;
-  if (!visible.length) {
+  if (!visible.length && !_importRows.length) {
     list.innerHTML = sessions.length
       ? `<div class="sb-empty">没有匹配“${escapeHtml(_sessFilter)}”的会话</div>`
       : '<div style="text-align:center;color:#9ca3af;font-size:12px;padding:24px 12px;">暂无会话，点击上方新建</div>';
     return;
   }
-  list.innerHTML = visible.map(s => {
+  const emptyHtml = visible.length ? '' : (sessions.length
+    ? `<div class="sb-empty">没有匹配“${escapeHtml(_sessFilter)}”的会话</div>` : '');
+  list.innerHTML = _sessionImportRowsHtml() + visible.map(s => {
     const cls = ['sess-item'];
     if (s.id === currentSessionId) cls.push('active');
     if (_sessSelectMode) cls.push('selectable');
@@ -160,9 +216,18 @@ function renderSessions() {
       <span class="sess-name${dirty ? ' unsaved' : ''}" title="${escapeHtml(s.name || '新会话')}">${name}</span>
       <button class="sess-menu-btn" data-sid="${s.id}" title="更多操作">⋯</button>
     </div>`;
-  }).join('');
+  }).join('') + emptyHtml;
   list.querySelectorAll('.sess-item').forEach(el => {
     el.addEventListener('click', e => {
+      // 导入进度行：编辑态可勾选（用工具条「删除」取消该导入），其余不可点击
+      if (el.dataset.importTask) {
+        if (_sessSelectMode) {
+          const tid = el.dataset.importTask;
+          if (_selectedImports.has(tid)) _selectedImports.delete(tid); else _selectedImports.add(tid);
+          renderSessions();
+        }
+        return;
+      }
       if (e.target.classList.contains('sess-menu-btn')) return;
       if (_sessSelectMode) {
         const sid = el.dataset.sid;
@@ -171,6 +236,12 @@ function renderSessions() {
         return;
       }
       openSession(el.dataset.sid);
+    });
+  });
+  list.querySelectorAll('.sess-import-cancel').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      cancelSessionImport(btn.dataset.importTask);
     });
   });
   list.querySelectorAll('.sess-menu-btn').forEach(btn => {
@@ -342,6 +413,7 @@ sessCtxMenu.querySelectorAll('button').forEach(btn => {
     hideSessionMenu();
     if (!sid) return;
     if (action === 'open-temp-dir') openSessionTempDir(sid);
+    else if (action === 'export') exportSession(sid);
     else if (action === 'rename') doRenameSession(sid);
     else if (action === 'copy-name') {
       const sess = sessions.find(s => s.id === sid);
@@ -555,6 +627,306 @@ async function deleteSelectedSessions() {
   showToast(msg, failCount > 0);
 }
 
+// ===== 会话导出（zip）：异步打包 + 进度 + 保存对话框 =====
+async function exportSession(sid) {
+  if (!sid) return;
+  if (_exportInFlight.has(sid)) { showToast('正在导出该会话，请稍候'); return; }
+  _exportInFlight.add(sid);
+  try {
+    const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}/export_start`, { method: 'POST' });
+    const j = await r.json().catch(() => ({ ok: false, error: '启动导出失败' }));
+    if (!j.ok) { showToast(j.error || '启动导出失败', true); return; }
+    const taskId = j.task_id;
+    const filename = j.dl_name || '会话导出.zip';
+    showToast('正在打包会话… 0%');
+    let lastPct = -1;
+    while (true) {
+      let st;
+      try {
+        const sr = await fetch(`/api/sessions/${encodeURIComponent(sid)}/export_status?task_id=${encodeURIComponent(taskId)}`);
+        st = await sr.json();
+      } catch (e) { showToast('查询打包进度失败', true); return; }
+      if (!st.ok) { showToast(st.error || '打包失败', true); return; }
+      if (st.status === 'error') { showToast('打包失败：' + (st.error || '未知错误'), true); return; }
+      if (st.pct !== lastPct) { lastPct = st.pct; showToast('正在打包会话… ' + st.pct + '%'); }
+      if (st.status === 'ready') break;
+      await new Promise(res => setTimeout(res, 200));
+    }
+    await _saveExportedZip(sid, taskId, filename);
+  } catch (e) {
+    showToast('导出失败：' + (e && e.message || e), true);
+  } finally {
+    _exportInFlight.delete(sid);
+  }
+}
+
+// 打包完成后：系统保存对话框 + 流式写入（原生应用走 pywebview，浏览器走 File System Access API）
+async function _saveExportedZip(sid, taskId, filename) {
+  const resultUrl = `/api/sessions/${encodeURIComponent(sid)}/export_result?task_id=${encodeURIComponent(taskId)}`;
+  if (typeof window.showSaveFilePicker === 'function') {
+    let handle = null;
+    try {
+      handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description: '会话导出包', accept: { 'application/zip': ['.zip'] } }],
+      });
+    } catch (e) {
+      if (e && e.name === 'AbortError') { showToast('已取消导出'); return; }
+      handle = null;  // 不支持时回退到下方逻辑
+    }
+    if (handle) {
+      const resp = await fetch(resultUrl);
+      if (!resp.ok || !resp.body) { showToast('下载失败（HTTP ' + resp.status + '）', true); return; }
+      const total = parseInt(resp.headers.get('Content-Length') || '0', 10);
+      const reader = resp.body.getReader();
+      const writable = await handle.createWritable();
+      let received = 0, last = -1;
+      try {
+        let chunk;
+        while (!(chunk = await reader.read()).done) {
+          await writable.write(chunk.value);
+          received += chunk.value.length;
+          if (total > 0) {
+            const pct = Math.floor(received * 100 / total);
+            if (pct !== last) { last = pct; showToast('正在下载… ' + pct + '%'); }
+          }
+        }
+      } finally {
+        try { await writable.close(); } catch (_) {}
+        try { reader.releaseLock(); } catch (_) {}
+      }
+      showToast('会话已导出');
+      return;
+    }
+  }
+  if (window.pywebview && window.pywebview.api && window.pywebview.api.save_session_export) {
+    showToast('正在下载…');
+    const r = await window.pywebview.api.save_session_export(sid, taskId, filename);
+    if (r && r.ok) { showToast('会话已导出'); return; }
+    if (r && r.cancelled) { showToast('已取消导出'); return; }
+    showToast('下载失败：' + (r && r.error || '未知错误'), true);
+    return;
+  }
+  // 兜底：浏览器默认下载目录
+  const resp = await fetch(resultUrl);
+  if (!resp.ok) { showToast('下载失败（HTTP ' + resp.status + '）', true); return; }
+  const blob = await resp.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  showToast('会话已导出');
+}
+
+// ===== 会话导入（zip）：多选 / 拖拽入队 → 串行上传还原 → 灰度进度条 → 完成刷新 =====
+// 入队：把一批 .zip 文件追加到队列尾部，未开始的以「等待导入」灰色行呈现。
+// 非 .zip 文件会被过滤并给出明确报错（按钮选择与拖拽共用此入口）。
+function enqueueSessionImports(fileList) {
+  const all = [...fileList].filter(f => f);
+  const zips = all.filter(f => /\.zip$/i.test(f.name));
+  if (!all.length) {
+    showToast('未发现可导入的文件', true);
+    return;
+  }
+  if (!zips.length) {
+    showToast(`仅支持导入 .zip 会话导出包，已忽略 ${all.length} 个文件`, true);
+    return;
+  }
+  for (const f of zips) {
+    _importRows.push({
+      taskId: _localImportTaskId(),
+      name: f.name.replace(/\.zip$/i, ''),
+      pct: 0,
+      status: 'pending',
+      file: f,
+      _xhr: null,
+    });
+  }
+  renderSessions();
+  _pumpImportQueue();
+  if (zips.length < all.length) {
+    showToast(`已加入 ${zips.length} 个导入任务（忽略 ${all.length - zips.length} 个非 .zip 文件）`);
+  }
+}
+
+// 串行泵：同一时刻最多一个 uploading/importing；当前项到终态后自动启动下一个
+function _pumpImportQueue() {
+  if (_importRows.some(r => r.status === 'uploading' || r.status === 'importing')) return;
+  const next = _importRows.find(r => r.status === 'pending');
+  if (next) _startImportRow(next);
+}
+
+function _startImportRow(row) {
+  row.status = 'uploading';
+  row.pct = 0;
+  renderSessions();
+  const xhr = new XMLHttpRequest();
+  row._xhr = xhr;
+  const form = new FormData();
+  form.append('file', row.file, row.file.name);
+  xhr.open('POST', '/api/sessions/import_start');
+  xhr.responseType = 'json';
+  xhr.upload.onprogress = ev => {
+    if (ev.lengthComputable && ev.total > 0) {
+      row.pct = Math.min(5, Math.floor(ev.loaded * 5 / ev.total));
+      renderSessions();
+    }
+  };
+  xhr.onload = () => {
+    const j = xhr.response || {};
+    if (!xhr.status || xhr.status >= 400 || !j.ok) {
+      row.status = 'error';
+      row.pct = 0;
+      renderSessions();
+      showToast((j.error || '导入失败') + `（${row.name}）`, true);
+      _removeImportRowSoon(row.taskId);
+      _pumpImportQueue();
+      return;
+    }
+    // 切换为后端真实 task_id（pending/uploading 阶段用的是本地 id），同步迁移选中态
+    const oldId = row.taskId;
+    if (_selectedImports.has(oldId)) {
+      _selectedImports.delete(oldId);
+      _selectedImports.add(j.task_id);
+    }
+    row.taskId = j.task_id;
+    row.name = j.target_name || row.name;
+    row.status = 'importing';
+    row.pct = 5;
+    renderSessions();
+    _pollSessionImport(row);
+  };
+  xhr.onerror = () => {
+    row.status = 'error';
+    row.pct = 0;
+    renderSessions();
+    showToast(`导入失败：网络错误（${row.name}）`, true);
+    _removeImportRowSoon(row.taskId);
+    _pumpImportQueue();
+  };
+  xhr.onabort = () => {
+    // 用户在上传阶段取消：直接移除该行，不进入错误态，继续下一项
+    _importRows = _importRows.filter(r => r !== row);
+    _selectedImports.delete(row.taskId);
+    renderSessions();
+    _pumpImportQueue();
+  };
+  xhr.send(form);
+}
+
+async function _pollSessionImport(row) {
+  while (true) {
+    if (!_importRows.includes(row)) return;       // 已被取消/完成移除
+    if (row.status !== 'importing') return;
+    let st;
+    try {
+      const r = await fetch(`/api/sessions/import_status?task_id=${encodeURIComponent(row.taskId)}`);
+      st = await r.json();
+    } catch (e) {
+      _failImportRow(row, '查询导入进度失败');
+      return;
+    }
+    if (!st.ok) { _failImportRow(row, st.error || '导入失败'); return; }
+    row.pct = Math.max(5, Math.min(100, st.pct || 0));
+    if (st.status === 'done') {
+      _importRows = _importRows.filter(r => r !== row);
+      _selectedImports.delete(row.taskId);
+      await loadSessions();
+      renderSessions();
+      showToast('会话导入完成');
+      _pumpImportQueue();
+      return;
+    }
+    if (st.status === 'error') { _failImportRow(row, st.error || '未知错误'); return; }
+    if (st.status === 'cancelled') {
+      row.status = 'cancelled';
+      row.pct = 0;
+      renderSessions();
+      _removeImportRowSoon(row.taskId);
+      _pumpImportQueue();
+      return;
+    }
+    renderSessions();
+    await new Promise(res => setTimeout(res, 200));
+  }
+}
+
+function _failImportRow(row, msg) {
+  row.status = 'error';
+  row.pct = 0;
+  renderSessions();
+  showToast('导入失败：' + (msg || '未知错误') + `（${row.name}）`, true);
+  _removeImportRowSoon(row.taskId);
+  _pumpImportQueue();
+}
+
+function _removeImportRowSoon(taskId) {
+  setTimeout(() => {
+    const before = _importRows.length;
+    _importRows = _importRows.filter(t => t.taskId !== taskId);
+    if (_importRows.length !== before) { renderSessions(); _pumpImportQueue(); }
+  }, 3000);
+}
+
+// 取消导入：pending 直接出队；uploading 中止 XHR；importing 通知后端（轮询收到 cancelled 后移除）
+function cancelSessionImport(taskId) {
+  const row = _importRows.find(r => r.taskId === taskId);
+  if (!row) return;
+  _selectedImports.delete(taskId);
+  if (row.status === 'pending') {
+    _importRows = _importRows.filter(r => r !== row);
+    renderSessions();
+    _pumpImportQueue();
+    return;
+  }
+  if (row.status === 'uploading') {
+    if (row._xhr) { try { row._xhr.abort(); } catch (_) {} }
+    return;  // onabort 会移除行并 pump
+  }
+  if (row.status === 'importing') {
+    fetch(`/api/sessions/import_cancel?task_id=${encodeURIComponent(taskId)}`, { method: 'POST' })
+      .catch(() => { /* 后端不可达时保持行原样，由轮询兜底 */ });
+  }
+}
+
+// 拖拽 .zip 到会话面板触发批量导入（仅接受外部文件，stopPropagation 避免冒泡到知识库上传）
+(function setupSessionDropImport() {
+  const pane = document.getElementById('paneSessions');
+  if (!pane) return;
+  // 只判断是否为「外部文件」拖动：dataTransfer.types 含 'Files' 即为外部文件。
+  // 关键：dragover 阶段绝不能按扩展名过滤——此时 DataTransferItem.name 在多数
+  // WebView/浏览器中为空字符串，按 .zip 判断会返回 false，导致不 preventDefault，
+  // 浏览器显示「禁止」光标且 drop 永不触发。扩展名校验统一放到 drop 阶段。
+  const isExternalFileDrag = (dt) => {
+    if (!dt || !dt.types) return false;
+    return Array.from(dt.types).includes('Files');
+  };
+  pane.addEventListener('dragover', e => {
+    if (!isExternalFileDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+    pane.classList.add('drag-over');
+  });
+  pane.addEventListener('dragleave', e => {
+    // relatedTarget 为 null 或落在面板外时，才算真正离开，取消高亮（避免子元素切换闪烁）
+    if (e.relatedTarget == null || !pane.contains(e.relatedTarget)) {
+      pane.classList.remove('drag-over');
+    }
+  });
+  pane.addEventListener('drop', e => {
+    if (!isExternalFileDrag(e.dataTransfer)) { pane.classList.remove('drag-over'); return; }
+    e.preventDefault();
+    e.stopPropagation();
+    pane.classList.remove('drag-over');
+    // 统一交给 enqueueSessionImports：过滤 .zip，格式不符时给出明确报错
+    enqueueSessionImports(e.dataTransfer.files);
+  });
+})();
+
 // ===== 会话搜索与批量管理：交互对齐知识库管理面板 =====
 (function setupSessionSearch() {
   const input = document.getElementById('sessSearchInput');
@@ -604,8 +976,28 @@ document.getElementById('btnSessSelectAll').addEventListener('click', () => {
   renderSessions();
 });
 
-document.getElementById('btnSessDelete').addEventListener('click', () => {
-  if (_sessSelected.size) deleteSelectedSessions();
+document.getElementById('btnSessDelete').addEventListener('click', async () => {
+  // 勾选了导入行 → 取消这些导入（pending 直接出队 / uploading 中止 / importing 通知后端）
+  if (_selectedImports.size) {
+    const ids = [..._selectedImports];
+    _selectedImports.clear();
+    for (const tid of ids) cancelSessionImport(tid);
+    renderSessions();
+    showToast('已取消选中的导入任务');
+  }
+  // 勾选了真实会话 → 走删除会话流程（带确认）
+  if (_sessSelected.size) await deleteSelectedSessions();
+});
+
+// 导入入口：仅在编辑态工具条可见；支持一次选择多个 .zip，排队逐个还原
+document.getElementById('btnSessImport').addEventListener('click', () => {
+  const inp = document.getElementById('sessImportInput');
+  if (inp) { inp.value = ''; inp.click(); }
+});
+document.getElementById('sessImportInput').addEventListener('change', e => {
+  const files = e.target.files;
+  if (files && files.length) enqueueSessionImports(files);
+  e.target.value = '';
 });
 
 // 启动初始化：拉取会话列表后，恢复上次退出时选中的会话；

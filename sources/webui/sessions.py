@@ -310,6 +310,38 @@ def delete_session(sid: str) -> dict:
         return {"ok": True, "new_session": ({"id": new_session["id"], "name": new_session["name"]}
                                             if new_session else None)}
     return {"ok": False, "new_session": None}
+
+
+def add_imported_session(session: dict) -> bool:
+    """把还原好的会话记录写入 sessions.json（导入专用）。
+
+    调用方保证：资产目录、SessionFiles/<sid>/、交互日志均已就绪，
+    记录内 id / assets_dir 已替换为新值。返回是否写入成功。
+    """
+    with _sessions_lock:
+        data = _load_sessions()
+        data.setdefault("sessions", []).append(session)
+        _save_sessions(data)
+        return True
+
+
+def remove_session_record(sid: str) -> bool:
+    """仅从 sessions.json 移除指定会话记录（导入回滚 / 重启对账用）。
+
+    与 delete_session 的区别：不做资产目录与 SessionFiles 清理，也不在
+    删空时补建「空会话」——此时会话可能只写了一半，需要保留整体一致状态。
+    """
+    with _sessions_lock:
+        data = _load_sessions()
+        sessions_list = data.get("sessions", [])
+        remaining = [s for s in sessions_list if s.get("id") != sid]
+        if len(remaining) == len(sessions_list):
+            return False
+        data["sessions"] = remaining
+        _save_sessions(data)
+        return True
+
+
 # ---------- 会话交互日志 ----------
 def _log_ts() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())

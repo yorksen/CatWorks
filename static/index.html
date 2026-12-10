@@ -45,11 +45,15 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
       <span class="sb-status-text" id="sessStatusText">共 <span id="sessCount">0</span> 个会话</span>
       <div class="sb-status-actions">
         <a id="btnSessSelectAll" class="sb-link-btn sess-edit-only" href="javascript:void(0)">全选</a>
+        <a id="btnSessImport" class="sb-link-btn sess-edit-only" href="javascript:void(0)" title="导入会话导出包（.zip）">导入</a>
         <a id="btnSessDelete" class="sb-link-btn sb-link-del sess-edit-only disabled" href="javascript:void(0)" title="删除选中的会话">删除</a>
         <a id="btnSessEdit" class="sb-link-btn" href="javascript:void(0)" title="进入/退出会话管理">编辑</a>
       </div>
     </div>
     <div class="sess-list" id="sessList"></div>
+    <!-- 会话导入：支持一次选择 / 拖入多个 .zip，排队逐个导入 -->
+    <input type="file" id="sessImportInput" accept=".zip,application/zip" multiple hidden>
+    <div class="sess-drop-overlay"><div class="sess-drop-tip">松开鼠标，导入会话<span class="sess-drop-sub">支持一次拖入多个 .zip 会话导出包，将排队逐个导入</span></div></div>
   </div>
   <!-- 文件 Tab -->
   <div class="sb-tab-pane" id="paneFiles">
@@ -88,6 +92,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 <div class="ctx-menu" id="sessCtxMenu">
   <button data-action="open-temp-dir" id="sessCtxOpenTempDir" style="display:none"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="ctx-mi-label">打开会话文件目录</span></button>
   <div class="ctx-sep" id="sessCtxOpenTempSep" style="display:none"></div>
+  <button data-action="export"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="ctx-mi-label">导出会话</span></button>
   <button data-action="rename"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg><span class="ctx-mi-label">重命名</span><span class="ctx-mi-accel">F2</span></button>
   <button data-action="copy-name"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="ctx-mi-label">复制名称</span><span class="ctx-mi-accel">Ctrl+Shift+C</span></button>
   <button data-action="log"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span class="ctx-mi-label">日志</span></button>

@@ -207,6 +207,31 @@ class JsApi:
         save_path = result if isinstance(result, str) else result[0]
         return self._fetch_download_result(self._current_sid(), task_id, save_path)
 
+    def save_session_export(self, sid, task_id, suggested_name):
+        """会话导出：弹保存框 + 拉 export_result 分块写入（打包进度前端并行轮询）。"""
+        import webview
+        win = webview.windows[0] if webview.windows else None
+        if not win:
+            return {"ok": False, "error": "无可用窗口"}
+        result = win.create_file_dialog(
+            webview.SAVE_DIALOG, save_filename=suggested_name or "会话导出.zip")
+        if not result:
+            return {"ok": False, "cancelled": True}
+        save_path = result if isinstance(result, str) else result[0]
+        try:
+            result_url = (f"http://127.0.0.1:{_port}/api/sessions/"
+                          f"{quote(sid)}/export_result?task_id={task_id}")
+            resp = urllib.request.urlopen(result_url, timeout=1800)
+            with open(save_path, "wb") as f:
+                while True:
+                    chunk = resp.read(1024 * 64)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            return {"ok": True, "path": save_path}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     def _current_sid(self):
         """尽力猜当前会话 id：去 default.json 里找 opened_session。"""
         default_conf = Path.home() / "MaoGongFang" / "Workspace" / "default.json"
