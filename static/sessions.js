@@ -381,6 +381,9 @@ async function openSession(sid) {
   if (currentSessionId === sid) return;
   // 记下当前会话切出前的滚动位置，切回时还原
   _saveSessionScroll(currentSessionId);
+  // 切换耗时埋点：请求 / 构建 / 挂载分段计时，结果写入 window.__sessionPerf
+  const perfStart = performance.now();
+  let perfFetched = 0;
   const renderToken = ++_sessionRenderToken;
   // 切换会话立即停止朗读（聊天与文档共用同一条播放链路）
   if (window.ttsStopAll) window.ttsStopAll();
@@ -392,6 +395,7 @@ async function openSession(sid) {
   try {
     const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}`);
     const j = await r.json();
+    perfFetched = performance.now();
     if (!j.ok) { showToast('会话不存在', 'error'); return; }
     // 请求返回前用户已切到别的会话：丢弃本次结果，不覆盖当前窗口
     if (renderToken !== _sessionRenderToken) return;
@@ -474,6 +478,8 @@ async function openSession(sid) {
       if (chatRenderHost === host) chatRenderHost = null;
     }
     if (aborted || renderToken !== _sessionRenderToken || currentSessionId !== sid) return;
+    // 离屏构建结束：以下为挂载与滚动定位耗时
+    const perfBuilt = performance.now();
     // 一次性挂载：布局/绘制只在此处发生一次
     const list = document.getElementById('chatList');
     while (host.firstChild) list.appendChild(host.firstChild);
@@ -484,6 +490,13 @@ async function openSession(sid) {
       // 总高度；下一帧再校正一次，保证长会话打开后仍停在最后一条消息
       requestAnimationFrame(() => {
         if (list.isConnected) list.scrollTop = list.scrollHeight;
+      });
+    }
+    // 记录本次切换的分段耗时与长任务，便于回归对比（控制台 window.__sessionPerf）
+    if (typeof recordSessionSwitchPerf === 'function') {
+      recordSessionSwitchPerf(sid, {
+        start: perfStart, fetched: perfFetched, built: perfBuilt,
+        messages: msgs.length,
       });
     }
     renderSessions();

@@ -84,12 +84,17 @@ def test_all_document_render_sites_share_decorator():
 
 
 def test_chat_highlight_only_after_finalize():
-    """AC-10：聊天只在 finalize_answer 后高亮一次，流式增量不重复处理。"""
+    """AC-10：聊天只在 finalize_answer 后高亮一次，流式增量不重复处理。
+
+    历史重放改走延后队列（_decorateMarkdownDeferred），最终仍由
+    _decorateMarkdown 统一装饰，因此 app-core 内共有两处调用。
+    """
     src = _read("app-core.js")
-    assert src.count("_decorateMarkdown(") == 1
+    assert src.count("_decorateMarkdown(") == 2
     assert "_highlightCode(" not in src
     seg = src[src.index("case 'finalize_answer'"):src.index("case 'error'")]
-    assert "_decorateMarkdown(rec.curBlock)" in seg
+    assert "if (rec.replaying) _decorateMarkdownDeferred(rec.curBlock);" in seg
+    assert "else _decorateMarkdown(rec.curBlock);" in seg
 
 
 def test_highlight_js_is_bundled_locally_with_version_param():

@@ -6,7 +6,8 @@
 - 历史视频卡片懒加载、已缺失媒体只显示占位；
 - 会话详情接口为不存在的媒体补充 missing 标记；
 - 消息节点启用 content-visibility 渲染隔离；
-- 切出/切回会话时还原聊天窗口的滚动位置。
+- 切出/切回会话时还原聊天窗口的滚动位置；
+- 媒体加载失败降级为一行提示，markdown 装饰延后与切换耗时埋点。
 """
 
 import re
@@ -57,6 +58,39 @@ def test_session_switch_restores_previous_scroll_position():
     assert "sessionScrollPos.set(sid, {atBottom: true, top})" in js
     # 删除会话清理其位置记录
     assert "sessionScrollPos.delete(sid)" in js
+
+
+def test_media_cards_degrade_on_load_error():
+    """媒体加载失败（图片/视频/音频）时整卡降级为一行提示，不留空白播放器。"""
+    js = _static("app-core.js")
+    # 1 处定义 + 图片/视频/音频 3 处调用
+    assert js.count("_degradeMediaCard(") >= 4
+    assert "（加载失败，文件可能已不存在）" in js
+    # 音频与图片/视频一致：后端标记已缺失时直接占位，不发 404 请求
+    audio = re.search(r"function renderAudioCards\([\s\S]*?\n\}", js)
+    assert audio and "if (it.missing)" in audio.group(0)
+    assert "msg-media-missing" in _static("app.css")
+
+
+def test_markdown_decoration_deferred_during_replay():
+    """历史重放期 markdown 装饰入队延后，挂载后用空闲帧分片执行。"""
+    js = _static("app-core.js")
+    assert "function _decorateMarkdownDeferred(" in js
+    assert "if (rec.replaying) _decorateMarkdownDeferred(rec.curBlock);" in js
+    assert "else _decorateMarkdown(rec.curBlock);" in js
+    assert "requestIdleCallback" in js
+
+
+def test_session_switch_perf_instrumentation():
+    """切换耗时埋点：分段计时 + longtask 观察，结果写入 window.__sessionPerf。"""
+    core = _static("app-core.js")
+    assert "window.__sessionPerf" in core
+    assert "entryTypes: ['longtask']" in core
+    assert "function recordSessionSwitchPerf(" in core
+    js = _static("sessions.js")
+    assert "const perfStart = performance.now();" in js
+    assert "recordSessionSwitchPerf(sid, {" in js
+    assert "console.debug('[perf] 会话切换'" in core
 
 
 def test_replay_skips_scroll_and_layout_reads():
