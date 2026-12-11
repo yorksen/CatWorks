@@ -1,0 +1,132 @@
+"""会话切换渲染性能测试。
+
+覆盖 specs/done/会话管理.md §1.10 与 AC：
+- 历史消息批量离屏构建、一次性挂载，重放期间不读取滚动布局；
+- 快速连续切换会话时过期渲染/请求被丢弃；
+- 历史视频卡片懒加载、已缺失媒体只显示占位；
+- 会话详情接口为不存在的媒体补充 missing 标记；
+- 消息节点启用 content-visibility 渲染隔离。
+"""
+
+import re
+
+from sources.core.paths import PROJECT_ROOT, STATIC_DIR
+from sources.webui import sessions as sessions_mod
+
+
+def _static(name: str) -> str:
+    return (STATIC_DIR / name).read_text(encoding="utf-8")
+
+
+def _css_rule(css: str, selector: str) -> str:
+    match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
+    assert match, f"未找到样式规则：{selector}"
+    return match.group(1)
+
+
+def test_open_session_builds_offscreen_then_mounts_once():
+    """打开会话时先写入游离容器，最后一次性挂载，不再逐条触发布局。"""
+    js = _static("sessions.js")
+    assert "let _sessionRenderToken = 0;" in js
+    assert "chatRenderHost = host;" in js
+    assert "while (host.firstChild) list.appendChild(host.firstChild);" in js
+    # 构建过程分片让出主线程，且每片前校验令牌，避免卡死与过期覆盖
+    assert "await new Promise(resolve => setTimeout(resolve, 0))" in js
+    assert js.count("renderToken !== _sessionRenderToken") >= 2
+
+
+def test_replay_skips_scroll_and_layout_reads():
+    """重放/离屏构建阶段不滚动，滚动统一走 rAF 合并避免强制同步布局。"""
+    js = _static("app-core.js")
+    assert "let chatRenderHost = null;" in js
+    assert "if (rec.replaying || chatRenderHost) return;" in js
+
+    match = re.search(r"function scrollToBottom\(list, force\)\s*\{([\s\S]*?)\n\}", js)
+    assert match, "未找到 scrollToBottom 实现"
+    body = match.group(1)
+    assert "requestAnimationFrame" in body
+    assert "chatRenderHost" in body
+    # 读取 scrollHeight 必须发生在 rAF 回调内，而不是调用栈内同步读取
+    assert body.index("requestAnimationFrame") < body.index("scrollHeight")
+
+
+def test_history_video_cards_lazy_then_load_in_viewport():
+    """历史重放的视频卡片先懒加载，进入可视区域后自动加载并显示首帧。"""
+    js = _static("app-core.js")
+    assert "(lazy ? 'none' : 'metadata')" in js
+    assert "renderVideoCards(ev.metadata, rec.sid, rec.replaying)" in js
+    # 视口内的卡片提升为 metadata 并触发加载，避免一直显示黑框
+    assert "data-lazy-video" in js
+    assert "IntersectionObserver" in js
+    assert "_lazyVideoObserver.observe(video)" in js
+    assert "v.preload = 'metadata'" in js
+    assert "v.load()" in js
+
+
+def test_missing_media_renders_placeholder():
+    """磁盘上已不存在的媒体只渲染占位行，不发起必然 404 的加载请求。"""
+    js = _static("app-core.js")
+    assert js.count("if (it.missing)") >= 2
+    assert "msg-media-missing" in js
+    assert "msg-media-missing" in _static("app.css")
+
+
+def test_message_nodes_use_render_isolation():
+    """消息节点启用 content-visibility，视口外消息跳过布局与绘制。"""
+    body = _css_rule(_static("app.css"), ".msg")
+    assert "content-visibility: auto" in body
+    assert "contain-intrinsic-size" in body
+
+
+def test_session_detail_marks_missing_media_in_api():
+    """会话详情接口在返回前标记缺失媒体。"""
+    src = (PROJECT_ROOT / "sources" / "webui" / "api_sessions.py").read_text(encoding="utf-8")
+    assert "mark_missing_session_media(sess)" in src
+
+
+def test_mark_missing_session_media_flags_existing_and_missing(tmp_path, monkeypatch):
+    """存在性标记：存在文件不标、缺失文件标 missing、越界路径不处理、temp 走会话目录。"""
+    assets = tmp_path / "assets"
+    asset_root = assets / "会话A"
+    asset_root.mkdir(parents=True)
+    (asset_root / "存在.png").write_bytes(b"x")
+    ext_dir = tmp_path / "SessionFiles" / "sid-a"
+    ext_dir.mkdir(parents=True)
+    (ext_dir / "temp.mp4").write_bytes(b"x")
+
+    monkeypatch.setattr(sessions_mod, "ASSETS_DIR", assets)
+    monkeypatch.setattr(sessions_mod, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
+
+    sess = {
+        "id": "sid-a",
+        "assets_dir": "会话A",
+        "messages": [{
+            "mid": 1,
+            "role": "assistant",
+            "events": [{
+                "type": "tool_result",
+                "metadata": {
+                    "images": [
+                        {"path": "存在.png", "storage": "asset"},
+                        {"path": "缺失.png", "storage": "asset"},
+                        {"path": "../越界.png", "storage": "asset"},
+                    ],
+                    "videos": [
+                        {"path": "temp.mp4", "storage": "temp"},
+                        {"path": "gone.mp4", "storage": "temp"},
+                    ],
+                },
+            }],
+        }],
+    }
+    sessions_mod.mark_missing_session_media(sess)
+    meta = sess["messages"][0]["events"][0]["metadata"]
+    images = {it["path"]: it for it in meta["images"]}
+    videos = {it["path"]: it for it in meta["videos"]}
+
+    assert "missing" not in images["存在.png"]
+    assert images["缺失.png"].get("missing") is True
+    # 越界路径不参与判定，也不标 missing
+    assert "missing" not in images["../越界.png"]
+    assert "missing" not in videos["temp.mp4"]
+    assert videos["gone.mp4"].get("missing") is True

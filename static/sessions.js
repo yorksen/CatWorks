@@ -59,8 +59,16 @@ function replayMsg(msgId, events, ts) {
   // 重放标记：图像工具耗时只使用事件中已持久化的 imgElapsed，不按当前时刻重算
   rec.replaying = true;
   try {
-    for (const ev of events) {
+    // 任务白板快照按事件逐份存了历史：重放时只需最后一份（面板状态终值），
+    // 否则一条消息会触发数十次整面板重绘
+    let lastSnap = -1;
+    for (let i = 0; i < events.length; i++) {
+      if (events[i] && events[i].type === 'task_run_snapshot') lastSnap = i;
+    }
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
       if (ev.type === 'done') continue;
+      if (ev.type === 'task_run_snapshot' && i !== lastSnap) continue;
       applyStreamEvent(rec, ev);
     }
   } finally {
@@ -289,9 +297,14 @@ async function newSession() {
 }
 document.getElementById('btnNewSession').addEventListener('click', newSession);
 
+// 会话渲染令牌：连续快速切换会话时，旧请求/旧构建发现令牌已变即放弃，
+// 避免过期会话的内容覆盖当前窗口，也避免继续为已切走的会话做无用渲染
+let _sessionRenderToken = 0;
+
 // 打开（切换）会话：加载历史消息并渲染；切换不中断其他会话正在进行的回答
 async function openSession(sid) {
   if (currentSessionId === sid) return;
+  const renderToken = ++_sessionRenderToken;
   // 切换会话立即停止朗读（聊天与文档共用同一条播放链路）
   if (window.ttsStopAll) window.ttsStopAll();
   if (typeof window.findBarClose === 'function') window.findBarClose();
@@ -303,6 +316,8 @@ async function openSession(sid) {
     const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}`);
     const j = await r.json();
     if (!j.ok) { showToast('会话不存在', 'error'); return; }
+    // 请求返回前用户已切到别的会话：丢弃本次结果，不覆盖当前窗口
+    if (renderToken !== _sessionRenderToken) return;
     // 切回聊天视图（设置页/文档页可能正在显示）
     document.getElementById('settingsView').hidden = true;
     document.getElementById('aboutView').hidden = true;
@@ -334,37 +349,63 @@ async function openSession(sid) {
       });
     // _msgSeq 只能增不能减：进行中的问答已占用了较大的 mid
     if (msgs.length) _msgSeq = Math.max(_msgSeq, ...msgs.map(m => m.mid));
-    for (const m of msgs) {
-      if (m.role === 'user') appendMsg('user', m.content, null, m.mid, m.attachments || [], [], undefined, m.options, m.ts);
-      else if (m.events && m.events.length) replayMsg(m.mid, m.events, m.ts);
-      else appendMsg('ai', m.content, null, m.mid, [], [], m.reasoning_content, undefined, m.ts);
-    }
-    // 该会话有进行中的问答：补渲染本轮用户消息，重建 AI 气泡并重放已缓冲的事件
-    const rec = inflight.get(sid);
-    if (rec) {
-      appendMsg('user', rec.query, null, rec.mid, rec.fileAtts, rec.docAtts, undefined,
-                rec.options, rec.ts);
-      if (!chatHistory.some(h => h.mid === rec.mid)) {
-        chatHistory.push({mid: rec.mid, role: 'user', content: rec.histContent});
+    // 批量离屏渲染：先写入游离容器，最后一次性挂载并只滚动一次。
+    // 逐条挂载时每条消息/每个流式事件都会读取 scrollHeight，长会话会累积
+    // 数千次强制同步布局，是切换大会话卡顿的主因。
+    const host = document.createElement('div');
+    chatRenderHost = host;
+    let aborted = false;
+    try {
+      for (let mi = 0; mi < msgs.length; mi++) {
+        if (renderToken !== _sessionRenderToken || currentSessionId !== sid) { aborted = true; break; }
+        const m = msgs[mi];
+        if (m.role === 'user') appendMsg('user', m.content, null, m.mid, m.attachments || [], [], undefined, m.options, m.ts);
+        else if (m.events && m.events.length) replayMsg(m.mid, m.events, m.ts);
+        else appendMsg('ai', m.content, null, m.mid, [], [], m.reasoning_content, undefined, m.ts);
+        // 每 20 条让出主线程：构建期间点击其他会话/输入可被及时响应
+        if (mi % 20 === 19) await new Promise(resolve => setTimeout(resolve, 0));
       }
-      rec.hist = chatHistory;  // 完成/停止时的回写目标切换到当前历史数组
-      // 重建气泡前清理旧 DOM 上残留的进度圈计时器（否则会泄漏并在后台空转）
-      if (typeof _stopImageProgress === 'function') _stopImageProgress(rec);
-      rec.bubble = appendAiBubble(rec.mid, rec.aiTs || rec.ts);
-      rec.curBlock = document.createElement('div');
-      rec.curBlock.className = 'msg-reasoning cursor';
-      rec.bubble.appendChild(rec.curBlock);
-      // 重放已缓冲事件：图像计时按事件中持久化的 imgStartAt 继续，不归零；
-      // resumeLive 让进行中的视频恢复服务端进度轮询（历史重放阶段仍不轮询）
-      rec.replaying = true;
-      rec.resumeLive = true;
-      try {
-        for (const ev of rec.events.slice()) applyStreamEvent(rec, ev);
-      } finally {
-        rec.replaying = false;
-        rec.resumeLive = false;
+      if (renderToken !== _sessionRenderToken || currentSessionId !== sid) aborted = true;
+      // 该会话有进行中的问答：补渲染本轮用户消息，重建 AI 气泡并重放已缓冲的事件
+      const rec = aborted ? null : inflight.get(sid);
+      if (rec) {
+        appendMsg('user', rec.query, null, rec.mid, rec.fileAtts, rec.docAtts, undefined,
+                  rec.options, rec.ts);
+        if (!chatHistory.some(h => h.mid === rec.mid)) {
+          chatHistory.push({mid: rec.mid, role: 'user', content: rec.histContent});
+        }
+        rec.hist = chatHistory;  // 完成/停止时的回写目标切换到当前历史数组
+        // 重建气泡前清理旧 DOM 上残留的进度圈计时器（否则会泄漏并在后台空转）
+        if (typeof _stopImageProgress === 'function') _stopImageProgress(rec);
+        rec.bubble = appendAiBubble(rec.mid, rec.aiTs || rec.ts);
+        rec.curBlock = document.createElement('div');
+        rec.curBlock.className = 'msg-reasoning cursor';
+        rec.bubble.appendChild(rec.curBlock);
+        // 重放已缓冲事件：图像计时按事件中持久化的 imgStartAt 继续，不归零；
+        // resumeLive 让进行中的视频恢复服务端进度轮询（历史重放阶段仍不轮询）
+        rec.replaying = true;
+        rec.resumeLive = true;
+        try {
+          for (const ev of rec.events.slice()) applyStreamEvent(rec, ev);
+        } finally {
+          rec.replaying = false;
+          rec.resumeLive = false;
+        }
       }
+    } finally {
+      // 仅当容器仍属于本次构建时才释放，避免清掉后续切换会话正在使用的容器
+      if (chatRenderHost === host) chatRenderHost = null;
     }
+    if (aborted || renderToken !== _sessionRenderToken || currentSessionId !== sid) return;
+    // 一次性挂载：布局/绘制只在此处发生一次，随后统一滚到底部
+    const list = document.getElementById('chatList');
+    while (host.firstChild) list.appendChild(host.firstChild);
+    scrollToBottom(list, true);
+    // content-visibility 先用预估高度占位，末尾消息真实高度替换预估后会改变
+    // 总高度；下一帧再校正一次，保证长会话打开后仍停在最后一条消息
+    requestAnimationFrame(() => {
+      if (list.isConnected) list.scrollTop = list.scrollHeight;
+    });
     renderSessions();
     updateAskBtn();  // 按钮状态跟随新会话（回答中显示「停止」）
     loadAssetsTree();
