@@ -392,6 +392,8 @@ class MsgQueueApiMixin:
     def _queue_take(self, body, item_id):
         data = _read_json_body(body)
         sid = str(data.get("sid") or "").strip()
+        # purpose: send（默认，自动续发/强行插入）| edit（仅取回输入框）
+        purpose = str(data.get("purpose") or "send").strip()
         if not _valid_sid(sid) or not _get_session(sid):
             self._send_json({"ok": False, "error": "缺少或非法的 sid"}, 400)
             return
@@ -404,12 +406,15 @@ class MsgQueueApiMixin:
         if not isinstance(meta, dict):
             self._send_json({"ok": False, "error": "消息不存在"}, 404)
             return
-        # 执行权预检：会话正在执行时不取件，保留队列条目与附件，不丢消息
-        from .execution_lock import is_locked
-        if is_locked(sid):
-            self._send_json({"ok": False, "code": "busy",
-                             "error": "该会话正在执行其他请求，消息已保留在队列"}, 409)
-            return
+        # 执行权预检：仅真正发送（自动续发/强行插入）需要占用执行权；
+        # 编辑只是把尚未执行的排队消息取回输入框、不发起任何请求，必须允许在会话执行期间
+        # 取出编辑，否则用户无法在等待回复时修改排队消息。删除接口本身不占用执行权。
+        if purpose != "edit":
+            from .execution_lock import is_locked
+            if is_locked(sid):
+                self._send_json({"ok": False, "code": "busy",
+                                 "error": "该会话正在执行其他请求，消息已保留在队列"}, 409)
+                return
         atts = [a for a in (meta.get("attachments") or []) if isinstance(a, dict)]
         missing = []
         for a in atts:

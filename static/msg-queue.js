@@ -18,6 +18,7 @@
     dots: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="8" cy="6" r="1.4"/><circle cx="16" cy="6" r="1.4"/><circle cx="8" cy="12" r="1.4"/><circle cx="16" cy="12" r="1.4"/><circle cx="8" cy="18" r="1.4"/><circle cx="16" cy="18" r="1.4"/></svg>',
     paperclip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>',
     edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
     // 强行插入：平时显示发送箭头，点击进入「插入中」后改为传统「圆圈内正方形」停止图标
     insert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>',
     stop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>',
@@ -101,6 +102,12 @@
 
     const acts = document.createElement('span');
     acts.className = 'mq-acts';
+
+    // 复制：把该条排队消息的文字复制到剪贴板（仅附件条目无文字可复制）
+    const copy = iconBtn('mq-act mq-copy',
+      item.text ? '复制消息文字' : '该消息没有文字可复制', ICONS.copy);
+    copy.disabled = !item.text;
+    acts.appendChild(copy);
 
     const edit = iconBtn('mq-act mq-edit', item.inserting ? '插入中不可编辑' : '编辑消息', ICONS.edit);
     edit.disabled = !!item.inserting;
@@ -280,8 +287,11 @@
     if (input) input.focus();
   }
 
-  async function take(sid, id) {
-    return postJson(`${API}/items/${encodeURIComponent(id)}/take`, {sid});
+  async function take(sid, id, purpose) {
+    const body = {sid};
+    // edit：仅把尚未执行的排队消息取回输入框，不占用执行权，会话执行期间也可编辑
+    if (purpose) body.purpose = purpose;
+    return postJson(`${API}/items/${encodeURIComponent(id)}/take`, body);
   }
 
   function buildSendPayload(j, sid) {
@@ -373,7 +383,7 @@
     const sid = currentSid();
     let j;
     try {
-      j = await take(sid, item.id);
+      j = await take(sid, item.id, 'edit');
     } catch (e) {
       toast('无法连接服务，编辑失败', true);
       return;
@@ -410,6 +420,13 @@
       }
     });
     if (typeof renderAttachedChips === 'function') renderAttachedChips();
+  }
+
+  function copyItem(item) {
+    const text = String(item.text || '');
+    if (!text.trim()) { toast('该消息没有文字可复制'); return; }
+    if (typeof _copyText === 'function') _copyText(text, '已复制消息文字');
+    else toast('复制失败，请手动复制', true);
   }
 
   async function deleteItem(item) {
@@ -512,6 +529,7 @@
         const st = states.get(currentSid());
         const item = st && st.items.find(i => i.id === row.dataset.id);
         if (!item) return;
+        if (e.target.closest('.mq-copy')) { copyItem(item); return; }
         if (e.target.closest('.mq-edit')) { editItem(item); return; }
         if (e.target.closest('.mq-insert')) { insertItem(item); return; }
         if (e.target.closest('.mq-stop')) { stopInsert(item); return; }

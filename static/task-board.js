@@ -49,7 +49,16 @@
     in_progress: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7a5 5 0 0 1 5 5"/></svg>',
     failed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="9" y1="9" x2="15" y2="15"/><line x1="15" y1="9" x2="9" y2="15"/></svg>',
     blocked: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="9" y1="9" x2="9" y2="15"/><line x1="15" y1="9" x2="15" y2="15"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>',
   };
+
+  // 可手动删除的任务状态：只允许终态任务；执行中/待执行任务不显示删除按钮
+  const TASK_DELETABLE = ['completed', 'failed', 'blocked'];
+
+  function runIsActive(run) {
+    return !!(run && (run.status === 'running' || run.status === 'waiting_for_user'));
+  }
 
   const STATUS_LABEL = {
     completed: '已完成', pending: '待执行', in_progress: '执行中',
@@ -146,6 +155,37 @@
     }
   }
 
+  function copyTask(t) {
+    const text = String(t.title || t.instruction || '').trim();
+    if (!text) {
+      if (typeof showToast === 'function') showToast('该任务没有可复制的描述');
+      return;
+    }
+    if (typeof _copyText === 'function') _copyText(text, '已复制任务描述');
+    else if (typeof showToast === 'function') showToast('复制失败，请手动复制', true);
+  }
+
+  // 手动删除一条已终态任务：成功后重新拉取任务列表；若任务列表与消息队列都为空，
+  // 共享浮框按既有规则自动隐藏
+  async function deleteTask(t) {
+    const sid = currentSid();
+    if (!sid) return;
+    let j;
+    try {
+      const r = await fetch(`/api/tasks/active/tasks/${encodeURIComponent(t.step_id)}`
+        + `?session_id=${encodeURIComponent(sid)}`, {method: 'DELETE'});
+      j = await readJson(r);
+    } catch (e) {
+      if (typeof showToast === 'function') showToast('删除失败：无法连接服务', true);
+      return;
+    }
+    if (!j.ok) {
+      if (typeof showToast === 'function') showToast(j.error || '删除任务失败', true);
+      return;
+    }
+    await refresh(sid);
+  }
+
   function renderTasks(sid, run) {
     const view = document.getElementById('taskBoardView');
     if (!view) return;
@@ -182,6 +222,33 @@
       title.textContent = (t.ordinal + 1) + '. ' + (t.title || '任务');
       title.title = t.title || '';
       head.appendChild(title);
+      // 复制：把该任务的文字描述复制到剪贴板，不触发行展开/折叠
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'task-copy';
+      copy.title = '复制任务描述';
+      copy.setAttribute('aria-label', '复制任务描述');
+      copy.innerHTML = ICONS.copy;
+      copy.addEventListener('click', e => {
+        e.stopPropagation();
+        copyTask(t);
+      });
+      head.appendChild(copy);
+      // 删除：仅运行结束后、且该任务已终态（完成/失败/阻塞）时提供；
+      // 执行中/待执行任务不显示删除按钮，避免误删仍会被调度执行的任务
+      if (!runIsActive(run) && TASK_DELETABLE.includes(status)) {
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'task-del';
+        del.title = '删除任务';
+        del.setAttribute('aria-label', '删除任务');
+        del.innerHTML = ICONS.trash;
+        del.addEventListener('click', e => {
+          e.stopPropagation();
+          deleteTask(t);
+        });
+        head.appendChild(del);
+      }
       row.appendChild(head);
 
       const detail = document.createElement('div');

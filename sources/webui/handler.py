@@ -213,6 +213,8 @@ class Handler(
         try:
             if self._route_delete_msg_queue(path):
                 return
+            if self._route_delete_tasks(path):
+                return
             if self._route_delete_files(path):
                 return
             if self._route_delete_history(path):

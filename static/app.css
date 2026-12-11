@@ -883,6 +883,12 @@
   .task-row[data-status="failed"] .task-icon { color: #d9534f; }
   .task-row[data-status="blocked"] .task-icon { color: #9aa1b5; }
   .task-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 任务行右侧「复制 / 删除」工具按钮：与队列行操作图标一致，悬停行时淡入 */
+  .task-copy, .task-del { flex: none; width: 22px; height: 22px; padding: 0; border: none; border-radius: 6px; background: transparent; color: #99a0b3; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; opacity: 0; transition: opacity .12s; }
+  .task-row:hover .task-copy, .task-row:hover .task-del { opacity: 1; }
+  .task-copy:hover { background: #e8ebf5; color: #5b6478; }
+  .task-del:hover { background: #fbeaea; color: #d9534f; }
+  .task-copy svg, .task-del svg { width: 14px; height: 14px; }
   .task-detail { margin: 6px 0 0 24px; color: #7a8194; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
   .task-detail[hidden] { display: none; }
 

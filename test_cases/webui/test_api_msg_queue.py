@@ -214,6 +214,27 @@ def test_asset_folder_roundtrip(env):
     assert obj["attachments"][0]["files"][0]["md"] == "# A"
 
 
+def test_take_for_edit_bypasses_execution_lock(env, monkeypatch):
+    """排队消息尚未执行：会话执行期间仍可取出编辑；发送路径仍返回 409 busy。"""
+    h = Handler()
+    item_id = add(h, "排队中")
+    fake = types.ModuleType("sources.webui.execution_lock")
+    fake.is_locked = lambda sid: True
+    monkeypatch.setitem(sys.modules, "sources.webui.execution_lock", fake)
+
+    # 发送/强行插入：保留执行权预检，冲突时条目与附件不丢
+    obj, status = h.call(f"/api/msg_queue/items/{item_id}/take", {"sid": "s1"})
+    assert status == 409 and obj["code"] == "busy"
+    assert [i["id"] for i in listing(h)] == [item_id]
+
+    # 编辑：只取回输入框、不发起请求，不应被会话执行状态拦截
+    obj, status = h.call(f"/api/msg_queue/items/{item_id}/take",
+                         {"sid": "s1", "purpose": "edit"})
+    assert status == 200 and obj["ok"], obj
+    assert obj["text"] == "排队中"
+    assert listing(h) == []
+
+
 def test_invalid_params_and_traversal(env):
     h = Handler()
     obj, status = h.call("/api/msg_queue/items", {"sid": "../x", "text": "hi"})
