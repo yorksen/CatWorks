@@ -637,6 +637,12 @@ class AskApiMixin:
             turn_id = str(data.get("turn_id") or "").strip()
             if not _TURN_ID_RE.match(turn_id):
                 turn_id = uuid.uuid4().hex
+            # 用户消息发出时刻（毫秒 epoch）：前端发送时生成并回传，随会话消息持久化，
+            # 供聊天窗口按与上一条消息的时间间隔决定是否显示时间分隔。
+            try:
+                _user_ts = int(data.get("msg_ts") or 0)
+            except (TypeError, ValueError):
+                _user_ts = 0
             # 会话不存在时自动补建，保证资产目录与消息容器可用
             if session_id and not get_session(session_id):
                 create_session(sid=session_id)
@@ -813,7 +819,8 @@ class AskApiMixin:
                                 _persist_session_messages,
                                 session_id, query, _final_answer, turn_events,
                                 msg_attachments, reasoning_content=_reasoning,
-                                options=_turn_options, allow_empty_answer=_waiting)
+                                options=_turn_options, allow_empty_answer=_waiting,
+                                user_ts=_user_ts)
                         line = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
                         self.wfile.write(line.encode("utf-8"))
                         self.wfile.flush()
@@ -843,12 +850,13 @@ class AskApiMixin:
                                 session_id, query, _stopped_answer,
                                 turn_events + [{"type": "stopped", "manual": True}],
                                 msg_attachments, options=_turn_options,
-                                auto_name=False)
+                                auto_name=False, user_ts=_user_ts)
                         else:
                             await asyncio.to_thread(
                                 _persist_session_messages,
                                 session_id, query, "", turn_events, msg_attachments,
-                                allow_empty_answer=True, options=_turn_options)
+                                allow_empty_answer=True, options=_turn_options,
+                                user_ts=_user_ts)
                     try:
                         stopped_ev = json.dumps({"type": "stopped"}, ensure_ascii=False)
                         self.wfile.write(("data: " + stopped_ev + "\n\n").encode("utf-8"))

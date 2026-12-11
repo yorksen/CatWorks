@@ -397,10 +397,15 @@ def delete_session_log(sid: str) -> None:
 
 
 def append_session_messages(sid: str, messages: list) -> bool:
-    """向指定会话追加若干条消息（{role, content, events}），并更新 updated_at。"""
+    """向指定会话追加若干条消息（{role, content, events, ts}），并更新 updated_at。
+
+    ts 为消息发出时刻的毫秒级时间戳（epoch ms），用于聊天窗口的时间分隔；
+    调用方未提供时按当前时刻补齐，旧消息保持无 ts 以兼容历史数据。
+    """
     if not messages:
         return False
     data = _load_sessions()
+    now_ms = int(time.time() * 1000)
     for s in data.get("sessions", []):
         if s["id"] == sid:
             msgs = s.setdefault("messages", [])
@@ -408,6 +413,7 @@ def append_session_messages(sid: str, messages: list) -> bool:
             for m in messages:
                 next_mid += 1
                 entry = {"mid": next_mid, "role": m["role"], "content": m.get("content", "")}
+                entry["ts"] = int(m["ts"]) if m.get("ts") else now_ms
                 if m.get("events"):
                     entry["events"] = m["events"]
                 if m.get("attachments"):
@@ -538,7 +544,7 @@ def generate_session_name(user_text: str, ai_text: str) -> str:
 
 def _persist_session_messages(session_id, query, answer_text, events=None, attachments=None,
                               reasoning_content="", allow_empty_answer=False, options=None,
-                              auto_name=True):
+                              auto_name=True, user_ts=None):
     """把一轮问答持久化到会话；若是首条对话则用 LLM 自动命名。
 
     自动命名在后台线程执行（见 _auto_name_session）：本地慢模型调用可能耗时
@@ -549,6 +555,8 @@ def _persist_session_messages(session_id, query, answer_text, events=None, attac
     也不触发自动命名，避免把空回答当成完整回复。
     options：本轮生效的检索模式/联网搜索/深度思考配置快照，随用户消息存储，
     供气泡「重发」或恢复历史后原样复用。
+    user_ts：用户消息发出时刻的毫秒级时间戳（前端 Date.now()）；缺省取当前时刻。
+    助手消息的 ts 取本轮持久化时刻（即回答结束时刻），供聊天窗口时间分隔使用。
     auto_name：手动停止的轮次虽有部分输出，但不适合据此生成会话标题，
     调用方传 False 跳过首次自动命名。
     """
@@ -561,14 +569,17 @@ def _persist_session_messages(session_id, query, answer_text, events=None, attac
     # 不能因此跳过首次自动命名，否则该会话会长期停留在「新会话」。
     was_first_answer = (sess is not None) and not any(
         m.get("role") == "assistant" for m in sess.get("messages", []))
-    user_msg = {"role": "user", "content": query}
+    now_ms = int(time.time() * 1000)
+    user_msg = {"role": "user", "content": query,
+                "ts": int(user_ts) if user_ts else now_ms}
     if attachments:
         user_msg["attachments"] = attachments
     if options:
         user_msg["options"] = options
     msgs = [user_msg]
     if answer_text:
-        ai_msg = {"role": "assistant", "content": answer_text, "events": events or []}
+        ai_msg = {"role": "assistant", "content": answer_text, "events": events or [],
+                  "ts": now_ms}
         if reasoning_content:
             ai_msg["reasoning_content"] = reasoning_content
         msgs.append(ai_msg)

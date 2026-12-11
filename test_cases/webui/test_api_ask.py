@@ -253,6 +253,16 @@ def test_post_ask_stream_persist_messages_called(ask_mocks):
     assert len(p["events"]) == 5
 
 
+def test_post_ask_stream_persists_client_msg_ts(ask_mocks):
+    """请求体 msg_ts 作为用户消息时间戳透传给持久化层，供聊天窗口时间分隔。"""
+    client_ts = 1765430000123
+    h = Handler()
+    body = json.dumps({"query": "问题", "session_id": "s1",
+                       "msg_ts": client_ts}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    assert ask_mocks["persist"][0]["user_ts"] == client_ts
+
+
 def test_post_ask_stream_no_session_no_log(ask_mocks):
     """无 session_id 时不写会话日志；_persist_session_messages 虽被调用但内部会静默返回。"""
     h = Handler()

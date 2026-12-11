@@ -451,6 +451,28 @@ def test_persist_messages_keeps_reasoning_content(sess_env):
     assert "reasoning_content" not in msgs[2]
 
 
+def test_persist_messages_records_epoch_ms_ts(sess_env):
+    """消息记录毫秒级 ts：用户消息优先采用前端回传值，助手消息取本轮结束时刻。"""
+    sess = sess_env.create_session()
+    user_ts = int(time.time() * 1000) - 60_000
+    sess_env._persist_session_messages(sess["id"], "问", "答", user_ts=user_ts,
+                                       auto_name=False)
+    msgs = sess_env.get_session(sess["id"])["messages"]
+    assert msgs[0]["ts"] == user_ts
+    assert isinstance(msgs[1]["ts"], int)
+    assert msgs[1]["ts"] >= user_ts
+
+
+def test_append_messages_fills_missing_ts(sess_env):
+    """调用方未提供 ts 的旧路径按当前时刻补齐，保证新消息都能参与时间分隔。"""
+    sess = sess_env.create_session()
+    before = int(time.time() * 1000)
+    sess_env.append_session_messages(sess["id"], [{"role": "user", "content": "q"}])
+    after = int(time.time() * 1000)
+    ts = sess_env.get_session(sess["id"])["messages"][0]["ts"]
+    assert before <= ts <= after
+
+
 # ---- 路由契约（Handler 替身）
 
 @pytest.fixture()

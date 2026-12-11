@@ -184,8 +184,9 @@ def test_export_download_zip_and_cleanup(webapp, e2e_ws):
     assert "application/zip" in headers.get("Content-Type", "")
     cd = headers.get("Content-Disposition", "")
     assert "attachment" in cd and ".zip" in cd
-    # total_bytes 是未压缩文件大小之和（进度估算用），zip 含压缩开销，故不必精确相等
-    assert len(data) > 0 and len(data) >= start["total_bytes"]
+    # total_bytes 是未压缩文件大小之和（进度估算用）；zip 可能因压缩而更小，
+    # 也可能因压缩开销而略大，故这里只校验下载内容非空，结构由下方 zip 校验保证
+    assert len(data) > 0
 
     # zip 结构校验
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
