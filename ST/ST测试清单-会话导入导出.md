@@ -52,9 +52,9 @@
 
 | 编号 | 对应 AC | 操作 | 预期结果 |
 | --- | --- | --- | --- |
-| ST-I13 | AC-I12 | 导入进行中点击进度条旁的「×」 | 导入停止；已创建的骨架、文件、sessions.json 条目全部清理，不留半拉子会话 |
-| ST-I14 [自动] | AC-I13 | 模拟导入中途崩溃：在资产目录写 `.importing` 标记 + sessions.json 写入半截会话，重启 / 调用对账 | `reconcile_import_markers` 清理骨架与会话条目，无残留 `.importing` 标记 |
-| ST-I15 | AC-I14 | 导入过程中磁盘满 | 整个导入回滚，`sessions.json` 不写入残留条目 |
+| ST-I13 | AC-I12 | 导入进行中点击进度条旁的「×」 | 导入停止；已创建的骨架、文件、会话库 条目全部清理，不留半拉子会话 |
+| ST-I14 [自动] | AC-I13 | 模拟导入中途崩溃：在资产目录写 `.importing` 标记 + 会话库写入半截会话，重启 / 调用对账 | `reconcile_import_markers` 清理骨架与会话条目，无残留 `.importing` 标记 |
+| ST-I15 | AC-I14 | 导入过程中磁盘满 | 整个导入回滚，`Workspace/sessions.db` 不写入残留条目 |
 | ST-I16 | AC-I15 | 导入进行中，尝试删除同名会话 | 被拒绝，提示「该会话正在导入中，无法删除，请稍候」 |
 | ST-I17 [自动] | AC-I24 | 在 pending / uploading / importing 各阶段杀掉前端与服务端后重启 | pending/uploading 无写入；importing 由 `.importing` 对账清理，无半拉子会话与脏数据 |
 

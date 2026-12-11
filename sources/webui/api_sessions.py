@@ -11,7 +11,7 @@ from sources.core.paths import BASE
 
 from . import session_transfer
 from .sessions import (
-    create_session, delete_session, get_session, list_sessions,
+    create_session, delete_session, get_session, get_session_meta, list_sessions,
     mark_missing_session_media, read_session_log, rename_session,
 )
 from .uiprefs import (
@@ -60,11 +60,11 @@ class SessionsApiMixin:
             _sub = _parts[1] if len(_parts) > 1 else ""
             if _sub == "log":
                 # 读取该会话单独维护的交互日志（用户输入/模型回答/工具调用/工具结果）
-                if get_session(sid) is None:
+                _meta = get_session_meta(sid)
+                if _meta is None:
                     self._send_json({"ok": False, "error": "会话不存在"}, 404)
                 else:
-                    _sess = get_session(sid)
-                    self._send_json({"ok": True, "name": _sess.get("name", ""),
+                    self._send_json({"ok": True, "name": _meta.get("name", ""),
                                      "entries": read_session_log(sid)})
             elif _sub == "export_status":
                 task_id = _query_one(self.path, "task_id")
@@ -173,7 +173,7 @@ class SessionsApiMixin:
                 res = session_transfer.start_export(sid)
                 self._send_json(res, 200 if res.get("ok") else 400)
             elif sub == "delete":
-                target = get_session(sid)
+                target = get_session_meta(sid)
                 if target is not None and session_transfer.is_name_importing(
                         target.get("name") or ""):
                     # 同名会话正在导入：拒绝删除，避免破坏导入事务

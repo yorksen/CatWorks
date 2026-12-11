@@ -18,7 +18,7 @@ from sources.kb import pipeline
 from sources.video import progress
 
 from .assets import _assets_root, _safe_assets_path
-from .sessions import get_session
+from .sessions import session_exists
 
 
 class MiscApiMixin:
@@ -206,7 +206,7 @@ class MiscApiMixin:
         if not sid:
             self._send_json({"ok": False, "error": "参数不完整"}, 400)
             return
-        if not get_session(sid):
+        if not session_exists(sid):
             self._send_json({"ok": False, "error": "会话不存在"}, 404)
             return
 

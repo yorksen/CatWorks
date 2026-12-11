@@ -169,7 +169,7 @@ const APPROVAL_LABELS = {manual: '手动审批', ai: '自动审批'};
 let currentApprovalMode = 'manual';
 
 // ===== 输入区配置（按会话独立持久化）=====
-// 每个会话在 sessions.json 中单独保存一套输入区配置，切换会话即整体恢复。
+// 每个会话在 会话库中单独保存一套输入区配置，切换会话即整体恢复。
 // 新增配置只需在 INPUT_PREF_FIELDS 登记一个字段（复选框控件或 get/set），
 // 保存、恢复、会话切换与重启还原都会自动覆盖，无需改动其他位置。
 const INPUT_PREF_DEFAULTS = {
@@ -685,7 +685,7 @@ function editMsg(el) {
 
 // ===== 聊天消息时间分隔 =====
 // 与微信一致：相邻两条消息发出时刻间隔超过 5 分钟时，在新消息上方居中显示时间。
-// 时间戳为毫秒级 epoch，随会话消息持久化到 sessions.json，重启后仍按历史时间显示。
+// 时间戳为毫秒级 epoch，随会话消息持久化到 会话库，重启后仍按历史时间显示。
 const MSG_TIME_GAP_MS = 5 * 60 * 1000;
 const MSG_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 

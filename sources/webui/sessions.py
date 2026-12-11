@@ -1,30 +1,34 @@
 """webui.sessions — 会话持久化、交互日志与会话资产目录分配。
 
-所有会话以 JSON 形式存放在 Workspace/sessions.json，结构：
-{ "sessions": [ {id, name, created_at, updated_at, messages:[...]} ] }
+会话数据存放在内置 SQLite 库 Workspace/sessions.db（见 webui.session_db）：
+- 首次访问时若存在旧版 Workspace/sessions.json，自动整库迁移并把旧文件备份为
+  sessions.json.bak；
+- 各接口按主键 / 索引只读取需要的数据：会话列表读元数据列（不碰消息表）、
+  会话详情按 (sid, mid) 主键读单会话消息、存在性检查与附件引用判断走索引，
+  避免旧实现每次调用都全量解析整份 JSON。
 """
 
 import json
-import os
 import re
 import shutil
 import threading
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import unquote
 
 from sources.core.paths import BASE, SESSION_FILES_DIR
 from sources.core import app_core
 from sources.core import prompts
 
+from . import session_db
+
 # ============================== 会话持久化 ==============================
 
 # ---------- 会话持久化 ----------
-# 所有会话以 JSON 形式存放在 Workspace/sessions.json，结构：
-# { "sessions": [ {id, name, created_at, updated_at, messages:[{mid,role,content}]} ] }
+# 会话库：Workspace/sessions.db（SQLite）。_SESSIONS_FILE 仅作为迁移来源与
+# 测试隔离锚点——库文件固定在它同目录，测试改这里即同时隔离库文件。
 _SESSIONS_FILE = BASE / "Workspace" / "sessions.json"
-_sessions_lock = __import__('threading').RLock()  # RLock：允许 _load_sessions 内部调用 _save_sessions（迁移补建 assets_dir）
+_sessions_lock = __import__('threading').RLock()  # RLock：允许 _load_sessions 内部写回落库
 
 # ===== 会话交互日志 =====
 # 每个会话单独维护一份日志：Workspace/session_logs/{sid}.jsonl（每行一个 JSON 对象，
@@ -87,39 +91,31 @@ def _move_assets_dir(old_path: Path, new_path: Path) -> bool:
     return True
 
 
+def _db_path() -> Path:
+    """当前会话库路径（由 _SESSIONS_FILE 推导，测试隔离只需改前者）。"""
+    return session_db.db_path_for(_SESSIONS_FILE)
+
+
 def _load_sessions() -> dict:
-    """从磁盘加载全部会话（带锁）。"""
+    """加载全部会话（兼容接口）：仅对账与测试使用，业务查询走细分接口。"""
     with _sessions_lock:
-        if not _SESSIONS_FILE.exists():
-            return {"sessions": []}
-        try:
-            data = json.loads(_SESSIONS_FILE.read_text(encoding="utf-8"))
-        except Exception as e:
-            print(f"[会话] 读取 sessions.json 失败：{e}")
-            return {"sessions": []}
-        # 迁移：为没有 assets_dir 的旧会话补建资产目录
-        changed = False
+        data = session_db.load_all(_db_path(), _SESSIONS_FILE)
+        # 迁移：为没有 assets_dir 的旧会话补建资产目录并写回
         for s in data.get("sessions", []):
             if not s.get("assets_dir"):
                 d = _unique_assets_dir(s.get("name", "未命名"))
                 d.mkdir(parents=True, exist_ok=True)
                 s["assets_dir"] = d.name
-                changed = True
-        if changed:
-            _save_sessions(data)
+                session_db.update_session(_db_path(), _SESSIONS_FILE,
+                                          s["id"], {"assets_dir": d.name})
         return data
 
 
 def _save_sessions(data: dict):
-    """原子写回会话数据（带锁）：临时文件 + fsync + 原子替换。"""
+    """整体替换会话数据（兼容接口，单事务原子完成）。"""
     with _sessions_lock:
-        _SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _SESSIONS_FILE.with_suffix(".json.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(json.dumps(data, ensure_ascii=False, indent=2))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, _SESSIONS_FILE)
+        session_db.replace_all(_db_path(), _SESSIONS_FILE,
+                               data.get("sessions", []) if isinstance(data, dict) else [])
 
 
 def _now_iso() -> str:
@@ -128,34 +124,50 @@ def _now_iso() -> str:
 
 def list_sessions() -> list:
     """返回会话摘要列表（不含消息正文），按 updated_at 倒序。"""
-    data = _load_sessions()
-    items = [
-        {"id": s["id"], "name": s.get("name", "新会话"),
-         "created_at": s.get("created_at", ""),
-         "updated_at": s.get("updated_at", ""),
-         "msg_count": len(s.get("messages", []))}
-        for s in data.get("sessions", [])
-    ]
+    items = session_db.list_summaries(_db_path(), _SESSIONS_FILE)
     # updated_at 历史上存在字符串与毫秒整数两种写法：统一转字符串排序，避免混合类型报错
     items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
     return items
 
 
+def _ensure_assets_dir(sess: dict | None) -> dict | None:
+    """旧会话缺资产目录时补建并写回（读取路径上的兼容迁移）。"""
+    if sess is not None and not sess.get("assets_dir"):
+        d = _unique_assets_dir(sess.get("name", "未命名"))
+        d.mkdir(parents=True, exist_ok=True)
+        sess["assets_dir"] = d.name
+        session_db.update_session(_db_path(), _SESSIONS_FILE,
+                                  sess["id"], {"assets_dir": d.name})
+    return sess
+
+
 def get_session(sid: str) -> dict | None:
-    data = _load_sessions()
-    for s in data.get("sessions", []):
-        if s["id"] == sid:
-            return s
-    return None
+    return _ensure_assets_dir(session_db.get_session(_db_path(), _SESSIONS_FILE, sid))
+
+
+def get_session_meta(sid: str) -> dict | None:
+    """只读会话元数据（无消息正文），供改名 / 删除 / 名称展示等场景。"""
+    return _ensure_assets_dir(
+        session_db.get_session_meta(_db_path(), _SESSIONS_FILE, sid))
+
+
+def session_exists(sid: str) -> bool:
+    """会话是否存在：主键索引命中，不读取消息。"""
+    return session_db.session_exists(_db_path(), _SESSIONS_FILE, sid)
+
+
+def get_session_assets_dir(sid: str) -> str | None:
+    """会话资产目录名：只读单列，供资产树 / 文件接口使用。"""
+    dir_name = session_db.get_assets_dir(_db_path(), _SESSIONS_FILE, sid)
+    if dir_name:
+        return dir_name
+    meta = get_session_meta(sid)
+    return (meta or {}).get("assets_dir") or None
 
 
 def get_session_ui_prefs(sid: str) -> dict | None:
     """读取会话保存的输入区配置；未保存过时返回 None。"""
-    sess = get_session(sid)
-    if not sess:
-        return None
-    prefs = sess.get("ui_prefs")
-    return prefs if isinstance(prefs, dict) else None
+    return session_db.get_ui_prefs(_db_path(), _SESSIONS_FILE, sid)
 
 
 def update_session_ui_prefs(sid: str, prefs: dict) -> bool:
@@ -165,26 +177,24 @@ def update_session_ui_prefs(sid: str, prefs: dict) -> bool:
     """
     if not isinstance(prefs, dict):
         return False
-    data = _load_sessions()
-    for s in data.get("sessions", []):
-        if s["id"] == sid:
-            s["ui_prefs"] = prefs
-            _save_sessions(data)
-            return True
-    return False
+    return session_db.set_ui_prefs(_db_path(), _SESSIONS_FILE, sid, prefs)
 
 
 EMPTY_SESSION_NAME = "空会话"
 
 
+def _insert_session_record(sess: dict) -> bool:
+    """写入 / 覆盖单个会话记录（库内单事务），供创建与导入共用。"""
+    return session_db.insert_session(_db_path(), _SESSIONS_FILE, sess)
+
+
 def create_session(name: str = "新会话", sid: str | None = None) -> dict:
     """创建会话；sid 缺省时随机生成，传入时按指定 id 补建（问答路由自动补建用）。
 
-    事务语义：资产目录与 sessions.json 记录要么同时存在，要么同时不存在。
-    目录内先放 .creating 标记，元数据写成功后才删除；进程若在中间被杀，
+    事务语义：资产目录与会话库记录要么同时存在，要么同时不存在。
+    目录内先放 .creating 标记，记录写成功后才删除；进程若在中间被杀，
     下次启动对账会把「有标记且无记录」的孤儿目录清掉。
     """
-    data = _load_sessions()
     sid = sid or uuid.uuid4().hex
     now = _now_iso()
     sess = {"id": sid, "name": name, "created_at": now, "updated_at": now, "messages": []}
@@ -203,11 +213,10 @@ def create_session(name: str = "新会话", sid: str | None = None) -> dict:
             session_ext_dir(sid)
         except Exception:
             pass
-        data.setdefault("sessions", []).append(sess)
-        _save_sessions(data)
+        _insert_session_record(sess)
         marker.unlink(missing_ok=True)
     except BaseException:
-        # 元数据未落盘：回滚刚建的资产目录，避免孤儿目录
+        # 记录未落库：回滚刚建的资产目录，避免孤儿目录
         if created:
             shutil.rmtree(assets_dir, ignore_errors=True)
         raise
@@ -215,12 +224,15 @@ def create_session(name: str = "新会话", sid: str | None = None) -> dict:
 
 
 def reconcile_creating_dirs(data: dict | None = None) -> int:
-    """清理「有 .creating 标记且 sessions.json 无记录」的孤儿资产目录。
+    """清理「有 .creating 标记且会话库无记录」的孤儿资产目录。
 
-    有记录的目录保留并删除标记（说明元数据已写成功，只是清理标记前被中断）。
+    有记录的目录保留并删除标记（说明记录已写成功，只是清理标记前被中断）。
     """
-    data = data if isinstance(data, dict) else _load_sessions()
-    known = {s.get("assets_dir") for s in data.get("sessions", [])}
+    if isinstance(data, dict):
+        known = {s.get("assets_dir") for s in data.get("sessions", [])}
+    else:
+        known = {s.get("assets_dir") for s in session_db.load_metadata(
+            _db_path(), _SESSIONS_FILE)}
     removed = 0
     try:
         entries = list(ASSETS_DIR.iterdir())
@@ -241,105 +253,85 @@ def reconcile_creating_dirs(data: dict | None = None) -> int:
 
 
 def rename_session(sid: str, name: str) -> bool:
-    data = _load_sessions()
-    for s in data.get("sessions", []):
-        if s["id"] == sid:
-            s["name"] = (name or "新会话").strip()[:60] or "新会话"
-            s["updated_at"] = _now_iso()
-            # 同步重命名资产目录
-            old_dir = s.get("assets_dir", "")
-            if old_dir:
-                old_path = ASSETS_DIR / old_dir
-                if old_path.exists():
-                    new_path = _unique_assets_dir(s["name"], current=old_dir)
-                    if new_path != old_path and not _move_assets_dir(old_path, new_path):
-                        # 迁移失败时不落盘会话名，保持会话名与资产目录一致，
-                        # 避免资产从列表中"消失"（返回 False 由前端提示重试）
-                        print(f"[会话] 重命名失败：资产目录被占用 {old_path}")
-                        return False
-                    s["assets_dir"] = new_path.name
-                else:
-                    # 目录不存在（可能被手动删除），重新创建
-                    new_path = _unique_assets_dir(s["name"])
-                    new_path.mkdir(parents=True, exist_ok=True)
-                    s["assets_dir"] = new_path.name
-            _save_sessions(data)
-            return True
-    return False
+    sess = get_session_meta(sid)
+    if sess is None:
+        return False
+    new_name = (name or "新会话").strip()[:60] or "新会话"
+    updates = {"name": new_name, "updated_at": _now_iso()}
+    # 同步重命名资产目录
+    old_dir = sess.get("assets_dir", "")
+    if old_dir:
+        old_path = ASSETS_DIR / old_dir
+        if old_path.exists():
+            new_path = _unique_assets_dir(new_name, current=old_dir)
+            if new_path != old_path and not _move_assets_dir(old_path, new_path):
+                # 迁移失败时不落库会话名，保持会话名与资产目录一致，
+                # 避免资产从列表中"消失"（返回 False 由前端提示重试）
+                print(f"[会话] 重命名失败：资产目录被占用 {old_path}")
+                return False
+            updates["assets_dir"] = new_path.name
+        else:
+            # 目录不存在（可能被手动删除），重新创建
+            new_path = _unique_assets_dir(new_name)
+            new_path.mkdir(parents=True, exist_ok=True)
+            updates["assets_dir"] = new_path.name
+    return session_db.update_session(_db_path(), _SESSIONS_FILE, sid, updates)
 
 
 def delete_session(sid: str) -> dict:
     """删除指定会话；删完后若一个会话都不剩，则自动补建一个「空会话」。
     返回 {"ok": bool, "new_session": dict|None}。"""
-    data = _load_sessions()
-    target = None
-    remaining = []
-    for s in data.get("sessions", []):
-        if s["id"] == sid:
-            target = s
-        else:
-            remaining.append(s)
-    data["sessions"] = remaining
+    target = get_session_meta(sid)
+    if target is None:
+        return {"ok": False, "new_session": None}
+    # 删除对应的资产目录
+    assets_dir_name = target.get("assets_dir", "")
+    if assets_dir_name:
+        assets_path = ASSETS_DIR / assets_dir_name
+        if assets_path.exists():
+            shutil.rmtree(assets_path, ignore_errors=True)
+    # 删除该会话单独维护的交互日志
+    delete_session_log(sid)
+    # 清理该会话的引用解析缓存与外部文件子目录（SessionFiles/<sid>/）
+    try:
+        from .uploads import drop_session_docs, drop_session_ext_dir
+        drop_session_docs(sid)
+        drop_session_ext_dir(sid)
+    except Exception:
+        pass
+    session_db.delete_session_row(_db_path(), _SESSIONS_FILE, sid)
     new_session = None
-    if target is not None:
-        # 删除对应的资产目录
-        assets_dir_name = target.get("assets_dir", "")
-        if assets_dir_name:
-            assets_path = ASSETS_DIR / assets_dir_name
-            if assets_path.exists():
-                shutil.rmtree(assets_path, ignore_errors=True)
-        # 删除该会话单独维护的交互日志
-        delete_session_log(sid)
-        # 清理该会话的引用解析缓存与外部文件子目录（SessionFiles/<sid>/）
-        try:
-            from .uploads import drop_session_docs, drop_session_ext_dir
-            drop_session_docs(sid)
-            drop_session_ext_dir(sid)
-        except Exception:
-            pass
-        if not data["sessions"]:
-            now = _now_iso()
-            ns = {"id": uuid.uuid4().hex, "name": EMPTY_SESSION_NAME,
-                  "created_at": now, "updated_at": now, "messages": []}
-            ns_dir = _unique_assets_dir(EMPTY_SESSION_NAME)
-            ns_dir.mkdir(parents=True, exist_ok=True)
-            ns["assets_dir"] = ns_dir.name
-            data["sessions"].append(ns)
-            new_session = ns
-        _save_sessions(data)
-        return {"ok": True, "new_session": ({"id": new_session["id"], "name": new_session["name"]}
-                                            if new_session else None)}
-    return {"ok": False, "new_session": None}
+    if session_db.count_sessions(_db_path(), _SESSIONS_FILE) == 0:
+        now = _now_iso()
+        ns = {"id": uuid.uuid4().hex, "name": EMPTY_SESSION_NAME,
+              "created_at": now, "updated_at": now, "messages": []}
+        ns_dir = _unique_assets_dir(EMPTY_SESSION_NAME)
+        ns_dir.mkdir(parents=True, exist_ok=True)
+        ns["assets_dir"] = ns_dir.name
+        _insert_session_record(ns)
+        new_session = ns
+    return {"ok": True, "new_session": ({"id": new_session["id"], "name": new_session["name"]}
+                                        if new_session else None)}
 
 
 def add_imported_session(session: dict) -> bool:
-    """把还原好的会话记录写入 sessions.json（导入专用）。
+    """把还原好的会话记录写入会话库（导入专用）。
 
     调用方保证：资产目录、SessionFiles/<sid>/、交互日志均已就绪，
     记录内 id / assets_dir 已替换为新值。返回是否写入成功。
     """
     with _sessions_lock:
-        data = _load_sessions()
-        data.setdefault("sessions", []).append(session)
-        _save_sessions(data)
-        return True
+        return _insert_session_record(session)
 
 
 def remove_session_record(sid: str) -> bool:
-    """仅从 sessions.json 移除指定会话记录（导入回滚 / 重启对账用）。
+    """仅移除指定会话记录（导入回滚 / 重启对账用）。
 
     与 delete_session 的区别：不做资产目录与 SessionFiles 清理，也不在
     删空时补建「空会话」——此时会话可能只写了一半，需要保留整体一致状态。
     """
     with _sessions_lock:
-        data = _load_sessions()
-        sessions_list = data.get("sessions", [])
-        remaining = [s for s in sessions_list if s.get("id") != sid]
-        if len(remaining) == len(sessions_list):
-            return False
-        data["sessions"] = remaining
-        _save_sessions(data)
-        return True
+        return session_db.delete_session_row(_db_path(), _SESSIONS_FILE, sid)
 
 
 # ---------- 会话交互日志 ----------
@@ -404,30 +396,24 @@ def append_session_messages(sid: str, messages: list) -> bool:
     """
     if not messages:
         return False
-    data = _load_sessions()
     now_ms = int(time.time() * 1000)
-    for s in data.get("sessions", []):
-        if s["id"] == sid:
-            msgs = s.setdefault("messages", [])
-            next_mid = max((m.get("mid", 0) for m in msgs), default=0)
-            for m in messages:
-                next_mid += 1
-                entry = {"mid": next_mid, "role": m["role"], "content": m.get("content", "")}
-                entry["ts"] = int(m["ts"]) if m.get("ts") else now_ms
-                if m.get("events"):
-                    entry["events"] = m["events"]
-                if m.get("attachments"):
-                    entry["attachments"] = m["attachments"]
-                if m.get("reasoning_content"):
-                    entry["reasoning_content"] = m["reasoning_content"]
-                # 本轮配置快照（检索模式/联网/深度思考）：重发与恢复历史时复用
-                if m.get("options"):
-                    entry["options"] = m["options"]
-                msgs.append(entry)
-            s["updated_at"] = _now_iso()
-            _save_sessions(data)
-            return True
-    return False
+    entries = []
+    for m in messages:
+        entry = {"role": m["role"], "content": m.get("content", "")}
+        entry["ts"] = int(m["ts"]) if m.get("ts") else now_ms
+        if m.get("events"):
+            entry["events"] = m["events"]
+        if m.get("attachments"):
+            entry["attachments"] = m["attachments"]
+        if m.get("reasoning_content"):
+            entry["reasoning_content"] = m["reasoning_content"]
+        # 本轮配置快照（检索模式/联网/深度思考）：重发与恢复历史时复用
+        if m.get("options"):
+            entry["options"] = m["options"]
+        entries.append(entry)
+    # 只追加新增消息行（mid 由库内按会话自增），历史消息不重写
+    return session_db.append_messages(_db_path(), _SESSIONS_FILE, sid,
+                                      entries, _now_iso())
 
 
 def is_session_ext_key_referenced(sid: str, key: str) -> bool:
@@ -439,16 +425,7 @@ def is_session_ext_key_referenced(sid: str, key: str) -> bool:
     """
     if not sid or not key:
         return False
-    data = _load_sessions()
-    for s in data.get("sessions", []):
-        if s.get("id") != sid:
-            continue
-        for m in s.get("messages", []):
-            for a in (m.get("attachments") or []):
-                if isinstance(a, dict) and a.get("key") == key:
-                    return True
-        return False
-    return False
+    return session_db.has_ref(_db_path(), _SESSIONS_FILE, sid, "attach", key)
 
 
 def mark_missing_session_media(sess: dict) -> None:
@@ -496,49 +473,15 @@ def mark_missing_session_media(sess: dict) -> None:
                         it["missing"] = True
 
 
-def _message_temp_media_keys(m: dict) -> set:
-    """消息事件里所有 storage=temp 的生成结果路径。"""
-    keys = set()
-    for ev in (m.get("events") or []):
-        if not isinstance(ev, dict):
-            continue
-        meta = ev.get("metadata")
-        if not isinstance(meta, dict):
-            continue
-        for field in ("images", "videos", "audios"):
-            for item in (meta.get(field) or []):
-                if (isinstance(item, dict) and item.get("path")
-                        and item.get("storage") == "temp"):
-                    keys.add(str(item["path"]))
-    return keys
-
-
-def _message_references_key(m: dict, key: str) -> bool:
-    """消息是否仍引用某个 SessionFiles key（附件 / 临时结果 / 输出 / 正文）。"""
-    for a in (m.get("attachments") or []):
-        if isinstance(a, dict) and a.get("key") == key:
-            return True
-    if key in _message_temp_media_keys(m):
-        return True
-    for ev in (m.get("events") or []):
-        if isinstance(ev, dict) and key in unquote(str(ev.get("output") or "")):
-            return True
-    return key in unquote(str(m.get("content") or ""))
-
-
 def is_temp_media_key_referenced(sid: str, key: str) -> bool:
     """该临时媒体 key 是否仍被会话中任一持久化消息引用。"""
     if not sid or not key:
         return False
-    data = _load_sessions()
-    for s in data.get("sessions", []):
-        if s.get("id") != sid:
-            continue
-        for m in s.get("messages", []):
-            if _message_references_key(m, key):
-                return True
-        return False
-    return False
+    if session_db.has_ref(_db_path(), _SESSIONS_FILE, sid, "temp", key):
+        return True
+    if session_db.has_ref(_db_path(), _SESSIONS_FILE, sid, "attach", key):
+        return True
+    return session_db.mentions_text(_db_path(), _SESSIONS_FILE, sid, key)
 
 
 def remove_messages_referencing_temp_keys(sid: str, keys) -> int:
@@ -552,24 +495,9 @@ def remove_messages_referencing_temp_keys(sid: str, keys) -> int:
     if not sid or not key_set:
         return 0
     with _sessions_lock:
-        data = _load_sessions()
-        removed = 0
-        for s in data.get("sessions", []):
-            if s.get("id") != sid:
-                continue
-            kept = []
-            for m in s.get("messages", []):
-                if (m.get("role") == "assistant"
-                        and (_message_temp_media_keys(m) & key_set)):
-                    removed += 1
-                    continue
-                kept.append(m)
-            if removed:
-                s["messages"] = kept
-                s["updated_at"] = _now_iso()
-                _save_sessions(data)
-            break
-        return removed
+        return session_db.delete_messages_by_ref(
+            _db_path(), _SESSIONS_FILE, sid, "temp", key_set,
+            role="assistant", updated_at=_now_iso())
 
 
 def generate_session_name(user_text: str, ai_text: str) -> str:
@@ -609,11 +537,12 @@ def _persist_session_messages(session_id, query, answer_text, events=None, attac
         return
     if not answer_text and not allow_empty_answer:
         return
-    sess = get_session(session_id)
+    if not session_exists(session_id):
+        return
     # 以「是否已有完整回答」判断首轮：被停止的轮次只落了用户消息，
     # 不能因此跳过首次自动命名，否则该会话会长期停留在「新会话」。
-    was_first_answer = (sess is not None) and not any(
-        m.get("role") == "assistant" for m in sess.get("messages", []))
+    was_first_answer = not session_db.has_role(
+        _db_path(), _SESSIONS_FILE, session_id, "assistant")
     now_ms = int(time.time() * 1000)
     user_msg = {"role": "user", "content": query,
                 "ts": int(user_ts) if user_ts else now_ms}

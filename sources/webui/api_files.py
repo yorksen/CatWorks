@@ -268,7 +268,7 @@ class FilesApiMixin:
         | /api/session_ext_file/unlink"""
         if path == "/api/session_ext_file/unlink":
             # 输入框外部附件点 x：仅当无任何已发送历史消息引用该 key 时删盘，
-            # 保证历史气泡双击回读不受影响（引用计数＝sessions.json 消息附件）。
+            # 保证历史气泡双击回读不受影响（引用计数＝会话库中消息附件的引用索引）。
             # 被引用/文件缺失都返回 deleted:false，前端无需区分，静默处理即可。
             try:
                 data = json.loads(body.decode("utf-8"))

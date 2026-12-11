@@ -400,7 +400,7 @@ def test_reconcile_cleans_crashed_import(webapp, e2e_ws):
     (ghost_dir / session_transfer.IMPORT_MARKER).write_text(
         json.dumps({"sid": ghost_sid, "assets_dir": "ghostdir"}), encoding="utf-8")
     (ghost_dir / "partial.txt").write_text("half", encoding="utf-8")
-    # 半截会话记录已写入 sessions.json
+    # 半截会话记录已写入会话库
     sessions.add_imported_session({"id": ghost_sid, "name": "幽灵", "messages": [],
                                    "assets_dir": "ghostdir"})
     assert sessions.get_session(ghost_sid) is not None
@@ -412,7 +412,7 @@ def test_reconcile_cleans_crashed_import(webapp, e2e_ws):
 
 
 def test_reconcile_cleans_marker_without_record(webapp, e2e_ws):
-    """[ST-I14 分支] .importing 标记存在但 sessions.json 无记录 → 仅清目录。"""
+    """[ST-I14 分支] .importing 标记存在但会话库无记录 → 仅清目录。"""
     e2e_ws.assets.mkdir(parents=True, exist_ok=True)
     orphan = e2e_ws.assets / "orphandir"
     orphan.mkdir()

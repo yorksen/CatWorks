@@ -281,6 +281,8 @@ async function newSession() {
       document.getElementById('docView').hidden = true;
       document.getElementById('qaView').hidden = false;
       if (currentSessionId) sessionHistories.set(currentSessionId, chatHistory);
+      // 新建也属于切换：先记住旧会话的滚动位置，新会话无记录、直接回顶部
+      _saveSessionScroll(currentSessionId);
       currentSessionId = j.session.id;
       sessionHistories.set(currentSessionId, []);
       saveLastSession();      // 新会话成为当前会话，同步记住
@@ -301,9 +303,84 @@ document.getElementById('btnNewSession').addEventListener('click', newSession);
 // 避免过期会话的内容覆盖当前窗口，也避免继续为已切走的会话做无用渲染
 let _sessionRenderToken = 0;
 
+// 会话切出前聊天窗口的位置，切回时还原。
+// 只存 scrollTop 不够：content-visibility 会把视口外消息按预估高度占位，
+// 切换后 DOM 重建，同一像素偏移对应的消息可能完全不同；因此额外记录视口
+// 顶端那条消息的 mid 与其被卷起的距离，切回时把这条消息放回顶端。
+const sessionScrollPos = new Map();   // sid -> {top} | {top, mid, delta} | {atBottom}
+
+function _saveSessionScroll(sid) {
+  if (!sid || chatRenderHost) return;
+  const list = document.getElementById('chatList');
+  if (!list) return;
+  const top = list.scrollTop;
+  if (top + list.clientHeight >= list.scrollHeight - 4) {
+    sessionScrollPos.set(sid, {atBottom: true, top});
+    return;
+  }
+  // 用视口矩形判断（offsetTop 相对 offsetParent，和 scrollTop 不在同一坐标系，
+  // 直接比较会选错锚点）；消息按布局顺序单调，二分找出跨过列表顶端的第一条
+  const nodes = list.querySelectorAll('.msg[data-msg-id]');
+  const listTop = list.getBoundingClientRect().top;
+  let lo = 0, hi = nodes.length - 1, anchor = null;
+  let anchorTop = 0;
+  while (lo <= hi) {
+    const idx = (lo + hi) >> 1;
+    const rect = nodes[idx].getBoundingClientRect();
+    if (rect.bottom > listTop) { anchor = nodes[idx]; anchorTop = rect.top; hi = idx - 1; }
+    else lo = idx + 1;
+  }
+  if (!anchor) {
+    sessionScrollPos.set(sid, {top});
+    return;
+  }
+  sessionScrollPos.set(sid, {
+    top,
+    mid: anchor.dataset.msgId,
+    // 锚点顶端被卷到列表顶端之上的距离（像素）
+    delta: Math.max(0, Math.round(listTop - anchorTop)),
+  });
+}
+
+// 还原切出前的位置；该会话没有记录时返回 false，由调用方滚到底部
+function _restoreSessionScroll(list, sid) {
+  const pos = sessionScrollPos.get(sid);
+  if (!pos) return false;
+  if (pos.atBottom) {
+    scrollToBottom(list, true);
+    // 与首次打开一致：下一帧按真实高度校正到最底部
+    requestAnimationFrame(() => {
+      if (list.isConnected) list.scrollTop = list.scrollHeight;
+    });
+    return true;
+  }
+  const apply = () => {
+    if (!list.isConnected) return;
+    const el = (pos.mid !== undefined && typeof CSS !== 'undefined' && CSS.escape)
+      ? list.querySelector(`.msg[data-msg-id="${CSS.escape(String(pos.mid))}"]`)
+      : null;
+    if (el) {
+      // 把锚点顶端放回列表顶端之上 delta 像素：新位置差 = 当前差 + delta，
+      // 滚动量取其相反数（先前写成减 delta，导致每次切回都向下漂移）
+      const listRect = list.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      list.scrollTop += (elRect.top - listRect.top) + (pos.delta || 0);
+    } else if (typeof pos.top === 'number') {
+      list.scrollTop = pos.top;
+    }
+  };
+  apply();
+  requestAnimationFrame(apply);
+  // 还原到非底部位置：不要因为新回答的流式事件被强行拉回底部
+  userAtBottom = false;
+  return true;
+}
+
 // 打开（切换）会话：加载历史消息并渲染；切换不中断其他会话正在进行的回答
 async function openSession(sid) {
   if (currentSessionId === sid) return;
+  // 记下当前会话切出前的滚动位置，切回时还原
+  _saveSessionScroll(currentSessionId);
   const renderToken = ++_sessionRenderToken;
   // 切换会话立即停止朗读（聊天与文档共用同一条播放链路）
   if (window.ttsStopAll) window.ttsStopAll();
@@ -397,15 +474,18 @@ async function openSession(sid) {
       if (chatRenderHost === host) chatRenderHost = null;
     }
     if (aborted || renderToken !== _sessionRenderToken || currentSessionId !== sid) return;
-    // 一次性挂载：布局/绘制只在此处发生一次，随后统一滚到底部
+    // 一次性挂载：布局/绘制只在此处发生一次
     const list = document.getElementById('chatList');
     while (host.firstChild) list.appendChild(host.firstChild);
-    scrollToBottom(list, true);
-    // content-visibility 先用预估高度占位，末尾消息真实高度替换预估后会改变
-    // 总高度；下一帧再校正一次，保证长会话打开后仍停在最后一条消息
-    requestAnimationFrame(() => {
-      if (list.isConnected) list.scrollTop = list.scrollHeight;
-    });
+    // 切回该会话时还原它切出前的滚动位置；首次打开仍滚到底部
+    if (!_restoreSessionScroll(list, sid)) {
+      scrollToBottom(list, true);
+      // content-visibility 先用预估高度占位，末尾消息真实高度替换预估后会改变
+      // 总高度；下一帧再校正一次，保证长会话打开后仍停在最后一条消息
+      requestAnimationFrame(() => {
+        if (list.isConnected) list.scrollTop = list.scrollHeight;
+      });
+    }
     renderSessions();
     updateAskBtn();  // 按钮状态跟随新会话（回答中显示「停止」）
     loadAssetsTree();
@@ -588,6 +668,7 @@ async function _deleteSessionRequest(sid) {
     inflight.delete(sid);
   }
   sessionHistories.delete(sid);
+  sessionScrollPos.delete(sid);
   _sessSelected.delete(sid);
   return j;
 }
@@ -641,7 +722,7 @@ async function doDeleteSession(sid) {
   } catch (e) { showToast('删除失败', 'error'); }
 }
 
-// 批量删除选中的会话：逐个请求（后端 sessions.json 有锁，串行最稳妥）
+// 批量删除选中的会话：逐个请求（后端会话库写事务串行，串行最稳妥）
 async function deleteSelectedSessions() {
   const ids = sessions.filter(s => _sessSelected.has(s.id)).map(s => s.id);
   if (!ids.length) return;

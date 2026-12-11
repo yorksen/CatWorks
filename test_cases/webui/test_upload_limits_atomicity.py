@@ -371,7 +371,8 @@ def test_create_session_rollback_on_enospc(sess_env, monkeypatch):
     def boom(data):
         raise _enospc()
 
-    monkeypatch.setattr(sess_env, "_save_sessions", boom)
+    # 会话记录写入是库内的单条写事务，模拟落库失败（如磁盘写满）
+    monkeypatch.setattr(sess_env, "_insert_session_record", boom)
     with pytest.raises(OSError):
         sess_env.create_session("回滚测试")
     assert not list(sess_env.ASSETS_DIR.glob("回滚测试*"))

@@ -103,7 +103,7 @@ def cleanup_stale_artifacts(min_age=_STALE_MIN_AGE):
     except Exception:
         pass
 
-    # 会话创建事务：清理「有 .creating 标记且无 sessions.json 记录」的孤儿目录
+    # 会话创建事务：清理「有 .creating 标记且会话库无记录」的孤儿目录
     try:
         from .sessions import reconcile_creating_dirs
         removed += reconcile_creating_dirs()

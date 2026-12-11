@@ -44,8 +44,9 @@ def _queue_root(sid):
 
 
 def _get_session(sid):
-    from .sessions import get_session
-    return get_session(sid)
+    """会话存在性判断（主键命中，不读取消息；调用方只做真值判断）。"""
+    from .sessions import session_exists
+    return session_exists(sid)
 
 
 def _ext_key_re():

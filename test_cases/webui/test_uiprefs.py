@@ -9,6 +9,7 @@
 """
 
 import json
+import sqlite3
 
 import pytest
 
@@ -82,12 +83,12 @@ def test_partial_update_keeps_other_fields(store):
 
 
 def test_prefs_persisted_in_sessions_json(store):
-    """配置落在 sessions.json 对应会话的 ui_prefs 字段，而非全局文件。"""
+    """配置落在会话库对应会话的 ui_prefs 字段，而非全局文件。"""
     uiprefs.save_session_prefs("s1", {"mode": "hybrid"})
-    data = json.loads((store / "sessions.json").read_text(encoding="utf-8"))
-    by_id = {s["id"]: s for s in data["sessions"]}
-    assert by_id["s1"]["ui_prefs"]["mode"] == "hybrid"
-    assert "ui_prefs" not in by_id["s2"]
+    with sqlite3.connect(str(store / "sessions.db")) as conn:
+        rows = dict(conn.execute("SELECT id, ui_prefs FROM sessions").fetchall())
+    assert json.loads(rows["s1"])["mode"] == "hybrid"
+    assert rows["s2"] is None
 
 
 # ---- 校验与扩展 ----
