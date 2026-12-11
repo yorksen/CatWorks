@@ -1233,6 +1233,19 @@ function imageUrlOf(it, sid) {
     rel.split('/').map(encodeURIComponent).join('/'), ver);
 }
 
+// 媒体加载失败兜底：文件在会话打开后被删除、被占用或后端遗漏标记时，把整张
+// 卡片降级为一行文字提示，避免留下空白图片位或始终黑屏的播放器。
+// 保留 data-temp-key，删除气泡时仍能清理对应临时文件。
+function _degradeMediaCard(card, rel, kind) {
+  if (!card || !card.parentNode) return;
+  const placeholder = document.createElement('div');
+  placeholder.className = 'msg-media-missing';
+  const name = String(rel || '').split('/').pop() || kind || '媒体';
+  placeholder.textContent = name + '（加载失败，文件可能已不存在）';
+  if (card.dataset && card.dataset.tempKey) placeholder.dataset.tempKey = card.dataset.tempKey;
+  card.replaceWith(placeholder);
+}
+
 // 生成图片卡片：缩略图点击交给全局图片预览面板，卡片右下角提供下载；
 // 临时结果附「临时」角标并携带 data-temp-key，供删除气泡时清理临时文件
 function renderImageCards(meta, sid) {
@@ -1273,6 +1286,9 @@ function renderImageCards(meta, sid) {
         }
       });
     }
+    const thumb = card.querySelector('img');
+    if (thumb) thumb.addEventListener('error',
+      () => _degradeMediaCard(card, rel, '图片'), {once: true});
     wrap.appendChild(card);
   });
   return wrap.childElementCount ? wrap : null;
@@ -1403,6 +1419,9 @@ function renderVideoCards(meta, sid, lazy) {
           ' src="' + escapeHtml(src) + '"></video>' +
         (specs.length ? '<div class="mvc-specs">' + escapeHtml(specs.join(' · ')) + '</div>' : '');
       if (lazy) _watchLazyVideo(card.querySelector('video'));
+      const video = card.querySelector('video');
+      if (video) video.addEventListener('error',
+        () => _degradeMediaCard(card, rel, '视频'), {once: true});
       const dlBtn = card.querySelector('.mvc-dl');
       if (dlBtn) {
         dlBtn.addEventListener('click', () => window.downloadMediaUrl(src, name));
@@ -1422,6 +1441,15 @@ function renderAudioCards(meta, sid) {
   wrap.className = 'msg-audios';
   auds.forEach(it => {
     const rel = (it && it.path) || '';
+    if (!rel) return;
+    // 与图片 / 视频一致：后端标记已缺失的音频只显示一行占位，不发起 404 请求
+    if (it.missing) {
+      const missing = document.createElement('div');
+      missing.className = 'msg-media-missing';
+      missing.textContent = (rel.split('/').pop() || '音频') + '（文件已不存在）';
+      wrap.appendChild(missing);
+      return;
+    }
     const src = mediaUrlOf(it, sid);
     if (!src) return;
     const isTemp = it.storage === 'temp';
@@ -1449,6 +1477,9 @@ function renderAudioCards(meta, sid) {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); window.downloadMediaUrl(src, name); }
       });
     }
+    const audio = card.querySelector('audio');
+    if (audio) audio.addEventListener('error',
+      () => _degradeMediaCard(card, rel, '音频'), {once: true});
     wrap.appendChild(card);
   });
   return wrap.childElementCount ? wrap : null;
@@ -1764,6 +1795,81 @@ function _renderPatchFileDetails(label, full) {
 
 
 // 把一个流式事件应用到问答记录的渲染节点上（实时流式与切回会话时的重放共用）
+// ===== 首屏之后的 markdown 装饰 =====
+// 历史重放阶段每个事件都会触发装饰（图片兜底 / mermaid / 代码高亮），整段回答
+// 被反复扫描会阻塞首屏。重放期改为入队，挂载完成后用空闲帧分片装饰；
+// 正常流式回答仍即时装饰（highlight 有 data-hljs-done 幂等保护）。
+const _decorateQueue = new Set();
+let _decorateScheduled = false;
+
+function _decorateMarkdownDeferred(root) {
+  if (!root) return;
+  _decorateQueue.add(root);
+  _scheduleDecorate();
+}
+
+function _scheduleDecorate() {
+  if (_decorateScheduled) return;
+  _decorateScheduled = true;
+  const run = (deadline) => {
+    const started = performance.now();
+    while (_decorateQueue.size) {
+      // 每个空闲帧只做少量工作，避免装饰本身变成新的长任务
+      if (deadline && !deadline.didTimeout && deadline.timeRemaining() < 4) break;
+      if (!deadline && performance.now() - started > 8) break;
+      const root = _decorateQueue.values().next().value;
+      _decorateQueue.delete(root);
+      if (root && root.isConnected && typeof _decorateMarkdown === 'function') {
+        _decorateMarkdown(root);
+      }
+    }
+    _decorateScheduled = false;
+    if (_decorateQueue.size) _scheduleDecorate();
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(run, {timeout: 400});
+  else setTimeout(() => run(null), 60);
+}
+
+// ===== 会话切换耗时埋点（回归用）=====
+// 记录最近 20 次切换的分段耗时（请求 / 构建 / 挂载）与期间的长任务，
+// 控制台执行 window.__sessionPerf 即可查看；不参与任何渲染逻辑。
+const SESSION_PERF_MAX = 20;
+window.__sessionPerf = window.__sessionPerf || [];
+const _longTasks = [];
+if (typeof PerformanceObserver === 'function') {
+  try {
+    new PerformanceObserver((list) => {
+      list.getEntries().forEach((e) => {
+        _longTasks.push({start: e.startTime, dur: e.duration});
+        if (_longTasks.length > 200) _longTasks.splice(0, _longTasks.length - 200);
+      });
+    }).observe({entryTypes: ['longtask']});
+  } catch (e) { /* 不支持 longtask 的环境忽略 */ }
+}
+
+function recordSessionSwitchPerf(sid, parts) {
+  const now = performance.now();
+  const start = parts.start || now;
+  const fetched = parts.fetched || start;
+  const built = parts.built || now;
+  const tasks = _longTasks.filter((t) => t.start + t.dur >= start && t.start <= now);
+  const rec = {
+    sid,
+    messages: parts.messages || 0,
+    fetchMs: Math.round(fetched - start),
+    renderMs: Math.round(built - fetched),
+    mountMs: Math.round(now - built),
+    totalMs: Math.round(now - start),
+    longTasks: tasks.length,
+    longTaskMs: Math.round(tasks.reduce((sum, t) => sum + t.dur, 0)),
+    at: new Date().toISOString(),
+  };
+  window.__sessionPerf.push(rec);
+  if (window.__sessionPerf.length > SESSION_PERF_MAX) window.__sessionPerf.shift();
+  if (window.console && console.debug) console.debug('[perf] 会话切换', rec);
+  return rec;
+}
+
 function applyStreamEvent(rec, ev) {
   const list = document.getElementById('chatList');
   // 仅当该记录属于当前显示的会话时才跟随滚动；历史重放与离屏批量构建阶段
@@ -1917,7 +2023,9 @@ function applyStreamEvent(rec, ev) {
       rec.curBlock.classList.add('msg-answer', 'cursor');
       rec.ansRaw = rec.curBlock.textContent;
       rec.curBlock.innerHTML = renderMarkdown(rec.ansRaw);
-      _decorateMarkdown(rec.curBlock);
+      // 历史重放：装饰推迟到首屏之后分片执行；实时回答仍立即装饰
+      if (rec.replaying) _decorateMarkdownDeferred(rec.curBlock);
+      else _decorateMarkdown(rec.curBlock);
       rec.finalAnswer = true;
       scroll();
       break;
