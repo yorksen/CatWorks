@@ -11,16 +11,13 @@ from sources.kb import build_index_db
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
 
-from .sessions import ASSETS_DIR, get_session
+from .sessions import ASSETS_DIR, get_session_assets_dir
 
 # ============================== 文件资产目录 ==============================
 
 def _assets_root(sid: str) -> Path | None:
     """返回会话的资产目录根路径，不存在则返回 None。"""
-    sess = get_session(sid)
-    if not sess:
-        return None
-    dir_name = sess.get("assets_dir", "")
+    dir_name = get_session_assets_dir(sid)
     if not dir_name:
         return None
     root = ASSETS_DIR / dir_name

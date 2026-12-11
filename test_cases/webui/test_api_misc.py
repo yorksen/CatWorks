@@ -369,8 +369,7 @@ def _setup_open_dir(monkeypatch, tmp_path, platform):
     """mock 会话存在性与会话临时目录，返回（临时目录, subprocess 调用记录）。"""
     temp = tmp_path / "SessionFiles" / "s1"
     temp.mkdir(parents=True)
-    monkeypatch.setattr(mod, "get_session",
-                        lambda sid: {"id": sid} if sid == "s1" else None)
+    monkeypatch.setattr(mod, "session_exists", lambda sid: sid == "s1")
     monkeypatch.setattr(mod, "session_temp_root",
                         lambda sid: (temp, None) if sid == "s1" else (None, "错误：不可用"))
     monkeypatch.setattr(_sys_mod, "platform", platform)

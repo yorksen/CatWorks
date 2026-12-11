@@ -26,7 +26,7 @@ from .execution_lock import release as _release_exec, try_acquire as _try_acquir
 from .multipart import parse_multipart
 from .sessions import (
     _persist_session_messages, append_session_log, append_session_messages,
-    create_session, get_session, get_session_ui_prefs,
+    create_session, get_session_ui_prefs, session_exists,
 )
 from .uiprefs import load_session_prefs
 from .uploads import (
@@ -583,7 +583,7 @@ class AskApiMixin:
             deep_think = data.get("deep_think", "off")
             session_id = (data.get("session_id") or "").strip() or None
             # 会话不存在时自动补建，保证资产目录与消息容器可用
-            if session_id and not get_session(session_id):
+            if session_id and not session_exists(session_id):
                 create_session(sid=session_id)
             # mode 省略时取该会话自己保存的检索模式，非法值回退 auto
             if mode is None and session_id:
@@ -644,7 +644,7 @@ class AskApiMixin:
             except (TypeError, ValueError):
                 _user_ts = 0
             # 会话不存在时自动补建，保证资产目录与消息容器可用
-            if session_id and not get_session(session_id):
+            if session_id and not session_exists(session_id):
                 create_session(sid=session_id)
             # mode 省略时取该会话自己保存的检索模式，非法值回退 auto
             if mode is None and session_id:

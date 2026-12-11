@@ -5,7 +5,8 @@
 - 快速连续切换会话时过期渲染/请求被丢弃；
 - 历史视频卡片懒加载、已缺失媒体只显示占位；
 - 会话详情接口为不存在的媒体补充 missing 标记；
-- 消息节点启用 content-visibility 渲染隔离。
+- 消息节点启用 content-visibility 渲染隔离；
+- 切出/切回会话时还原聊天窗口的滚动位置。
 """
 
 import re
@@ -33,6 +34,29 @@ def test_open_session_builds_offscreen_then_mounts_once():
     # 构建过程分片让出主线程，且每片前校验令牌，避免卡死与过期覆盖
     assert "await new Promise(resolve => setTimeout(resolve, 0))" in js
     assert js.count("renderToken !== _sessionRenderToken") >= 2
+
+
+def test_session_switch_restores_previous_scroll_position():
+    """切出会话记住窗口位置，切回时按「视口顶端消息 + 偏移」原位还原。"""
+    js = _static("sessions.js")
+    assert "const sessionScrollPos = new Map();" in js
+    # 切出前记录当前会话位置：openSession 与 newSession 两条切换路径都要记
+    assert js.count("_saveSessionScroll(currentSessionId);") >= 2
+    # 切回时优先还原，首次打开（无记录）仍滚到底部
+    assert "if (!_restoreSessionScroll(list, sid)) {" in js
+    # 锚点用消息 mid + 卷起偏移，避免 content-visibility 预估高度导致错位
+    assert "mid: anchor.dataset.msgId" in js
+    # 锚点判定与偏移都用视口矩形：offsetTop 与 scrollTop 不在同一坐标系，
+    # 混用会选错锚点并导致每次切回向下漂移
+    assert "listTop - anchorTop" in js
+    assert "list.scrollTop += (elRect.top - listRect.top) + (pos.delta || 0);" in js
+    assert "requestAnimationFrame(apply)" in js
+    # 非底部还原后不被该会话的流式回答拉回底部
+    assert "userAtBottom = false;" in js
+    # 切出时在底部则切回仍在最新消息
+    assert "sessionScrollPos.set(sid, {atBottom: true, top})" in js
+    # 删除会话清理其位置记录
+    assert "sessionScrollPos.delete(sid)" in js
 
 
 def test_replay_skips_scroll_and_layout_reads():

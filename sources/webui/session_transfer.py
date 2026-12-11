@@ -5,7 +5,7 @@
   打包成 zip；采用「异步任务注册中心 + 后台线程 + 前端轮询进度」模式，与
   api_assets 的资产下载保持一致；逐文件流式写 zip，避免大文件全量读入内存。
 - 导入：校验 zip 是否为合法会话包 → 解压到暂存目录 → 以新 sid 还原会话骨架、
-  资产、临时附件与日志 → 原子写入 sessions.json；支持取消与失败回滚。
+  资产、临时附件与日志 → 写入 SQLite 会话库；支持取消与失败回滚。
 - 可靠性：所有暂存放在 Workspace/.staging 下（同卷 os.replace 原子提交）；
   导入骨架带 .importing 标记，进程重启后由 reconcile_import_markers 清理。
 
@@ -578,7 +578,7 @@ def _rollback_import(new_sid: str, assets_dir: str, added: bool):
 
 
 def _run_import(task_id: str, meta: dict, zip_path: Path, staging: Path):
-    """后台线程：解压 → 还原骨架/资产/临时附件/日志 → 写入 sessions.json。"""
+    """后台线程：解压 → 还原骨架/资产/临时附件/日志 → 写入会话库。"""
     task = IMPORT_TASKS.get(task_id)
     if task is None:
         return
@@ -659,9 +659,9 @@ def _run_import(task_id: str, meta: dict, zip_path: Path, staging: Path):
 def reconcile_import_markers() -> int:
     """清理进程重启后遗留的 `.importing` 导入骨架。
 
-    - 标记里的 sid 已在 sessions.json：说明元数据已写、文件未还原完，
+    - 标记里的 sid 已在会话库：说明元数据已写、文件未还原完，
       删除该会话记录、资产目录、SessionFiles 与日志；
-    - sid 不在 sessions.json：直接删除骨架目录即可。
+    - sid 不在会话库：直接删除骨架目录即可。
     """
     assets_root = sessions_mod.ASSETS_DIR
     if not assets_root.is_dir():
@@ -683,7 +683,7 @@ def reconcile_import_markers() -> int:
             sid = str(info.get("sid") or "")
         except Exception:
             sid = ""
-        if sid and sessions_mod.get_session(sid) is not None:
+        if sid and sessions_mod.session_exists(sid):
             try:
                 sessions_mod.remove_session_record(sid)
             except Exception:

@@ -2,7 +2,7 @@
 
 覆盖 spec：《问答与流式输出.md》《会话管理.md》。
 
-链路：POST /api/sessions 创建会话（真实 sessions.json + 资产目录落盘）
+链路：POST /api/sessions 创建会话（真实会话库 + 资产目录落盘）
 → POST /api/ask/stream（真实路由分发、SSE 编码、会话日志 JSONL、消息持久化、
    首条自动命名与资产目录联动；仅 mock react_agent.stream_query 为确定性事件序列）
 → 断言 SSE 事件顺序、session_logs/<sid>.jsonl 严格按
@@ -71,7 +71,7 @@ def test_流式问答全链路(e2e_ws, helpers, agent_stub):
         "thinking_token", "tool_call", "tool_result", "finalize_answer", "done"]
 
     # 5) 首条问答触发自动命名（假 LLM 固定返回「智能标题」，后台线程执行），资产目录同步更名
-    # 以会话名落库为准：rename_session 先改目录后写 sessions.json，只看目录会读到旧名
+    # 以会话名落库为准：rename_session 先改目录后写会话库，只看目录会读到旧名
     assert helpers.wait_until(
         lambda: helpers.get_json(f"/api/sessions/{sid}").json["session"]["name"] == "智能标题")
     assert not assets_dir.exists()
