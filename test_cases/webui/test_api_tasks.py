@@ -114,6 +114,80 @@ def _post_answer(run_id, payload):
     return h
 
 
+def _finished_board(sid, run_id="runf", status=bd.RUN_COMPLETED_WITH_ERRORS):
+    """一块已结束、存在失败项的运行（任务列表保留供用户查看/清理）。"""
+    b = bd.create_board(run_id, sid, "请求", _tasks())
+    b["tasks"][0]["status"] = bd.STATUS_COMPLETED
+    b["tasks"][0]["result"] = "已完成"
+    b["tasks"][1]["status"] = bd.STATUS_FAILED
+    b["tasks"][1]["error"] = "失败"
+    b["status"] = status
+    return b
+
+
+def test_delete_finished_task_and_clear_list(tmp_path, monkeypatch):
+    """手动删除终态任务：逐条移除，删完返回 null 让前端清空并隐藏浮框。"""
+    monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
+    bd.save_board(_finished_board("sid1"), "sid1")
+
+    h = _Handler("/api/tasks/active/tasks/s1?session_id=sid1")
+    assert h._route_delete_tasks("/api/tasks/active/tasks/s1") is True
+    obj, status = h.responses[-1]
+    assert status == 200 and obj["ok"]
+    assert [t["step_id"] for t in obj["task_run"]["tasks"]] == ["s2"]
+
+    h = _Handler("/api/tasks/active?session_id=sid1")
+    h._route_get_tasks("/api/tasks/active")
+    assert [t["step_id"] for t in h.responses[-1][0]["task_run"]["tasks"]] == ["s2"]
+
+    # 删除最后一条：任务列表清空，active 返回 None（前端据此隐藏浮框）
+    h = _Handler("/api/tasks/active/tasks/s2?session_id=sid1")
+    h._route_delete_tasks("/api/tasks/active/tasks/s2")
+    assert h.responses[-1][0]["task_run"] is None
+    h = _Handler("/api/tasks/active?session_id=sid1")
+    h._route_get_tasks("/api/tasks/active")
+    assert h.responses[-1] == ({"ok": True, "task_run": None}, 200)
+
+    # 落盘：dismissed 标记持久化，重启后不会复活
+    saved = bd.load_board("sid1", "runf")
+    assert all(t.get("dismissed") for t in saved["tasks"])
+
+
+def test_delete_rejects_pending_task_and_active_run(tmp_path, monkeypatch):
+    """执行中/待执行任务不可删除；运行仍在进行时整体拒绝删除。"""
+    monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
+    b = _finished_board("sid1", status=bd.RUN_STOPPED)
+    b["tasks"][1]["status"] = bd.STATUS_PENDING
+    b["tasks"][1]["error"] = ""
+    bd.save_board(b, "sid1")
+    h = _Handler("/api/tasks/active/tasks/s2?session_id=sid1")
+    h._route_delete_tasks("/api/tasks/active/tasks/s2")
+    assert h.responses[-1][1] == 409
+
+    # 运行仍进行中：即使已有终态任务也不允许删除（避免与执行中的白板写入冲突）
+    running = bd.create_board("runr", "sid1", "请求", _tasks())
+    running["tasks"][0]["status"] = bd.STATUS_COMPLETED
+    running["tasks"][0]["result"] = "已完成"
+    running["tasks"][1]["status"] = bd.STATUS_IN_PROGRESS
+    running["current_step_id"] = "s2"
+    bd.save_board(running, "sid1")
+    h = _Handler("/api/tasks/active/tasks/s1?session_id=sid1")
+    h._route_delete_tasks("/api/tasks/active/tasks/s1")
+    assert h.responses[-1][1] == 409
+    assert h.responses[-1][0]["error"] == "任务正在执行，暂不能删除"
+
+
+def test_delete_unknown_task_and_bad_sid(tmp_path, monkeypatch):
+    monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
+    bd.save_board(_finished_board("sid1"), "sid1")
+    h = _Handler("/api/tasks/active/tasks/nope?session_id=sid1")
+    h._route_delete_tasks("/api/tasks/active/tasks/nope")
+    assert h.responses[-1][1] == 404
+    h = _Handler("/api/tasks/active/tasks/s1?session_id=../x")
+    h._route_delete_tasks("/api/tasks/active/tasks/s1")
+    assert h.responses[-1][1] == 400
+
+
 def test_answer_missing_run_returns_404(tmp_path, monkeypatch):
     monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
     h = _post_answer("nope", {"session_id": "sid1", "option_id": "yes"})

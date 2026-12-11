@@ -224,6 +224,38 @@ def all_tasks_succeeded(board: dict) -> bool:
     return bool(tasks) and all(t.get("status") == STATUS_COMPLETED for t in tasks)
 
 
+# 用户手动清理任务列表时允许移除的任务状态：已终态且不会再被调度。
+# 执行中/待执行任务禁止删除，避免与运行中的推进逻辑冲突。
+DISMISSIBLE_STATUSES = (STATUS_COMPLETED, STATUS_FAILED, STATUS_BLOCKED)
+
+
+def run_is_active(board: dict) -> bool:
+    """运行是否仍在进行（执行中或等待用户确认），此时禁止手动删除任务。"""
+    return board.get("status") in (RUN_RUNNING, RUN_WAITING_FOR_USER)
+
+
+def dismiss_task(board: dict, step_id: str) -> bool:
+    """把一条已终态任务标记为从任务列表移除（保留在白板中，供历史与上下文追溯）。
+
+    只接受 ``completed`` / ``failed`` / ``blocked``；执行中、待执行任务不可删除。
+    返回是否找到并允许该任务被移除（已标记过的同样返回 True，便于接口幂等）。
+    """
+    t = task_by_id(board, step_id)
+    if not t or t.get("status") not in DISMISSIBLE_STATUSES:
+        return False
+    if not t.get("dismissed"):
+        t["dismissed"] = True
+        t["updated_at"] = now_ms()
+    return True
+
+
+def visible_snapshot(board: dict) -> dict:
+    """前端展示用快照：剔除用户已手动删除的任务；全部删除时 ``tasks`` 为空。"""
+    data = board_snapshot(board)
+    data["tasks"] = [t for t in data.get("tasks") or [] if not t.get("dismissed")]
+    return data
+
+
 def find_active_run(session_id: str):
     """返回该会话当前 running 的白板；没有则返回最近一次运行；均无返回 None。
 

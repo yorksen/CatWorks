@@ -238,6 +238,73 @@ def test_attachment_snapshot_and_take_before_send():
     assert "payload.fromQueue = true" in send
 
 
+def test_edit_take_allowed_while_session_busy():
+    """排队消息尚未执行：编辑取件不占用执行权，会话执行中也能取出编辑/删除。"""
+    queue = _queue_js()
+    take_fn = queue.split("async function take", 1)[1].split("async function", 1)[0]
+    assert "body.purpose = purpose" in take_fn
+    edit = queue.split("async function editItem", 1)[1].split("async function", 1)[0]
+    assert "take(sid, item.id, 'edit')" in edit
+    # 真正发送仍走默认 purpose=send，保留执行权预检
+    send = queue.split("async function sendItem", 1)[1].split("async function", 1)[0]
+    assert "take(sid, item.id)" in send
+    assert "'edit'" not in send
+
+
+def test_copy_buttons_for_queue_and_task_rows():
+    """队列行与任务行右侧均提供「复制」工具按钮，各自复制对应文字。"""
+    queue = _queue_js()
+    queue_icons = queue.split("const ICONS = {", 1)[1].split("};", 1)[0]
+    assert "copy:" in queue_icons
+    row = queue.split("function buildRow", 1)[1].split("function ", 1)[0]
+    assert "mq-copy" in row and "ICONS.copy" in row
+    assert "复制消息文字" in row
+    assert "copy.disabled = !item.text;" in row
+    # 复制按钮位于编辑按钮之前（红框位置）
+    assert row.index("mq-copy") < row.index("mq-edit")
+    copy_fn = queue.split("function copyItem", 1)[1].split("function ", 1)[0]
+    assert "_copyText(text, '已复制消息文字')" in copy_fn
+    click_handler = queue.split("list.addEventListener('click'", 1)[1]
+    assert ".mq-copy" in click_handler
+
+    board = _task_board_js()
+    board_icons = board.split("const ICONS = {", 1)[1].split("};", 1)[0]
+    assert "copy:" in board_icons
+    tasks_fn = board.split("function renderTasks", 1)[1].split("function ", 1)[0]
+    assert "task-copy" in tasks_fn and "ICONS.copy" in tasks_fn
+    assert "复制任务描述" in tasks_fn
+    # 点击复制不得触发行展开/折叠
+    assert "e.stopPropagation();" in tasks_fn
+    copy_task = board.split("function copyTask", 1)[1].split("function ", 1)[0]
+    assert "_copyText(text, '已复制任务描述')" in copy_task
+    css = _css()
+    assert ".task-row:hover .task-copy" in css
+    assert ".task-copy svg" in css
+
+
+def test_finished_task_delete_button_and_panel_auto_hide():
+    """终态任务可手动删除（复制按钮右侧），执行中/待执行任务不显示删除。"""
+    board = _task_board_js()
+    board_icons = board.split("const ICONS = {", 1)[1].split("};", 1)[0]
+    assert "trash:" in board_icons
+    assert "TASK_DELETABLE = ['completed', 'failed', 'blocked']" in board
+    assert "function runIsActive(run)" in board
+    tasks_fn = board.split("function renderTasks", 1)[1].split("function ", 1)[0]
+    # 删除按钮在复制按钮之后，仅运行结束且任务终态时渲染
+    assert tasks_fn.index("task-copy") < tasks_fn.index("task-del")
+    assert "!runIsActive(run) && TASK_DELETABLE.includes(status)" in tasks_fn
+    assert "deleteTask(t)" in tasks_fn
+    assert "e.stopPropagation();" in tasks_fn
+    delete_fn = board.split("async function deleteTask", 1)[1].split("async function", 1)[0]
+    assert "/api/tasks/active/tasks/" in delete_fn
+    assert "await refresh(sid);" in delete_fn
+    css = _css()
+    assert ".task-row:hover .task-del" in css
+    # 删完所有任务后 active 返回 null → 既有空列表规则隐藏共享浮框
+    assert "if (!qHas && !tHas)" in board
+    assert "panel.hidden = true" in board
+
+
 def test_missing_attachment_keeps_item_and_toasts():
     """ST-MQ-15/16：知识库/资产引用失效时 take 返回 409，提示且条目保留、不发送。"""
     queue = _queue_js()
