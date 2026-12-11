@@ -741,9 +741,17 @@ function refreshMsgTime(wrap, ts) {
   if (html) wrap.insertAdjacentHTML('afterbegin', html);
 }
 
+// 会话恢复时的离屏渲染容器：非空表示正在批量构建，气泡先写入游离节点，
+// 避免边构建边读取布局；构建完成后由调用方一次性挂载到 #chatList。
+// 大会话逐条挂载 + 逐条滚动会触发数千次强制同步布局，是切换卡顿的主因。
+let chatRenderHost = null;
+function chatRenderTarget() {
+  return chatRenderHost || document.getElementById('chatList');
+}
+
 // 向聊天列表追加一条消息
 function appendMsg(role, text, tools, msgId, attachments, extAttachments, reasoningContent, options, ts) {
-  const list = document.getElementById('chatList');
+  const list = chatRenderTarget();
   const wrap = document.createElement('div');
   wrap.className = 'msg msg-' + role;
   if (msgId !== undefined && msgId !== null) wrap.dataset.msgId = msgId;
@@ -784,7 +792,7 @@ function appendMsg(role, text, tools, msgId, attachments, extAttachments, reason
   wrap.innerHTML = html;
   list.appendChild(wrap);
   scrollToBottom(list, true);
-  if (role === 'user' && typeof window.findBarOnChatChanged === 'function') {
+  if (!chatRenderHost && role === 'user' && typeof window.findBarOnChatChanged === 'function') {
     window.findBarOnChatChanged();
   }
 }
@@ -799,9 +807,18 @@ document.getElementById('chatList').addEventListener('scroll', () => {
 
 // 滚动到底部；force=true 时强制滚动（发送新消息），否则仅当用户本就在底部时跟随
 // （用户上翻阅读历史时不强行拉回底部）
+// 用 requestAnimationFrame 合并同一帧内的多次请求：流式事件/批量渲染会连续调用，
+// 每次都读 scrollHeight 会强制同步布局，合并后每一帧最多布局一次。
+let _scrollRaf = 0;
 function scrollToBottom(list, force) {
   if (force) userAtBottom = true;
-  if (userAtBottom) list.scrollTop = list.scrollHeight;
+  // 离屏批量构建阶段不做任何滚动与布局读取，挂载完成后由调用方统一滚动一次
+  if (chatRenderHost || !userAtBottom || _scrollRaf) return;
+  _scrollRaf = requestAnimationFrame(() => {
+    _scrollRaf = 0;
+    const el = (list && list.isConnected) ? list : document.getElementById('chatList');
+    if (el) el.scrollTop = el.scrollHeight;
+  });
 }
 
 // 收集被删气泡内生成结果的临时媒体 key（图片/视频卡片上的 data-temp-key）
@@ -853,7 +870,7 @@ function delMsg(el) {
 
 // 追加一条 AI 消息，返回其 bubble 节点，供流式内容逐步填充
 function appendAiBubble(msgId, ts) {
-  const list = document.getElementById('chatList');
+  const list = chatRenderTarget();
   const wrap = document.createElement('div');
   wrap.className = 'msg msg-ai';
   if (msgId !== undefined && msgId !== null) wrap.dataset.msgId = msgId;
@@ -1224,6 +1241,16 @@ function renderImageCards(meta, sid) {
   wrap.className = 'msg-images';
   imgs.forEach(it => {
     const rel = (it && it.path) || '';
+    if (!rel) return;
+    // 后端在会话详情中标记磁盘上已不存在的媒体：只显示一行占位，
+    // 不再发起必然 404 的图片请求（打开大会话时这类无效请求可达数十个）
+    if (it.missing) {
+      const missing = document.createElement('div');
+      missing.className = 'msg-media-missing';
+      missing.textContent = (rel.split('/').pop() || '图片') + '（文件已不存在）';
+      wrap.appendChild(missing);
+      return;
+    }
     const src = imageUrlOf(it, sid);
     if (!src) return;
     const isTemp = it.storage === 'temp';
@@ -1305,12 +1332,49 @@ window.downloadMediaUrl = async function (url, name) {
 };
 
 // 生成视频卡片：原生播放器 + 下载入口 + 规格摘要；临时结果附「临时」角标
-function renderVideoCards(meta, sid) {
+// lazy=true（历史会话重放）时先 preload="none"，打开大会话不会同时预取上百个
+// 视频；卡片进入可视区域后再提升为 preload="metadata" 触发加载，由浏览器绘制首帧，
+// 避免一直显示黑框。视口外的卡片始终保持不请求。
+const _lazyVideoObserver = (typeof IntersectionObserver === 'function')
+  ? new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        const v = entry.target;
+        if (!entry.isIntersecting) return;
+        _lazyVideoObserver.unobserve(v);
+        if (v.dataset.lazyVideo !== '1') return;
+        delete v.dataset.lazyVideo;
+        v.preload = 'metadata';
+        try { v.load(); } catch (e) { /* 加载失败保持原控件，可点击播放重试 */ }
+      });
+    }, { rootMargin: '200px 0px' })
+  : null;
+
+// 注册历史视频卡片的可视区加载；不支持 IntersectionObserver 的端直接按原行为预载
+function _watchLazyVideo(video) {
+  if (!video) return;
+  if (!_lazyVideoObserver) {
+    video.removeAttribute('data-lazy-video');
+    video.preload = 'metadata';
+    return;
+  }
+  _lazyVideoObserver.observe(video);
+}
+
+function renderVideoCards(meta, sid, lazy) {
   const vids = (meta && Array.isArray(meta.videos)) ? meta.videos : [];
   const wrap = document.createElement('div');
     wrap.className = 'msg-videos';
     vids.forEach(it => {
       const rel = (it && it.path) || '';
+      if (!rel) return;
+      // 已不存在的媒体只留一行占位，避免打开会话时产生必然 404 的播放请求
+      if (it.missing) {
+        const missing = document.createElement('div');
+        missing.className = 'msg-media-missing';
+        missing.textContent = (rel.split('/').pop() || '视频') + '（文件已不存在）';
+        wrap.appendChild(missing);
+        return;
+      }
       const src = mediaUrlOf(it, sid);
       if (!src) return;
       const isTemp = it.storage === 'temp';
@@ -1334,8 +1398,11 @@ function renderVideoCards(meta, sid) {
           (isTemp ? '<span class="media-temp-badge" title="临时结果，随会话清理；需要长期保存请要求保存到资产">临时</span>' : '') +
           '<span class="mvc-dl" role="button" tabindex="0" title="下载视频">下载</span>' +
         '</div>' +
-        '<video controls preload="metadata" playsinline src="' + escapeHtml(src) + '"></video>' +
+        '<video controls preload="' + (lazy ? 'none' : 'metadata') + '" playsinline' +
+          (lazy ? ' data-lazy-video="1"' : '') +
+          ' src="' + escapeHtml(src) + '"></video>' +
         (specs.length ? '<div class="mvc-specs">' + escapeHtml(specs.join(' · ')) + '</div>' : '');
+      if (lazy) _watchLazyVideo(card.querySelector('video'));
       const dlBtn = card.querySelector('.mvc-dl');
       if (dlBtn) {
         dlBtn.addEventListener('click', () => window.downloadMediaUrl(src, name));
@@ -1699,8 +1766,12 @@ function _renderPatchFileDetails(label, full) {
 // 把一个流式事件应用到问答记录的渲染节点上（实时流式与切回会话时的重放共用）
 function applyStreamEvent(rec, ev) {
   const list = document.getElementById('chatList');
-  // 仅当该记录属于当前显示的会话时才跟随滚动
-  const scroll = () => { if (rec.sid === currentSessionId) scrollToBottom(list, false); };
+  // 仅当该记录属于当前显示的会话时才跟随滚动；历史重放与离屏批量构建阶段
+  // 跳过滚动，否则每个事件都会读取 scrollHeight，造成成千上万次强制同步布局
+  const scroll = () => {
+    if (rec.replaying || chatRenderHost) return;
+    if (rec.sid === currentSessionId) scrollToBottom(list, false);
+  };
   switch (ev.type) {
     case 'work_guide': {
       // 工作指南提示：灰色小字，固定放在气泡最前面（工具调用 / 思考 / 回答之前）。
@@ -1797,7 +1868,7 @@ function applyStreamEvent(rec, ev) {
         scroll();
         break;
       }
-      const vids = renderVideoCards(ev.metadata, rec.sid);
+      const vids = renderVideoCards(ev.metadata, rec.sid, rec.replaying);
       if (vids) {
         // 视频工具 metadata 同样只有生成结果：原生播放器卡片 + 下载 + 规格摘要
         rec.bubble.appendChild(vids);
@@ -1897,7 +1968,8 @@ function applyStreamEvent(rec, ev) {
       break;
   }
   // 聊天内容变化（流式输出、工具块渲染、重放）后，若查找框挂在聊天窗口则防抖重算匹配
-  if (rec.sid === currentSessionId && typeof window.findBarOnChatChanged === 'function') {
+  if (!rec.replaying && !chatRenderHost && rec.sid === currentSessionId
+      && typeof window.findBarOnChatChanged === 'function') {
     window.findBarOnChatChanged();
   }
 }
@@ -1959,7 +2031,7 @@ function renderTaskQuestionCard(runId, q) {
     return;
   }
   if (existing && existing.cardEl) existing.cardEl.remove();
-  const list = document.getElementById('chatList');
+  const list = chatRenderTarget();
   if (!list) return;
   const wrap = document.createElement('div');
   wrap.className = 'msg msg-ai task-question-msg';

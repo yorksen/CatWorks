@@ -12,7 +12,7 @@ from sources.core.paths import BASE
 from . import session_transfer
 from .sessions import (
     create_session, delete_session, get_session, list_sessions,
-    read_session_log, rename_session,
+    mark_missing_session_media, read_session_log, rename_session,
 )
 from .uiprefs import (
     load_session_prefs, save_last_session_id, save_session_prefs,
@@ -95,6 +95,8 @@ class SessionsApiMixin:
             else:
                 sess = get_session(sid)
                 if sess:
+                    # 标记磁盘上已不存在的媒体，前端据此跳过加载（避免打开大会话时大量 404）
+                    mark_missing_session_media(sess)
                     self._send_json({"ok": True, "session": sess})
                 else:
                     self._send_json({"ok": False, "error": "会话不存在"}, 404)

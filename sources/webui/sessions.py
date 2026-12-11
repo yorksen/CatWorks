@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import unquote
 
-from sources.core.paths import BASE
+from sources.core.paths import BASE, SESSION_FILES_DIR
 from sources.core import app_core
 from sources.core import prompts
 
@@ -449,6 +449,51 @@ def is_session_ext_key_referenced(sid: str, key: str) -> bool:
                     return True
         return False
     return False
+
+
+def mark_missing_session_media(sess: dict) -> None:
+    """为会话消息事件中的媒体项补充 missing 标记（磁盘上已不存在）。
+
+    只修改本次请求的响应副本，不写回磁盘：前端据此跳过实际媒体加载，
+    避免打开历史大会话时对已删除文件发起大量必然 404 的图片/视频请求。
+    同一路径只做一次存在性判断。
+    """
+    if not isinstance(sess, dict):
+        return
+    sid = sess.get("id") or ""
+    dir_name = sess.get("assets_dir") or ""
+    asset_root = (ASSETS_DIR / dir_name) if dir_name else None
+    seen = {}
+    for m in sess.get("messages", []):
+        if not isinstance(m, dict):
+            continue
+        for ev in (m.get("events") or []):
+            meta = ev.get("metadata") if isinstance(ev, dict) else None
+            if not isinstance(meta, dict):
+                continue
+            for field in ("images", "videos", "audios"):
+                for it in (meta.get(field) or []):
+                    if not isinstance(it, dict):
+                        continue
+                    rel = it.get("path")
+                    if not isinstance(rel, str) or not rel:
+                        continue
+                    if rel.startswith("/") or ".." in rel:
+                        continue
+                    base = (SESSION_FILES_DIR / sid if it.get("storage") == "temp"
+                            else asset_root)
+                    if base is None:
+                        continue
+                    key = (str(base), rel)
+                    ok = seen.get(key)
+                    if ok is None:
+                        try:
+                            ok = (base / rel).is_file()
+                        except OSError:
+                            ok = False
+                        seen[key] = ok
+                    if not ok:
+                        it["missing"] = True
 
 
 def _message_temp_media_keys(m: dict) -> set:

@@ -612,7 +612,11 @@
      视觉宽度与改造前完全一致。 */
   .chat-list { flex: 1; min-height: 0; overflow-y: auto; padding: 24px max(28px, calc((100% - 844px) / 2)) 150px; width: 100%; box-sizing: border-box; }
   /* 聊天区滚动条已由文件顶部的全局 8px 细条规则统一提供，此处不再单独定义 */
-  .msg { display: flex; flex-wrap: wrap; margin-bottom: 30px; position: relative; }
+  .msg { display: flex; flex-wrap: wrap; margin-bottom: 30px; position: relative;
+         /* 长会话渲染隔离：视口外的消息跳过布局与绘制，滚动时按预估高度占位。
+            WebView2（Chromium）与新版 WKWebView 支持；不支持时按原样渲染。
+            先给固定估值兜底，再尝试 auto（记住上次渲染高度），两者按支持度级联。 */
+         content-visibility: auto; contain-intrinsic-size: 320px; contain-intrinsic-size: auto 320px; }
   /* 消息时间分隔：居中灰色小字，仅在距上一条消息超过 5 分钟（或无上一条消息）时显示。
      width:100% 独占一行，避免与用户气泡并排；时间属于消息容器，删除消息时一并移除。 */
   .msg-time { width: 100%; text-align: center; font-size: 12px; line-height: 1; color: #9aa1ad;
@@ -1132,6 +1136,9 @@
   .msg-image-thumb { display: block; max-width: min(260px, 100%); max-height: 260px; width: auto; height: auto; object-fit: contain; cursor: zoom-in; }
   .msg-image-dl { position: absolute; right: 6px; bottom: 6px; padding: 2px 8px; border-radius: 6px; background: rgba(17,24,39,.72); color: #fff; font-size: 11px; line-height: 1.6; text-decoration: none; cursor: pointer; opacity: 0; transition: opacity .15s; }
   .msg-image-card:hover .msg-image-dl { opacity: 1; }
+  /* 媒体文件已被删除（后端在会话详情中标记 missing）：用一行灰字占位，
+     避免打开历史会话时对不存在的文件发起无效的图片/视频请求 */
+  .msg-media-missing { display: inline-block; margin: 2px 0; padding: 4px 10px; border-radius: 8px; background: #f9fafb; border: 1px dashed #e5e7eb; color: #9aa3b2; font-size: 12px; line-height: 1.6; }
   /* 图像工具失败：以红色错误行如实展示工具返回的中文错误 */
   .tool-error { margin: 6px 0 8px; padding: 6px 10px; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 
