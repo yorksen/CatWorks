@@ -612,7 +612,11 @@
      视觉宽度与改造前完全一致。 */
   .chat-list { flex: 1; min-height: 0; overflow-y: auto; padding: 24px max(28px, calc((100% - 844px) / 2)) 150px; width: 100%; box-sizing: border-box; }
   /* 聊天区滚动条已由文件顶部的全局 8px 细条规则统一提供，此处不再单独定义 */
-  .msg { display: flex; margin-bottom: 30px; position: relative; }
+  .msg { display: flex; flex-wrap: wrap; margin-bottom: 30px; position: relative; }
+  /* 消息时间分隔：居中灰色小字，仅在距上一条消息超过 5 分钟（或无上一条消息）时显示。
+     width:100% 独占一行，避免与用户气泡并排；时间属于消息容器，删除消息时一并移除。 */
+  .msg-time { width: 100%; text-align: center; font-size: 12px; line-height: 1; color: #9aa1ad;
+    margin: 0 0 10px; -webkit-user-select: none; user-select: none; }
   /* 首条消息紧贴滚动容器顶部时，为配置图标上方的 tooltip 预留空间，避免被 overflow 裁切 */
   .chat-list > .msg:first-child { margin-top: 12px; }
   .msg-user { justify-content: flex-end; }

@@ -683,12 +683,72 @@ function editMsg(el) {
   input.setSelectionRange(input.value.length, input.value.length);
 }
 
+// ===== 聊天消息时间分隔 =====
+// 与微信一致：相邻两条消息发出时刻间隔超过 5 分钟时，在新消息上方居中显示时间。
+// 时间戳为毫秒级 epoch，随会话消息持久化到 sessions.json，重启后仍按历史时间显示。
+const MSG_TIME_GAP_MS = 5 * 60 * 1000;
+const MSG_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+function _pad2(n) { return n < 10 ? '0' + n : '' + n; }
+
+// 格式化消息时间：当天 HH:MM；1~6 天前“周X HH:MM”；7 天及以上“YYYY年M月D日”。
+// nowMs 仅供测试注入固定“当前时刻”使用，运行时不传。
+function formatMsgTime(ts, nowMs) {
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '';
+  const base = new Date(nowMs == null ? Date.now() : nowMs);
+  const today = new Date(base.getFullYear(), base.getMonth(), base.getDate()).getTime();
+  const thatDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayDiff = Math.round((today - thatDay) / 86400000);
+  const hm = _pad2(d.getHours()) + ':' + _pad2(d.getMinutes());
+  if (dayDiff <= 0) return hm;
+  if (dayDiff < 7) return MSG_WEEKDAYS[d.getDay()] + ' ' + hm;
+  return d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+}
+
+// 是否需要显示时间分隔：无上一条消息时显示；否则仅间隔严格超过 5 分钟才显示。
+function shouldShowMsgTime(prevTs, ts) {
+  if (!ts) return false;
+  if (!prevTs) return true;
+  return (ts - prevTs) > MSG_TIME_GAP_MS;
+}
+
+// 向上找到最近的 .msg 消息节点（时间分隔位于消息容器内部，不会成为兄弟节点）。
+function _prevMsgEl(node) {
+  let p = node;
+  while (p && !(p.classList && p.classList.contains('msg'))) p = p.previousElementSibling;
+  return p;
+}
+
+// 生成时间分隔 HTML；旧消息无 ts 时按“无法比较”处理，显示一次当前消息时间。
+function msgTimeDivHtml(prevEl, ts) {
+  const prev = _prevMsgEl(prevEl);
+  const prevTs = prev ? Number(prev.dataset.ts || 0) : 0;
+  if (!shouldShowMsgTime(prevTs, ts)) return '';
+  return '<div class="msg-time">' + escapeHtml(formatMsgTime(ts)) + '</div>';
+}
+
+// 消息结束时把助手气泡时间更新为完成时刻；若此时才超过 5 分钟则补上时间分隔。
+function refreshMsgTime(wrap, ts) {
+  if (!wrap || !ts || !wrap.isConnected) return;
+  wrap.dataset.ts = String(ts);
+  const first = wrap.firstElementChild;
+  if (first && first.classList.contains('msg-time')) {
+    first.textContent = formatMsgTime(ts);
+    return;
+  }
+  const html = msgTimeDivHtml(wrap.previousElementSibling, ts);
+  if (html) wrap.insertAdjacentHTML('afterbegin', html);
+}
+
 // 向聊天列表追加一条消息
-function appendMsg(role, text, tools, msgId, attachments, extAttachments, reasoningContent, options) {
+function appendMsg(role, text, tools, msgId, attachments, extAttachments, reasoningContent, options, ts) {
   const list = document.getElementById('chatList');
   const wrap = document.createElement('div');
   wrap.className = 'msg msg-' + role;
   if (msgId !== undefined && msgId !== null) wrap.dataset.msgId = msgId;
+  // 消息发出时刻（毫秒 epoch）：重开会话/重启后据此与上一条消息比较，恢复时间分隔
+  if (ts) wrap.dataset.ts = String(ts);
   // 用户消息记录本轮生效的配置快照（检索模式/联网/深度思考），供「重发」原样复用
   if (role === 'user' && options) wrap.dataset.options = JSON.stringify(options);
   // attachments 支持两种格式：字符串数组（旧，kind=in）或 {name,kind} 对象数组
@@ -719,6 +779,8 @@ function appendMsg(role, text, tools, msgId, attachments, extAttachments, reason
       : '';
     html = `<div class="msg-bubble">${reasoningHtml}${textHtml}${toolsHtml}${actionsHtml({})}</div>`;
   }
+  // 时间分隔放在消息容器内部、内容之前：删除/编辑消息时随之移除，不影响兄弟节点遍历
+  html = msgTimeDivHtml(list.lastElementChild, Number(ts) || 0) + html;
   wrap.innerHTML = html;
   list.appendChild(wrap);
   scrollToBottom(list, true);
@@ -790,12 +852,15 @@ function delMsg(el) {
 }
 
 // 追加一条 AI 消息，返回其 bubble 节点，供流式内容逐步填充
-function appendAiBubble(msgId) {
+function appendAiBubble(msgId, ts) {
   const list = document.getElementById('chatList');
   const wrap = document.createElement('div');
   wrap.className = 'msg msg-ai';
   if (msgId !== undefined && msgId !== null) wrap.dataset.msgId = msgId;
-  wrap.innerHTML = '<div class="msg-bubble">' + actionsHtml({}) + '</div>';
+  const nts = Number(ts) || 0;
+  if (nts) wrap.dataset.ts = String(nts);
+  wrap.innerHTML = msgTimeDivHtml(list.lastElementChild, nts)
+    + '<div class="msg-bubble">' + actionsHtml({}) + '</div>';
   list.appendChild(wrap);
   scrollToBottom(list, true);
   return wrap.querySelector('.msg-bubble');
@@ -1967,8 +2032,10 @@ async function answerTaskQuestion(runId, payload) {
     return;
   }
   const mid = ++_msgSeq;
+  const ts = Date.now();
   const rec = {
     sid, mid, query: '', histContent: '', fileAtts: [], docAtts: [],
+    ts, aiTs: ts,
     hist: chatHistory, events: [], abortCtrl: new AbortController(),
     stopped: false, wasStopped: false, stopping: false, hadError: false,
     stopWatchdog: null, pendingInsertId: null,
@@ -1976,7 +2043,7 @@ async function answerTaskQuestion(runId, payload) {
     taskRunStatus: null, ansRaw: '', finalAnswer: false, streamedText: '',
     bubble: null, curBlock: null, imgProg: [], videoProg: [],
   };
-  rec.bubble = appendAiBubble(mid);
+  rec.bubble = appendAiBubble(mid, ts);
   rec.curBlock = document.createElement('div');
   rec.curBlock.className = 'msg-reasoning cursor';
   rec.bubble.appendChild(rec.curBlock);
@@ -2028,6 +2095,8 @@ async function answerTaskQuestion(runId, payload) {
         rec.events.push(ev);
         if (ev.type === 'done') {
           streamDone = true;
+          rec.aiTs = Date.now();
+          refreshMsgTime(rec.bubble && rec.bubble.closest('.msg'), rec.aiTs);
           if (ev.task_run_id) {
             rec.taskRunStatus = ev.task_run_status || null;
             if (typeof window.taskBoardApplyEvent === 'function') window.taskBoardApplyEvent(ev);
@@ -2055,6 +2124,8 @@ async function answerTaskQuestion(runId, payload) {
     }
   } finally {
     if (rec.stopWatchdog) { clearTimeout(rec.stopWatchdog); rec.stopWatchdog = null; }
+    rec.aiTs = rec.aiTs || Date.now();
+    refreshMsgTime(rec.bubble && rec.bubble.closest('.msg'), rec.aiTs);
     rec.bubble.querySelectorAll('.cursor').forEach(el => el.classList.remove('cursor'));
     inflight.delete(sid);
     rec.stopping = false;
@@ -2120,6 +2191,7 @@ async function ask(opts) {
   // 发送新消息立即停止当前朗读；同时借这次用户交互解锁自动播放
   if (window.ttsStopAll) window.ttsStopAll();
   if (window.ttsUnlockAudio) window.ttsUnlockAudio();
+  const userTs = Date.now();          // 本轮用户消息发出时刻（毫秒 epoch）
   const thisMid = ++_msgSeq;
 
   // 外部文件文本入页面级缓存（key 优先，同名多份互不覆盖）：发送后仍可双击气泡卡片查看
@@ -2132,7 +2204,7 @@ async function ask(opts) {
 
   const input = document.getElementById('query');
   appendMsg('user', query, null, thisMid, fileAtts, docAtts, undefined,
-            {mode, web_search: webSearch, deep_think: deepThink});
+            {mode, web_search: webSearch, deep_think: deepThink}, userTs);
   if (!fromQueue) {
     input.value = '';
     attachedFiles = [];
@@ -2168,6 +2240,8 @@ async function ask(opts) {
   // 本次问答的全部状态收进一条记录、按会话隔离；切换会话不中断流式渲染
   const rec = {
     sid, mid: thisMid, query, histContent,
+    ts: userTs,                     // 用户消息时间戳，切换会话重放本轮时复用
+    aiTs: userTs,                   // 助手消息时间戳，done/stopped 时更新为完成时刻
     fileAtts: fileAtts,
     docAtts: docAtts,
     hist: chatHistory,             // 该会话的历史数组引用（完成/停止时回写）
@@ -2184,7 +2258,7 @@ async function ask(opts) {
     imgProg: [],                   // 图像工具进度圈元素，结束/出错/中断时统一清理
     videoProg: [],                 // 视频工具进度行（含轮询定时器），清理规则同图像
   };
-  rec.bubble = appendAiBubble(thisMid);
+  rec.bubble = appendAiBubble(thisMid, userTs);
   // 当前接收 token 的文本块（灰色推理，收到 finalize_answer 后转为黑色回答）
   rec.curBlock = document.createElement('div');
   rec.curBlock.className = 'msg-reasoning cursor';
@@ -2242,7 +2316,8 @@ async function ask(opts) {
         msg_attachments: fileAtts.concat(docAtts),
         deep_think: deepThink,
         approval_mode: currentApprovalMode,
-        turn_id: rec.turnId
+        turn_id: rec.turnId,
+        msg_ts: userTs
       }),
       signal: rec.abortCtrl.signal
     });
@@ -2283,6 +2358,8 @@ async function ask(opts) {
         rec.events.push(ev);  // 缓冲全部事件，切回会话时重放
         if (ev.type === 'done') {
           streamDone = true;  // 跳出外层读取循环
+          rec.aiTs = Date.now();  // 助手消息完成时刻：跨 5 分钟时补时间分隔
+          refreshMsgTime(rec.bubble && rec.bubble.closest('.msg'), rec.aiTs);
           if (ev.task_run_id) {
             rec.taskRunStatus = ev.task_run_status || null;
             if (typeof window.taskBoardApplyEvent === 'function') window.taskBoardApplyEvent(ev);
@@ -2318,6 +2395,11 @@ async function ask(opts) {
   } finally {
     if (rec.stopWatchdog) { clearTimeout(rec.stopWatchdog); rec.stopWatchdog = null; }
     const stopped = rec.wasStopped || rec.stopped;
+    // 停止/中断路径没有 done 事件：同样按结束时刻刷新助手消息时间
+    if (stopped) {
+      rec.aiTs = rec.aiTs || Date.now();
+      refreshMsgTime(rec.bubble && rec.bubble.closest('.msg'), rec.aiTs);
+    }
     if (stopped) {
       rec.curBlock.classList.remove('cursor');
       // 手动停止：保留已获取的部分输出（不覆盖原文），末尾补一行灰色提示；

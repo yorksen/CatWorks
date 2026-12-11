@@ -115,6 +115,8 @@ def test_export_zip_contains_all_sections(transfer_env):
         assert payload["schema_version"] == 1
         assert payload["session"]["id"] == sid
         assert payload["session"]["name"] == "导出测试"
+        # 消息时间戳随会话导出，供导入后恢复聊天窗口时间分隔
+        assert all(isinstance(m.get("ts"), int) for m in payload["session"]["messages"])
         assert zf.read("assets/notes/a.txt").decode("utf-8") == "资产内容"
         assert zf.read("session_files/audio/x.txt").decode("utf-8") == "临时附件"
         assert "你好" in zf.read("session_log.jsonl").decode("utf-8")
@@ -180,8 +182,8 @@ def test_import_restores_full_session(transfer_env):
     old_sid = "old" + uuid.uuid4().hex
     messages = [
         {"mid": 1, "role": "user", "content": f"引用 /SessionFiles/{old_sid}/a.txt",
-         "attachments": ["a.md"]},
-        {"mid": 2, "role": "assistant", "content": "回答", "events": [
+         "attachments": ["a.md"], "ts": 1765430000123},
+        {"mid": 2, "role": "assistant", "content": "回答", "ts": 1765430060456, "events": [
             {"type": "tool_result", "path": f"SessionFiles/{old_sid}/audio/x.txt"}]},
     ]
     payload = _session_payload("完整导入", old_sid, messages)
@@ -201,6 +203,8 @@ def test_import_restores_full_session(transfer_env):
     assert restored is not None
     assert restored["name"] == "完整导入"
     assert len(restored["messages"]) == 2
+    # 消息时间戳原样保留，导入后聊天窗口时间分隔与导出前一致
+    assert [m["ts"] for m in restored["messages"]] == [1765430000123, 1765430060456]
     # 旧 sid 引用全部替换为新 sid
     assert old_sid not in json.dumps(restored, ensure_ascii=False)
     assert new_sid in restored["messages"][0]["content"]

@@ -46,8 +46,8 @@ async function loadSessions() {
 // 重放存储的事件，重建含工具调用块与生成图片卡片的 AI 回复气泡。
 // 直接复用 applyStreamEvent：实时流式与会话恢复的渲染规则必须保持一致，
 // 否则新增的图片卡片等呈现只会在实时回答里出现，恢复会话后丢失。
-function replayMsg(msgId, events) {
-  const bubble = appendAiBubble(msgId);
+function replayMsg(msgId, events, ts) {
+  const bubble = appendAiBubble(msgId, ts);
   const rec = {
     sid: currentSessionId, mid: msgId, bubble,
     curBlock: document.createElement('div'),
@@ -335,21 +335,22 @@ async function openSession(sid) {
     // _msgSeq 只能增不能减：进行中的问答已占用了较大的 mid
     if (msgs.length) _msgSeq = Math.max(_msgSeq, ...msgs.map(m => m.mid));
     for (const m of msgs) {
-      if (m.role === 'user') appendMsg('user', m.content, null, m.mid, m.attachments || [], [], undefined, m.options);
-      else if (m.events && m.events.length) replayMsg(m.mid, m.events);
-      else appendMsg('ai', m.content, null, m.mid, [], [], m.reasoning_content);
+      if (m.role === 'user') appendMsg('user', m.content, null, m.mid, m.attachments || [], [], undefined, m.options, m.ts);
+      else if (m.events && m.events.length) replayMsg(m.mid, m.events, m.ts);
+      else appendMsg('ai', m.content, null, m.mid, [], [], m.reasoning_content, undefined, m.ts);
     }
     // 该会话有进行中的问答：补渲染本轮用户消息，重建 AI 气泡并重放已缓冲的事件
     const rec = inflight.get(sid);
     if (rec) {
-      appendMsg('user', rec.query, null, rec.mid, rec.fileAtts, rec.docAtts);
+      appendMsg('user', rec.query, null, rec.mid, rec.fileAtts, rec.docAtts, undefined,
+                rec.options, rec.ts);
       if (!chatHistory.some(h => h.mid === rec.mid)) {
         chatHistory.push({mid: rec.mid, role: 'user', content: rec.histContent});
       }
       rec.hist = chatHistory;  // 完成/停止时的回写目标切换到当前历史数组
       // 重建气泡前清理旧 DOM 上残留的进度圈计时器（否则会泄漏并在后台空转）
       if (typeof _stopImageProgress === 'function') _stopImageProgress(rec);
-      rec.bubble = appendAiBubble(rec.mid);
+      rec.bubble = appendAiBubble(rec.mid, rec.aiTs || rec.ts);
       rec.curBlock = document.createElement('div');
       rec.curBlock.className = 'msg-reasoning cursor';
       rec.bubble.appendChild(rec.curBlock);

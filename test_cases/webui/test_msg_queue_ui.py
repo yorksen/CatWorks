@@ -422,8 +422,8 @@ def test_resend_while_inflight_enqueues_with_options():
     queue = _queue_js()
     # 用户气泡记录本轮配置快照，历史恢复与实时提问都要写入
     assert "wrap.dataset.options = JSON.stringify(options)" in core
-    assert "appendMsg('user', m.content, null, m.mid, m.attachments || [], [], undefined, m.options)" \
-        in _sessions_js()
+    assert ("appendMsg('user', m.content, null, m.mid, m.attachments || [], [], "
+            "undefined, m.options, m.ts)") in _sessions_js()
     # 重发不再直接 return，改为入队并透传配置
     resend = core[core.index("function resendMsg"):]
     resend = resend[:resend.index("\n}")]
