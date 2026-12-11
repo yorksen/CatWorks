@@ -617,13 +617,18 @@
             WebView2（Chromium）与新版 WKWebView 支持；不支持时按原样渲染。
             先给固定估值兜底，再尝试 auto（记住上次渲染高度），两者按支持度级联。 */
          content-visibility: auto; contain-intrinsic-size: 320px; contain-intrinsic-size: auto 320px; }
+  /* content-visibility 自带 paint containment，会裁掉气泡下方的操作栏与悬停时的 tooltip；
+     悬停到该条消息时临时解除隔离（只影响一条消息，不损失整体渲染隔离收益）。 */
+  .msg:hover { content-visibility: visible; }
   /* 消息时间分隔：居中灰色小字，仅在距上一条消息超过 5 分钟（或无上一条消息）时显示。
      width:100% 独占一行，避免与用户气泡并排；时间属于消息容器，删除消息时一并移除。 */
   .msg-time { width: 100%; text-align: center; font-size: 12px; line-height: 1; color: #9aa1ad;
     margin: 0 0 10px; -webkit-user-select: none; user-select: none; }
   /* 首条消息紧贴滚动容器顶部时，为配置图标上方的 tooltip 预留空间，避免被 overflow 裁切 */
   .chat-list > .msg:first-child { margin-top: 12px; }
-  .msg-user { justify-content: flex-end; }
+  /* 底部预留操作栏高度（按钮 30px + 2px 间距），使绝对定位的操作栏落在消息节点内，
+     不被 paint containment 裁切；该预留同时充当消息间距，保持原有视觉节奏。 */
+  .msg-user { justify-content: flex-end; padding-bottom: 32px; margin-bottom: 0; }
   /* 用户消息列：顶部配置图标 + 气泡。图标行始终占位，仅 hover 气泡列时淡入，避免抖动；
      悬停范围限定在气泡列本身（而非整条消息行），鼠标落在行内空白处不显示。 */
   .msg-user .msg-col { display: flex; flex-direction: column; align-items: flex-start; max-width: 78%; }

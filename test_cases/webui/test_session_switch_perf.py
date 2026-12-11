@@ -5,7 +5,7 @@
 - 快速连续切换会话时过期渲染/请求被丢弃；
 - 历史视频卡片懒加载、已缺失媒体只显示占位；
 - 会话详情接口为不存在的媒体补充 missing 标记；
-- 消息节点启用 content-visibility 渲染隔离；
+- 消息节点启用 content-visibility 渲染隔离，且不裁切操作栏与 tooltip；
 - 切出/切回会话时还原聊天窗口的滚动位置；
 - 媒体加载失败降级为一行提示，markdown 装饰延后与切换耗时埋点。
 """
@@ -134,6 +134,15 @@ def test_message_nodes_use_render_isolation():
     body = _css_rule(_static("app.css"), ".msg")
     assert "content-visibility: auto" in body
     assert "contain-intrinsic-size" in body
+
+
+def test_message_overlays_not_clipped_by_render_isolation():
+    """渲染隔离的 paint containment 不得裁掉气泡下方操作栏与悬停 tooltip。"""
+    css = _static("app.css")
+    assert "content-visibility: visible" in _css_rule(css, ".msg:hover")
+    user = _css_rule(css, ".msg-user")
+    assert "padding-bottom: 32px" in user
+    assert "margin-bottom: 0" in user
 
 
 def test_session_detail_marks_missing_media_in_api():
