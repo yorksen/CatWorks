@@ -2,6 +2,7 @@
 
 import contextvars
 import difflib
+import re
 
 from langchain_core.tools import tool
 
@@ -62,6 +63,44 @@ def _target_covered(target: str, texts: list) -> bool:
         if base and base in s:
             return True
     return False
+
+
+# 具体目标：带路径分隔符，或以 .扩展名 结尾（如 out/a.md、小橘的窝.txt）。
+# 只有这类目标才会被工具输出原样回显，因而能做逐字覆盖校验。
+# 「资产目录」「资产文件」「内容」等抽象类别词不会出现在任何工具输出里，
+# 强制逐字覆盖会让真实成功的写操作永远无法推进任务（run faef79c2 场景）。
+_CONCRETE_TARGET_RE = re.compile(r"[\\/]|\.[A-Za-z0-9]{1,6}$")
+
+
+def _looks_like_concrete_target(target: str) -> bool:
+    """目标是否为具体路径/带扩展名文件名：只有这类目标才要求工具输出逐字覆盖。"""
+    t = str(target or "").strip()
+    return bool(t) and bool(_CONCRETE_TARGET_RE.search(t))
+
+
+# 资产根的概念别名：模型分解 targets 时常把资产根当成路径前缀，写成「资产目录/新文件夹」
+# 「会话资产目录/...」等。但资产根不是真实子目录，工具输出（如「已创建目录：小橘的窝」）
+# 也从不原样回显该前缀，导致这类 target 对「逐字覆盖」永远不可满足，任务反复被拒后失败、
+# 后续任务被阻塞（run 906e124f 场景）。覆盖校验前剥离开头的这类前缀，还原为资产根内的
+# 真实相对路径后再判定具体/覆盖。
+_ASSET_ROOT_PREFIXES = (
+    "资产目录", "会话资产目录", "当前资产目录", "资产根目录", "根目录",
+)
+
+
+def _strip_asset_root_prefix(target: str) -> str:
+    """剥离开头的资产根概念前缀（如「资产目录/新文件夹」→「新文件夹」）。
+
+    恰好等于根别名本身（如「资产目录」）时返回空串，交由上层按「无具体目标」处理。
+    """
+    t = str(target or "").strip()
+    norm = t.replace("\\", "/")
+    for alias in _ASSET_ROOT_PREFIXES:
+        if norm.startswith(alias + "/"):
+            return t[len(alias):].lstrip("/\\")
+        if norm == alias:
+            return ""
+    return t
 
 
 @tool
@@ -547,10 +586,25 @@ class TaskController:
         if not evidence:
             return "动作任务缺少真实的成功写工具结果，不能标记为 completed"
         texts = [e.get("text", "") for e in evidence]
-        targets = [t for t in (task.get("targets") or []) if str(t).strip()]
-        missing = [t for t in targets if not _target_covered(t, texts)]
+        raw_targets = [t for t in (task.get("targets") or []) if str(t).strip()]
+        # 逐字覆盖只对具体目标（路径/带扩展名文件）生效：这类目标会被工具输出原样回显，
+        # 能可靠判断是否写到了正确位置。抽象类别目标（如「资产目录」「资产文件」）不会
+        # 出现在任何工具输出里，强制校验会让真实成功的写操作永远无法完成任务，故对它们
+        # 只以「证据存在 + 证据数达标」作为门禁。
+        # 先剥离模型常误加的资产根概念前缀（「资产目录/新文件夹」→「新文件夹」）：该前缀
+        # 不是真实子目录、工具也从不原样回显，不剥离会使逐字覆盖恒为失败、任务死锁。
+        targets = [t for t in (_strip_asset_root_prefix(t) for t in raw_targets)
+                   if str(t).strip()]
+        concrete = [t for t in targets if _looks_like_concrete_target(t)]
+        missing = [t for t in concrete if not _target_covered(t, texts)]
         if missing:
-            return "以下目标尚无成功写工具证据覆盖：" + "、".join(missing[:5])
+            # 附带已采集证据，让模型看到「实际写了什么 vs 目标要什么」，避免盲重试；
+            # 错误前缀保持不变，不影响相同错误的死循环检测签名。
+            ev_preview = "；".join(s for s in texts if s)[:120]
+            return ("以下目标尚无成功写工具证据覆盖：" + "、".join(missing[:5])
+                    + "\n当前已记录的写工具结果：" + (ev_preview or "（无）")
+                    + "；请让实际创建的路径/文件名与目标一致（目标若以「资产目录/」"
+                      "开头请去掉该前缀，资产根不是子目录）")
         expected = task.get("expected_writes")
         if not isinstance(expected, int) or expected <= 0:
             expected = len(targets) if targets else 1
