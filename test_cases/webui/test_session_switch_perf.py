@@ -6,6 +6,7 @@
 - 历史视频卡片懒加载、已缺失媒体只显示占位；
 - 会话详情接口为不存在的媒体补充 missing 标记；
 - 消息节点启用 content-visibility 渲染隔离，且不裁切操作栏与 tooltip；
+- 挂载前实测消息高度作为占位高度，向上滚动不因占位突变而抖动；
 - 切出/切回会话时还原聊天窗口的滚动位置；
 - 媒体加载失败降级为一行提示，markdown 装饰延后与切换耗时埋点。
 """
@@ -134,6 +135,45 @@ def test_message_nodes_use_render_isolation():
     body = _css_rule(_static("app.css"), ".msg")
     assert "content-visibility: auto" in body
     assert "contain-intrinsic-size" in body
+
+
+def test_built_messages_measured_before_mount():
+    """挂载前量出消息真实高度并写入占位高度，消除向上滚动时的占位突变抖动。"""
+    js = _static("sessions.js")
+    # 1) 构建容器挂在离屏测量容器里（与聊天列表同宽、不可见但参与布局）
+    assert "function _createChatMeasureHost()" in js
+    assert "wrap.className = 'chat-measure';" in js
+    assert "document.body.appendChild(wrap);" in js
+    # 宽度取聊天列表内容宽度（clientWidth 扣除左右内边距），保证测量与渲染一致
+    assert "list.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0)" in js
+    assert "wrap.style.width = Math.floor(width) + 'px';" in js
+    # 2) 构建过程中每 20 条量一次，挂载前再补量最后一批
+    assert "const measureHost = _createChatMeasureHost();" in js
+    assert js.count("measureBuilt();") >= 2
+    # 3) 高度按内容盒写入内联 contain-intrinsic-size（auto <高度>px）
+    assert "function _measureBuiltMessages(host, from)" in js
+    assert "nodes[i].style.containIntrinsicSize = 'auto ' + h + 'px';" in js
+    # 扣除内边距与边框：contain-intrinsic-size 描述内容盒尺寸
+    assert "parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)" in js
+    # 先读完所有高度再统一写回，避免读写交错
+    assert js.index("heights.push(nodes[i].getBoundingClientRect().height);") < \
+        js.index("nodes[i].style.containIntrinsicSize")
+    # 4) 挂载完成与被丢弃时都移除测量容器，不在页面残留
+    assert "while (host.firstChild) list.appendChild(host.firstChild);" in js
+    assert js.count("measureHost.wrap.remove();") >= 2
+    assert "if (measureWrap && measureWrap.isConnected) measureWrap.remove();" in js
+
+
+def test_measure_host_css_bypasses_render_isolation():
+    """离屏测量容器不可见但参与布局，内部消息强制渲染以量到真实高度。"""
+    css = _static("app.css")
+    measure = _css_rule(css, ".chat-measure")
+    assert "position: fixed" in measure
+    assert "visibility: hidden" in measure
+    assert "contain: layout style" in measure
+    assert "content-visibility: visible" in _css_rule(css, ".chat-measure .msg")
+    # 内容宽度不随滚动条出现/消失变化，测量宽度才与真实渲染宽度一致
+    assert "scrollbar-gutter: stable" in _css_rule(css, ".chat-list")
 
 
 def test_message_overlays_not_clipped_by_render_isolation():
