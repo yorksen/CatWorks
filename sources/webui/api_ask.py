@@ -25,6 +25,7 @@ from sources.tasks import controller as task_controller_mod
 from sources.tasks import question as task_question
 
 from .assets import _assets_root
+from . import completion_notifications
 from .execution_lock import release as _release_exec, try_acquire as _try_acquire_exec
 from .multipart import parse_multipart
 from .sessions import (
@@ -579,6 +580,14 @@ class AskApiMixin:
                                         "role": "assistant", "content": final,
                                         "events": turn_events,
                                     }])
+                        if ev.get("type") == "done":
+                            tone = completion_notifications.dispatch_done(
+                                sid, ev, board.get("request") or "",
+                                board.get("request_attachments") or [], run_id,
+                                turn_events)
+                            # 前端据此播放成功/失败提示音；Web 与桌面行为一致
+                            if tone:
+                                ev = dict(ev, completion_notify=tone)
                         self.wfile.write(
                             ("data: " + json.dumps(ev, ensure_ascii=False) + "\n\n")
                             .encode("utf-8"))
@@ -1055,6 +1064,7 @@ class AskApiMixin:
                     return True
                 intake_usage = plan.get("usage")
                 if plan.get("mode") == "task_run":
+                    plan["request_attachments"] = msg_attachments
                     task_plan = plan
             # 取消信号：必须在发送响应头前注册，避免前端极早取消时找不到 turn；
             # sid 用于「停止本轮 / 删除气泡」时联动取消该会话正在跑的生图/生视频任务
@@ -1187,6 +1197,13 @@ class AskApiMixin:
                                     msg_attachments, reasoning_content=_reasoning,
                                     options=_turn_options, allow_empty_answer=_waiting,
                                     user_ts=_user_ts)
+                            if etype == "done":
+                                tone = completion_notifications.dispatch_done(
+                                    session_id, ev, query, msg_attachments, turn_id,
+                                    turn_events)
+                                # 前端据此播放成功/失败提示音；Web 与桌面行为一致
+                                if tone:
+                                    ev = dict(ev, completion_notify=tone)
                             line = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
                             self.wfile.write(line.encode("utf-8"))
                             self.wfile.flush()

@@ -51,6 +51,7 @@ def find_free_port(start: int = 50051, count: int = 20) -> int:
 
 # ---------- 启动 Web 服务（子线程） ----------
 _port = 50051
+_notification_service = None
 
 # 原生目录上传的文件筛选：知识库收文档与图片，其余交给后端逐项跳过
 _KB_UPLOAD_SUFFIXES = {
@@ -118,8 +119,22 @@ def build_multipart(fields, files):
 
 
 class JsApi:
-    """暴露给前端 JS 的原生能力：文件保存对话框（替代 WKWebView 不支持的 showSaveFilePicker）
-    与退出确认（存在未保存资产文件时拦截关闭，由前端确认后再真正退出）。"""
+    """暴露给前端 JS 的原生能力：文件对话框、退出确认与系统通知权限。"""
+
+    def __init__(self, notification_service=None):
+        self._notification_service = notification_service
+
+    def request_completion_notification_permission(self):
+        """桌面端开启「完成通知」时检测/申请系统通知能力。"""
+        if self._notification_service is None:
+            return {"ok": False, "reason": "unsupported"}
+        return self._notification_service.request_permission()
+
+    def open_completion_notification_settings(self):
+        """打开系统通知设置页，供用户在拒绝授权后手动开启。"""
+        if self._notification_service is None:
+            return {"ok": False}
+        return {"ok": self._notification_service.open_settings()}
 
     def save_file_url(self, url, suggested_name):
         """弹出系统保存对话框，将本地服务上的媒体文件另存到用户选择的位置。
@@ -528,6 +543,10 @@ def start_server(port: int):
     from http.server import ThreadingHTTPServer
     from sources.webui.network import _server_serve_loop
     from sources.webui.uploads import cleanup_stale_artifacts_async
+    from sources.webui.completion_notifications import set_notification_service
+
+    if _notification_service is not None:
+        set_notification_service(_notification_service)
 
     # 清理上次进程被强杀（关窗/断电/崩溃）时遗留的解析临时目录与 .part 半成品
     cleanup_stale_artifacts_async()
@@ -657,8 +676,10 @@ def _native_localized_strings():
 # 把上次的窗口位置/大小存在 Workspace/window_state.json，下次启动恢复。
 # ---------- 主入口 ----------
 def main():
-    global _port
+    global _port, _notification_service
     _port = find_free_port()
+    from sources.entry.system_notifications import SystemNotificationService
+    _notification_service = SystemNotificationService()
 
     # 启动时把内置 ComfyUI 模板播种 / 升级到 Workspace/comfy_templates
     # （旧副本备份到 backup/，避免老工作区停留在旧版模板）；
@@ -792,7 +813,7 @@ def main():
         height=state["height"] if state else 800,
         min_size=(900, 600),
         text_select=True,
-        js_api=JsApi(),
+        js_api=JsApi(_notification_service),
     )
     # maximized 仅 Windows pywebview（WinForms 后端）支持；macOS 后端的
     # create_window 无此参数，无条件传入会在构造时 TypeError 导致 app 秒崩，

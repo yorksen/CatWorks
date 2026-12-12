@@ -23,8 +23,20 @@ def test_create_board_fields_and_validation():
     bd.validate_board(b)
     assert b["schema_version"] == bd.SCHEMA_VERSION
     assert b["status"] == bd.RUN_RUNNING
+    assert b["request_attachments"] == []
     assert [t["ordinal"] for t in b["tasks"]] == [0, 1, 2]
     assert all(t["status"] == bd.STATUS_PENDING for t in b["tasks"])
+
+
+def test_request_attachment_names_survive_save_and_load(tmp_path, monkeypatch):
+    """确认续跑仍可根据最初附件生成完成通知简介，不保存内部路径。"""
+    monkeypatch.setattr(bd, "SESSION_FILES_DIR", tmp_path)
+    b = bd.create_board("r-att", "sid", "", _mk_tasks(), attachments=[
+        {"name": "一.md", "key": "private-key"}, "二.pdf", {"name": " "}, None])
+    bd.save_board(b, "sid")
+    loaded = bd.load_board("sid", "r-att")
+    assert loaded["request_attachments"] == ["一.md", "二.pdf"]
+    assert "private-key" not in bd.board_path("sid", "r-att").read_text(encoding="utf-8")
 
 
 def test_atomic_save_load_and_find_active(tmp_path, monkeypatch):

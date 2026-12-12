@@ -167,6 +167,8 @@ let currentDeepThink = 'off';
 const APPROVAL_MODES = ['manual', 'ai'];
 const APPROVAL_LABELS = {manual: '手动审批', ai: '自动审批'};
 let currentApprovalMode = 'manual';
+let currentCompletionNotify = false;
+const _completionNotifyIntents = new Map();
 
 // ===== 输入区配置（按会话独立持久化）=====
 // 每个会话在 会话库中单独保存一套输入区配置，切换会话即整体恢复。
@@ -174,7 +176,7 @@ let currentApprovalMode = 'manual';
 // 保存、恢复、会话切换与重启还原都会自动覆盖，无需改动其他位置。
 const INPUT_PREF_DEFAULTS = {
   mode: 'none', webSearch: true, docParse: false, ttsReply: false, deepThink: 'off',
-  approvalMode: 'manual'
+  approvalMode: 'manual', completionNotify: false
 };
 const INPUT_PREF_FIELDS = [
   {key: 'mode', get: () => currentMode, set: applyRetrievalMode},
@@ -184,6 +186,7 @@ const INPUT_PREF_FIELDS = [
   {key: 'ttsReply', checkbox: 'ttsReplyInput', toggle: 'ttsReplyToggle'},
   {key: 'deepThink', get: () => currentDeepThink, set: applyDeepThinkLevel},
   {key: 'approvalMode', get: () => currentApprovalMode, set: applyApprovalMode},
+  {key: 'completionNotify', get: () => currentCompletionNotify, set: applyCompletionNotify},
 ];
 
 // 应用检索模式：同步互斥勾选态；非法值回落默认（无知识库）
@@ -241,6 +244,95 @@ function saveUiState(extra) {
     });
   } catch (e) { /* 保存失败静默 */ }
 }
+// 完成通知：开启时立即保存意图；桌面壳同时申请系统通知，Web 只播放提示音。
+function applyCompletionNotify(value) {
+  currentCompletionNotify = value === true;
+  const control = document.getElementById('completionNotifySwitch');
+  if (control) control.setAttribute('aria-checked', currentCompletionNotify ? 'true' : 'false');
+}
+function saveCompletionNotifyPref(sid, enabled) {
+  fetch('/api/ui_prefs', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({sessionId: sid, prefs: {completionNotify: enabled}, activate: false})
+  }).catch(() => {});
+}
+async function toggleCompletionNotify() {
+  const sid = currentSessionId;
+  if (!sid) {
+    showToast('请先新建会话', true);
+    return;
+  }
+  const enabled = !currentCompletionNotify;
+  applyCompletionNotify(enabled);
+  saveCompletionNotifyPref(sid, enabled);
+  _completionNotifyIntents.delete(sid);  // 旧授权意图作废，避免异步结果覆盖
+  if (!enabled) return;
+
+  const api = window.pywebview && window.pywebview.api;
+  // Web App 不申请浏览器通知权限，只播放提示音
+  if (!api || typeof api.request_completion_notification_permission !== 'function') return;
+  const intent = {};
+  _completionNotifyIntents.set(sid, intent);
+  let result = null;
+  try {
+    result = await api.request_completion_notification_permission();
+  } catch (_) { result = null; }
+  // 关闭、重新开启或切换会话后，旧授权结果不得覆盖新的会话状态。
+  if (_completionNotifyIntents.get(sid) !== intent) return;
+  _completionNotifyIntents.delete(sid);
+  if (result && result.ok === true) return;
+
+  // 未拿到系统通知能力：保留开启状态（提示音仍然生效），并打开系统通知设置页。
+  // 系统通知权限无法由代码授予，macOS 只能在设置里手动允许；补授权后无需重启。
+  let opened = false;
+  try {
+    if (typeof api.open_completion_notification_settings === 'function') {
+      const r = await api.open_completion_notification_settings();
+      opened = !!(r && r.ok);
+    }
+  } catch (_) { opened = false; }
+  const hint = result && result.reason === 'denied'
+    ? '系统通知权限未开启，请在系统设置中允许“猫工坊”通知'
+    : '系统通知暂不可用，请在系统设置中检查“猫工坊”通知';
+  showToast(hint + '；当前仅播放提示音' + (opened ? '（已打开系统设置）' : ''), true);
+}
+// 完成提示音：成功与失败各一只，部分完成归入失败音，提醒用户回看结果。
+const COMPLETION_SOUNDS = {
+  success: '/static/completion-success.mp3',
+  failure: '/static/completion-failure.mp3',
+};
+const _completionAudio = {};
+function playCompletionSound(tone) {
+  const src = COMPLETION_SOUNDS[tone];
+  if (!src) return;
+  let audio = _completionAudio[tone];
+  if (!audio) {
+    audio = new Audio(src);
+    audio.preload = 'auto';
+    _completionAudio[tone] = audio;
+  }
+  try { audio.currentTime = 0; } catch (_) { /* 元数据未就绪时从头播放即可 */ }
+  try {
+    const p = audio.play();
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+  } catch (_) { /* 浏览器拒绝播放时静默降级 */ }
+}
+(function setupCompletionNotify() {
+  const item = document.getElementById('completionNotifyItem');
+  const control = document.getElementById('completionNotifySwitch');
+  if (!item || !control) return;
+  item.addEventListener('click', e => {
+    e.stopPropagation();
+    toggleCompletionNotify();
+  });
+  control.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    e.stopPropagation();
+    toggleCompletionNotify();
+  });
+})();
+
 // 启动还原：使用服务端注入的上次会话配置，避免二次请求造成的闪烁
 function restoreUiPrefs() {
   try {
@@ -2345,6 +2437,7 @@ async function answerTaskQuestion(runId, payload) {
         rec.events.push(ev);
         if (ev.type === 'done') {
           streamDone = true;
+          if (ev.completion_notify) playCompletionSound(ev.completion_notify);
           rec.aiTs = Date.now();
           refreshMsgTime(rec.bubble && rec.bubble.closest('.msg'), rec.aiTs);
           if (ev.task_run_id) {
@@ -2613,6 +2706,7 @@ async function ask(opts) {
         rec.events.push(ev);  // 缓冲全部事件，切回会话时重放
         if (ev.type === 'done') {
           streamDone = true;  // 跳出外层读取循环
+          if (ev.completion_notify) playCompletionSound(ev.completion_notify);
           rec.aiTs = Date.now();  // 助手消息完成时刻：跨 5 分钟时补时间分隔
           refreshMsgTime(rec.bubble && rec.bubble.closest('.msg'), rec.aiTs);
           if (ev.task_run_id) {
