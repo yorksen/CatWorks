@@ -3,7 +3,7 @@
 覆盖 specs/深度思考模式.md §6.2 与 specs/问答与流式输出.md §3：
 - 「深度思考」块与可展开的工具调用块共用同一套摘要规则；
 - 两者均无边框、无底色，与聊天窗口融为一体；
-- 三角形字形 15px、盒宽 13px + 3px 间距（共 16px），inline-flex 垂直居中，与扳手图标视觉匹配且与扳手行文字左对齐；
+- 三角形字形 15px、盒宽 13px + 3px 间距（共 16px），summary 用 flex 交叉轴居中把三角形对齐到文字行盒中线（与 baseline/x-height 无关），与扳手图标视觉匹配且与扳手行文字左对齐；
 - 可展开工具调用摘要不带扳手 emoji；
 - 批量编辑（patch_file）同样可折叠，展开后逐条列出 op 类型与改动。
 """
@@ -35,20 +35,26 @@ def test_blocks_share_header_rules_without_frame():
 
 
 def test_summary_rules_shared_and_triangle_fixed_width():
-    """摘要行共用样式，三角形字形 15px、盒 13px + 间距 3px（共 16px），与扳手行文字左对齐。"""
+    """摘要行共用样式，三角形字形 15px、盒 13px + 间距 3px（共 16px），summary flex 居中后与扳手行文字左对齐。"""
     css = _css()
-    assert (".msg-deep-thinking > summary,\n  .tool-call-details > summary") in css
+    sum_sel = ".msg-deep-thinking > summary,\n  .tool-call-details > summary"
+    assert sum_sel in css
     assert ("  .msg-deep-thinking > summary::before,\n  .tool-call-details > summary::before") in css
     assert "width: 13px; margin-right: 3px;" in css
+    sum_rule = _rule(css, sum_sel)
+    # 对齐单一机制：summary 设为 flex 交叉轴居中，三角形被居中到文字行盒中线，
+    # 与 baseline / x-height / font metrics 无关，保证与扳手/文本在同一水平线
+    assert "display: flex" in sum_rule
+    assert "align-items: center" in sum_rule
     tri_rule = _rule(css, ".msg-deep-thinking > summary::before,")
     # 字形放大到 15px，与 12.5px 扳手 emoji 视觉匹配
     assert "font-size: 15px" in tri_rule
-    # 垂直居中闭环：inline-flex 居中 + line-height:1 消除继承行高 + vertical-align:middle，
-    # 避免三角形因行盒偏高按 baseline 下沉，保证与扳手/文本在同一水平线
+    # ::before 保持 inline-flex 居中 + line-height:1，成为高 15px 的稳定盒子再被 summary flex 居中
     assert "display: inline-flex" in tri_rule
     assert "align-items: center" in tri_rule
     assert "line-height: 1" in tri_rule
-    assert "vertical-align: middle" in tri_rule
+    # 旧机制 vertical-align 已移除（flex 项上 vertical-align 无效且会误导对齐归因）
+    assert "vertical-align" not in tri_rule
     # 展开内容不再有分隔线
     assert "border-top" not in _rule(css, ".tool-call-details .tcd-body")
     assert "border-top" not in _rule(css, ".msg-deep-thinking .dt-content")
