@@ -482,6 +482,52 @@ function _attachScrollPersistence() {
   });
 }
 
+// ===== 会话恢复：挂载前量出消息真实高度，作为 content-visibility 的占位高度 =====
+// content-visibility 会跳过视口外消息的布局，改按 contain-intrinsic-size 占位。
+// 占位值与真实高度不一致时，向上滚动到该消息会让布局突变、顶动可见内容（抖动）；
+// 滚动过程中每帧都在揭示新消息，于是表现为窗口上下抖动、滚动条闪缩。
+// 因此把构建容器挂到「与聊天列表同宽、不可见但参与布局」的离屏容器里，
+// 构建过程中量出真实高度并写回内联 contain-intrinsic-size，使占位高度从一开始就准确；
+// 揭示时布局不再变化，配合浏览器原生滚动锚定即可完全消除抖动。
+// （向下滚动时高度变化发生在视口下方、朝下扩展，不会顶动可见内容，本就不抖动。）
+function _createChatMeasureHost() {
+  const wrap = document.createElement('div');
+  wrap.className = 'chat-measure';
+  const host = document.createElement('div');
+  wrap.appendChild(host);
+  let width = 0;
+  const list = document.getElementById('chatList');
+  if (list) {
+    const cs = getComputedStyle(list);
+    width = list.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+  }
+  if (width > 0) wrap.style.width = Math.floor(width) + 'px';
+  document.body.appendChild(wrap);
+  return { wrap, host, width };
+}
+
+// 量出 host 中第 from 条之后各消息的真实高度并写入占位高度，返回已处理到的下标。
+// contain-intrinsic-size 描述的是内容盒尺寸，需扣除内边距与边框；
+// 先读完所有高度再统一写回，避免读写交错触发反复重排。
+function _measureBuiltMessages(host, from) {
+  const nodes = host.children;
+  const total = nodes.length;
+  if (total <= from) return total;
+  const heights = [];
+  const extras = [];
+  for (let i = from; i < total; i++) {
+    heights.push(nodes[i].getBoundingClientRect().height);
+    const cs = getComputedStyle(nodes[i]);
+    extras.push((parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
+      + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0));
+  }
+  for (let i = from; i < total; i++) {
+    const h = Math.ceil(heights[i - from] - extras[i - from]);
+    if (h > 0) nodes[i].style.containIntrinsicSize = 'auto ' + h + 'px';
+  }
+  return total;
+}
+
 // 打开（切换）会话：加载历史消息并渲染；切换不中断其他会话正在进行的回答
 async function openSession(sid) {
   if (currentSessionId === sid) return;
@@ -498,6 +544,7 @@ async function openSession(sid) {
   // 未保存内容按会话保留在后端，但「当前打开文件」必须清除，否则会残留并
   // 干扰会话内 LLM 的 get_current_asset_file 等工具，编辑面板也会跨会话悬挂。
   if (typeof closeOpenAssetPanels === 'function') await closeOpenAssetPanels();
+  let measureWrap = null;
   try {
     const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}`);
     const j = await r.json();
@@ -536,10 +583,19 @@ async function openSession(sid) {
       });
     // _msgSeq 只能增不能减：进行中的问答已占用了较大的 mid
     if (msgs.length) _msgSeq = Math.max(_msgSeq, ...msgs.map(m => m.mid));
-    // 批量离屏渲染：先写入游离容器，最后一次性挂载并只滚动一次。
+    // 批量离屏渲染：先写入离屏容器，最后一次性挂载并只滚动一次。
     // 逐条挂载时每条消息/每个流式事件都会读取 scrollHeight，长会话会累积
     // 数千次强制同步布局，是切换大会话卡顿的主因。
-    const host = document.createElement('div');
+    // 该容器同时充当测量容器（与聊天列表同宽、不可见）：构建过程中顺带量出每条
+    // 消息的真实高度并写回占位高度，使 content-visibility 恢复渲染时不再改变布局。
+    const measureHost = _createChatMeasureHost();
+    measureWrap = measureHost.wrap;
+    const host = measureHost.host;
+    let measured = 0;
+    // 测量必须挂载到已参与布局的容器；宽度取不到时跳过测量，退回默认占位高度
+    const measureBuilt = () => {
+      if (measureHost.width > 0) measured = _measureBuiltMessages(host, measured);
+    };
     chatRenderHost = host;
     let aborted = false;
     try {
@@ -549,9 +605,13 @@ async function openSession(sid) {
         if (m.role === 'user') appendMsg('user', m.content, null, m.mid, m.attachments || [], [], undefined, m.options, m.ts);
         else if (m.events && m.events.length) replayMsg(m.mid, m.events, m.ts);
         else appendMsg('ai', m.content, null, m.mid, [], [], m.reasoning_content, undefined, m.ts);
-        // 每 20 条让出主线程：构建期间点击其他会话/输入可被及时响应
-        if (mi % 20 === 19) await new Promise(resolve => setTimeout(resolve, 0));
+        // 每 20 条量一次高度并让出主线程：构建期间点击其他会话/输入可被及时响应
+        if (mi % 20 === 19) {
+          measureBuilt();
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
       }
+      measureBuilt();
       if (renderToken !== _sessionRenderToken || currentSessionId !== sid) aborted = true;
       // 该会话有进行中的问答：补渲染本轮用户消息，重建 AI 气泡并重放已缓冲的事件
       const rec = aborted ? null : inflight.get(sid);
@@ -583,12 +643,18 @@ async function openSession(sid) {
       // 仅当容器仍属于本次构建时才释放，避免清掉后续切换会话正在使用的容器
       if (chatRenderHost === host) chatRenderHost = null;
     }
-    if (aborted || renderToken !== _sessionRenderToken || currentSessionId !== sid) return;
+    if (aborted || renderToken !== _sessionRenderToken || currentSessionId !== sid) {
+      measureHost.wrap.remove();   // 被丢弃的构建结果连同测量容器一起清理
+      return;
+    }
     // 离屏构建结束：以下为挂载与滚动定位耗时
     const perfBuilt = performance.now();
+    // 挂载前补量最后一批（含进行中问答补充渲染的消息）
+    measureBuilt();
     // 一次性挂载：布局/绘制只在此处发生一次
     const list = document.getElementById('chatList');
     while (host.firstChild) list.appendChild(host.firstChild);
+    measureHost.wrap.remove();
     // 切回该会话时还原它切出前的滚动位置；首次打开仍滚到底部
     if (!_restoreSessionScroll(list, sid)) {
       scrollToBottom(list, true);
@@ -611,7 +677,11 @@ async function openSession(sid) {
     // 恢复该会话的等待发送队列（磁盘恢复的条目不自动发送）
     if (typeof window.msgQueueOnSessionOpen === 'function') window.msgQueueOnSessionOpen(sid);
     if (typeof window.taskBoardOnSessionOpen === 'function') window.taskBoardOnSessionOpen(sid);
-  } catch (e) { showToast('加载会话失败', 'error'); }
+  } catch (e) {
+    // 构建中途异常时清理可能残留的离屏测量容器，避免它挂在页面里
+    if (measureWrap && measureWrap.isConnected) measureWrap.remove();
+    showToast('加载会话失败', 'error');
+  }
 }
 
 // 清空聊天区与历史（切换/新建会话时调用）
