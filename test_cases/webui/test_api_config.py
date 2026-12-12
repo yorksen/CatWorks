@@ -41,6 +41,7 @@ def cfg_mocks(monkeypatch, tmp_path):
         "embedding_model": "text-embedding-v1",
         "rebuild_max_workers": 4,
         "agent_max_turns": 50,
+        "agent_compaction_timeout_min": 5,
         "llm_max_tokens": 8192,
         "llm_provider": "dashscope",
         "llm_local_base_url": "",
@@ -80,6 +81,8 @@ def cfg_mocks(monkeypatch, tmp_path):
             merged["oss_endpoint"] = "oss-cn-beijing.aliyuncs.com"
         if merged["agent_max_turns"] not in tuple(range(25, 101, 5)):
             merged["agent_max_turns"] = 50
+        if merged.get("agent_compaction_timeout_min") not in (5, 10, 15, 20, 25, 30):
+            merged["agent_compaction_timeout_min"] = 5
         if merged["llm_max_tokens"] not in (4096, 8192, 16384, 32768, 65536, 131072):
             merged["llm_max_tokens"] = 8192
         merged["retrieval_threshold"] = max(0.0, min(1.0, float(merged["retrieval_threshold"])))
@@ -163,6 +166,33 @@ def test_get_config_unknown_path_not_handled(cfg_mocks):
 
 
 # ---- POST /api/config 保存与归一化 ----
+
+def test_get_config_exposes_compaction_timeout(cfg_mocks):
+    """GET /api/config 返回历史对话压缩最长等待时间及其档位。"""
+    h = Handler("/api/config")
+    assert h._route_get_config("/api/config") is True
+    obj = h.responses[-1][0]
+    assert obj["config"]["agent_compaction_timeout_min"] == 5
+    assert obj["agent_compaction_timeout_choices"] == [5, 10, 15, 20, 25, 30]
+
+
+def test_post_config_saves_compaction_timeout(cfg_mocks):
+    h = Handler()
+    body = json.dumps({"agent_compaction_timeout_min": 15}).encode("utf-8")
+    assert h._route_post_config("/api/config", body) is True
+    obj, status = h.responses[-1]
+    assert status == 200
+    assert obj["config"]["agent_compaction_timeout_min"] == 15
+    assert cfg_mocks["saved"][-1]["agent_compaction_timeout_min"] == 15
+
+
+def test_post_config_normalizes_invalid_compaction_timeout(cfg_mocks):
+    """非法档位（7 分钟）保存时归一到默认 5 分钟。"""
+    h = Handler()
+    body = json.dumps({"agent_compaction_timeout_min": 7}).encode("utf-8")
+    assert h._route_post_config("/api/config", body) is True
+    assert h.responses[-1][0]["config"]["agent_compaction_timeout_min"] == 5
+
 
 def test_post_config_saves_and_returns(cfg_mocks):
     """POST /api/config 保存配置并返回 ok/applied/embedding_changed/rebind。"""

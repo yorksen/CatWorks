@@ -183,6 +183,28 @@ def update_session_ui_prefs(sid: str, prefs: dict) -> bool:
 EMPTY_SESSION_NAME = "空会话"
 
 
+# ---------- 历史对话压缩摘要 ----------
+def get_session_summary(sid: str) -> dict | None:
+    """读取会话的历史压缩摘要；无记录返回 None。"""
+    if not sid:
+        return None
+    return session_db.get_summary(_db_path(), _SESSIONS_FILE, sid)
+
+
+def save_session_summary(sid: str, record: dict) -> bool:
+    """覆盖写入会话摘要（滚动摘要，一份覆盖全部已压缩轮次）。"""
+    if not sid:
+        return False
+    return session_db.save_summary(_db_path(), _SESSIONS_FILE, sid, record)
+
+
+def delete_session_summary(sid: str) -> bool:
+    """删除会话摘要（会话删除时随级联一并清理）。"""
+    if not sid:
+        return False
+    return session_db.delete_summary(_db_path(), _SESSIONS_FILE, sid)
+
+
 def _insert_session_record(sess: dict) -> bool:
     """写入 / 覆盖单个会话记录（库内单事务），供创建与导入共用。"""
     return session_db.insert_session(_db_path(), _SESSIONS_FILE, sess)

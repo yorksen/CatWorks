@@ -22,6 +22,8 @@
     // 强行插入：平时显示发送箭头，点击进入「插入中」后改为传统「圆圈内正方形」停止图标
     insert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>',
     stop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>',
+    // 压缩历史对话期间的圆圈等待态：整圈 + 一段加粗弧线，由 CSS 旋转
+    wait: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.35"/><path d="M21 12a9 9 0 0 0-9-9"/></svg>',
     trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>',
   };
 
@@ -120,9 +122,18 @@
     } else {
       const rec = typeof curInflight === 'function' ? curInflight() : null;
       const stopping = !!(rec && rec.stopping);
-      const ins = iconBtn('mq-act mq-insert', stopping ? '正在停止上一轮，请稍候' : '强行插入', ICONS.insert);
-      ins.disabled = stopping;
-      acts.appendChild(ins);
+      const compacting = !!(rec && rec.compacting);
+      if (compacting && !stopping) {
+        // 压缩历史对话期间禁止强行插入：圆圈等待态，点击无动作
+        const wait = iconBtn('mq-act mq-insert mq-wait',
+          '正在压缩历史对话，完成后才能强行插入', ICONS.wait);
+        wait.disabled = true;
+        acts.appendChild(wait);
+      } else {
+        const ins = iconBtn('mq-act mq-insert', stopping ? '正在停止上一轮，请稍候' : '强行插入', ICONS.insert);
+        ins.disabled = stopping;
+        acts.appendChild(ins);
+      }
     }
 
     const del = iconBtn('mq-act mq-delete', item.inserting ? '插入中不可删除' : '删除消息', ICONS.trash);
@@ -285,6 +296,9 @@
     refDocs = [];
     if (typeof renderAttachedChips === 'function') renderAttachedChips();
     if (input) input.focus();
+    // 压缩历史对话期间仍允许 Enter 入队，但提示用户消息尚未真正发出
+    const rec = typeof curInflight === 'function' ? curInflight() : null;
+    if (rec && rec.compacting) toast('正在压缩历史对话，消息已加入等待发送队列');
   }
 
   async function take(sid, id, purpose) {
@@ -445,6 +459,7 @@
   function insertItem(item) {
     const rec = typeof curInflight === 'function' ? curInflight() : null;
     if (rec && rec.stopping) { toast('正在停止上一轮，请稍候'); return; }
+    if (rec && rec.compacting) { toast('正在压缩历史对话，完成后才能强行插入'); return; }
     item.inserting = true;
     render();
     if (rec) {

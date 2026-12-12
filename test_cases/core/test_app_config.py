@@ -378,3 +378,27 @@ def test_vision_config_local_empty_key_becomes_empty(config_module):
     vc = app_core.get_vision_config()
     assert vc["provider"] == "local"
     assert vc["api_key"] == "EMPTY"
+
+
+# ---- 历史对话压缩最长等待时间（agent_compaction_timeout_min）----
+
+@pytest.mark.parametrize("valid", [5, 10, 15, 20, 25, 30])
+def test_compaction_timeout_valid_choices_kept(config_module, valid):
+    """合法档位原样保留。"""
+    cfg = config_module.save_config({"agent_compaction_timeout_min": valid})
+    assert cfg["agent_compaction_timeout_min"] == valid
+
+
+@pytest.mark.parametrize("invalid", [0, 6, 31, 60, "abc", None, -5])
+def test_compaction_timeout_invalid_falls_back(config_module, invalid):
+    """非档位值（含 0、非整档、超范围、非数字）回退默认 5 分钟。"""
+    cfg = config_module.save_config({"agent_compaction_timeout_min": invalid})
+    assert cfg["agent_compaction_timeout_min"] == 5
+
+
+def test_compaction_timeout_default_is_five(config_module):
+    """新装 / 旧配置无该字段时默认 5 分钟，且档位常量与设置页下拉一致。"""
+    assert config_module.DEFAULTS["agent_compaction_timeout_min"] == 5
+    assert config_module.AGENT_COMPACTION_TIMEOUT_CHOICES == (5, 10, 15, 20, 25, 30)
+    cfg = config_module.save_config({})
+    assert cfg["agent_compaction_timeout_min"] == 5

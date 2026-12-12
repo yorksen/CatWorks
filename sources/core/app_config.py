@@ -69,9 +69,12 @@ DEFAULTS = {
     "vision_model_dashscope": "qwen3-vl-plus",
     "vision_model_local": "",
     "rebuild_max_workers": 8,
-    # 最大对话轮数：一问一答算一轮，工具调用不计入。仅用于超限时提示用户，
-    # 不会中断本轮执行；轮数越多上下文越长，回答质量与速度会逐步下降
+    # 最大对话轮数：一问一答算一轮，工具调用不计入。超过该轮数会触发历史对话压缩，
+    # 轮数越多压缩前的上下文越长，回答质量与速度会逐步下降
     "agent_max_turns": 50,
+    # 历史对话压缩最长等待时间（分钟）：超过轮数上限后自动压缩较早历史，
+    # 该值限定单次压缩（含全部分块）的总等待时长；超时按压缩失败降级，本轮沿用原上下文
+    "agent_compaction_timeout_min": 5,
     # 单轮 LLM 输出上限（max_tokens）：控制模型单次回复最多生成的 token 数，
     # 越大单次能写入/读出的内容越多，但更慢、更耗 token，且需模型本身支持该上限
     "llm_max_tokens": 8192,
@@ -191,6 +194,9 @@ AUDIO_SPLIT_SECONDS_CHOICES = (0, 5, 10, 15)
 
 # 最大对话轮数：固定档位 25、30、…、100（步进 5），与设置页下拉一致
 AGENT_MAX_TURNS_CHOICES = tuple(range(25, 101, 5))
+
+# 历史对话压缩最长等待时间（分钟）：固定档位 5/10/15/20/25/30，与设置页下拉一致
+AGENT_COMPACTION_TIMEOUT_CHOICES = (5, 10, 15, 20, 25, 30)
 
 # 单轮 LLM 输出上限：固定档位 4k/8k/16k/32k/64k/128k，与设置页下拉一致
 LLM_MAX_TOKENS_CHOICES = (4096, 8192, 16384, 32768, 65536, 131072)
@@ -505,6 +511,16 @@ def _coerce(values: dict) -> dict:
         )
     except (TypeError, ValueError):
         out["agent_max_turns"] = DEFAULTS["agent_max_turns"]
+    # 历史对话压缩最长等待时间：仅接受下拉固定档位（5~30 分钟），非法值回退默认 5
+    try:
+        ct = int(float(values.get("agent_compaction_timeout_min",
+                                  DEFAULTS["agent_compaction_timeout_min"])))
+        out["agent_compaction_timeout_min"] = (
+            ct if ct in AGENT_COMPACTION_TIMEOUT_CHOICES
+            else DEFAULTS["agent_compaction_timeout_min"]
+        )
+    except (TypeError, ValueError):
+        out["agent_compaction_timeout_min"] = DEFAULTS["agent_compaction_timeout_min"]
     # 单轮 LLM 输出上限：仅接受下拉固定档位（4k~128k），非法值回退默认
     try:
         mt = int(float(values.get("llm_max_tokens", DEFAULTS["llm_max_tokens"])))

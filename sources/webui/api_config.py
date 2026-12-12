@@ -92,6 +92,8 @@ class ConfigApiMixin:
                     "embedding_model_local": cfg.get("embedding_model_local", ""),
                     "rebuild_max_workers": cfg.get("rebuild_max_workers", 8),
                     "agent_max_turns": cfg.get("agent_max_turns", 50),
+                    "agent_compaction_timeout_min":
+                        cfg.get("agent_compaction_timeout_min", 5),
                     "llm_max_tokens": cfg.get("llm_max_tokens", 8192),
                     "llm_provider": cfg.get("llm_provider", "dashscope"),
                     "llm_local_base_url": cfg.get("llm_local_base_url", ""),
@@ -167,6 +169,8 @@ class ConfigApiMixin:
                 "audio_split_seconds_choices": list(app_config.AUDIO_SPLIT_SECONDS_CHOICES),
                 "rebuild_worker_choices": list(app_config.REBUILD_WORKER_CHOICES),
                 "agent_max_turns_choices": list(app_config.AGENT_MAX_TURNS_CHOICES),
+                "agent_compaction_timeout_choices": list(
+                    app_config.AGENT_COMPACTION_TIMEOUT_CHOICES),
                 "llm_max_tokens_choices": list(app_config.LLM_MAX_TOKENS_CHOICES),
             })
         else:
@@ -422,6 +426,8 @@ class ConfigApiMixin:
                 "embedding_model_local": _pick("embedding_model_local", ""),
                 "rebuild_max_workers": _pick("rebuild_max_workers", 8),
                 "agent_max_turns": _pick("agent_max_turns", 50),
+                "agent_compaction_timeout_min": _pick(
+                    "agent_compaction_timeout_min", 5),
                 "llm_max_tokens": _pick("llm_max_tokens", 8192),
                 "llm_provider": _pick("llm_provider", "dashscope"),
                 "llm_local_base_url": _pick("llm_local_base_url", ""),
@@ -571,6 +577,7 @@ class ConfigApiMixin:
                 "embedding_model_local": saved["embedding_model_local"],
                 "rebuild_max_workers": saved["rebuild_max_workers"],
                 "agent_max_turns": saved["agent_max_turns"],
+                "agent_compaction_timeout_min": saved["agent_compaction_timeout_min"],
                 "llm_max_tokens": saved["llm_max_tokens"],
                 "llm_provider": saved["llm_provider"],
                 "llm_local_base_url": saved["llm_local_base_url"],

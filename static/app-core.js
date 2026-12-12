@@ -1870,6 +1870,69 @@ function recordSessionSwitchPerf(sid, parts) {
   return rec;
 }
 
+// ===== 历史对话压缩：气泡内灰色小字提示 =====
+// 前端兜底余量：收到 start 后 soft_deadline_ms + 该值仍无最终事件，则自行解除压缩态。
+const COMPACTION_UI_GRACE = 30 * 1000;
+
+// 找到（或创建）该压缩任务在本气泡内的提示行；同一 cid 原地更新，不叠加多行。
+function _compactionLine(rec, cid) {
+  if (!rec || !rec.bubble) return null;
+  const key = String(cid || '');
+  let line = null;
+  rec.bubble.querySelectorAll('.msg-compaction').forEach(el => {
+    if (!line && (el.dataset.cid || '') === key) line = el;
+  });
+  if (!line) {
+    line = document.createElement('div');
+    line.className = 'msg-compaction';
+    line.dataset.cid = key;
+    rec.bubble.insertBefore(line, rec.curBlock || null);
+  }
+  return line;
+}
+
+// 压缩进行中的转圈进度图标：仅 start 态追加到灰字行末尾；done/failed 重设 textContent 时会被清除，
+// 前端兜底超时替换文案时同样清除，保证最终态只留文字。
+function _compactionSpinner() {
+  const s = document.createElement('span');
+  s.className = 'compaction-spinner';
+  s.setAttribute('aria-hidden', 'true');
+  return s;
+}
+
+// 三类压缩事件共用：start 进入压缩态并启动兜底定时器；done/failed 解除压缩态。
+function applyCompactionEvent(rec, ev) {
+  if (!rec || !ev) return;
+  const line = _compactionLine(rec, ev.cid);
+  if (line) line.textContent = ev.text || '';
+  if (ev.type === 'history_compaction_start') {
+    if (line) line.appendChild(_compactionSpinner());
+    rec.compacting = true;
+    if (rec.compactionTimer) clearTimeout(rec.compactionTimer);
+    const base = Number(ev.soft_deadline_ms || 0);
+    const wait = (base > 0 ? base : 5 * 60 * 1000) + COMPACTION_UI_GRACE;
+    const cid = ev.cid;
+    rec.compactionTimer = setTimeout(() => {
+      rec.compactionTimer = null;
+      rec.compacting = false;
+      const el = _compactionLine(rec, cid);
+      // 仅当该行仍是压缩中提示时替换；最终事件已更新过则不覆盖
+      if (el && el.textContent === (ev.text || '')) {
+        el.textContent = '历史对话压缩超时，本轮改用完整历史继续';
+      }
+      if (typeof window.msgQueueRender === 'function') window.msgQueueRender();
+    }, wait);
+  } else {
+    rec.compacting = false;
+    if (rec.compactionTimer) {
+      clearTimeout(rec.compactionTimer);
+      rec.compactionTimer = null;
+    }
+  }
+  if (typeof window.msgQueueRender === 'function') window.msgQueueRender();
+  scroll();
+}
+
 function applyStreamEvent(rec, ev) {
   const list = document.getElementById('chatList');
   // 仅当该记录属于当前显示的会话时才跟随滚动；历史重放与离屏批量构建阶段
@@ -2069,6 +2132,12 @@ function applyStreamEvent(rec, ev) {
       scroll();
       break;
     }
+    case 'history_compaction_start':
+    case 'history_compaction_done':
+    case 'history_compaction_failed':
+      // 历史对话压缩：气泡内灰色小字，同一 cid 原地更新（不进入工具轨迹摘要）
+      applyCompactionEvent(rec, ev);
+      break;
     case 'error':
       rec.curBlock.classList.remove('cursor');
       _stopImageProgress(rec);
@@ -2221,6 +2290,7 @@ async function answerTaskQuestion(runId, payload) {
     stopWatchdog: null, pendingInsertId: null,
     turnId: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
     taskRunStatus: null, ansRaw: '', finalAnswer: false, streamedText: '',
+    compacting: false, compactionTimer: null,
     bubble: null, curBlock: null, imgProg: [], videoProg: [],
   };
   rec.bubble = appendAiBubble(mid, ts);
@@ -2415,7 +2485,6 @@ async function ask(opts) {
     ? query + attHint
     : `（用户发送了以下附件：${attSourceList(fileAtts.concat(docAtts))}，请基于其内容作答）`;
   chatHistory.push({mid: thisMid, role: 'user', content: histContent});
-  if (chatHistory.length > 40) chatHistory.splice(0, chatHistory.length - 40);
 
   // 本次问答的全部状态收进一条记录、按会话隔离；切换会话不中断流式渲染
   const rec = {
@@ -2434,6 +2503,8 @@ async function ask(opts) {
     taskRunStatus: null,            // 任务运行终态（task_run_status）；direct 为 null
     ansRaw: '', finalAnswer: false,
     streamedText: '',               // 本轮已流出的全部正文 token，手动停止时作为部分输出入库
+    compacting: false,              // 本轮是否正在压缩历史对话（队列据此禁用强行插入）
+    compactionTimer: null,          // 前端兜底定时器（soft_deadline + 余量）
     bubble: null, curBlock: null,
     imgProg: [],                   // 图像工具进度圈元素，结束/出错/中断时统一清理
     videoProg: [],                 // 视频工具进度行（含轮询定时器），清理规则同图像
@@ -2491,7 +2562,11 @@ async function ask(opts) {
               kind: d.kind === 'asset' ? 'asset' : 'ext'}];
         }).concat(refExtDocs),
         session_id: currentSessionId,
-        history: rec.hist.map(h => ({role: h.role, content: h.content})),
+        // 历史携带 mid：后端据此校验「已压缩区间」的 user 消息是否仍完整，
+        // 并判定摘要是否失效（缺失即为用户在本地删除了已压缩区间的提问）
+        history: rec.hist.map(h => (h.mid != null
+          ? {role: h.role, content: h.content, mid: h.mid}
+          : {role: h.role, content: h.content})),
         // 附件元信息（仅名称+类型，不含全文），用于会话恢复时重建附件胶囊
         msg_attachments: fileAtts.concat(docAtts),
         deep_think: deepThink,
@@ -2604,7 +2679,6 @@ async function ask(opts) {
       // 工具轨迹作为独立 system 条目：绝不拼进 assistant 正文，否则模型会照抄成回答格式
       const trace = toolTraceSummary(rec.events);
       if (trace) rec.hist.push({role: 'system', content: trace});
-      if (rec.hist.length > 40) rec.hist.splice(0, rec.hist.length - 40);
     } else if (stopped) {
       // 手动停止：已获取的部分输出与末尾终止提示一并写入历史，用户随后说「继续」
       // 时模型才知道已经输出到哪里；被强行插入顶替的轮次维持原语义，只保留用户消息。
@@ -2614,12 +2688,13 @@ async function ask(opts) {
         rec.hist.push({mid: rec.mid, role: 'assistant', content});
         const trace = toolTraceSummary(rec.events);
         if (trace) rec.hist.push({role: 'system', content: trace});
-        if (rec.hist.length > 40) rec.hist.splice(0, rec.hist.length - 40);
       }
     }
 
     inflight.delete(rec.sid);
     rec.stopping = false;
+    rec.compacting = false;
+    if (rec.compactionTimer) { clearTimeout(rec.compactionTimer); rec.compactionTimer = null; }
     updateAskBtn();  // 恢复按钮为「发送」状态（若该会话仍在显示）
     input.focus();
     // 队列续发：强行插入优先；普通完成才按序自动发送队首

@@ -240,3 +240,88 @@ def test_replace_all_keeps_atomic_result(env):
         {"id": "c", "name": "丙", "assets_dir": "丙", "messages": []}]})
     assert [i["id"] for i in sessions.list_sessions()] == ["c"]
     assert sessions.get_session("a") is None
+
+
+# ---- 历史对话压缩摘要（session_summaries）
+
+def _summary_record(**kw):
+    base = {
+        "summary": "【目标与背景】\n做一件事",
+        "covered_rounds": 2,
+        "covered_user_mids": [1, 3],
+        "watermark_mid": 3,
+        "source_chars": 5000,
+        "summary_chars": 12,
+        "model": "qwen-max",
+        "updated_at": "2026-12-12T10:00:00",
+    }
+    base.update(kw)
+    return base
+
+
+def test_summary_roundtrip_and_overwrite(env):
+    """摘要按 sid 覆盖写入：读回字段完整，重复写入仍只有一行。"""
+    sid = sessions.create_session("压缩摘要")["id"]
+    assert sessions.get_session_summary(sid) is None
+
+    assert sessions.save_session_summary(sid, _summary_record()) is True
+    rec = sessions.get_session_summary(sid)
+    assert rec["covered_rounds"] == 2
+    assert rec["covered_user_mids"] == [1, 3]
+    assert rec["watermark_mid"] == 3
+    assert rec["model"] == "qwen-max"
+
+    assert sessions.save_session_summary(
+        sid, _summary_record(summary="新摘要", covered_rounds=4,
+                             covered_user_mids=[1, 3, 5, 7], watermark_mid=7)) is True
+    conn = _connect(env)
+    try:
+        assert conn.execute("SELECT COUNT(*) AS n FROM session_summaries WHERE sid = ?",
+                            (sid,)).fetchone()["n"] == 1
+    finally:
+        conn.close()
+    rec = sessions.get_session_summary(sid)
+    assert rec["summary"] == "新摘要"
+    assert rec["covered_user_mids"] == [1, 3, 5, 7]
+
+
+def test_summary_requires_non_empty_text(env):
+    sid = sessions.create_session("空摘要")["id"]
+    assert sessions.save_session_summary(sid, _summary_record(summary="  ")) is False
+    assert sessions.get_session_summary(sid) is None
+
+
+def test_delete_session_cascades_summary(env):
+    """删除会话在同一事务内清理摘要行。"""
+    sid = sessions.create_session("待删会话")["id"]
+    sessions.save_session_summary(sid, _summary_record())
+    sessions.delete_session(sid)
+    assert sessions.get_session_summary(sid) is None
+    conn = _connect(env)
+    try:
+        assert conn.execute("SELECT COUNT(*) AS n FROM session_summaries WHERE sid = ?",
+                            (sid,)).fetchone()["n"] == 0
+    finally:
+        conn.close()
+
+
+def test_delete_summary_returns_hit_flag(env):
+    sid = sessions.create_session("摘要删除")["id"]
+    assert sessions.delete_session_summary(sid) is False
+    sessions.save_session_summary(sid, _summary_record())
+    assert sessions.delete_session_summary(sid) is True
+    assert sessions.get_session_summary(sid) is None
+
+
+def test_summary_table_created_with_schema_v2(env):
+    """库结构版本升为 2，摘要表随建库语句一并创建。"""
+    sessions.list_sessions()
+    conn = _connect(env)
+    try:
+        table = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+            " AND name='session_summaries'").fetchone()
+    finally:
+        conn.close()
+    assert session_db.SCHEMA_VERSION == 2
+    assert table is not None

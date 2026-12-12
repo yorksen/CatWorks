@@ -33,7 +33,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 # 库结构版本：结构变化时递增，便于后续做增量升级
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # 已确认建表 / 迁移完成的库路径（每进程只做一次，避免每次操作重复建表）
 _PREPARE_LOCK = threading.RLock()
@@ -84,6 +84,18 @@ CREATE TABLE IF NOT EXISTS message_refs (
     ref  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_message_refs ON message_refs(sid, ref);
+
+CREATE TABLE IF NOT EXISTS session_summaries (
+    sid               TEXT PRIMARY KEY,
+    summary           TEXT NOT NULL DEFAULT '',
+    covered_rounds    INTEGER NOT NULL DEFAULT 0,
+    covered_user_mids TEXT NOT NULL DEFAULT '[]',
+    watermark_mid     INTEGER NOT NULL DEFAULT 0,
+    source_chars      INTEGER NOT NULL DEFAULT 0,
+    summary_chars     INTEGER NOT NULL DEFAULT 0,
+    model             TEXT NOT NULL DEFAULT '',
+    updated_at        TEXT NOT NULL DEFAULT ''
+);
 
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -365,6 +377,7 @@ def _insert_session(conn: sqlite3.Connection, sess: dict) -> None:
     rows, refs = _message_rows(sid, sess.get("messages") or [])
     conn.execute("DELETE FROM messages WHERE sid = ?", (sid,))
     conn.execute("DELETE FROM message_refs WHERE sid = ?", (sid,))
+    conn.execute("DELETE FROM session_summaries WHERE sid = ?", (sid,))
     conn.execute("DELETE FROM sessions WHERE id = ?", (sid,))
     conn.execute(
         "INSERT INTO sessions(id, name, created_at, updated_at, assets_dir,"
@@ -494,6 +507,40 @@ def get_ui_prefs(db_path: Path, legacy_json: Path | None, sid: str) -> dict | No
         conn.close()
 
 
+def _decode_summary(row) -> dict:
+    """把 session_summaries 一行解码为摘要记录。"""
+    try:
+        mids = json.loads(row["covered_user_mids"] or "[]")
+    except (TypeError, ValueError):
+        mids = []
+    if not isinstance(mids, list):
+        mids = []
+    return {
+        "summary": row["summary"] or "",
+        "covered_rounds": int(row["covered_rounds"] or 0),
+        "covered_user_mids": mids,
+        "watermark_mid": int(row["watermark_mid"] or 0),
+        "source_chars": int(row["source_chars"] or 0),
+        "summary_chars": int(row["summary_chars"] or 0),
+        "model": row["model"] or "",
+        "updated_at": row["updated_at"] or "",
+    }
+
+
+def get_summary(db_path: Path, legacy_json: Path | None, sid: str) -> dict | None:
+    """读取会话的历史压缩摘要；无记录返回 None。"""
+    if not sid:
+        return None
+    ensure_ready(db_path, legacy_json)
+    conn = _connect(db_path)
+    try:
+        row = conn.execute("SELECT * FROM session_summaries WHERE sid = ?",
+                           (sid,)).fetchone()
+        return None if row is None else _decode_summary(row)
+    finally:
+        conn.close()
+
+
 def count_sessions(db_path: Path, legacy_json: Path | None = None) -> int:
     ensure_ready(db_path, legacy_json)
     conn = _connect(db_path)
@@ -572,6 +619,7 @@ def replace_all(db_path: Path, legacy_json: Path | None, sessions: list) -> None
         with _write_tx(conn):
             conn.execute("DELETE FROM message_refs")
             conn.execute("DELETE FROM messages")
+            conn.execute("DELETE FROM session_summaries")
             conn.execute("DELETE FROM sessions")
             for sess in sessions or []:
                 if isinstance(sess, dict) and sess.get("id"):
@@ -648,6 +696,7 @@ def delete_session_row(db_path: Path, legacy_json: Path | None, sid: str) -> boo
         with _write_tx(conn):
             conn.execute("DELETE FROM message_refs WHERE sid = ?", (sid,))
             conn.execute("DELETE FROM messages WHERE sid = ?", (sid,))
+            conn.execute("DELETE FROM session_summaries WHERE sid = ?", (sid,))
             cur = conn.execute("DELETE FROM sessions WHERE id = ?", (sid,))
             return cur.rowcount > 0
     finally:
@@ -728,5 +777,59 @@ def delete_messages_by_ref(db_path: Path, legacy_json: Path | None, sid: str,
                 " WHERE id = ?",
                 (sid, _encode_ts(updated_at), sid))
         return removed
+    finally:
+        conn.close()
+
+
+def save_summary(db_path: Path, legacy_json: Path | None, sid: str,
+                 record: dict) -> bool:
+    """覆盖写入会话的历史压缩摘要（sid 主键，一行一份滚动摘要）。"""
+    if not sid or not isinstance(record, dict):
+        return False
+    summary = str(record.get("summary") or "")
+    if not summary.strip():
+        return False
+    covered = record.get("covered_user_mids") or []
+    if not isinstance(covered, (list, tuple)):
+        covered = []
+    try:
+        covered_rounds = int(record.get("covered_rounds") or 0)
+    except (TypeError, ValueError):
+        covered_rounds = 0
+    try:
+        watermark = int(record.get("watermark_mid") or 0)
+    except (TypeError, ValueError):
+        watermark = 0
+    ensure_ready(db_path, legacy_json)
+    conn = _connect(db_path)
+    try:
+        with _write_tx(conn):
+            conn.execute(
+                "INSERT OR REPLACE INTO session_summaries"
+                "(sid, summary, covered_rounds, covered_user_mids, watermark_mid,"
+                " source_chars, summary_chars, model, updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
+                (sid, summary, covered_rounds,
+                 json.dumps(list(covered), ensure_ascii=False),
+                 watermark,
+                 int(record.get("source_chars") or 0),
+                 int(record.get("summary_chars") or len(summary)),
+                 str(record.get("model") or ""),
+                 str(record.get("updated_at") or "")))
+        return True
+    finally:
+        conn.close()
+
+
+def delete_summary(db_path: Path, legacy_json: Path | None, sid: str) -> bool:
+    """删除会话的历史压缩摘要，返回是否命中原记录。"""
+    if not sid:
+        return False
+    ensure_ready(db_path, legacy_json)
+    conn = _connect(db_path)
+    try:
+        with _write_tx(conn):
+            cur = conn.execute("DELETE FROM session_summaries WHERE sid = ?", (sid,))
+            return cur.rowcount > 0
     finally:
         conn.close()
