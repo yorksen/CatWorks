@@ -958,21 +958,24 @@
   .msg-deep-thinking,
   .tool-call-details { margin: 0 0 6px 0; border: 0; border-radius: 0; background: transparent; }
   .msg-deep-thinking > summary,
-  .tool-call-details > summary { padding: 4px 0; font-size: 12.5px; line-height: 1.6; color: #99a0b3;
+  .tool-call-details > summary { display: flex; align-items: center; padding: 4px 0;
+                                 font-size: 12.5px; line-height: 1.6; color: #99a0b3;
                                  cursor: pointer; user-select: none; list-style: none; }
   /* 可折叠工具行与普通工具行对齐：去掉 summary 的上下内边距，
      否则会比普通行上下各多 4px，视觉上像多出一截空白 */
   .tool-call-details > summary { padding: 0; }
   .msg-deep-thinking > summary::-webkit-details-marker,
   .tool-call-details > summary::-webkit-details-marker { display: none; }
-  /* 三角形字形放大到 15px，与扳手图标（12.5px emoji）视觉匹配；用 inline-flex 居中 +
-     line-height:1 + vertical-align:middle，消除继承 line-height 造成的行盒偏高与 baseline
-     下沉，使三角形垂直中心与文本/扳手落在同一水平线；盒宽 13px + 3px 间距（共 16px）
+  /* 三角形字形放大到 15px，与扳手图标（12.5px emoji）视觉匹配。
+     对齐用单一机制：summary 设为 display:flex + align-items:center，三角形 ::before 作为
+     flex 项被交叉轴居中到文字行盒中线（与 font metrics / baseline / x-height 无关）；
+     ::before 保持 line-height:1 + inline-flex 居中，使其成为高 15px 的稳定盒子再被 flex 居中，
+     三角形中心即与文本/扳手落在同一水平线；盒宽 13px + 3px 间距（共 16px）
      与扳手行 🔧+空格 占位一致，后续文字与扳手行文字左对齐 */
   .msg-deep-thinking > summary::before,
   .tool-call-details > summary::before { content: '▸'; display: inline-flex; align-items: center;
                                          justify-content: center; width: 13px; margin-right: 3px;
-                                         line-height: 1; vertical-align: middle;
+                                         line-height: 1;
                                          transition: transform .15s; color: #aab4c8; font-size: 15px; }
   .msg-deep-thinking[open] > summary::before,
   .tool-call-details[open] > summary::before { transform: rotate(90deg); }
