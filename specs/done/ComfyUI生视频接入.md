@@ -313,7 +313,7 @@
 - 模板下拉通过模板列表接口按 `media=video&task=...` 过滤；列表为空时提示「暂无模板。点击「导入模板」选择 JSON 文件。」。
 - 「测试连接」调用 ComfyUI `/system_stats`，只验证地址可达；模板所需节点与模型文件缺失由提交时的 `/prompt` 校验返回中文节点错误（见 §3.11）。
 - 配置保存沿用现有设置接口；非法 `video_provider` 归一为 `dashscope`，非法超时回退默认值，空地址回退默认地址。
-- 模板管理接口使用视频别名（`/api/video/comfy_templates`、`/api/video/comfy_template`、`/api/video/comfy_templates/import|reset`、`/api/video/comfy_convert/upload|export|clear`），内部复用图片实现，按 `media=video` 隔离。
+- 模板管理接口使用视频别名（`/api/video/comfy_templates`、`/api/video/comfy_template`、`/api/video/comfy_templates/import|reset`、`/api/video/comfy_convert/upload|export|clear`），内部复用图片实现，按 `media=video` 隔离；对应的图片端点 `/api/image/comfy_templates` 固定按 `media=image` 过滤，两端互不混入。
 
 ### 3.10 进度、取消与结果落盘
 
@@ -402,6 +402,7 @@
 - **AC-40** 视频转换草稿中的 `limits` 缺失项以「待用户填写」标记，补全前导入被拒绝；视频与图片的待转换缓存互相隔离，清空 / 重新上传只影响当前媒体。
 - **AC-41** 新增与修改的测试全部通过，生图相关既有测试不受影响。
 - **AC-42** 三个生成工具均支持 `silent` 参数：`silent=true` 时成片完全无音轨（ComfyUI 侧 t2v / fl2v / ref2v 及用户上传的自定义视频模板统一移除视频合成/保存节点的音轨输入，覆盖 `CreateVideo`、`VHS_VideoCombine`、各类 `*VideoCombine*`、`SaveVideo`、`SaveWEBM`、自定义 `Save*` 视频节点及 `audio_input` 等变体输入；DashScope 接入在落盘后用 ffmpeg 去音轨）；`silent=true` 与参考音频同时传入时返回中文错误且不提交；无音频且未传 `silent` 时成片仍带模型生成的环境音，与改动前一致。
+- **AC-43** 图片与视频模板管理互不混入：`GET /api/image/comfy_templates` 固定按 `media=image` 过滤、仅返回图像模板；`GET /api/video/comfy_templates` 固定按 `media=video` 过滤、仅返回视频模板。
 
 ## 5. 测试用例映射建议
 

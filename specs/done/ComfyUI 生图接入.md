@@ -397,7 +397,7 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 | 图生图模板 | `<select>` + 刷新图标 | 列出 `media=image, task=i2i` 的模板；标题行右侧 `⟳` 图标重新扫描目录；参考图上限在模板管理列表中展示 |
 | Prompt Expander | 开关 | 对应 `image_comfy_enable_pe`，默认关闭 |
 | 超时设置 | 两个下拉 | 文生图/图生图超时；显示并写回当前提供方的两个键，另一提供方保持不变 |
-| 模板管理 | 折叠区 | 列出模板（内置/用户）；内置行提供「还原」「下载」「下载ComfyUI(API)模板」，用户行提供「下载」「下载ComfyUI(API)模板」「删除」；底部「导入模板」按钮打开文件选择框 |
+| 模板管理 | 折叠区 | 仅列出 `media=image` 的模板（内置/用户），不混入视频模板；内置行提供「还原」「下载」「下载ComfyUI(API)模板」，用户行提供「下载」「下载ComfyUI(API)模板」「删除」；底部「导入模板」按钮打开文件选择框 |
 | 工作流模板转换 | 折叠区（默认折叠） | 位于 ComfyUI 区域内、模板管理下方，用分割线与上方分隔，仅选 `comfyui` 提供方时显示；上传单个 API 工作流并「转换并下载」，含任务类型下拉与灰色说明 |
 
 - 选 `dashscope`：显示原有模型与 Key 行，隐藏 ComfyUI 区；选 `comfyui` 相反。
@@ -445,7 +445,7 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
   `image_comfy_gen_timeout`、`image_comfy_edit_timeout`；原有
   `image_gen_timeout` / `image_edit_timeout` 保持不变。
 - `POST /api/config`：接受并保存上述键（部分更新语义不变）；两组超时独立写入。
-- `GET /api/image/comfy_templates?media=&task=`：模板列表（不含 graph）。
+- `GET /api/image/comfy_templates?task=`：模板列表（不含 graph）；端点固定按 `media=image` 过滤，仅返回图像模板。
 - `GET /api/image/comfy_template?id=`：单个模板完整内容（含 graph）。
 - `POST /api/image/comfy_templates/import`：body 为模板 JSON 本体，`name` / `task` /
   `media` 取自文件；`media` 非 `image`、`task` 非 `t2i`/`i2i`、缺 `name` 均返回 400
