@@ -1,7 +1,10 @@
 """任务监督控制器单元测试（AC-5 至 AC-14、AC-20）。"""
 
 from sources.tasks import board as bd
-from sources.tasks.controller import TaskController
+from sources.tasks.controller import (
+    TaskController,
+    _strip_asset_root_prefix,
+)
 
 WRITE_DOMAINS = {
     "create_file": "file",
@@ -420,3 +423,107 @@ def test_apply_todos_unknown_step_id_lists_valid_ids():
     ok, msg = ctl.apply_todos([{"step_id": "9", "status": "pending"}])
     assert ok is False
     assert "s1" in msg and "s2" in msg
+
+
+def test_action_task_generic_target_accepts_real_write_evidence():
+    """抽象类别 target（如「资产目录」）不会出现在工具输出里：真实成功的写操作
+    不应因此被拒，否则会连续重试失败并阻塞后续任务（run faef79c2 场景）。"""
+    ctl = _ctl([{"title": "创建文件夹", "instruction": "在资产目录创建一个文件夹",
+                 "source_spans": ["创建文件夹"], "expects": "action",
+                 "targets": ["资产目录"]}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("create_file", "已创建目录：小橘的窝")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="已创建文件夹"))
+    assert ok is True, msg
+    assert ctl.board["tasks"][0]["status"] == bd.STATUS_COMPLETED
+
+
+def test_action_task_generic_target_still_requires_evidence():
+    """抽象 target 放宽的是逐字覆盖，不是证据存在性：没有真实写工具仍不得完成。"""
+    ctl = _ctl([{"title": "创建文件夹", "instruction": "在资产目录创建一个文件夹",
+                 "source_spans": ["创建文件夹"], "expects": "action",
+                 "targets": ["资产目录"]}])
+    ctl.start_pass()
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="已创建"))
+    assert ok is False
+    assert "缺少" in msg
+
+
+def test_action_task_concrete_target_mismatch_still_rejected():
+    """具体路径/带扩展名目标仍强制逐字覆盖：写到别的位置不得蒙混过关。"""
+    ctl = _ctl([{"title": "写文件", "instruction": "写 a.md", "source_spans": ["写文件"],
+                 "expects": "action", "targets": ["out/a.md"]}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("create_file", "已创建：out/b.md")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="写好了"))
+    assert ok is False
+    assert "a.md" in msg
+
+
+def test_action_task_generic_target_count_gate_preserved():
+    """抽象 target 下 expected_writes 计数门禁仍然生效。"""
+    ctl = _ctl([{"title": "创建两个文件夹", "instruction": "创建两个文件夹",
+                 "source_spans": ["创建两个文件夹"], "expects": "action",
+                 "targets": ["资产目录"], "expected_writes": 2}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("create_file", "已创建目录：小橘的窝")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="ok"))
+    assert ok is False
+    assert "数量不足" in msg
+    ctl.record_tool_evidence("create_file", "已创建目录：小白的窝")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="ok"))
+    assert ok is True, msg
+
+
+def test_strip_asset_root_prefix():
+    """剥离资产根概念前缀：还原为资产根内真实相对路径；无前缀原样保留。"""
+    assert _strip_asset_root_prefix("资产目录/新文件夹") == "新文件夹"
+    assert _strip_asset_root_prefix("会话资产目录/docs/a.md") == "docs/a.md"
+    assert _strip_asset_root_prefix("当前资产目录\\小橘的窝") == "小橘的窝"
+    assert _strip_asset_root_prefix("根目录/笔记") == "笔记"
+    assert _strip_asset_root_prefix("资产目录") == ""   # 恰好是根别名 → 空（按无具体目标）
+    assert _strip_asset_root_prefix("out/a.md") == "out/a.md"
+    assert _strip_asset_root_prefix("小橘的窝") == "小橘的窝"
+
+
+def test_action_task_asset_root_prefix_target_accepts_real_write():
+    """target 带「资产目录/」概念前缀时（run 906e124f：资产目录/新文件夹）：
+    前缀不是真实子目录、工具从不回显，剥离后按抽象目标处理，真实写证据应放行，
+    否则模型反复创建仍被拒、任务失败并阻塞后续。"""
+    ctl = _ctl([{"title": "创建资产文件夹", "instruction": "在资产目录创建一个新文件夹",
+                 "source_spans": ["创建文件夹"], "expects": "action",
+                 "targets": ["资产目录/新文件夹"], "expected_writes": 1}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("create_file", "已创建目录：小橘的窝")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="已创建文件夹"))
+    assert ok is True, msg
+    assert ctl.board["tasks"][0]["status"] == bd.STATUS_COMPLETED
+
+
+def test_action_task_asset_root_prefix_concrete_mismatch_still_rejected():
+    """剥离前缀后仍是具体路径（带扩展名）时，写错位置仍必须拒，不得蒙混；
+    且拒绝消息应附带已采集证据，让模型看到实际写了什么。"""
+    ctl = _ctl([{"title": "写文件", "instruction": "写 a.md", "source_spans": ["写文件"],
+                 "expects": "action", "targets": ["资产目录/out/a.md"]}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("create_file", "已创建：out/b.md")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="写好了"))
+    assert ok is False
+    assert "a.md" in msg
+    assert "out/b.md" in msg   # 消息含实际证据，帮助模型自纠
+
+
+def test_action_task_rejection_signature_stable_for_loop_detection():
+    """给拒绝消息追加证据详情后，死循环检测用的错误前缀签名必须保持不变，
+    否则相同错误不再累加到 MAX_IDENTICAL_REJECTS，会死循环到步数上限。"""
+    from sources.tasks.controller import MAX_IDENTICAL_REJECTS
+    ctl = _ctl([{"title": "写文件", "instruction": "写 a.md", "source_spans": ["写文件"],
+                 "expects": "action", "targets": ["out/a.md"]}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("create_file", "已创建：out/b.md")
+    last_msg = ""
+    for _ in range(MAX_IDENTICAL_REJECTS):
+        ok, last_msg = ctl.apply_todos(_todos(ctl, "completed", result="x"))
+        assert ok is False
+    assert ctl.reject_exhausted is True
+    assert "停止重试" in last_msg
