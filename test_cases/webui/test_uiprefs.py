@@ -38,6 +38,7 @@ def test_missing_session_prefs_returns_defaults(store):
     assert uiprefs.load_session_prefs("s1") == {
         "mode": "none", "webSearch": True, "docParse": False,
         "ttsReply": False, "deepThink": "off", "approvalMode": "manual",
+        "completionNotify": False,
     }
 
 
@@ -107,6 +108,35 @@ def test_approval_mode_is_per_session(store):
     uiprefs.save_session_prefs("s1", {"approvalMode": "ai"})
     assert uiprefs.load_session_prefs("s1")["approvalMode"] == "ai"
     assert uiprefs.load_session_prefs("s2")["approvalMode"] == "manual"
+
+
+def test_completion_notify_is_per_session_and_persistent(store):
+    """完成通知按会话独立保存，新会话与其他会话始终默认关闭。"""
+    uiprefs.save_session_prefs("s1", {"completionNotify": True})
+    assert uiprefs.load_session_prefs("s1")["completionNotify"] is True
+    assert uiprefs.load_session_prefs("s2")["completionNotify"] is False
+    assert uiprefs.load_session_prefs("new-session")["completionNotify"] is False
+    uiprefs.save_session_prefs("s1", {"completionNotify": False})
+    assert uiprefs.load_session_prefs("s1")["completionNotify"] is False
+
+
+@pytest.mark.parametrize("value", ["false", "true", 1, 0, None, [], {}])
+def test_completion_notify_invalid_values_fall_back_to_false(store, value):
+    """完成通知只接受布尔 true，字符串、数字与空值均不能开启。"""
+    prefs = uiprefs.save_session_prefs("s1", {"completionNotify": value})
+    assert prefs["completionNotify"] is False
+    assert uiprefs.load_session_prefs("s1")["completionNotify"] is False
+
+
+def test_completion_notify_save_does_not_change_session_order(store):
+    """通知偏好不是内容变更：不更新 updated_at，也不改变列表排序。"""
+    before = sessions.list_sessions()
+    before_meta = sessions.get_session_meta("s1")
+    uiprefs.save_session_prefs("s1", {"completionNotify": True})
+    after = sessions.list_sessions()
+    after_meta = sessions.get_session_meta("s1")
+    assert [s["id"] for s in after] == [s["id"] for s in before]
+    assert after_meta["updated_at"] == before_meta["updated_at"]
 
 
 def test_unknown_scalar_key_roundtrip(store):

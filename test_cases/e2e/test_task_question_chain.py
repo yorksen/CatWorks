@@ -6,8 +6,11 @@
 
 import io
 import json
+import threading
 from types import SimpleNamespace
 from urllib.parse import urlparse
+
+import pytest
 
 from sources.tasks import board as bd
 from sources.tasks import controller as task_controller_mod
@@ -90,6 +93,26 @@ def _parse_sse(raw):
     return events
 
 
+@pytest.fixture()
+def completion_capture(monkeypatch):
+    from sources.webui import completion_notifications as cn
+
+    calls = []
+    notified = threading.Event()
+
+    class Service:
+        def notify(self, title, body, key):
+            calls.append({"title": title, "body": body, "key": key})
+            notified.set()
+            return True
+
+    cn.set_notification_service(Service())
+    monkeypatch.setattr(cn, "load_session_prefs",
+                        lambda sid: {"completionNotify": True})
+    yield calls, notified
+    cn.set_notification_service(None)
+
+
 def _ask_script(question="是否继续生成？", qtype="yes_no", options=None):
     def script():
         ctl = task_controller_mod.get_active_controller()
@@ -130,7 +153,7 @@ def _prepare(monkeypatch, e2e_ws, sid):
     sessions_mod.create_session(sid=sid)
 
 
-def test_人工审批等待后从当前任务恢复(e2e_ws, monkeypatch):
+def test_人工审批等待后从当前任务恢复(e2e_ws, monkeypatch, completion_capture):
     from sources.agents import react_agent as ra
 
     sid = "e2e_q_manual"
@@ -148,11 +171,17 @@ def test_人工审批等待后从当前任务恢复(e2e_ws, monkeypatch):
     monkeypatch.setattr(ra, "task_intake", fake_intake)
 
     h = _Handler()
-    h.post("/api/ask/stream", {"query": "问题一，问题二", "session_id": sid})
+    h.post("/api/ask/stream", {
+        "query": "问题一，问题二", "session_id": sid,
+        "msg_attachments": [{"name": "原始附件.md", "kind": "ext"}],
+    })
     events = _parse_sse(h.wfile.getvalue())
     done = events[-1]
     assert done["task_run_status"] == "waiting_for_user"
     assert done["task_question"]["question_type"] == "yes_no"
+    notify_calls, notified = completion_capture
+    assert notify_calls == []                         # 等待确认不是终态
+    assert "completion_notify" not in done            # 前端不播放提示音
     run_id = done["task_run_id"]
 
     # 白板落盘；查询接口能恢复等待中的问题
@@ -163,6 +192,7 @@ def test_人工审批等待后从当前任务恢复(e2e_ws, monkeypatch):
     assert run["status"] == "waiting_for_user"
     assert run["pending_input"]["step_id"] == "s1"
     assert run["tasks"][0]["status"] == "in_progress"
+    assert run["request_attachments"] == ["原始附件.md"]
 
     # 提交选项后恢复执行
     h3 = _Handler()
@@ -173,6 +203,10 @@ def test_人工审批等待后从当前任务恢复(e2e_ws, monkeypatch):
     assert "task_question_resolved" in types
     assert resumed[-1]["type"] == "done", resumed[-1]
     assert resumed[-1]["task_run_status"] == "completed"
+    assert resumed[-1]["completion_notify"] == "success"   # 前端播放成功提示音
+    assert notified.wait(1)
+    assert notify_calls == [{
+        "title": "任务已完成", "body": "任务简介：问题一，问题二", "key": run_id}]
 
     saved = bd.load_board(sid, run_id)
     assert [t["status"] for t in saved["tasks"]] == ["completed", "completed"]
@@ -185,6 +219,7 @@ def test_人工审批等待后从当前任务恢复(e2e_ws, monkeypatch):
     h4.post(f"/api/tasks/runs/{run_id}/answer",
             {"session_id": sid, "option_id": "yes"})
     assert h4.responses[-1][1] == 409
+    assert len(notify_calls) == 1                    # 同一 run 续跑与重复答复不重复通知
 
 
 def test_跨会话回答返回404且无待确认时409(e2e_ws, monkeypatch):

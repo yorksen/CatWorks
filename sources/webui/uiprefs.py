@@ -22,8 +22,9 @@ INPUT_PREF_DEFAULTS = {
     "ttsReply": False,
     "deepThink": "off",
     "approvalMode": "manual",
+    "completionNotify": False,
 }
-# 布尔型配置键：读取时统一收敛为 bool
+# 布尔型配置键：读取时统一收敛为 bool（完成通知只认布尔 true，单独严格归一）
 _BOOL_KEYS = ("webSearch", "docParse", "ttsReply")
 _VALID_MODES = ("auto", "vector", "hybrid", "entity", "none")
 _VALID_DEEP_THINK = ("off", "low", "high", "max")
@@ -62,6 +63,8 @@ def normalize_input_prefs(raw):
         prefs["approvalMode"] = INPUT_PREF_DEFAULTS["approvalMode"]
     for key in _BOOL_KEYS:
         prefs[key] = bool(prefs.get(key))
+    # 完成通知只接受 JSON 布尔 true；字符串、数字及其他非法值一律关闭。
+    prefs["completionNotify"] = prefs.get("completionNotify") is True
     return prefs
 
 

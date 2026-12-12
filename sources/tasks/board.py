@@ -100,15 +100,23 @@ def normalize_task(raw: dict, ordinal: int) -> dict:
     }
 
 
-def create_board(run_id: str, session_id, request: str, tasks: list) -> dict:
+def create_board(run_id: str, session_id, request: str, tasks: list,
+                 attachments=None) -> dict:
     """创建一块处于 running 状态的任务白板。"""
     normalized = [normalize_task(t, i) for i, t in enumerate(tasks or [])]
+    attachment_names = []
+    for item in attachments or []:
+        name = item.get("name") if isinstance(item, dict) else item
+        name = str(name or "").strip()
+        if name:
+            attachment_names.append(name)
     ts = now_ms()
     return {
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
         "session_id": session_id or "",
         "request": request or "",
+        "request_attachments": attachment_names,
         "status": RUN_RUNNING,
         "revision": 1,
         "current_step_id": None,
@@ -212,6 +220,7 @@ def load_board(session_id: str, run_id: str):
         data.setdefault("resume_cursor", None)
         data.setdefault("last_question", None)
         data.setdefault("approval_mode", APPROVAL_MANUAL)
+        data.setdefault("request_attachments", [])
         if data.get("schema_version") in _SUPPORTED_SCHEMA_VERSIONS:
             data["schema_version"] = SCHEMA_VERSION
     validate_board(data)

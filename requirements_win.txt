@@ -6,7 +6,7 @@
 #
 # 与 requirements.txt 的关系：
 #   requirements.txt 记录的是「业务一阶依赖」，macOS / Windows 通用；
-#   Windows 比 macOS 多出的只有平台专有的图形界面后端与打包工具链
+#   Windows 比 macOS 多出的为平台专有的图形界面后端、系统通知与打包工具链
 #   （macOS 侧对应的是 pyobjc-*，见 requirements.txt 备注）。
 #   业务依赖通过 -r 引用 requirements.txt（单一真源），避免两处维护漂移。
 
@@ -18,6 +18,8 @@
 # 与 macOS 的 pyobjc/WKWebView 后端不同，故额外引入：
 pywebview==6.2.1
 pythonnet==3.2.1
+# Windows 10/11 原生 Toast / 通知中心；运行时幂等注册猫工坊 AUMID。
+windows-toasts==1.4.0
 
 # --- Windows 打包工具链 ---
 # PyInstaller 在 Windows 上依赖 pywin32-ctypes 读写 PE 资源（图标等）。

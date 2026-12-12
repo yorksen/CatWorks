@@ -1021,6 +1021,13 @@
   .plus-menu-item .pm-check { flex: none; width: 16px; color: #667eea; font-weight: 700; visibility: hidden; }
   .plus-menu-item.checked .pm-check { visibility: visible; }
   .plus-menu-sep { height: 1px; background: #e5e7eb; margin: 4px 6px; }
+  /* 完成通知：无功能图标，标签左缘与普通菜单项对齐；切换后菜单保持展开 */
+  .plus-menu-item.pm-completion { padding-left: 32px; gap: 8px; line-height: 16px; }
+  .pm-completion .pm-switch { position: relative; flex: none; width: 30px; height: 14px; border-radius: 7px; background: #d1d5db; cursor: pointer; transition: background .15s; outline: none; }
+  .pm-completion .pm-switch::before { content: ''; position: absolute; left: 2px; top: 2px; width: 10px; height: 10px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: transform .15s; }
+  .pm-completion .pm-switch[aria-checked="true"] { background: #667eea; }
+  .pm-completion .pm-switch[aria-checked="true"]::before { transform: translateX(16px); }
+  .pm-completion .pm-switch:focus-visible { outline: 2px solid #667eea; outline-offset: 2px; }
   .tool-icon { font-size: 14px; display: inline-flex; align-items: center; }
   .tool-icon svg { width: 14px; height: 14px; display: block; }
 

@@ -44,6 +44,7 @@ COLLECT_PACKAGES = [
     "pyobjc",
     "pyobjc_core",
     "Framework",
+    "UserNotifications",
 ]
 
 datas = []
@@ -86,11 +87,13 @@ project_modules = [
     "sources.kb.build_index_db", "sources.kb.build_vector_db",
     # entry 包（已迁移至 sources/entry/）
     "sources.entry.gui_main", "sources.entry.window_state",
+    "sources.entry.system_notifications",
     # Web 界面包（gui_main 已拆分至此；已迁移至 sources/webui/）
     "sources.webui", "sources.webui.version", "sources.webui.network",
     "sources.webui.sessions",
     "sources.webui.assets", "sources.webui.multipart", "sources.webui.uploads",
     "sources.webui.uiprefs",
+    "sources.webui.completion_notifications",
     "sources.webui.page",
     "sources.webui.api_pages", "sources.webui.api_sessions",
     "sources.webui.api_config",

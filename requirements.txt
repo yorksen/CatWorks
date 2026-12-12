@@ -60,6 +60,10 @@ pypdfium2==5.11.0
 # 无需 pywin32 / pyobjc 额外原生依赖；缺失时删除自动降级为直接删除。
 Send2Trash==1.8.3
 
+# --- 桌面系统通知 ---
+# macOS 使用 UNUserNotificationCenter；Windows 专有 Toast 依赖见 requirements_win.txt。
+pyobjc-framework-UserNotifications==12.2.2; sys_platform == "darwin"
+
 # 备注：
 # - 标准库 http.server 提供 Web 服务，无需额外 Web 框架。
 # - PyPDF2 仅被根目录“参考”示例脚本引用，主流程不使用。

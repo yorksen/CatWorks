@@ -49,7 +49,11 @@ class Handler(mod.AskApiMixin):
 @pytest.fixture()
 def ask_mocks(monkeypatch, tmp_path):
     """mock 掉 api_ask 对外部模块的依赖，并把会话/上传落盘隔离到临时目录，返回各 mock 对象。"""
-    # 隔离落盘位置，防止带 session_id 的用例触发自动补建时污染真实工作区
+    mod.completion_notifications.set_notification_service(None)
+    # 完成通知偏好默认关闭：用例不读取真实工作区的会话库
+    monkeypatch.setattr(mod.completion_notifications, "load_session_prefs",
+                        lambda sid: {"completionNotify": False})
+
     from sources.webui import sessions, uploads
     monkeypatch.setattr(sessions, "_SESSIONS_FILE", tmp_path / "sessions.json")
     monkeypatch.setattr(sessions, "ASSETS_DIR", tmp_path / "Wiki" / "assets")
@@ -97,7 +101,8 @@ def ask_mocks(monkeypatch, tmp_path):
     monkeypatch.setattr(mod, "resolve_ref_docs", lambda sid, docs, root: docs)
     monkeypatch.setattr(mod, "_parse_pinned_files", lambda data: [])
     monkeypatch.setattr(mod, "_parse_external_docs", lambda data: data.get("external_docs", []))
-    return calls
+    yield calls
+    mod.completion_notifications.set_notification_service(None)
 
 
 # ---- POST /api/ask 同步问答 ----
@@ -559,3 +564,114 @@ def test_post_ask_stream_cancel_also_cancels_media():
     finally:
         with mod._ask_turns_lock:
             mod._ASK_TURNS.pop("turn-y", None)
+
+
+# ---- 完成通知与 SSE 收尾隔离 ----
+
+class _NotifyService:
+    def __init__(self, error=None):
+        self.calls = []
+        self.called = threading.Event()
+        self.error = error
+
+    def notify(self, title, body, key):
+        self.calls.append({"title": title, "body": body, "key": key})
+        self.called.set()
+        if self.error:
+            raise self.error
+        return True
+
+
+def test_stream_done_dispatches_before_client_disconnect(ask_mocks, monkeypatch):
+    """后端已产生真实 done 时，即使 SSE 写盘断线也仍按规则通知。"""
+    dispatched = []
+    monkeypatch.setattr(mod.completion_notifications, "dispatch_done",
+                        lambda *args: dispatched.append(args))
+
+    class DisconnectOnDone(io.BytesIO):
+        def write(self, data):
+            if b'"type": "done"' in data:
+                raise BrokenPipeError("client disconnected")
+            return super().write(data)
+
+    h = Handler()
+    h.wfile = DisconnectOnDone()
+    body = json.dumps({
+        "query": "原始问题", "session_id": "s1", "turn_id": "turn-disconnect",
+        "msg_attachments": [{"name": "a.md", "kind": "ext"}],
+    }, ensure_ascii=False).encode("utf-8")
+    assert h._route_post_ask("/api/ask/stream", body) is True
+    assert len(dispatched) == 1
+    sid, event, query, attachments, turn_id, _events = dispatched[0]
+    assert sid == "s1" and event["type"] == "done"
+    assert query == "原始问题" and turn_id == "turn-disconnect"
+    assert attachments == [{"name": "a.md", "kind": "ext"}]
+    assert len(ask_mocks["persist"]) == 1
+    from sources.webui import execution_lock
+    assert execution_lock.is_locked("s1") is False
+
+
+def test_native_notification_exception_preserves_sse_and_persistence(
+        ask_mocks, monkeypatch):
+    service = _NotifyService(error=RuntimeError("native unavailable"))
+    monkeypatch.setattr(mod.completion_notifications, "load_session_prefs",
+                        lambda sid: {"completionNotify": True})
+    mod.completion_notifications.set_notification_service(service)
+    h = Handler()
+    body = json.dumps({"query": "问题", "session_id": "s1",
+                       "turn_id": "turn-native-error"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    assert service.called.wait(1)
+    assert _events(h)[-1]["type"] == "done"
+    assert len(ask_mocks["persist"]) == 1
+    assert service.calls[0]["body"] == "任务简介：问题"
+
+
+def test_web_done_carries_tone_without_native_notification(ask_mocks, monkeypatch):
+    """纯 Web 入口没有原生服务：done 事件带提示音类型，但不发系统通知。"""
+    monkeypatch.setattr(mod.completion_notifications, "load_session_prefs",
+                        lambda sid: {"completionNotify": True})
+    h = Handler()
+    h._route_post_ask("/api/ask/stream", json.dumps({
+        "query": "问题", "session_id": "s1", "turn_id": "turn-web-tone",
+    }).encode("utf-8"))
+    assert h.responses == []                      # 未注册原生服务，无通知调用
+    done = _events(h)[-1]
+    assert done["type"] == "done"
+    assert done["completion_notify"] == "success"
+
+
+def test_waiting_task_run_done_does_not_notify(ask_mocks, monkeypatch):
+    service = _NotifyService()
+    monkeypatch.setattr(mod.completion_notifications, "load_session_prefs",
+                        lambda sid: {"completionNotify": True})
+    mod.completion_notifications.set_notification_service(service)
+
+    async def waiting_stream(query, **kwargs):
+        yield {"type": "done", "task_run_id": "run-wait-api",
+               "task_run_status": "waiting_for_user"}
+
+    monkeypatch.setattr(mod.react_agent, "stream_query", waiting_stream)
+    h = Handler()
+    h._route_post_ask("/api/ask/stream", json.dumps({
+        "query": "等待确认", "session_id": "s1", "turn_id": "turn-wait-api",
+    }).encode("utf-8"))
+    assert _events(h)[-1]["task_run_status"] == "waiting_for_user"
+    assert service.calls == []
+
+
+def test_task_plan_carries_original_attachment_names(ask_mocks, monkeypatch):
+    async def task_intake(query, history=None):
+        return {"mode": "task_run", "usage": None, "tasks": [
+            {"title": "处理", "instruction": "处理附件", "source_spans": ["附件"],
+             "expects": "answer"}]}
+
+    monkeypatch.setattr(mod.react_agent, "task_intake", task_intake)
+    h = Handler()
+    h._route_post_ask("/api/ask/stream", json.dumps({
+        "query": "处理附件", "session_id": "s1",
+        "msg_attachments": [{"name": "原始.pdf", "kind": "ext", "key": "secret"}],
+    }, ensure_ascii=False).encode("utf-8"))
+    plan = ask_mocks["stream_query"]["task_plan"]
+    assert plan["request_attachments"] == [
+        {"name": "原始.pdf", "kind": "ext", "key": "secret"}]

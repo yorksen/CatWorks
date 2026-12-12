@@ -66,6 +66,9 @@ COLLECT_PACKAGES = [
     # ``Path(pythonnet.__file__).parent / "runtime" / "Python.Runtime.dll"`` 定位它。
     "pythonnet",
     "clr_loader",
+    # Windows 原生 Toast / 通知中心（WinRT）
+    "windows_toasts",
+    "winrt",
 ]
 
 datas = []
@@ -87,7 +90,11 @@ for pkg in COLLECT_PACKAGES:
 
 # pythonnet 的加载入口（`clr` 即 clr.pyd，由 Analysis 作为扩展模块收集），
 # 显式列出以防动态导入被漏掉
-hiddenimports += ["clr", "clr_loader", "pythonnet"]
+hiddenimports += [
+    "clr", "clr_loader", "pythonnet",
+    "winrt.windows.data.xml.dom", "winrt.windows.foundation",
+    "winrt.windows.foundation.collections", "winrt.windows.ui.notifications",
+]
 
 # 把 pythonnet / clr_loader 的源码以 .py 形式铺到产物目录（而非仅存于 PYZ），
 # 保证运行时 `pythonnet.__file__` 指向真实文件，其包内 runtime 目录可被定位。
@@ -123,11 +130,13 @@ project_modules = [
     "sources.kb.build_index_db", "sources.kb.build_vector_db",
     # entry 包（已迁移至 sources/entry/）
     "sources.entry.gui_main", "sources.entry.window_state",
+    "sources.entry.system_notifications",
     # Web 界面包（gui_main 已拆分至此；已迁移至 sources/webui/）
     "sources.webui", "sources.webui.version", "sources.webui.network",
     "sources.webui.sessions",
     "sources.webui.assets", "sources.webui.multipart", "sources.webui.uploads",
     "sources.webui.uiprefs",
+    "sources.webui.completion_notifications",
     "sources.webui.page",
     "sources.webui.api_pages", "sources.webui.api_sessions",
     "sources.webui.api_config",
@@ -161,6 +170,7 @@ hiddenimports += ["olefile"]
 #     Windows 上系统对话框由系统自身本地化，故不打包。
 datas += [
     ("static", "static"),
+    ("app_icon.ico", "app_icon.ico"),
     # ComfyUI 内置模板播种源（只读；运行期只写 Workspace/comfy_templates）
     ("sources/imggen/comfy_templates", "sources/imggen/comfy_templates"),
 ]

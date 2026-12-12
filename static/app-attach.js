@@ -407,7 +407,8 @@ document.getElementById('attachUploadBtn').addEventListener('click', () => {
     btn.classList.toggle('open', !menu.hidden);
   });
   menu.addEventListener('click', e => {
-    if (e.target.closest('.plus-menu-item')) close();
+    const item = e.target.closest('.plus-menu-item');
+    if (item && item.id !== 'completionNotifyItem') close();
   });
   document.addEventListener('click', e => {
     if (!menu.hidden && !e.target.closest('#plusMenu') && e.target !== btn && !btn.contains(e.target)) close();

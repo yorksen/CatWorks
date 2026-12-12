@@ -2201,8 +2201,9 @@ async def _stream_task_run(query: str, plan: dict, mode: str, history: list, fil
     """
     if board is None:
         run_id = task_board.new_run_id()
-        board = task_board.create_board(run_id, session_id, query,
-                                        (plan or {}).get("tasks") or [])
+        board = task_board.create_board(
+            run_id, session_id, query, (plan or {}).get("tasks") or [],
+            attachments=(plan or {}).get("request_attachments"))
         board["approval_mode"] = (approval_mode
                                   if approval_mode in task_board.APPROVAL_MODES
                                   else task_board.APPROVAL_MANUAL)

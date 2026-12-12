@@ -139,7 +139,7 @@ class SessionsApiMixin:
                 payload = {}
             sid = payload.get("sessionId") or payload.get("session_id")
             sid = sid if isinstance(sid, str) and sid else None
-            if sid:
+            if sid and payload.get("activate") is not False:
                 save_last_session_id(sid)
             prefs = payload.get("prefs")
             if sid and isinstance(prefs, dict):
