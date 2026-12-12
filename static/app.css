@@ -861,6 +861,10 @@
   .mq-act:hover { background: #e8ebf5; color: #5b6478; }
   .mq-act:disabled { opacity: .35; cursor: default; background: transparent; }
   .mq-act svg { width: 14px; height: 14px; }
+  /* 压缩历史对话期间：强行插入按钮改为圆圈等待态（旋转），点击无动作 */
+  .mq-act.mq-wait { opacity: .55; }
+  .mq-act.mq-wait svg { animation: mq-spin 1s linear infinite; }
+  @keyframes mq-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
   .mq-toggle { width: 100%; display: flex; align-items: center; gap: 6px; padding: 7px 12px; border: none; background: transparent; color: #7a8194; font-size: 12.5px; font-family: inherit; cursor: pointer; text-align: left; }
   .mq-toggle:hover { background: rgba(232,235,245,.7); }
   .mq-toggle-icon { display: inline-flex; color: #99a0b3; }
@@ -1015,6 +1019,12 @@
                 font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
   /* 手动停止提示：已获取的部分输出之后单独一行灰色小字 */
   .msg-stopped-note { margin: 2px 0 8px; color: #9aa3b2; font-size: 12.5px; line-height: 1.6; }
+  /* 历史对话压缩提示：回答正文之前的一行灰色小字，无底色无边框 */
+  .msg-compaction { margin: 2px 0 8px; color: #9aa3b2; font-size: 12.5px; line-height: 1.6;
+                    white-space: pre-wrap; word-break: break-word; }
+  .msg-compaction .compaction-spinner { display: inline-block; width: 12px; height: 12px;
+                    margin-left: 5px; vertical-align: -2px; border: 2px solid #d6dae3;
+                    border-top-color: #9aa3b2; border-radius: 50%; animation: mq-spin .8s linear infinite; }
   .msg-answer { color: #1a1a1a; font-size: 15px; line-height: 1.75; white-space: normal; word-break: break-word; font-weight: 450; }
   .msg-answer.cursor::after { content: '▍'; color: #1a1a1a; animation: blink 1s steps(2) infinite; }
   /* 回答区 Markdown 元素排版 */

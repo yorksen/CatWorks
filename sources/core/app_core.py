@@ -423,7 +423,7 @@ LLM_TOKEN_ESCALATE = 4
 MAX_LLM_ATTEMPTS = 3
 
 
-def call_llm(messages, max_tokens=2048):
+def call_llm(messages, max_tokens=2048, attempts=None, timeout=180):
     """调用 LLM，返回文本或 None。
 
     统一走 OpenAI 兼容协议（DashScope 兼容端点 / 本地部署），与问答链路的 ChatOpenAI
@@ -438,15 +438,22 @@ def call_llm(messages, max_tokens=2048):
     消耗大量隐藏推理 token，若请求上限给小了，会返回 finish_reason=length 且正文为空，
     辅助链路同样静默失败。故实际请求上限不低于 MIN_LLM_TOKENS，并在正文为空时按
     LLM_TOKEN_ESCALATE 倍率放大重试（最多 MAX_LLM_ATTEMPTS 次）。
+
+    attempts / timeout 供历史压缩等「失败即降级」的场景使用：attempts=1 表示不放大重试，
+    timeout 为单次 HTTP 调用的硬超时（秒）。默认值保持原有调用方行为不变。
     """
     lc = get_llm_config()
     api_key = lc["api_key"] or "EMPTY"  # 本地服务通常不校验 key，OpenAI 客户端要求非空
     budget = max(max_tokens, MIN_LLM_TOKENS)
-    for attempt in range(1, MAX_LLM_ATTEMPTS + 1):
+    try:
+        max_attempts = MAX_LLM_ATTEMPTS if attempts is None else max(1, int(attempts))
+    except (TypeError, ValueError):
+        max_attempts = MAX_LLM_ATTEMPTS
+    for attempt in range(1, max_attempts + 1):
         try:
             from openai import OpenAI
 
-            client = OpenAI(base_url=lc["base_url"], api_key=api_key, timeout=180)
+            client = OpenAI(base_url=lc["base_url"], api_key=api_key, timeout=timeout)
             resp = client.chat.completions.create(
                 model=lc["model"], messages=messages, max_tokens=budget,
                 temperature=float(app_config.get("llm_temperature") or 0.1),
@@ -458,7 +465,7 @@ def call_llm(messages, max_tokens=2048):
             print(f"  LLM 正文为空（上限 {budget}），放大重试…")
         except Exception as e:
             print(f"  LLM 调用异常: {e}")
-        if attempt < MAX_LLM_ATTEMPTS:
+        if attempt < max_attempts:
             budget *= LLM_TOKEN_ESCALATE
             time.sleep(1)
     return None

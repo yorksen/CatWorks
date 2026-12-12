@@ -263,6 +263,11 @@ const AUDIO_SPLIT_CHOICES = [0, 5, 10, 15];
 function fmtAudioSplitChoice(v) {
   return Number(v) === 0 ? '跟随模型' : (Number(v) + ' 秒');
 }
+// 历史对话压缩最长等待时间档位（分钟）
+const COMPACTION_TIMEOUT_CHOICES = [5, 10, 15, 20, 25, 30];
+function fmtMinuteChoice(v) {
+  return Number(v) + ' 分钟';
+}
 // 并发数取值 + 校验：必须是 1~100 的整数，非法返回 null
 function getWorkerValue() {
   const raw = getModelValue(document.getElementById('cfgWorkers'), document.getElementById('cfgWorkersCustom'));
@@ -647,6 +652,9 @@ async function openSettings() {
                     true, '（未设置）');
     fillModelSelect(wk, wkc, (j.rebuild_worker_choices || []).map(String), String(c.rebuild_max_workers || 8));
     fillChoiceSelect(document.getElementById('cfgMaxTurns'), j.agent_max_turns_choices || [], c.agent_max_turns || 50);
+    fillChoiceSelect(document.getElementById('cfgCompactionTimeout'),
+                     j.agent_compaction_timeout_choices || COMPACTION_TIMEOUT_CHOICES,
+                     c.agent_compaction_timeout_min || 5, fmtMinuteChoice);
     fillChoiceSelect(document.getElementById('cfgMaxTokens'), j.llm_max_tokens_choices || [], c.llm_max_tokens || 8192, fmtTokenChoice);
     fillChoiceSelect(document.getElementById('cfgImgGenTimeout'),
                      j.image_timeout_choices || IMAGE_TIMEOUT_CHOICES,
@@ -815,6 +823,7 @@ async function openSettings() {
       oss_endpoint: 'oss-cn-beijing.aliyuncs.com',
       rebuild_max_workers: c.rebuild_max_workers || 8,
       agent_max_turns: c.agent_max_turns || 50,
+      agent_compaction_timeout_min: c.agent_compaction_timeout_min || 5,
       llm_max_tokens: c.llm_max_tokens || 8192,
       retrieval_threshold: c.retrieval_threshold != null ? c.retrieval_threshold : 0.3,
       hybrid_bm25_weight: c.hybrid_bm25_weight != null ? c.hybrid_bm25_weight : 0.5,
@@ -836,6 +845,7 @@ async function openSettings() {
       audio_split_seconds_choices: j.audio_split_seconds_choices || AUDIO_SPLIT_CHOICES,
       rebuild_worker_choices: j.rebuild_worker_choices || [],
       agent_max_turns_choices: j.agent_max_turns_choices || [],
+      agent_compaction_timeout_choices: j.agent_compaction_timeout_choices || COMPACTION_TIMEOUT_CHOICES,
       llm_max_tokens_choices: j.llm_max_tokens_choices || [],
     };
   } catch (e) {
@@ -874,6 +884,9 @@ async function resetToDefaultConfig() {
                   d.image_model_choices, d.image_edit_model, true, '（未设置）');
   fillModelSelect(wk, wkc, d.rebuild_worker_choices.map(String), String(d.rebuild_max_workers));
   fillChoiceSelect(document.getElementById('cfgMaxTurns'), d.agent_max_turns_choices, d.agent_max_turns);
+  fillChoiceSelect(document.getElementById('cfgCompactionTimeout'),
+                   d.agent_compaction_timeout_choices, d.agent_compaction_timeout_min,
+                   fmtMinuteChoice);
   fillChoiceSelect(document.getElementById('cfgMaxTokens'), d.llm_max_tokens_choices, d.llm_max_tokens, fmtTokenChoice);
   fillChoiceSelect(document.getElementById('cfgImgGenTimeout'),
                    d.image_timeout_choices, d.image_gen_timeout, fmtImageTimeoutChoice);
@@ -1864,6 +1877,8 @@ async function saveSettings(btn, closeAfter) {
     embedding_model_local: embLocalModel,
     rebuild_max_workers: workers,
     agent_max_turns: Number(document.getElementById('cfgMaxTurns').value) || 50,
+    agent_compaction_timeout_min:
+      parseInt(document.getElementById('cfgCompactionTimeout').value, 10) || 5,
     llm_max_tokens: Number(document.getElementById('cfgMaxTokens').value) || 8192,
     llm_provider: llmProvider,
     llm_local_base_url: document.getElementById('cfgLlmBaseUrl').value.trim(),

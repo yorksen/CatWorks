@@ -8,10 +8,13 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from sources.core import app_config
 from sources.core import chat_history
 from sources.core import fs_atomic
+from sources.core import history_compactor as compactor
 from sources.agents import react_agent
 from sources.imggen import image_io
 from sources.media import cancel as media_cancel
@@ -26,7 +29,8 @@ from .execution_lock import release as _release_exec, try_acquire as _try_acquir
 from .multipart import parse_multipart
 from .sessions import (
     _persist_session_messages, append_session_log, append_session_messages,
-    create_session, get_session_ui_prefs, session_exists,
+    create_session, get_session_summary, get_session_ui_prefs, save_session_summary,
+    session_exists,
 )
 from .uiprefs import load_session_prefs
 from .uploads import (
@@ -108,6 +112,322 @@ def _get_stream_loop():
                                  name="ask-stream-loop").start()
                 _stream_loop = loop
     return _stream_loop
+
+
+# ===== 历史对话压缩：专用线程池、并发槽位与重试冷却 =====
+# 摘要调用放在独立线程池，与会话持久化所用的默认线程池隔离：
+# 一次卡死的摘要调用不会拖慢消息入库或本轮 done 的落库。
+_COMPACTION_POOL = ThreadPoolExecutor(
+    max_workers=compactor.COMPACTION_MAX_INFLIGHT,
+    thread_name_prefix="history-compaction")
+_COMPACTION_LOCK = threading.Lock()
+_COMPACTION_GLOBAL = 0                 # 全局在途摘要调用数
+_COMPACTION_SESSIONS = set()           # 在途摘要调用所属会话
+# sid → (覆盖水位 covered_rounds, 冷却截止 monotonic)；水位变化（压缩成功）即清除
+_COMPACTION_BACKOFF = {}
+COMPACTION_RETRY_BACKOFF = 60.0        # 同会话同水位失败/停止后的重试冷却（秒）
+
+
+def _max_turns() -> int:
+    """压缩阈值：沿用「最大对话轮数」设置（默认 50）。"""
+    try:
+        return int(app_config.get("agent_max_turns") or 50)
+    except (TypeError, ValueError):
+        return 50
+
+
+def _compaction_timeout_seconds() -> int:
+    """单次压缩的总等待预算（秒）= 设置页档位 × 60，默认 5 分钟。"""
+    try:
+        minutes = int(app_config.get("agent_compaction_timeout_min") or 5)
+    except (TypeError, ValueError):
+        minutes = 5
+    if minutes not in app_config.AGENT_COMPACTION_TIMEOUT_CHOICES:
+        minutes = 5
+    return minutes * 60
+
+
+def _try_acquire_compaction_slot(sid, covered_rounds):
+    """原子占用摘要槽位（全局 ≤2、每会话 ≤1）。占不到即本轮跳过，不排队。"""
+    global _COMPACTION_GLOBAL
+    now = time.monotonic()
+    with _COMPACTION_LOCK:
+        until = _COMPACTION_BACKOFF.get(sid)
+        if until and until[0] == covered_rounds and until[1] > now:
+            return False
+        if _COMPACTION_GLOBAL >= compactor.COMPACTION_MAX_INFLIGHT:
+            return False
+        if sid in _COMPACTION_SESSIONS:
+            return False
+        _COMPACTION_GLOBAL += 1
+        _COMPACTION_SESSIONS.add(sid)
+        return True
+
+
+def _release_compaction_slot(sid):
+    """释放槽位：由摘要线程的 finally 调用（协程放弃等待不释放）。"""
+    global _COMPACTION_GLOBAL
+    with _COMPACTION_LOCK:
+        if sid in _COMPACTION_SESSIONS:
+            _COMPACTION_SESSIONS.discard(sid)
+            _COMPACTION_GLOBAL = max(0, _COMPACTION_GLOBAL - 1)
+
+
+def _set_compaction_backoff(sid, covered_rounds):
+    with _COMPACTION_LOCK:
+        _COMPACTION_BACKOFF[sid] = (covered_rounds,
+                                    time.monotonic() + COMPACTION_RETRY_BACKOFF)
+
+
+def _clear_compaction_backoff(sid):
+    with _COMPACTION_LOCK:
+        _COMPACTION_BACKOFF.pop(sid, None)
+
+
+def _start_compaction_job(sid, plan, old_summary):
+    """提交摘要任务到专用线程池；返回 job 句柄（done/result/error/abandoned）。"""
+    job = {"done": False, "abandoned": False, "result": None,
+           "error": "", "lock": threading.Lock()}
+
+    def _worker():
+        try:
+            result = compactor.compact(old_summary, plan.get("to_compress") or [])
+            summary = (result.get("summary") or "").strip()
+            with job["lock"]:
+                if job["abandoned"]:
+                    job["done"] = True
+                    return
+                if not summary:
+                    job["error"] = "模型返回为空"
+                    job["done"] = True
+                    return
+                record = {
+                    "summary": summary,
+                    "covered_rounds": int(plan.get("total_covered_rounds") or 0),
+                    "covered_user_mids": plan.get("covered_user_mids") or [],
+                    "watermark_mid": int(plan.get("watermark_mid") or 0),
+                    "source_chars": int(result.get("source_chars") or 0),
+                    "summary_chars": int(result.get("summary_chars") or len(summary)),
+                    "model": str(result.get("model") or ""),
+                    "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),
+                }
+                try:
+                    saved = save_session_summary(sid, record)
+                except Exception as e:
+                    job["error"] = f"写入摘要失败：{type(e).__name__}: {e}"
+                    job["done"] = True
+                    return
+                if not saved:
+                    job["error"] = "写入摘要失败"
+                    job["done"] = True
+                    return
+                job["result"] = {
+                    "summary": summary,
+                    "covered_rounds": record["covered_rounds"],
+                    "source_chars": record["source_chars"],
+                    "summary_chars": record["summary_chars"],
+                    "model": record["model"],
+                }
+                job["done"] = True
+        except Exception as e:
+            with job["lock"]:
+                job["error"] = f"调用异常：{type(e).__name__}: {e}"
+                job["done"] = True
+        finally:
+            _release_compaction_slot(sid)
+
+    try:
+        _COMPACTION_POOL.submit(_worker)
+    except Exception as e:
+        with job["lock"]:
+            job["error"] = f"提交任务失败：{type(e).__name__}: {e}"
+            job["done"] = True
+        _release_compaction_slot(sid)
+    return job
+
+
+def _job_state(job):
+    with job["lock"]:
+        return job["done"], job["result"], job["error"]
+
+
+def _abandon_job(job):
+    """放弃等待：标记后线程即使算出结果也不写库；返回可能已写库的结果。"""
+    with job["lock"]:
+        job["abandoned"] = True
+        return job["result"]
+
+
+async def _wait_job_async(job, should_stop, deadline):
+    """等待「完成 / 停止 / 软截止」，0.2 秒轮询，任一先到即返回。"""
+    while True:
+        if _job_state(job)[0]:
+            return "done"
+        if should_stop is not None and should_stop():
+            return "stopped"
+        if time.monotonic() >= deadline:
+            return "timeout"
+        await asyncio.sleep(0.2)
+
+
+def _prepare_compaction(sid, history):
+    """读取摘要记录并计算有效视图 / 压缩区间。"""
+    record = None
+    if sid:
+        try:
+            record = get_session_summary(sid)
+        except Exception as e:
+            print(f"[历史压缩] 读取摘要失败：{type(e).__name__}: {e}")
+            record = None
+    plan = compactor.build_plan(history, record, _max_turns())
+    return record, plan
+
+
+async def _run_compaction_async(sid, history, should_stop, emit_event):
+    """本轮回答前的历史压缩编排。
+
+    返回 (effective_history, result)：
+      - result 为 None 表示未触发压缩（可直接沿用原 notice 语义）；
+      - result["applied"] 为 True 表示摘要已写库并可复用；
+      - result["skipped"] 为 True 表示因槽位/冷却跳过（静默，不提示）；
+      - result["stopped"] 为 True 表示停止先到，调用方应直接按停止语义收尾。
+    emit_event(ev, persist)：persist=True 的事件需随 turn_events 持久化。
+    """
+    if sid == "__nosession__":
+        sid = None  # 无会话（临时对话）：无持久化锚点，不压缩
+    record, plan = _prepare_compaction(sid, history)
+    if not sid or not plan.get("needs_compaction"):
+        return plan.get("effective", history), None
+
+    covered = int(plan.get("covered_rounds") or 0)
+    if not _try_acquire_compaction_slot(sid, covered):
+        return plan.get("effective", history), {
+            "applied": False, "skipped": True, "reason": plan.get("reason"),
+            "compressed_rounds": plan.get("pending_rounds", 0),
+            "total_covered_rounds": plan.get("total_covered_rounds", 0),
+            "kept_rounds": plan.get("kept_rounds", 0),
+        }
+
+    timeout_s = _compaction_timeout_seconds()
+    deadline = time.monotonic() + timeout_s
+    cid = "c" + uuid.uuid4().hex[:12]
+    start_ev = {
+        "type": "history_compaction_start", "cid": cid,
+        "reason": plan.get("reason"), "limit": plan.get("limit"),
+        "effective_rounds": plan.get("effective_rounds"),
+        "pending_rounds": plan.get("pending_rounds", 0),
+        "kept_rounds": plan.get("kept_rounds", 0),
+        "soft_deadline_ms": timeout_s * 1000,
+        "text": compactor.start_text(plan),
+    }
+    try:
+        emit_event(start_ev, False)
+    except (BrokenPipeError, ConnectionResetError):
+        # 客户端已离开：不发起摘要调用，直接向上抛出让本轮结束
+        _release_compaction_slot(sid)
+        raise
+
+    # 记录本次新并入的 user mid 与水位，供摘要写入（覆盖前缀）使用
+    users = compactor.user_indices(history)
+    new_mids = []
+    for idx in users[covered:]:
+        if plan.get("tail_start") is not None and idx >= plan["tail_start"]:
+            break
+        key = compactor._mid_key(history[idx].get("mid"))
+        if key is not None:
+            new_mids.append(int(key) if key.lstrip("-").isdigit() else key)
+    plan["covered_user_mids"] = (
+        list((record or {}).get("covered_user_mids") or [])[:covered]
+        if plan.get("valid") else [])
+    plan["covered_user_mids"] = plan["covered_user_mids"] + new_mids
+    plan["watermark_mid"] = plan["covered_user_mids"][-1] \
+        if plan["covered_user_mids"] else 0
+
+    old_summary = (record or {}).get("summary") if plan.get("valid") else ""
+
+    # 停止在提交摘要前已到达：不再发起模型调用，直接按停止语义收尾
+    if should_stop is not None and should_stop():
+        _release_compaction_slot(sid)
+        _set_compaction_backoff(sid, covered)
+        return plan.get("effective", history), {
+            "applied": False, "stopped": True, "reason": plan.get("reason"),
+            "compressed_rounds": plan.get("pending_rounds", 0),
+            "total_covered_rounds": plan.get("total_covered_rounds", 0),
+            "kept_rounds": plan.get("kept_rounds", 0),
+            "duration_ms": 0, "cid": cid,
+        }
+
+    job = _start_compaction_job(sid, plan, old_summary)
+    t0 = time.monotonic()
+    outcome = await _wait_job_async(job, should_stop, deadline)
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    done, result, error = _job_state(job)
+
+    base = {
+        "reason": plan.get("reason"),
+        "compressed_rounds": plan.get("pending_rounds", 0),
+        "total_covered_rounds": plan.get("total_covered_rounds", 0),
+        "kept_rounds": plan.get("kept_rounds", 0),
+        "duration_ms": elapsed_ms,
+        "cid": cid,
+    }
+
+    if outcome == "stopped":
+        _abandon_job(job)
+        _set_compaction_backoff(sid, covered)
+        return plan.get("effective", history), {**base, "applied": False,
+                                                "stopped": True}
+
+    if outcome == "done" and result:
+        _clear_compaction_backoff(sid)
+        effective = compactor.apply_summary(
+            history, int(result.get("covered_rounds") or 0), result.get("summary"))
+        done_ev = {
+            "type": "history_compaction_done", **base,
+            "source_chars": result.get("source_chars", 0),
+            "summary_chars": result.get("summary_chars", 0),
+            "model": result.get("model", ""),
+            "text": compactor.done_text(base["compressed_rounds"], base["kept_rounds"]),
+        }
+        try:
+            emit_event(done_ev, True)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        _log_compaction(sid, plan, elapsed_ms, True, result.get("source_chars", 0),
+                        result.get("summary_chars", 0))
+        return effective, {**base, "applied": True, "model": result.get("model", ""),
+                           "summary_chars": result.get("summary_chars", 0)}
+
+    # 超时 / 空返回 / 异常：丢弃结果（未写库），本轮沿用原上下文
+    _abandon_job(job)
+    _set_compaction_backoff(sid, covered)
+    reason_text = "超时" if outcome == "timeout" else (error or "未知原因")
+    fail_ev = {
+        "type": "history_compaction_failed", "cid": cid,
+        "reason": plan.get("reason"), "duration_ms": elapsed_ms,
+        "text": compactor.failed_text(reason_text),
+    }
+    try:
+        emit_event(fail_ev, True)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    _log_compaction(sid, plan, elapsed_ms, False, 0, 0)
+    return plan.get("effective", history), {**base, "applied": False,
+                                            "error": reason_text}
+
+
+def _log_compaction(sid, plan, duration_ms, ok, source_chars, summary_chars):
+    """交互日志：只记元数据，不记录摘要正文与原文。"""
+    try:
+        append_session_log(
+            sid, "history_compaction", reason=plan.get("reason"),
+            compressed_rounds=plan.get("pending_rounds", 0),
+            total_covered_rounds=plan.get("total_covered_rounds", 0),
+            source_chars=int(source_chars or 0),
+            summary_chars=int(summary_chars or 0),
+            duration_ms=int(duration_ms), ok=bool(ok))
+    except Exception:
+        pass
 
 
 class AskApiMixin:
@@ -600,16 +920,38 @@ class AskApiMixin:
                   + (f" 联网搜索: 开" if web_search else "")
                   + (f" 深度思考: {deep_think}" if deep_think != "off" else ""))
             t0 = time.time()
-            notice = react_agent.round_limit_notice(history)
+            # 与流式链路执行同样的历史压缩：只改变发给模型的上下文，
+            # 结果对象携带 compaction 元数据；该接口不渲染灰字提示。
+            effective_history = history
+            compaction = None
             try:
-                result = react_agent.run_query(query, mode=mode, history=history,
+                effective_history, compaction = asyncio.run_coroutine_threadsafe(
+                    _run_compaction_async(session_id, history, None,
+                                          lambda ev, persist: None),
+                    _get_stream_loop()).result()
+            except Exception as e:
+                print(f"[历史压缩] 同步链路压缩异常：{type(e).__name__}: {e}")
+                effective_history, compaction = history, None
+            notice = "" if compaction is not None \
+                else react_agent.round_limit_notice(effective_history)
+            try:
+                result = react_agent.run_query(query, mode=mode, history=effective_history,
                                                files=pinned_files, external_docs=external_docs,
                                                web_search=web_search, deep_think=deep_think,
                                                session_id=session_id, work_guide=work_guide)
             except Exception as e:
                 result = {"answer": f"问答失败：{type(e).__name__}: {e}", "tool_calls": []}
+            if compaction is not None:
+                result["compaction"] = {
+                    "applied": bool(compaction.get("applied")),
+                    "reason": compaction.get("reason"),
+                    "compressed_rounds": int(compaction.get("compressed_rounds") or 0),
+                    "total_covered_rounds": int(
+                        compaction.get("total_covered_rounds") or 0),
+                    "kept_rounds": int(compaction.get("kept_rounds") or 0),
+                }
             if notice:
-                # 对话轮数超限仅提示，不中断本轮执行
+                # 未触发压缩但轮数仍超限：仅提示，不中断本轮执行
                 result["notice"] = notice
                 result["answer"] = f"{notice}\n\n{result.get('answer', '')}"
             print(f"[完成] 耗时 {time.time()-t0:.1f}s，调用工具 {result['tool_calls']}")
@@ -760,9 +1102,32 @@ class AskApiMixin:
                     if _att_names:
                         _user_fields["attachments"] = _att_names
                     append_session_log(session_id, "user", **_user_fields)
-                # 对话轮数超过设置上限：仅打印提示，不阻止本轮继续执行
-                _notice = react_agent.round_limit_notice(history)
-                if _notice:
+                # 历史对话压缩：超过设置轮数上限时，先把较早轮次滚动压缩为摘要，
+                # 只改变发给模型的上下文；聊天窗口仅新增一行灰色小字说明。
+                def _emit_compaction(ev, persist):
+                    if persist:
+                        turn_events.append(ev)
+                    self.wfile.write(
+                        ("data: " + json.dumps(ev, ensure_ascii=False) + "\n\n")
+                        .encode("utf-8"))
+                    self.wfile.flush()
+
+                _history = history
+                _comp_result = None
+                try:
+                    _history, _comp_result = await _run_compaction_async(
+                        session_id, history, _stop_evt.is_set, _emit_compaction)
+                except (BrokenPipeError, ConnectionResetError):
+                    # 客户端已离开：结束本轮，不再生成回答
+                    _comp_result = {"stopped": True}
+                # 压缩期间用户点停止：不再生成回答，直接按停止语义收尾
+                _comp_stopped = bool((_comp_result or {}).get("stopped"))
+                # 未执行压缩（无会话 / 未超限）才沿用原有超限提示；
+                # 因槽位或冷却跳过的轮次静默，不弹提示（避免连续操作刷屏）。
+                _notice = ""
+                if _comp_result is None:
+                    _notice = react_agent.round_limit_notice(_history)
+                if _notice and not _comp_stopped:
                     _ev = {"type": "notice", "text": _notice}
                     turn_events.append(_ev)
                     if session_id:
@@ -770,8 +1135,9 @@ class AskApiMixin:
                     self.wfile.write(
                         ("data: " + json.dumps(_ev, ensure_ascii=False) + "\n\n").encode("utf-8"))
                     self.wfile.flush()
-                try:
-                    async for ev in react_agent.stream_query(query, mode=mode, history=history,
+                if not _comp_stopped:
+                    try:
+                        async for ev in react_agent.stream_query(query, mode=mode, history=_history,
                                                              files=pinned_files, external_docs=external_docs,
                                                              web_search=web_search,
                                                              assets_root=assets_root,
@@ -783,49 +1149,49 @@ class AskApiMixin:
                                                              intake_usage=intake_usage,
                                                              approval_mode=approval_mode,
                                                              approval_mode_provider=_approval_mode_now):
-                        turn_events.append(ev)
-                        etype = ev.get("type")
-                        if etype == "finalize_answer":
-                            answer_parts.append(ev.get("text", ""))
-                        elif etype == "thinking_token":
-                            streamed_parts.append(ev.get("text", ""))
-                        elif etype == "tool_call" and session_id:
-                            # 2) 记录工具的选择（名称 + 输入摘要；媒体工具取含素材参数的明细）
-                            append_session_log(session_id, "tool_call",
-                                               tool=ev.get("tool", ""),
-                                               input=ev.get("log_input") or ev.get("input", ""))
-                        elif etype == "tool_result" and session_id:
-                            # 3) 记录工具的执行结果（真实返回文本）
-                            append_session_log(session_id, "tool_result",
-                                               tool=ev.get("tool", ""),
-                                               result=ev.get("output", ""))
-                        if etype == "done":
-                            done_seen = True
-                            stream_meta = ev.get("metadata", [])
-                            # 4) 记录大模型最终回答（排在工具调用/结果之后，符合时间顺序）
-                            _final_answer = "".join(answer_parts).strip()
-                            _reasoning = ev.get("reasoning_content", "") or ""
-                            if session_id and _final_answer:
-                                append_session_log(session_id, "answer", text=_final_answer,
-                                                   reasoning_content=_reasoning)
-                            # 拦截 done：先完成会话持久化（保存消息 + 事件 + 附件；首条自动
-                            # 命名已改为后台线程，不阻塞），再发给前端。持久化含磁盘 IO，
-                            # 放到工作线程执行，避免阻塞共享流事件循环拖慢其它会话。
-                            # 等待用户确认时没有最终回答：仍保存用户消息，保证刷新后
-                            # 能带着原问题继续，但问题卡片由任务白板恢复。
-                            _waiting = (ev.get("task_run_status")
-                                        == task_board.RUN_WAITING_FOR_USER)
-                            await asyncio.to_thread(
-                                _persist_session_messages,
-                                session_id, query, _final_answer, turn_events,
-                                msg_attachments, reasoning_content=_reasoning,
-                                options=_turn_options, allow_empty_answer=_waiting,
-                                user_ts=_user_ts)
-                        line = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
-                        self.wfile.write(line.encode("utf-8"))
-                        self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
+                            turn_events.append(ev)
+                            etype = ev.get("type")
+                            if etype == "finalize_answer":
+                                answer_parts.append(ev.get("text", ""))
+                            elif etype == "thinking_token":
+                                streamed_parts.append(ev.get("text", ""))
+                            elif etype == "tool_call" and session_id:
+                                # 2) 记录工具的选择（名称 + 输入摘要；媒体工具取含素材参数的明细）
+                                append_session_log(session_id, "tool_call",
+                                                   tool=ev.get("tool", ""),
+                                                   input=ev.get("log_input") or ev.get("input", ""))
+                            elif etype == "tool_result" and session_id:
+                                # 3) 记录工具的执行结果（真实返回文本）
+                                append_session_log(session_id, "tool_result",
+                                                   tool=ev.get("tool", ""),
+                                                   result=ev.get("output", ""))
+                            if etype == "done":
+                                done_seen = True
+                                stream_meta = ev.get("metadata", [])
+                                # 4) 记录大模型最终回答（排在工具调用/结果之后，符合时间顺序）
+                                _final_answer = "".join(answer_parts).strip()
+                                _reasoning = ev.get("reasoning_content", "") or ""
+                                if session_id and _final_answer:
+                                    append_session_log(session_id, "answer", text=_final_answer,
+                                                       reasoning_content=_reasoning)
+                                # 拦截 done：先完成会话持久化（保存消息 + 事件 + 附件；首条自动
+                                # 命名已改为后台线程，不阻塞），再发给前端。持久化含磁盘 IO，
+                                # 放到工作线程执行，避免阻塞共享流事件循环拖慢其它会话。
+                                # 等待用户确认时没有最终回答：仍保存用户消息，保证刷新后
+                                # 能带着原问题继续，但问题卡片由任务白板恢复。
+                                _waiting = (ev.get("task_run_status")
+                                            == task_board.RUN_WAITING_FOR_USER)
+                                await asyncio.to_thread(
+                                    _persist_session_messages,
+                                    session_id, query, _final_answer, turn_events,
+                                    msg_attachments, reasoning_content=_reasoning,
+                                    options=_turn_options, allow_empty_answer=_waiting,
+                                    user_ts=_user_ts)
+                            line = "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
+                            self.wfile.write(line.encode("utf-8"))
+                            self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
                 # 已请求取消：绝大多数情况下循环已在事件边界退出（不会产出 done），
                 # 这里统一补发 stopped 收尾事件，前端据此结束「停止中」状态
                 if _stop_evt.is_set() and not done_seen:

@@ -67,17 +67,21 @@ def test_each_tab_has_pane_and_only_one_visible_initially():
 
 
 def test_general_pane_contents():
-    """通用：字体大小 / 大模型 / 视觉模型 / 最大对话轮数 / 单轮输出上限 / 系统提示词 / 工作指南，各占一张卡片。"""
+    """通用：字体大小 / 大模型 / 视觉模型 / 最大对话轮数 / 压缩等待时间 / 单轮输出上限 / 系统提示词 / 工作指南。"""
     pane = _pane("general")
     for field in ("cfgFontSize", "cfgLlmProvider", "cfgLlmModel",
                   "cfgVisionProvider", "cfgVisionModel",
-                  "cfgMaxTurns", "cfgMaxTokens", "cfgSystemPrompt",
-                  "cfgAgentsMdEnabled"):
+                  "cfgMaxTurns", "cfgCompactionTimeout", "cfgMaxTokens",
+                  "cfgSystemPrompt", "cfgAgentsMdEnabled"):
         assert f'id="{field}"' in pane, f"通用分类缺少 {field}"
+    # 压缩最长等待时间已并入「最大对话轮数」卡片，故卡片数由 8 减为 7
     assert pane.count('class="settings-card') == 7
-    for title in ("字体大小", "大模型", "视觉模型", "最大对话轮数", "单轮输出上限",
-                  "系统提示词", "工作指南"):
+    for title in ("字体大小", "大模型", "视觉模型", "最大对话轮数",
+                  "单轮输出上限", "系统提示词", "工作指南"):
         assert f"<h2>{title}</h2>" in pane
+    # 压缩等待时间不再作为独立卡片标题，但下拉控件仍在通用面板内
+    assert "<h2>历史对话压缩最长等待时间</h2>" not in pane
+    assert 'id="cfgCompactionTimeout"' in pane
 
 
 def test_knowledge_pane_contents():

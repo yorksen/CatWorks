@@ -106,6 +106,11 @@ def _collect_export_items(sid: str, sess: dict) -> dict:
         "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime()),
         "app_version": _app_version(),
     }
+    # 历史对话压缩摘要：作为顶层可选字段携带，不改动 session 自身结构；
+    # 旧版本导入时忽略未知字段。
+    summary = sessions_mod.get_session_summary(sid)
+    if summary:
+        payload["summary"] = summary
     session_bytes = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
 
     files = []
@@ -328,11 +333,13 @@ def validate_zip(path) -> tuple[dict | None, str | None]:
         if version < 1:
             return None, "会话包格式损坏，无法读取"
         total = sum(i.file_size for i in infos if not i.is_dir())
+        summary = payload.get("summary")
         return {
             "version": version,
             "session": session_data,
             "name": session_data.get("name") or "导入会话",
             "total": max(total, 1),
+            "summary": summary if isinstance(summary, dict) else None,
         }, None
     finally:
         try:
@@ -561,6 +568,48 @@ def _build_session(session_data: dict, new_sid: str, assets_dir: str, old_sid: s
     return data
 
 
+def _restore_summary(summary, sid: str, session: dict) -> bool:
+    """导入时校验并复用包内摘要；任一条件不满足则整份忽略（不报错）。
+
+    校验：covered_rounds == len(covered_user_mids)，且该 mid 序列仍是还原后
+    消息中 user mid 的前缀（导入保留原 mid、只替换 sid）。
+    """
+    if not isinstance(summary, dict):
+        return False
+    text = str(summary.get("summary") or "").strip()
+    mids = summary.get("covered_user_mids")
+    if not text or not isinstance(mids, list) or not mids:
+        return False
+    try:
+        covered = int(summary.get("covered_rounds") or 0)
+    except (TypeError, ValueError):
+        return False
+    if covered != len(mids) or covered <= 0:
+        return False
+    restored = [str(m.get("mid")) for m in (session.get("messages") or [])
+                if isinstance(m, dict) and m.get("role") == "user"
+                and m.get("mid") is not None]
+    if len(mids) > len(restored):
+        return False
+    for idx, mid in enumerate(mids):
+        if str(mid) != restored[idx]:
+            return False
+    try:
+        return sessions_mod.save_session_summary(sid, {
+            "summary": text,
+            "covered_rounds": covered,
+            "covered_user_mids": mids,
+            "watermark_mid": summary.get("watermark_mid") or 0,
+            "source_chars": summary.get("source_chars") or 0,
+            "summary_chars": summary.get("summary_chars") or len(text),
+            "model": summary.get("model") or "",
+            "updated_at": summary.get("updated_at") or "",
+        })
+    except Exception as e:
+        print(f"[会话导入] 复用摘要失败：{type(e).__name__}: {e}")
+        return False
+
+
 def _rollback_import(new_sid: str, assets_dir: str, added: bool):
     """回滚一次未完成的导入：删记录、资产目录、SessionFiles 与日志。"""
     if added:
@@ -632,6 +681,8 @@ def _run_import(task_id: str, meta: dict, zip_path: Path, staging: Path):
 
         sessions_mod.add_imported_session(restored)
         added = True
+        # 包内摘要：校验通过则直接复用（下一轮不触发压缩），否则静默忽略
+        _restore_summary(meta.get("summary"), new_sid, restored)
         try:
             marker.unlink(missing_ok=True)
         except OSError:

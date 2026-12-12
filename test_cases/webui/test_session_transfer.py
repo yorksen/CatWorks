@@ -70,11 +70,13 @@ def _session_payload(name="导入会话", old_sid="oldsid0123456789", messages=N
     }
 
 
-def _make_zip(path, session, extra=None, log_text=None, version=1):
+def _make_zip(path, session, extra=None, log_text=None, version=1, summary=None):
     path = Path(path)
+    payload = {"schema_version": version, "session": session}
+    if summary is not None:
+        payload["summary"] = summary
     with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr("session.json", json.dumps(
-            {"schema_version": version, "session": session}, ensure_ascii=False))
+        zf.writestr("session.json", json.dumps(payload, ensure_ascii=False))
         if log_text is not None:
             zf.writestr("session_log.jsonl", log_text)
         for arc, data in (extra or {}).items():
@@ -345,6 +347,101 @@ def test_import_cancel_unknown_task(transfer_env):
     assert stub._route_post_sessions("/api/sessions/import_cancel", b"") is True
     code, data = stub.json[-1]
     assert code == 400 and not data["ok"]
+
+
+# ============================== 历史对话压缩摘要 ==============================
+
+def _summary_payload(**kw):
+    base = {
+        "summary": "【目标与背景】\n压缩摘要正文",
+        "covered_rounds": 1,
+        "covered_user_mids": [1],
+        "watermark_mid": 1,
+        "source_chars": 3000,
+        "summary_chars": 14,
+        "model": "qwen-max",
+        "updated_at": "2026-12-12T10:00:00",
+    }
+    base.update(kw)
+    return base
+
+
+def test_export_includes_summary_field(transfer_env):
+    """导出包顶层新增可选 summary 字段，session 自身结构不变。"""
+    sid = sessions.create_session("带摘要导出")["id"]
+    sessions.append_session_messages(sid, [
+        {"mid": 1, "role": "user", "content": "问题"},
+        {"mid": 2, "role": "assistant", "content": "回答"},
+    ])
+    sessions.save_session_summary(sid, _summary_payload())
+
+    res = session_transfer.start_export(sid)
+    status = _wait_export(res["task_id"])
+    ready = session_transfer.EXPORT_TASKS[res["task_id"]]["ready_path"]
+    with zipfile.ZipFile(ready) as zf:
+        payload = json.loads(zf.read("session.json"))
+    assert payload["summary"]["covered_rounds"] == 1
+    assert payload["summary"]["covered_user_mids"] == [1]
+    assert "summary" not in payload["session"]
+
+
+def test_export_without_summary_has_no_field(transfer_env):
+    sid = sessions.create_session("无摘要导出")["id"]
+    res = session_transfer.start_export(sid)
+    _wait_export(res["task_id"])
+    ready = session_transfer.EXPORT_TASKS[res["task_id"]]["ready_path"]
+    with zipfile.ZipFile(ready) as zf:
+        payload = json.loads(zf.read("session.json"))
+    assert "summary" not in payload
+
+
+def test_import_reuses_valid_summary(transfer_env):
+    """中段带入包内摘要：校验 mid 前缀通过后按新 sid 写入，导入不再重算。"""
+    old_sid = "old" + uuid.uuid4().hex
+    messages = [
+        {"mid": 1, "role": "user", "content": "问题一"},
+        {"mid": 2, "role": "assistant", "content": "回答一"},
+        {"mid": 3, "role": "user", "content": "问题二"},
+        {"mid": 4, "role": "assistant", "content": "回答二"},
+    ]
+    src = _make_zip(transfer_env / "sum.zip",
+                    _session_payload("带摘要导入", old_sid, messages),
+                    summary=_summary_payload())
+    res = session_transfer.start_import(src)
+    status = _wait_import(res["task_id"])
+    assert status["status"] == "done"
+    rec = sessions.get_session_summary(status["session_id"])
+    assert rec is not None
+    assert rec["summary"] == "【目标与背景】\n压缩摘要正文"
+    assert rec["covered_rounds"] == 1
+    assert rec["covered_user_mids"] == [1]
+
+
+def test_import_ignores_summary_with_mismatched_rounds(transfer_env):
+    old_sid = "old" + uuid.uuid4().hex
+    messages = [{"mid": 1, "role": "user", "content": "问题"}]
+    src = _make_zip(transfer_env / "bad1.zip",
+                    _session_payload("摘要轮数不符", old_sid, messages),
+                    summary=_summary_payload(covered_rounds=2, covered_user_mids=[1]))
+    status = _wait_import(session_transfer.start_import(src)["task_id"])
+    assert status["status"] == "done"
+    assert sessions.get_session_summary(status["session_id"]) is None
+
+
+def test_import_ignores_summary_with_broken_prefix(transfer_env):
+    """覆盖 mid 不在还原后消息前缀中：整份忽略，但导入照常成功。"""
+    old_sid = "old" + uuid.uuid4().hex
+    messages = [
+        {"mid": 2, "role": "user", "content": "问题一"},
+        {"mid": 3, "role": "assistant", "content": "回答一"},
+    ]
+    src = _make_zip(transfer_env / "bad2.zip",
+                    _session_payload("摘要前缀不符", old_sid, messages),
+                    summary=_summary_payload())
+    status = _wait_import(session_transfer.start_import(src)["task_id"])
+    assert status["status"] == "done"
+    assert sessions.get_session(status["session_id"]) is not None
+    assert sessions.get_session_summary(status["session_id"]) is None
 
 
 # ============================== 前端入口与样式 ==============================
