@@ -3,6 +3,7 @@
 全部使用假原生模块，不触发真实授权框、Toast 或通知中心。
 """
 
+import base64
 import sys
 import threading
 import types
@@ -184,12 +185,19 @@ def test_service_open_settings_delegates_and_reports_unsupported():
 
 class _FakeToaster:
     instances = []
+    # 模拟 windows_toasts 的 toaster.notification_setting：返回一个带 .name 的对象，
+    # 或 None（系统尚未认识该 AUMID）。测试可随时改类属性来切换状态。
+    setting = types.SimpleNamespace(name="Enabled")
 
     def __init__(self, app_name, notifierAUMID=None):
         self.app_name = app_name
         self.aumid = notifierAUMID
         self.toasts = []
         self.__class__.instances.append(self)
+
+    @property
+    def notification_setting(self):
+        return _FakeToaster.setting
 
     def show_toast(self, toast):
         self.toasts.append(toast)
@@ -217,6 +225,7 @@ def test_windows_toast_registers_stable_aumid_and_icon(monkeypatch, tmp_path):
         SetCurrentProcessExplicitAppUserModelID=aumid_calls.append))
     monkeypatch.setattr(ctypes, "windll", windll, raising=False)
     monkeypatch.setattr(sn, "RESOURCE_DIR", tmp_path)
+    monkeypatch.setattr(sn, "_ensure_windows_shortcut", lambda a, n: True)
     icon = tmp_path / "app_icon.ico"
     icon.write_bytes(b"icon")
     _FakeToaster.instances.clear()
@@ -235,6 +244,140 @@ def test_windows_toast_registers_stable_aumid_and_icon(monkeypatch, tmp_path):
     # 同一进程复用 toaster，不重复写注册表。
     assert backend.request_permission() is True
     assert len(registrations) == 1
+
+
+def _install_fake_windows_modules(monkeypatch, tmp_path):
+    """注入伪 windows_toasts / ctypes，返回 (registrations, aumid_calls)。"""
+    registrations = []
+    aumid_calls = []
+    package = types.ModuleType("windows_toasts")
+    package.InteractableWindowsToaster = _FakeToaster
+    package.Toast = _FakeToast
+    registry = types.ModuleType("windows_toasts.register_hkey_aumid")
+    registry.register_hkey = lambda *args: registrations.append(args)
+    monkeypatch.setitem(sys.modules, "windows_toasts", package)
+    monkeypatch.setitem(sys.modules, "windows_toasts.register_hkey_aumid", registry)
+    import ctypes
+    windll = types.SimpleNamespace(shell32=types.SimpleNamespace(
+        SetCurrentProcessExplicitAppUserModelID=aumid_calls.append))
+    monkeypatch.setattr(ctypes, "windll", windll, raising=False)
+    monkeypatch.setattr(sn, "RESOURCE_DIR", tmp_path)
+    monkeypatch.setattr(sn, "_ensure_windows_shortcut", lambda a, n: True)
+    (tmp_path / "app_icon.ico").write_bytes(b"icon")
+    _FakeToaster.instances.clear()
+    _FakeToaster.setting = types.SimpleNamespace(name="Enabled")
+    return registrations, aumid_calls
+
+
+def test_windows_request_permission_reflects_notification_setting(monkeypatch, tmp_path):
+    """Windows 按应用通知开关状态应映射到 request_permission：禁用→False，
+    启用/未知→True，使前端能在应用已出现在设置列表后引导用户开启。"""
+    _install_fake_windows_modules(monkeypatch, tmp_path)
+    backend = sn._WindowsNotificationBackend()
+
+    _FakeToaster.setting = types.SimpleNamespace(name="Enabled")
+    assert backend.request_permission() is True
+
+    _FakeToaster.setting = types.SimpleNamespace(name="DisabledForApplication")
+    assert backend.request_permission() is False
+    _FakeToaster.setting = types.SimpleNamespace(name="DisabledByManifest")
+    assert backend.request_permission() is False
+
+    # 系统尚未认识该 AUMID（None）→ 不打断用户，按可用处理。
+    _FakeToaster.setting = None
+    assert backend.request_permission() is True
+
+
+def test_windows_registers_start_menu_shortcut_in_source_and_frozen(monkeypatch, tmp_path):
+    """开始菜单快捷方式在源码版与打包版都创建：这是应用出现在「设置 → 通知」
+    列表的硬性前提，只在打包版创建会导致源码版永远无法验证该功能（此前正是
+    因此用户在通知设置里找不到应用）。快捷方式注册异常不得阻断 toaster 初始化。"""
+    _install_fake_windows_modules(monkeypatch, tmp_path)
+    shortcut_calls = []
+    monkeypatch.setattr(sn, "_ensure_windows_shortcut",
+                        lambda a, n: shortcut_calls.append((a, n)) or True)
+
+    # 源码运行（无 sys.frozen）也必须创建快捷方式。
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    sn._WindowsNotificationBackend().request_permission()
+    assert shortcut_calls == [(sn.APP_USER_MODEL_ID, sn.APP_NAME)]
+
+    # 打包版（frozen=True）同样创建。
+    shortcut_calls.clear()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    sn._WindowsNotificationBackend().request_permission()
+    assert shortcut_calls == [(sn.APP_USER_MODEL_ID, sn.APP_NAME)]
+
+    # 快捷方式注册异常不得阻断 toaster 初始化。
+    def boom(_a, _n):
+        raise RuntimeError("ps failed")
+
+    monkeypatch.setattr(sn, "_ensure_windows_shortcut", boom)
+    backend = sn._WindowsNotificationBackend()
+    assert backend._get_toaster() is not None
+
+
+def test_windows_shortcut_created_even_when_toast_lib_missing(monkeypatch, tmp_path):
+    """通知库缺失/导入失败时，request_permission 仍先创建开始菜单快捷方式，
+    让用户能在「设置 → 通知」里看到猫工坊；toaster 初始化失败向上抛出，由
+    SystemNotificationService 兜底为 unsupported，不影响快捷方式已就位。"""
+    monkeypatch.setitem(sys.modules, "windows_toasts", None)
+    monkeypatch.setitem(sys.modules, "windows_toasts.register_hkey_aumid", None)
+    import ctypes
+    windll = types.SimpleNamespace(shell32=types.SimpleNamespace(
+        SetCurrentProcessExplicitAppUserModelID=lambda *_: None))
+    monkeypatch.setattr(ctypes, "windll", windll, raising=False)
+    monkeypatch.setattr(sn, "_log", lambda _m: None)
+    shortcut_calls = []
+    monkeypatch.setattr(sn, "_ensure_windows_shortcut",
+                        lambda a, n: shortcut_calls.append((a, n)) or True)
+
+    backend = sn._WindowsNotificationBackend()
+    with pytest.raises(Exception):
+        backend.request_permission()
+    # 即便 toaster 初始化失败，快捷方式也已创建，应用可出现在通知列表。
+    assert shortcut_calls == [(sn.APP_USER_MODEL_ID, sn.APP_NAME)]
+
+
+def test_ensure_windows_shortcut_invokes_powershell_encoded_command(monkeypatch, tmp_path):
+    """快捷方式通过 base64 编码的 PowerShell 脚本创建，参数走环境变量，
+    必须带 CREATE_NO_WINDOW 且脚本内含 AppUserModel.ID 的 PKEY。"""
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    captured = {}
+
+    def fake_run(args, **kwargs):
+        captured["args"] = args
+        captured["env"] = kwargs.get("env")
+        captured["creationflags"] = kwargs.get("creationflags")
+        lnk = Path(kwargs["env"]["MG_SHORTCUT_PATH"])
+        lnk.parent.mkdir(parents=True, exist_ok=True)
+        lnk.write_bytes(b"lnk")
+        return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(sn.subprocess, "run", fake_run)
+    assert sn._ensure_windows_shortcut("com.x.test", "猫工坊") is True
+
+    args = captured["args"]
+    assert args[:1] == ["powershell.exe"]
+    assert "-NoProfile" in args and "-NonInteractive" in args
+    assert "-EncodedCommand" in args
+    idx = args.index("-EncodedCommand")
+    decoded = base64.b64decode(args[idx + 1]).decode("utf-16-le")
+    assert "9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3" in decoded
+    assert "IPropertyStore" in decoded
+    assert captured["env"]["MG_AUMID"] == "com.x.test"
+    assert captured["env"]["MG_SHORTCUT_PATH"].endswith(
+        str(Path("猫工坊") / "猫工坊.lnk"))
+    assert captured["creationflags"] == 0x08000000  # CREATE_NO_WINDOW
+
+
+def test_ensure_windows_shortcut_reports_failure_without_raising(monkeypatch, tmp_path):
+    """PowerShell 失败或返回非 UTF-8 字节时只返回 False，不得抛异常。"""
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(sn.subprocess, "run",
+                        lambda *a, **k: types.SimpleNamespace(
+                            returncode=1, stdout=b"", stderr=b"\xd5\xfa\xb9\xcb"))
+    assert sn._ensure_windows_shortcut("com.x.test", "猫工坊") is False
 
 
 class _NSObject:
