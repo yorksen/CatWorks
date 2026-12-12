@@ -165,6 +165,47 @@ def test_render_signature_includes_filter_mode_and_selection():
     assert "picked: [..._sessSelected].sort()" in sig
 
 
+# ---- 双击选中会话快速滚动聊天窗口 ----
+
+
+def test_dblclick_scroll_toggles_between_top_and_bottom():
+    """双击在聊天窗口底部/顶部之间切换：不在底部 → 底部，已在底部 → 顶部。"""
+    js = _js()
+    fn = js[js.index("function _toggleChatScrollByDblclick()"):]
+    fn = fn[:fn.index("\n}\n") + 3]
+    # 底部判定与「在底部则回顶部」分支
+    assert "list.scrollHeight - list.scrollTop - list.clientHeight < 80" in fn
+    assert "userAtBottom = false;" in fn
+    assert "list.scrollTop = 0;" in fn
+    # 不在底部时滚到底部并恢复自动跟随，下一帧按真实高度校正
+    assert "userAtBottom = true;" in fn
+    assert "list.scrollTop = list.scrollHeight;" in fn
+    assert "requestAnimationFrame(" in fn
+    at_bottom = fn.index("list.scrollTop = 0;")
+    to_bottom = fn.index("list.scrollTop = list.scrollHeight;")
+    assert at_bottom < to_bottom
+
+
+def test_dblclick_only_effective_on_selected_session():
+    """仅当前选中会话的 dblclick 生效；非选中会话、导入行、菜单按钮与编辑态均不触发。"""
+    js = _js()
+    start = js.index("el.addEventListener('dblclick'")
+    block = js[start:js.index("\n  });", start)]
+    assert "if (el.dataset.importTask) return;" in block
+    assert "if (e.target.classList.contains('sess-menu-btn')) return;" in block
+    assert "if (_sessSelectMode) return;" in block
+    assert "if (el.dataset.sid !== currentSessionId) return;" in block
+    assert "_toggleChatScrollByDblclick();" in block
+
+
+def test_selected_session_tooltip_explains_dblclick():
+    """选中会话的 tooltip 追加「双击滚动聊天窗口」，非选中会话仅显示会话名。"""
+    js = _js()
+    assert "const isActive = s.id === currentSessionId;" in js
+    assert "const tip = escapeHtml(isActive ? `${rawTitle}\\n双击滚动聊天窗口` : rawTitle);" in js
+    assert 'class="sess-name${dirty ? \' unsaved\' : \'\'}" title="${tip}"' in js
+
+
 def test_css_scopes_session_toolbar_and_checkbox():
     css = _css()
     assert ".sess-status .sb-status-actions { display: inline-flex; }" in css
@@ -209,3 +250,33 @@ def test_session_menu_open_temp_dir_only_in_native_app():
     assert "if (action === 'open-temp-dir') openSessionTempDir(sid);" in js
     assert "fetch('/api/system/open_session_dir'" in js
     assert "body: JSON.stringify({ sid })" in js
+
+
+# ---- 会话滚动位置持久化（跨程序重启还原）----
+
+
+def test_scroll_position_persistence_wiring():
+    """滚动位置与「切会话还原」共用内存 Map，并持久化到服务端，启动先加载再打开会话。"""
+    js = _js()
+    # 持久化三层：加载 / 防抖保存 / 立即保存（供退出前 flush）
+    for token in ("loadScrollPositions", "saveScrollPositions", "saveScrollPositionsNow",
+                  "_attachScrollPersistence", "_serializableScrollPos"):
+        assert token in js, f"缺少 {token}"
+    # 走 /api/scroll 服务端端点（兼容 .app 打包后 WKWebView 无 localStorage）
+    assert "fetch('/api/scroll'" in js
+    # 保存时机：_saveSessionScroll 每次写 Map 后都触发持久化保存
+    assert js.count("saveScrollPositions();") >= 3
+    # 退出/切后台立即保存（pagehide + visibilitychange hidden）
+    assert "window.addEventListener('pagehide'" in js
+    assert "document.addEventListener('visibilitychange'" in js
+    assert "document.visibilityState === 'hidden'" in js
+    # 滚动停止后保存（覆盖只滚动不切页就关闭）
+    assert "addEventListener('scroll'" in js
+    # 启动时序：先加载持久化位置，再打开会话（loadScrollPositions 先于 loadSessions）
+    init = js[js.index("(async function initSessions()"):]
+    init = init[:init.index("})();")]
+    assert init.index("loadScrollPositions()") < init.index("loadSessions()")
+    # 删除会话时同步清理持久化记录
+    assert "sessionScrollPos.delete(sid);" in js
+    # _restoreSessionScroll 仍从内存 Map 读取（持久化已灌入），还原逻辑不变
+    assert "function _restoreSessionScroll(list, sid)" in js

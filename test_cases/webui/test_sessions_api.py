@@ -25,6 +25,7 @@ import pytest
 
 from sources.webui import sessions
 from sources.webui import uploads
+from sources.webui import api_sessions
 
 
 @pytest.fixture()
@@ -639,3 +640,55 @@ def test_persist_stopped_turn_keeps_options(sess_env, monkeypatch):
     msgs = sess_env.get_session(sess["id"])["messages"]
     assert msgs[0]["options"] == opts
     assert all(m["role"] != "assistant" for m in msgs)
+
+
+# ---- 会话滚动位置持久化端点 /api/scroll ----
+
+class _ScrollHandler(api_sessions.SessionsApiMixin):
+    def __init__(self):
+        self.sent = []
+        self.path = ""
+
+    def _send_json(self, obj, code=200):
+        self.sent.append((code, obj))
+
+
+def test_scroll_endpoint_roundtrip(tmp_path, monkeypatch):
+    """GET /api/scroll 初始返回 {}；POST 写入后落盘 scroll_pos.json，再 GET 返回相同内容。"""
+    monkeypatch.setattr(api_sessions, "BASE", tmp_path)
+
+    h = _ScrollHandler()
+    h.path = "/api/scroll"
+    assert h._route_get_sessions("/api/scroll") is True
+    code, body = h.sent[-1]
+    assert code == 200 and body == {}
+
+    payload = {
+        "s1": {"atBottom": True, "top": 120},
+        "s2": {"top": 50, "mid": "3", "delta": 2},
+    }
+    h2 = _ScrollHandler()
+    h2.path = "/api/scroll"
+    assert h2._route_post_sessions("/api/scroll", json.dumps(payload).encode()) is True
+    f = tmp_path / "Workspace" / "scroll_pos.json"
+    assert f.exists()
+    assert json.loads(f.read_text("utf-8")) == payload
+
+    h3 = _ScrollHandler()
+    h3.path = "/api/scroll"
+    h3._route_get_sessions("/api/scroll")
+    _, body3 = h3.sent[-1]
+    assert body3 == payload
+
+
+def test_scroll_endpoint_rejects_non_dict_body(tmp_path, monkeypatch):
+    """POST 非 dict body 不崩溃，落盘为空对象，GET 仍正常返回。"""
+    monkeypatch.setattr(api_sessions, "BASE", tmp_path)
+    h = _ScrollHandler()
+    h.path = "/api/scroll"
+    assert h._route_post_sessions("/api/scroll", b"[1,2,3]") is True
+    f = tmp_path / "Workspace" / "scroll_pos.json"
+    assert json.loads(f.read_text("utf-8")) == {}
+    h._route_get_sessions("/api/scroll")
+    _, body = h.sent[-1]
+    assert body == {}
