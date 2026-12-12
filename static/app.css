@@ -961,10 +961,15 @@
   .tool-call-details > summary { padding: 0; }
   .msg-deep-thinking > summary::-webkit-details-marker,
   .tool-call-details > summary::-webkit-details-marker { display: none; }
-  /* 三角形固定占 16px（12px 字形 + 4px 间距），与工具调用行左侧图标同一起点 */
+  /* 三角形字形放大到 15px，与扳手图标（12.5px emoji）视觉匹配；用 inline-flex 居中 +
+     line-height:1 + vertical-align:middle，消除继承 line-height 造成的行盒偏高与 baseline
+     下沉，使三角形垂直中心与文本/扳手落在同一水平线；盒宽 13px + 3px 间距（共 16px）
+     与扳手行 🔧+空格 占位一致，后续文字与扳手行文字左对齐 */
   .msg-deep-thinking > summary::before,
-  .tool-call-details > summary::before { content: '▸'; display: inline-block; width: 12px; margin-right: 4px;
-                                         transition: transform .15s; color: #aab4c8; font-size: 11px; }
+  .tool-call-details > summary::before { content: '▸'; display: inline-flex; align-items: center;
+                                         justify-content: center; width: 13px; margin-right: 3px;
+                                         line-height: 1; vertical-align: middle;
+                                         transition: transform .15s; color: #aab4c8; font-size: 15px; }
   .msg-deep-thinking[open] > summary::before,
   .tool-call-details[open] > summary::before { transform: rotate(90deg); }
   .msg-deep-thinking .dt-content { padding: 2px 0 6px 16px; font-size: 12.5px; line-height: 1.65;
