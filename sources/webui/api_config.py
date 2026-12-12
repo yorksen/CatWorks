@@ -39,6 +39,8 @@ class ConfigApiMixin:
             task = (qs.get("task") or [""])[0] or None
             if path.startswith("/api/video/"):
                 media = "video"
+            elif path.startswith("/api/image/"):
+                media = "image"
             if not comfy_templates.ensure_builtin_templates():
                 self._send_json({
                     "ok": False,

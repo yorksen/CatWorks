@@ -96,3 +96,39 @@ def test_video_import_requires_video_media():
                         {"name": "图片模板", "media": "image", "task": "t2i",
                          "graph": _IMAGE_GRAPH})
     assert code == 400 and "video" in body["message"]
+
+
+def test_comfy_templates_list_filtered_by_media(monkeypatch):
+    """AC-43：图片模板管理只列图像模板、视频模板管理只列视频模板，两端互不混入。"""
+    from sources.imggen import comfy_templates as ct
+    fake = [
+        {"id": "img", "name": "图", "media": "image", "task": "t2i",
+         "source": "builtin", "file": "img.json"},
+        {"id": "vid", "name": "视", "media": "video", "task": "t2v",
+         "source": "builtin", "file": "vid.json"},
+    ]
+    last = {}
+
+    def fake_list(media=None, task=None):
+        last["media"] = media
+        last["task"] = task
+        return [t for t in fake
+                if (not media or t["media"] == media)
+                and (not task or t["task"] == task)]
+
+    monkeypatch.setattr(ct, "list_templates", fake_list)
+    monkeypatch.setattr(ct, "ensure_builtin_templates", lambda: True)
+
+    h = _Handler()
+    h.path = "/api/image/comfy_templates"
+    assert h._route_get_config("/api/image/comfy_templates") is True
+    _, body = h.sent[-1]
+    assert last["media"] == "image"
+    assert [t["id"] for t in body["templates"]] == ["img"]
+
+    h2 = _Handler()
+    h2.path = "/api/video/comfy_templates"
+    assert h2._route_get_config("/api/video/comfy_templates") is True
+    _, body2 = h2.sent[-1]
+    assert last["media"] == "video"
+    assert [t["id"] for t in body2["templates"]] == ["vid"]
