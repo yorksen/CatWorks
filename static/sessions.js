@@ -143,6 +143,24 @@ function _visibleSessions() {
   return sessions.filter(s => matchWildcard(s.name || '', _sessFilter));
 }
 
+// 双击已选中（当前打开）会话行时的聊天窗口快速滚动：
+// 不在底部 → 跳到最底部；已在底部 → 跳回最顶部（最顶部必然「不在底部」，再双击即回底部）
+function _toggleChatScrollByDblclick() {
+  const list = document.getElementById('chatList');
+  if (!list) return;
+  if (list.scrollHeight - list.scrollTop - list.clientHeight < 80) {
+    userAtBottom = false;
+    list.scrollTop = 0;
+    return;
+  }
+  userAtBottom = true;
+  list.scrollTop = list.scrollHeight;
+  // content-visibility 先用预估高度占位：下一帧按真实高度再校正一次，保证停在最后一条消息
+  requestAnimationFrame(() => {
+    if (list.isConnected) list.scrollTop = list.scrollHeight;
+  });
+}
+
 // 工具条状态统一收口：编辑/完成、全选/反选、删除可用性、总数与已选提示
 function updateSessionToolbar() {
   const pane = document.getElementById('paneSessions');
@@ -212,16 +230,20 @@ function renderSessions() {
     ? `<div class="sb-empty">没有匹配“${escapeHtml(_sessFilter)}”的会话</div>` : '');
   list.innerHTML = _sessionImportRowsHtml() + visible.map(s => {
     const cls = ['sess-item'];
-    if (s.id === currentSessionId) cls.push('active');
+    const isActive = s.id === currentSessionId;
+    if (isActive) cls.push('active');
     if (_sessSelectMode) cls.push('selectable');
     if (_sessSelected.has(s.id)) cls.push('selected');
     // 未保存标记：该会话下存在未存档资产文件时名称变红并追加 *（spec §1.8）
     const dirty = typeof hasDirty === 'function' && hasDirty(s.id);
     const name = escapeHtml(s.name || '新会话') + (dirty ? ' *' : '');
+    // 会话名 tooltip：选中（当前打开）的会话额外说明双击快速滚动聊天窗口的用法
+    const rawTitle = s.name || '新会话';
+    const tip = escapeHtml(isActive ? `${rawTitle}\n双击滚动聊天窗口` : rawTitle);
     return `<div class="${cls.join(' ')}" data-sid="${s.id}">
       <span class="sb-check">${_sessSelected.has(s.id) ? '✓' : ''}</span>
       <span class="sess-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
-      <span class="sess-name${dirty ? ' unsaved' : ''}" title="${escapeHtml(s.name || '新会话')}">${name}</span>
+      <span class="sess-name${dirty ? ' unsaved' : ''}" title="${tip}">${name}</span>
       <button class="sess-menu-btn" data-sid="${s.id}" title="更多操作">⋯</button>
     </div>`;
   }).join('') + emptyHtml;
@@ -244,6 +266,15 @@ function renderSessions() {
         return;
       }
       openSession(el.dataset.sid);
+    });
+    // 双击仅在「已选中（当前打开）」的会话上生效：快速在聊天窗口底部/顶部之间跳转；
+    // 非选中会话双击无任何效果（其单击语义是切换会话）。编辑态双击用于勾选，不触发滚动。
+    el.addEventListener('dblclick', e => {
+      if (el.dataset.importTask) return;
+      if (e.target.classList.contains('sess-menu-btn')) return;
+      if (_sessSelectMode) return;
+      if (el.dataset.sid !== currentSessionId) return;
+      _toggleChatScrollByDblclick();
     });
   });
   list.querySelectorAll('.sess-import-cancel').forEach(btn => {
@@ -316,6 +347,7 @@ function _saveSessionScroll(sid) {
   const top = list.scrollTop;
   if (top + list.clientHeight >= list.scrollHeight - 4) {
     sessionScrollPos.set(sid, {atBottom: true, top});
+    saveScrollPositions();
     return;
   }
   // 用视口矩形判断（offsetTop 相对 offsetParent，和 scrollTop 不在同一坐标系，
@@ -332,6 +364,7 @@ function _saveSessionScroll(sid) {
   }
   if (!anchor) {
     sessionScrollPos.set(sid, {top});
+    saveScrollPositions();
     return;
   }
   sessionScrollPos.set(sid, {
@@ -340,6 +373,7 @@ function _saveSessionScroll(sid) {
     // 锚点顶端被卷到列表顶端之上的距离（像素）
     delta: Math.max(0, Math.round(listTop - anchorTop)),
   });
+  saveScrollPositions();
 }
 
 // 还原切出前的位置；该会话没有记录时返回 false，由调用方滚到底部
@@ -374,6 +408,78 @@ function _restoreSessionScroll(list, sid) {
   // 还原到非底部位置：不要因为新回答的流式事件被强行拉回底部
   userAtBottom = false;
   return true;
+}
+
+// ===== 滚动位置持久化（服务端存储，兼容 .app 打包后 WKWebView 无 localStorage）=====
+// 与「切会话还原位置」共用内存 Map(sessionScrollPos)：启动时从服务端灌入，
+// 保存时同步写回服务端，使程序重启后打开会话仍能回到上次滚动位置。
+let _scrollPosSaveTimer = null;
+const SCROLL_SAVE_DEBOUNCE = 400;
+
+async function loadScrollPositions() {
+  try {
+    const r = await fetch('/api/scroll');
+    const data = await r.json();
+    if (data && typeof data === 'object') {
+      for (const [sid, pos] of Object.entries(data)) {
+        // 仅补充内存中尚不存在的会话，不覆盖本次运行中已更新的位置
+        if (!sessionScrollPos.has(sid)) sessionScrollPos.set(sid, pos);
+      }
+    }
+  } catch (e) { /* 读取失败不影响使用，回退到内存态 */ }
+}
+
+// 序列化时剔除已删除会话（会话列表已知时），避免 scroll_pos.json 无限累积
+function _serializableScrollPos() {
+  const obj = {};
+  const ids = (sessions || []).map(s => s.id);
+  const prune = ids.length > 0;
+  const idSet = new Set(ids);
+  for (const [k, v] of sessionScrollPos) {
+    if (!prune || idSet.has(k)) obj[k] = v;
+  }
+  return obj;
+}
+
+function saveScrollPositions() {
+  if (_scrollPosSaveTimer) clearTimeout(_scrollPosSaveTimer);
+  _scrollPosSaveTimer = setTimeout(() => {
+    _scrollPosSaveTimer = null;
+    fetch('/api/scroll', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(_serializableScrollPos()),
+    }).catch(() => {});
+  }, SCROLL_SAVE_DEBOUNCE);
+}
+
+function saveScrollPositionsNow() {
+  if (_scrollPosSaveTimer) { clearTimeout(_scrollPosSaveTimer); _scrollPosSaveTimer = null; }
+  fetch('/api/scroll', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(_serializableScrollPos()), keepalive: true,
+  }).catch(() => {});
+}
+
+function _attachScrollPersistence() {
+  const list = document.getElementById('chatList');
+  if (list && !list.dataset.scrollPersistBound) {
+    list.dataset.scrollPersistBound = '1';
+    let t = null;
+    // 滚动停止后保存当前会话位置（覆盖「只滚动不切页就关闭」的场景）
+    list.addEventListener('scroll', () => {
+      if (t) clearTimeout(t);
+      t = setTimeout(() => _saveSessionScroll(currentSessionId), 300);
+    }, { passive: true });
+  }
+  // 关闭/刷新/切后台时立即保存，避免最后一次滚动未到防抖窗口就退出
+  const flush = () => {
+    _saveSessionScroll(currentSessionId);
+    saveScrollPositionsNow();
+  };
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush();
+  });
 }
 
 // 打开（切换）会话：加载历史消息并渲染；切换不中断其他会话正在进行的回答
@@ -682,6 +788,7 @@ async function _deleteSessionRequest(sid) {
   }
   sessionHistories.delete(sid);
   sessionScrollPos.delete(sid);
+  saveScrollPositions();   // 同步清理服务端持久化记录
   _sessSelected.delete(sid);
   return j;
 }
@@ -1145,6 +1252,8 @@ document.getElementById('sessImportInput').addEventListener('change', e => {
 // 该会话已不存在（被删）时回退到列表第一个；一个会话都没有时
 // loadSessions 已自动补建「空会话」并设为当前会话（聊天为空，无需重放）。
 (async function initSessions() {
+  _attachScrollPersistence();
+  await loadScrollPositions();   // 先灌入持久化的滚动位置，打开会话时即可还原
   await loadSessions();
   if (currentSessionId) return;  // 仅自动补建空会话时会走到这
   const lastId = window.__UI_PREFS && window.__UI_PREFS.sessionId;

@@ -30,7 +30,7 @@ def _query_one(raw_path, key):
 
 class SessionsApiMixin:
     def _route_get_sessions(self, path):
-        """GET /api/history | /api/layout | /api/sessions[/<sid>[/log]]"""
+        """GET /api/history | /api/layout | /api/scroll | /api/sessions[/<sid>[/log]]"""
         if path == "/api/history":
             self._send_json({"history": chat_history.load_history()})
         elif path == "/api/layout":
@@ -41,6 +41,16 @@ class SessionsApiMixin:
             else:
                 try:
                     self._send_json(json.loads(layout_file.read_text("utf-8")))
+                except Exception:
+                    self._send_json({})
+        elif path == "/api/scroll":
+            # 会话滚动位置持久化（sid -> 位置记录），兼容 .app 打包后 WKWebView 无 localStorage
+            scroll_file = BASE / "Workspace" / "scroll_pos.json"
+            if not scroll_file.exists():
+                self._send_json({})
+            else:
+                try:
+                    self._send_json(json.loads(scroll_file.read_text("utf-8")))
                 except Exception:
                     self._send_json({})
         elif path == "/api/sessions":
@@ -105,7 +115,7 @@ class SessionsApiMixin:
         return True
     def _route_post_sessions(self, path, body, staged_files=None, fields=None):
         """POST /api/ui_prefs | /api/sessions（新建）| /api/sessions/<sid>/{rename,delete,export_start}
-        | /api/sessions/{import_start,import_cancel}"""
+        | /api/sessions/{import_start,import_cancel} | /api/layout | /api/scroll"""
         if path == "/api/sessions/import_start":
             # 会话导入：zip 由流式 multipart 落盘到暂存目录，这里只取路径
             if not staged_files:
@@ -198,6 +208,21 @@ class SessionsApiMixin:
             try:
                 layout_file.parent.mkdir(parents=True, exist_ok=True)
                 layout_file.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+            except Exception:
+                pass
+            self._send_json({"ok": True})
+        elif path == "/api/scroll":
+            # 会话滚动位置持久化（sid -> 位置记录），兼容 .app 打包后 WKWebView 无 localStorage
+            try:
+                data = json.loads(body.decode("utf-8")) if body else {}
+            except Exception:
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            scroll_file = BASE / "Workspace" / "scroll_pos.json"
+            try:
+                scroll_file.parent.mkdir(parents=True, exist_ok=True)
+                scroll_file.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
             except Exception:
                 pass
             self._send_json({"ok": True})
