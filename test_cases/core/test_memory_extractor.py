@@ -7,6 +7,9 @@ import pytest
 
 from sources.core import memory_extractor as extractor
 from sources.core import memory_store as store
+from sources.core import prompts
+
+
 
 
 class _FakeTimer:
@@ -481,3 +484,74 @@ def test_schedule_uses_configured_idle_delay(memory_env):
     assert extractor.schedule_done("cfg", "问题", "回答") is False
     assert _FakeTimer.instances, "应创建去抖计时器"
     assert _FakeTimer.instances[-1].delay >= 50
+
+
+def test_extract_prompt_contains_existing_entries(memory_env, monkeypatch):
+    """抽取时把已有会话/全局条目交给模型，并要求同义内容用 update 改写。"""
+    store.write_text("session", "# 会话记忆\n\n## 其他\n- 本会话方案定为 A\n",
+                            sid="have")
+    store.write_text("global", "# 全局记忆\n\n## 用户偏好与反馈\n- 用户不喜欢吃辣\n")
+
+    captured = {}
+
+    def fake_llm(messages, **kwargs):
+        captured["messages"] = messages
+        return "[]"
+
+    monkeypatch.setattr(extractor.app_core, "call_llm", fake_llm)
+    extractor._extract_worker("have", [{"query": "随便聊聊", "answer": "好"}], explicit=True)
+
+    prompt = captured["messages"][1]["content"]
+    assert "【已有会话记忆条目】" in prompt
+    assert "- 本会话方案定为 A" in prompt
+    assert "【已有全局记忆条目】" in prompt
+    assert "- 用户不喜欢吃辣" in prompt
+    assert "请用 update 改写" in prompt
+    assert "不要新增重复条目" in prompt
+
+
+def test_existing_entries_text_is_bounded(memory_env):
+    """已有条目清单有条数与字数上限，避免撑爆抽取输入。"""
+    body = "".join(f"- 条目{i:02d} " + "内容" * 80 + "\n" for i in range(60))
+    store.write_text("global", "# 全局记忆\n\n## 其他\n" + body)
+    text = extractor._existing_entries_text("global", None)
+    assert text.count("\n- ") + 1 <= extractor._EXISTING_MAX_ENTRIES
+    assert len(text) <= extractor._EXISTING_MAX_CHARS + extractor._EXISTING_MAX_ENTRIES
+    assert "…" in text
+
+
+def test_extraction_system_prompt_prefers_session_for_session_only_facts():
+    """归属规则按顺序判定：仅本会话有用 → session，跨会话成立 → global。"""
+    system = prompts.MEMORY_EXTRACT_SYSTEM
+    assert "只对本次会话有用 → session" in system
+    assert "跨会话仍然成立 → global" in system
+    assert "本次会话选定的方案或参数" in system
+    assert "用户身份与偏好一律进 global" in system
+    # 不得再出现与 session 冲突的旧表述
+    assert "全局记忆宁缺毋滥" not in system
+
+
+def test_refine_prompt_requires_merging_synonym_duplicates():
+    """精炼要求把措辞不同但同义的条目合并为一条。"""
+    system = prompts.MEMORY_REFINE_SYSTEM
+    assert "表达同一事实但措辞不同的条目必须合并为一条" in system
+
+
+def test_add_skips_or_supersedes_contained_entries():
+    """同一事实的详略两版只留一条：新条目更完整时替换旧条目，反之跳过。"""
+    text = "# 全局记忆\n\n## 用户偏好与反馈\n- 用户不吃辣\n"
+    longer = extractor.merge_operations(
+        text, [{"scope": "global", "action": "add", "section": "用户偏好与反馈",
+                "text": "用户不吃辣，不希望被推荐川菜等辣味菜品"}], scope="global")
+    assert longer.count("\n- ") == 1
+    assert "不希望被推荐川菜" in longer
+
+    shorter = extractor.merge_operations(
+        longer, [{"scope": "global", "action": "add", "section": "用户偏好与反馈",
+                  "text": "用户不吃辣"}], scope="global")
+    assert shorter == longer
+
+
+def test_subsumed_entry_ignores_short_fragments():
+    """短片段（少于 6 字）不参与包含判断，避免误合并。"""
+    assert extractor._subsumed_entry([(3, "猫")], "用户喜欢猫") is None

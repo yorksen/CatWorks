@@ -25,6 +25,10 @@ REFINE_TIMEOUT = 180
 
 _TURN_CLIP_CHARS = 4000
 _TRANSCRIPT_MAX_CHARS = 20000
+# 抽取时提供给模型的已有条目上限：条数、单条字符数与总字符数
+_EXISTING_MAX_ENTRIES = 40
+_EXISTING_ENTRY_CHARS = 120
+_EXISTING_MAX_CHARS = 2000
 _DATE_RE = re.compile(r"\s*\(\d{4}-\d{2}-\d{2}\)\s*$")
 _FENCED_JSON_RE = re.compile(r"^\s*```(?:json)?[ \t]*\n([\s\S]*?)\n[ \t]*```\s*$", re.IGNORECASE)
 
@@ -342,9 +346,39 @@ def _is_duplicate(entries, value: str) -> bool:
     return False
 
 
+def _subsumed_entry(entries, value: str) -> tuple[str, int] | None:
+    """检查包含关系：一段措辞包含另一段，说明是同一事实的详略两版。
+
+    返回 ("dup", index) 表示新条目已被已有条目覆盖，跳过；
+    返回 ("supersede", index) 表示新条目更完整，应替换已有条目。
+    """
+    canonical = _canonical_entry(value)
+    if not canonical:
+        return None
+    for index, existing in entries:
+        other = _canonical_entry(existing)
+        if not other or other == canonical:
+            continue
+        if len(other) >= 4 and other in canonical:
+            return ("supersede", index)
+        if len(canonical) >= 4 and canonical in other:
+            return ("dup", index)
+    return None
+
+
 def _insert_add(lines, section: str, value: str, newline: str) -> None:
     entries, headings = _scan_lines(lines)
     if _is_duplicate(entries, value):
+        return
+    subsumed = _subsumed_entry(entries, value)
+    if subsumed:
+        kind, index = subsumed
+        if kind == "dup":
+            return
+        old = lines[index]
+        ending = "\r\n" if old.endswith("\r\n") else "\n" if old.endswith("\n") else \
+            "\r" if old.endswith("\r") else ""
+        lines[index] = f"- {value}{ending}"
         return
     heading = next((item for item in headings if item[1] == 2 and item[2] == section), None)
     if heading is None:
@@ -430,13 +464,36 @@ def _write_operations(sid: str, scope: str, operations: list[dict]) -> None:
             logger.warning("记忆自动合并发生连续 mtime 冲突，本轮放弃：scope=%s", scope)
 
 
+def _existing_entries_text(scope: str, sid: str | None) -> str:
+    """列出已有条目交给模型，便于用 update 改写而不是换措辞重复新增。"""
+    try:
+        text = memory_store.read_file(
+            scope, sid if scope == "session" else None,
+            max_bytes=memory_store.MEMORY_FILE_MAX_BYTES)
+    except Exception:
+        logger.exception("读取已有记忆条目失败：scope=%s", scope)
+        return ""
+    lines: list[str] = []
+    total = 0
+    for entry in memory_store.parse_entries(text)[:_EXISTING_MAX_ENTRIES]:
+        value = entry if len(entry) <= _EXISTING_ENTRY_CHARS else \
+            entry[:_EXISTING_ENTRY_CHARS] + "…"
+        if total + len(value) > _EXISTING_MAX_CHARS:
+            break
+        total += len(value)
+        lines.append(f"- {value}")
+    return "\n".join(lines)
+
+
 def _extract_worker(sid: str, turns: list[dict], explicit: bool = False) -> None:
     try:
         raw = app_core.call_llm(
             [
                 {"role": "system", "content": prompts.MEMORY_EXTRACT_SYSTEM},
                 {"role": "user", "content": prompts.memory_extract_user_prompt(
-                    build_transcript(turns), explicit)},
+                    build_transcript(turns), explicit,
+                    _existing_entries_text("session", sid),
+                    _existing_entries_text("global", None))},
             ],
             attempts=1,
             timeout=EXTRACT_TIMEOUT,
