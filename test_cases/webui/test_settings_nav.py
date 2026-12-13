@@ -1,7 +1,7 @@
 """设置页侧栏分页（static/index.html / app.css / settings.js）测试。
 
 覆盖 specs/done/设置与模型配置.md 的验收标准：
-- 左侧 5 个分类入口，右侧只显示当前分类，切换不重载配置
+- 左侧 7 个分类入口，右侧只显示当前分类，切换不重载配置
 - 各分类的配置项归属与「每个分组独占一张卡片」的布局
 - 校验失败自动切到字段所在分类、重新打开回到上次分类
 """
@@ -11,6 +11,7 @@ from sources.core.paths import STATIC_DIR
 TABS = [
     ("general", "通用"),
     ("knowledge", "知识库"),
+    ("memory", "工作指南与记忆"),
     ("media", "图片视频生成"),
     ("tts", "语音阅读"),
     ("external", "外部服务"),
@@ -44,8 +45,8 @@ def _pane(tab: str) -> str:
     raise AssertionError(f"未找到分类面板：{tab}")
 
 
-def test_nav_has_five_tabs_in_order():
-    """左侧导航按固定顺序提供 5 个分类入口。"""
+def test_nav_has_seven_tabs_in_order():
+    """左侧导航按固定顺序提供 7 个分类入口。"""
     block = _settings_block()
     assert 'id="settingsNav"' in block
     positions = []
@@ -67,18 +68,20 @@ def test_each_tab_has_pane_and_only_one_visible_initially():
 
 
 def test_general_pane_contents():
-    """通用：字体大小 / 大模型 / 视觉模型 / 最大对话轮数 / 压缩等待时间 / 单轮输出上限 / 系统提示词 / 工作指南。"""
+    """通用：字体 / 模型 / 对话轮数 / 输出上限 / 系统提示词；工作指南已迁至记忆页签。"""
     pane = _pane("general")
     for field in ("cfgFontSize", "cfgLlmProvider", "cfgLlmModel",
                   "cfgVisionProvider", "cfgVisionModel",
                   "cfgMaxTurns", "cfgCompactionTimeout", "cfgMaxTokens",
-                  "cfgSystemPrompt", "cfgAgentsMdEnabled"):
+                  "cfgSystemPrompt"):
         assert f'id="{field}"' in pane, f"通用分类缺少 {field}"
-    # 压缩最长等待时间已并入「最大对话轮数」卡片，故卡片数由 8 减为 7
-    assert pane.count('class="settings-card') == 7
+    assert 'id="cfgAgentsMdEnabled"' not in pane
+    # 压缩最长等待时间并入「最大对话轮数」；工作指南迁出后共 6 张卡片。
+    assert pane.count('class="settings-card') == 6
     for title in ("字体大小", "大模型", "视觉模型", "最大对话轮数",
-                  "单轮输出上限", "系统提示词", "工作指南"):
+                  "单轮输出上限", "系统提示词"):
         assert f"<h2>{title}</h2>" in pane
+    assert "<h2>工作指南</h2>" not in pane
     # 压缩等待时间不再作为独立卡片标题，但下拉控件仍在通用面板内
     assert "<h2>历史对话压缩最长等待时间</h2>" not in pane
     assert 'id="cfgCompactionTimeout"' in pane
@@ -137,7 +140,7 @@ def test_no_subgroup_title_divider_left():
 def test_switch_tab_js_wires_nav_and_panes():
     """settings.js：切页函数按 data-settings-tab / data-settings-pane 联动显隐。"""
     js = _js()
-    assert ("const SETTINGS_TABS = ['general', 'knowledge', 'media', 'tts', "
+    assert ("const SETTINGS_TABS = ['general', 'knowledge', 'memory', 'media', 'tts', "
             "'external', 'other'];" in js)
     assert "function switchSettingsTab(tab)" in js
     assert "pane.hidden = pane.dataset.settingsPane !== tab;" in js

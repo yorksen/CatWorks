@@ -55,6 +55,8 @@ def cfg_mocks(monkeypatch, tmp_path):
         "vision_local_api_key": "",
         "system_prompt": "",
         "agents_md_enabled": False,
+        "memory_enabled": False,
+        "memory_auto_enabled": False,
         "oss_access_key_id": "ak-old",
         "oss_access_key_secret": "sk-secret-old",
         "oss_bucket": "bucket-old",
@@ -136,6 +138,8 @@ def test_get_config_returns_all_fields(cfg_mocks):
     assert cfg["llm_max_tokens"] == 8192
     assert cfg["retrieval_threshold"] == 0.3
     assert cfg["agents_md_enabled"] is False
+    assert cfg["memory_enabled"] is False
+    assert cfg["memory_auto_enabled"] is False
     assert obj["version"] == mod.APP_VERSION
     assert obj["lan_ip"] == "192.168.1.100"
     assert "chunk_size_choices" in obj
@@ -256,6 +260,30 @@ def test_post_config_agents_md_partial_update(cfg_mocks):
     h3._route_post_config("/api/config",
                           json.dumps({"agents_md_enabled": False}).encode("utf-8"))
     assert cfg_mocks["saved"][-1]["agents_md_enabled"] is False
+
+
+def test_post_config_memory_partial_update(cfg_mocks):
+    """两个记忆开关默认关闭，保存与缺省沿用语义正确。"""
+    h = Handler()
+    h._route_post_config("/api/config", json.dumps({
+        "memory_enabled": True, "memory_auto_enabled": True,
+    }).encode("utf-8"))
+    saved = cfg_mocks["saved"][-1]
+    assert saved["memory_enabled"] is True
+    assert saved["memory_auto_enabled"] is True
+    assert h.responses[-1][0]["config"]["memory_enabled"] is True
+
+    h2 = Handler()
+    h2._route_post_config("/api/config", json.dumps({"chunk_size": 1000}).encode("utf-8"))
+    assert cfg_mocks["saved"][-1]["memory_enabled"] is True
+    assert cfg_mocks["saved"][-1]["memory_auto_enabled"] is True
+
+    h3 = Handler()
+    h3._route_post_config("/api/config", json.dumps({
+        "memory_enabled": False, "memory_auto_enabled": False,
+    }).encode("utf-8"))
+    assert cfg_mocks["saved"][-1]["memory_enabled"] is False
+    assert cfg_mocks["saved"][-1]["memory_auto_enabled"] is False
 
 
 def test_post_config_partial_update_keeps_other_fields(cfg_mocks):

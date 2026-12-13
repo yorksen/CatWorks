@@ -723,7 +723,7 @@ document.addEventListener('click', e => {
   if (!sessCtxMenu.contains(e.target) && !e.target.classList.contains('sess-menu-btn')) hideSessionMenu();
 });
 sessCtxMenu.querySelectorAll('button').forEach(btn => {
-  btn.addEventListener('click', () => {
+  btn.addEventListener('click', async () => {
     const action = btn.dataset.action;
     const sid = _menuSid;
     hideSessionMenu();
@@ -736,9 +736,39 @@ sessCtxMenu.querySelectorAll('button').forEach(btn => {
       if (sess) _copyText(sess.name || '新会话', '已复制');
     }
     else if (action === 'log') openSessionLog(sid);
+    else if (action === 'edit-memory') await editSessionMemory(sid);
+    else if (action === 'clear-memory') await clearSessionMemory(sid);
     else if (action === 'delete') doDeleteSession(sid);
   });
 });
+
+async function editSessionMemory(sid) {
+  try {
+    if (sid !== currentSessionId) await openSession(sid);
+    if (currentSessionId !== sid) return;
+    await openSessionMemoryView(sid);
+  } catch (e) {
+    showToast('打开会话记忆失败：' + e.message, true);
+  }
+}
+
+async function clearSessionMemory(sid) {
+  const go = await appConfirm(
+    '将清空该会话的全部会话记忆，且不可恢复。是否继续？',
+    { okText: '是', cancelText: '否', danger: true });
+  if (!go) return;
+  try {
+    const resp = await fetch(`/api/memory/sessions/${encodeURIComponent(sid)}/clear`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || '清空失败');
+    if (typeof onSessionMemoryCleared === 'function') onSessionMemoryCleared(sid, data.mtime_ns);
+    showToast('已清空会话记忆');
+  } catch (e) {
+    showToast('清空会话记忆失败：' + e.message, true);
+  }
+}
 
 // 打开会话临时目录：macOS → Finder，Windows → 资源管理器（后端按平台分发）
 async function openSessionTempDir(sid) {

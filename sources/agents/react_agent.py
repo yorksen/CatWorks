@@ -47,6 +47,7 @@ from langgraph.errors import GraphRecursionError
 from sources.core import app_config
 from sources.core import asset_paths
 from sources.core import editor_state
+from sources.core import memory_recall as memory_recall_core
 from sources.retrieval import entity_retrieval
 from sources.retrieval import vector_retrieval
 from sources.retrieval import hybrid_retrieval
@@ -318,6 +319,18 @@ def get_current_datetime(query: str = "") -> str:
 
 
 @tool
+def memory_recall(query: str) -> str:
+    """检索与输入问题相关的会话记忆和全局记忆。当需要了解用户此前的偏好、
+    纠正反馈、决定或项目背景，而当前上下文没有提供时使用。输入为检索问题；
+    本工具只读，不能创建、修改或清空记忆。"""
+    sid = _get_session_id()
+    if sid == "__nosession__":
+        sid = None
+    result = memory_recall_core.recall(query, sid)
+    return memory_recall_core.format_tool_result(result)
+
+
+@tool
 def mermaid_syntax(diagram_type: str) -> str:
     """查询 Mermaid 图表语法参考（当前版本 10.9.1）。在生成任何 mermaid 图表代码之前必须调用：
     传入目标图型名称（如 "类图"、"时序图"、"状态图"、"流程图"、"ER图"、"思维导图"，
@@ -327,7 +340,7 @@ def mermaid_syntax(diagram_type: str) -> str:
 
 
 TOOLS = ([entity_retrieve, vector_retrieve, hybrid_retrieve,
-          get_current_datetime, mermaid_syntax] + FILEOPS_TOOLS + IMAGE_TOOLS
+          get_current_datetime, memory_recall, mermaid_syntax] + FILEOPS_TOOLS + IMAGE_TOOLS
          + VIDEO_TOOLS + MEDIA_TOOLS + MTV_TOOLS)
 
 
@@ -800,8 +813,10 @@ def _build_tools(web_search: bool = False, mode: str = "auto",
     allowed = _MODE_ALLOWED_RETRIEVAL.get(mode, _MODE_ALLOWED_RETRIEVAL["auto"])
     # 按模式过滤检索工具（文件/时间/mermaid 等非检索工具始终保留）
     tools = [t for t in TOOLS
-             if getattr(t, "name", "") not in _RETRIEVAL_TOOL_NAMES
-             or getattr(t, "name", "") in allowed]
+             if (getattr(t, "name", "") not in _RETRIEVAL_TOOL_NAMES
+                 or getattr(t, "name", "") in allowed)
+             and (getattr(t, "name", "") != "memory_recall"
+                  or bool(app_config.get("memory_enabled")))]
     if web_search and _tavily_tool is not None:
         tools = tools + [_tavily_tool]
     if web_search and _tavily_image_tool is not None:
@@ -1155,13 +1170,15 @@ def build_pinned_context(file_names: list = None, external_docs: list = None) ->
 
 
 def _build_user_msg(query: str, mode: str, pinned_context: str = "",
-                    work_guide: dict = None) -> str:
+                    work_guide: dict = None, memory_block: str = "") -> str:
     # 用户已显式提供文档全文时，强制工具的模式指令不再适用（文档已在手）
     instruction = "" if pinned_context else MODE_INSTRUCTION.get(mode, "")
     parts = []
     wg_block = _work_guide_block(work_guide)
     if wg_block:
         parts.append(wg_block)
+    if memory_block:
+        parts.append(memory_block)
     if pinned_context:
         parts.append(
             "以下是用户在提问时明确指定的参考文档内容，请优先严格基于这些文档作答；"
@@ -1176,7 +1193,7 @@ def _build_user_msg(query: str, mode: str, pinned_context: str = "",
 
 
 def _build_messages(query: str, mode: str, history: list, pinned_context: str = "",
-                    work_guide: dict = None):
+                    work_guide: dict = None, memory_block: str = ""):
     """构建传给 agent 的消息列表：历史对话 + 当前用户问题（可含指定文档上下文）。
 
     与模型/提供方无关的统一角色约束：下发给模型的列表里，system 只允许出现在首位
@@ -1208,7 +1225,7 @@ def _build_messages(query: str, mode: str, history: list, pinned_context: str = 
         elif role == "system":
             # 跨轮工具结果附注：缓存到下一个 user 消息里一并下发
             pending_notes.append(content.strip())
-    current = _build_user_msg(query, mode, pinned_context, work_guide)
+    current = _build_user_msg(query, mode, pinned_context, work_guide, memory_block)
     if pending_notes:
         current = "\n\n".join(pending_notes + [current])
     msgs.append(("user", current))
@@ -1578,7 +1595,8 @@ def _honest_claim_text(domain: str, failed: dict) -> str:
 def _run_once(query: str, mode: str = "auto", history: list = None, files: list = None,
               external_docs: list = None, web_search: bool = False, assets_root: Path = None,
               session_id: str = None, deep_think: str = LEVEL_OFF,
-              extra_body: dict = None, work_guide: dict = None):
+              extra_body: dict = None, work_guide: dict = None,
+              memory_block: str = ""):
     """执行一次同步问答（单次尝试）；参数被拒时抛 _ParamRejection 交由上层重试。"""
     if mode not in MODE_INSTRUCTION:
         mode = "auto"
@@ -1592,7 +1610,8 @@ def _run_once(query: str, mode: str = "auto", history: list = None, files: list 
     pinned = build_pinned_context(files, external_docs)
     try:
         result = agent.invoke(
-            {"messages": _build_messages(query, mode, history, pinned, work_guide)},
+            {"messages": _build_messages(query, mode, history, pinned, work_guide,
+                                         memory_block)},
             config={"recursion_limit": _recursion_limit()},
         )
     except GraphRecursionError:
@@ -1655,7 +1674,7 @@ def _run_once(query: str, mode: str = "auto", history: list = None, files: list 
 def run_query(query: str, mode: str = "auto", history: list = None, files: list = None,
               external_docs: list = None, web_search: bool = False, assets_root: Path = None,
               session_id: str = None, deep_think: str = LEVEL_OFF,
-              work_guide: dict = None):
+              work_guide: dict = None, memory_block: str = ""):
     """执行一次问答（同步），返回 {answer, tool_calls, metadata}。
 
     深度思考参数按当前模型自适应：理想参数被接口拒绝时，自动去参/降档重试。
@@ -1668,7 +1687,7 @@ def run_query(query: str, mode: str = "auto", history: list = None, files: list 
             return _run_once(query, mode=mode, history=history, files=files,
                              external_docs=external_docs, web_search=web_search,
                              assets_root=assets_root, session_id=session_id,
-                             deep_think=level, extra_body=body, work_guide=work_guide)
+                             deep_think=level, extra_body=body, work_guide=work_guide, memory_block=memory_block)
         except _ParamRejection as rj:
             _safe_print(f"[react_agent] 深度思考参数 {body} 不被当前模型支持，"
                         f"已自适应降级为 {rj.new_body} 后重试")
@@ -1677,7 +1696,7 @@ def run_query(query: str, mode: str = "auto", history: list = None, files: list 
     return _run_once(query, mode=mode, history=history, files=files,
                      external_docs=external_docs, web_search=web_search,
                      assets_root=assets_root, session_id=session_id,
-                     deep_think=level, extra_body={}, work_guide=work_guide)
+                     deep_think=level, extra_body={}, work_guide=work_guide, memory_block=memory_block)
 
 
 # 写入会话交互日志时，单个工具返回结果保留的最大字符数（超出截断，避免日志膨胀）
@@ -1742,7 +1761,8 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                        assets_root: Path = None, session_id: str = None,
                        deep_think: str = LEVEL_OFF, extra_body: dict = None,
                        should_stop=None, work_guide: dict = None,
-                       task_controller=None, task_pass_prompt: str = None):
+                       memory_block: str = "", task_controller=None,
+                       task_pass_prompt: str = None):
     """流式执行问答，逐条 yield 事件字典。
 
     事件类型：
@@ -1816,7 +1836,7 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
     try:
         _events = agent.astream_events(
             {"messages": _build_messages(task_pass_prompt or query, mode, history,
-                                         pinned, work_guide)},
+                                         pinned, work_guide, memory_block)},
             version="v2",
             config={"recursion_limit": _recursion_limit()},
         )
@@ -2192,7 +2212,8 @@ def _resume_note_from_answer(resume_answer) -> str:
 async def _stream_task_run(query: str, plan: dict, mode: str, history: list, files: list,
                            external_docs: list, web_search: bool, assets_root: Path,
                            session_id: str, deep_think: str, should_stop,
-                           work_guide: dict, intake_usage=None, board: dict = None,
+                           work_guide: dict, memory_block: str = "",
+                           intake_usage=None, board: dict = None,
                            resume_answer: dict = None, approval_mode: str = "manual",
                            approval_mode_provider=None):
     """任务模式监督循环：逐项执行、自动推进、等待确认与白板汇总。
@@ -2255,8 +2276,8 @@ async def _stream_task_run(query: str, plan: dict, mode: str, history: list, fil
                             external_docs=external_docs, web_search=web_search,
                             assets_root=assets_root, session_id=session_id,
                             deep_think=level, extra_body=body, should_stop=should_stop,
-                            work_guide=work_guide, task_controller=controller,
-                            task_pass_prompt=prompt):
+                            work_guide=work_guide, memory_block=memory_block,
+                            task_controller=controller, task_pass_prompt=prompt):
                         if ev.get("type") == "done":
                             _merge_usage(token_total, ev.get("token_usage"))
                             usage_seen = True
@@ -2377,8 +2398,8 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
                        external_docs: list = None, web_search: bool = False,
                        assets_root: Path = None, session_id: str = None,
                        deep_think: str = LEVEL_OFF, should_stop=None,
-                       work_guide: dict = None, task_plan: dict = None,
-                       intake_usage: dict = None, approval_mode: str = "manual",
+                       work_guide: dict = None, memory_block: str = "",
+                       task_plan: dict = None, intake_usage: dict = None, approval_mode: str = "manual",
                        approval_mode_provider=None):
     """流式执行问答（自适应包装）。
 
@@ -2389,7 +2410,8 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
         async for ev in _stream_task_run(
                 query, task_plan, mode, history, files, external_docs, web_search,
                 assets_root, session_id, deep_think, should_stop, work_guide,
-                intake_usage=intake_usage, approval_mode=approval_mode,
+                memory_block=memory_block, intake_usage=intake_usage,
+                approval_mode=approval_mode,
                 approval_mode_provider=approval_mode_provider):
             yield ev
         return
@@ -2403,7 +2425,7 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
                     external_docs=external_docs, web_search=web_search,
                     assets_root=assets_root, session_id=session_id,
                     deep_think=level, extra_body=body, should_stop=should_stop,
-                    work_guide=work_guide):
+                    work_guide=work_guide, memory_block=memory_block):
                 yield ev
             return
         except _ParamRejection as rj:
@@ -2416,5 +2438,5 @@ async def stream_query(query: str, mode: str = "auto", history: list = None, fil
             external_docs=external_docs, web_search=web_search,
             assets_root=assets_root, session_id=session_id,
             deep_think=level, extra_body={}, should_stop=should_stop,
-            work_guide=work_guide):
+            work_guide=work_guide, memory_block=memory_block):
         yield ev

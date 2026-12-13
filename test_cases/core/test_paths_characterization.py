@@ -46,6 +46,8 @@ def test_workspace_subdirs_content():
         "Wiki/assets",
         "Wiki/images",
         "Wiki/.doc_converted",
+        "Memory",
+        "Memory/sessions",
         "comfy_templates",
     }
     assert set(paths.WORKSPACE_SUBDIRS) == expected

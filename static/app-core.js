@@ -980,6 +980,7 @@ const TOOL_LABELS = {
   // 检索 / 联网 / 通用
   entity_retrieve: '实体检索',
   vector_retrieve: '向量检索', hybrid_retrieve: 'BM25向量检索',
+  memory_recall: '记忆召回',
   tavily_search: '联网搜索', search_images: '搜索图片',
   get_current_datetime: '获取当前时间',
   mermaid_syntax: 'Mermaid 语法', file_ops_guide: '文件操作说明',
@@ -2045,6 +2046,48 @@ function applyStreamEvent(rec, ev) {
         el.title = p;
         rec.bubble.insertBefore(el, rec.bubble.firstChild);
       }
+      break;
+    }
+    case 'memory_recall': {
+      // 自动注入命中的记忆：固定在工作指南之后、思考/工具/回答之前，默认折叠。
+      if (rec.bubble.querySelector('.msg-memory-recall')) break;
+      const groups = [
+        ['〔会话记忆〕', Array.isArray(ev.session) ? ev.session : []],
+        ['〔全局记忆〕', Array.isArray(ev.global) ? ev.global : []],
+      ];
+      const total = groups.reduce((n, [, items]) => n + items.length, 0);
+      if (!total) break;
+      const block = document.createElement('details');
+      block.className = 'msg-memory-recall tool-call-details';
+      block.open = false;
+      const summary = document.createElement('summary');
+      summary.textContent = `记忆召回 · ${total} 条`;
+      block.appendChild(summary);
+      const body = document.createElement('div');
+      body.className = 'tcd-body memory-recall-body';
+      for (const [label, items] of groups) {
+        if (!items.length) continue;
+        const section = document.createElement('div');
+        section.className = 'memory-recall-section';
+        const heading = document.createElement('div');
+        heading.className = 'memory-recall-heading';
+        heading.textContent = label;
+        section.appendChild(heading);
+        const listEl = document.createElement('ul');
+        listEl.className = 'memory-recall-list';
+        for (const item of items) {
+          const li = document.createElement('li');
+          li.textContent = String(item);
+          listEl.appendChild(li);
+        }
+        section.appendChild(listEl);
+        body.appendChild(section);
+      }
+      block.appendChild(body);
+      const guide = rec.bubble.querySelector('.msg-work-guide');
+      if (guide) rec.bubble.insertBefore(block, guide.nextSibling);
+      else rec.bubble.insertBefore(block, rec.bubble.firstChild);
+      scroll();
       break;
     }
     case 'reasoning_token':

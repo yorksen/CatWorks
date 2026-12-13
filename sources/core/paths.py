@@ -27,6 +27,8 @@ WORKSPACE_SUBDIRS = (
     "Wiki/assets",
     "Wiki/images",
     "Wiki/.doc_converted",
+    "Memory",
+    "Memory/sessions",
     "comfy_templates",
 )
 
@@ -52,6 +54,8 @@ def _resolve_base() -> Path:
     else:
         app_root = PROJECT_ROOT
     if (app_root / "Workspace").is_dir():
+        # 兼容升级：已有 Workspace 也补齐新版本新增的运行目录。
+        scaffold_workspace(app_root / "Workspace")
         return app_root
 
     # 2) 否则使用用户主目录下的 ~/MaoGongFang
@@ -71,10 +75,9 @@ def _resolve_base() -> Path:
                 new_dir.mkdir(parents=True, exist_ok=True)
             break
 
-    # 首次运行：Workspace 不存在时，创建完整目录骨架
+    # 首次运行：Workspace 不存在时，创建完整目录骨架；已有目录则补齐新增子目录。
     workspace = new_dir / "Workspace"
-    if not workspace.is_dir():
-        scaffold_workspace(workspace)
+    scaffold_workspace(workspace)
     return new_dir
 
 

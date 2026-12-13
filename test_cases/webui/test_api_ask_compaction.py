@@ -139,6 +139,24 @@ def test_success_emits_start_then_done_and_persists(compaction_env, monkeypatch)
     assert result["kept_rounds"] == 10
 
 
+def test_success_schedules_async_memory_refine_after_done(compaction_env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(hc, "compact", _fake_compact(summary="压缩后的摘要"))
+    monkeypatch.setattr(api_ask.memory_extractor, "schedule_refine",
+                        lambda sid, summary: calls.append((sid, summary)))
+    _run("s1", _history(51))
+    assert calls == [("s1", "压缩后的摘要")]
+
+
+def test_failed_compaction_does_not_schedule_memory_refine(compaction_env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(hc, "compact", _fake_compact(summary=""))
+    monkeypatch.setattr(api_ask.memory_extractor, "schedule_refine",
+                        lambda sid, summary: calls.append((sid, summary)))
+    _run("s1", _history(51))
+    assert calls == []
+
+
 def test_next_turn_reuses_summary_without_new_call(compaction_env, monkeypatch):
     calls = []
     monkeypatch.setattr(hc, "compact", _fake_compact(holder=calls))

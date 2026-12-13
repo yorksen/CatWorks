@@ -14,6 +14,7 @@ from .api_assets import AssetsApiMixin
 from .api_config import ConfigApiMixin
 from .api_editor import EditorApiMixin
 from .api_files import FilesApiMixin
+from .api_memory import MemoryApiMixin
 from .api_misc import MiscApiMixin
 from .api_msg_queue import MsgQueueApiMixin
 from .api_pages import PageApiMixin
@@ -26,6 +27,7 @@ class Handler(
     PageApiMixin,
     SessionsApiMixin,
     ConfigApiMixin,
+    MemoryApiMixin,
     TtsApiMixin,
     AssetsApiMixin,
     EditorApiMixin,
@@ -150,6 +152,8 @@ class Handler(
                 return
             if self._route_get_config(path):
                 return
+            if self._route_get_memory(path):
+                return
             if self._route_get_tts(path):
                 return
             if self._route_get_assets(path):
@@ -187,6 +191,8 @@ class Handler(
                 return
             if self._route_post_config(path, body):
                 return
+            if self._route_post_memory(path, body):
+                return
             if self._route_post_tts(path, body):
                 return
             if self._route_post_assets(path, body):
@@ -207,6 +213,23 @@ class Handler(
                 self._send_json({"ok": False, "error": "服务器内部错误"}, 500)
             except Exception:
                 pass  # 连接可能已断
+
+    def do_PUT(self):
+        path = urlparse(self.path).path
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        body = self.rfile.read(length) if length else b""
+        try:
+            if self._route_put_memory(path, body):
+                return
+            self.send_response(404)
+            self.end_headers()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            try:
+                self._send_json({"ok": False, "error": "服务器内部错误"}, 500)
+            except Exception:
+                pass
 
     def do_DELETE(self):
         path = urlparse(self.path).path

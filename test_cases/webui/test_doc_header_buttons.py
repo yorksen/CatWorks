@@ -23,8 +23,8 @@ def test_back_buttons_use_svg_not_char_arrow():
     html = _html()
     assert "&larr;" not in html, "仍有按钮使用字符箭头 &larr;（Windows 下基线偏低）"
     assert "←" not in html, "仍有按钮使用字符箭头 ←"
-    # 五个返回按钮（文档浏览 / 日志 / 设置 / 关于 / 编辑器）均为 SVG 箭头 + 文字
-    assert html.count('<span>返回</span></button>') == 5
+    # 六个返回按钮（文档 / 日志 / 设置 / 全局记忆 / 关于 / 编辑器）均为 SVG 箭头 + 文字
+    assert html.count('<span>返回</span></button>') == 6
     # 箭头 path：水平线与折麦
     assert '<polyline points="12 19 5 12 12 5"/>' in html
 
