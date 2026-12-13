@@ -141,6 +141,8 @@ class ConfigApiMixin:
                     "oss_endpoint": cfg.get("oss_endpoint", ""),
                     "system_prompt": cfg.get("system_prompt", ""),
                     "agents_md_enabled": bool(cfg.get("agents_md_enabled", False)),
+                    "memory_enabled": bool(cfg.get("memory_enabled", False)),
+                    "memory_auto_enabled": bool(cfg.get("memory_auto_enabled", False)),
                     "expose_network": bool(cfg.get("expose_network", False)),
                     "retrieval_threshold": cfg.get("retrieval_threshold", 0.3),
                     "hybrid_bm25_weight": cfg.get("hybrid_bm25_weight", 0.5),
@@ -508,6 +510,10 @@ class ConfigApiMixin:
                 "agents_md_enabled": bool(_pick(
                     "agents_md_enabled",
                     old_cfg.get("agents_md_enabled", False))),
+                "memory_enabled": bool(_pick(
+                    "memory_enabled", old_cfg.get("memory_enabled", False))),
+                "memory_auto_enabled": bool(_pick(
+                    "memory_auto_enabled", old_cfg.get("memory_auto_enabled", False))),
                 "expose_network": bool(expose_network),
                 "retrieval_threshold": _pick("retrieval_threshold", 0.3),
                 "hybrid_bm25_weight": _pick("hybrid_bm25_weight", 0.5),
@@ -612,6 +618,9 @@ class ConfigApiMixin:
                 "video_comfy_template_ref2v": saved["video_comfy_template_ref2v"],
                 "video_comfy_gen_timeout": saved["video_comfy_gen_timeout"],
                 "video_comfy_submit_timeout": saved["video_comfy_submit_timeout"],
+                "agents_md_enabled": bool(saved["agents_md_enabled"]),
+                "memory_enabled": bool(saved["memory_enabled"]),
+                "memory_auto_enabled": bool(saved["memory_auto_enabled"]),
                 "expose_network": bool(saved["expose_network"]),
                 "retrieval_threshold": saved["retrieval_threshold"],
                 "hybrid_bm25_weight": saved["hybrid_bm25_weight"],

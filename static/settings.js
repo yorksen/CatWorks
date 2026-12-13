@@ -38,6 +38,7 @@ const ABOUT_TOOL_GROUPS = [
       { name: 'entity_retrieve', desc: '按知识库中已抽取的实体精确检索相关文档，适合询问具体人名、公司、产品、术语等。' },
       { name: 'vector_retrieve', desc: '按语义相似度检索知识库文档，适合描述性、宽泛、不含明确名称的问题。' },
       { name: 'hybrid_retrieve', desc: '同时结合关键词与语义相似度检索，兼顾专有名词命中与语义扩展。' },
+      { name: 'memory_recall', desc: '按当前问题检索相关的会话记忆与全局记忆；只读，不会修改记忆文件。' },
       { name: 'tavily_search', desc: '联网搜索实时或近期信息，返回摘要与来源链接（需开启联网搜索）。' },
       { name: 'search_images', desc: '搜索互联网上的真实图片并落盘，返回可直接嵌入文档的图片引用（需开启联网搜索）。' },
     ],
@@ -167,8 +168,8 @@ function hideSettingsView() {
   document.getElementById('qaView').hidden = false;
 }
 
-// ===== 设置页侧栏分页：五个分类通过左侧导航切换，同一时刻只显示一个分类 =====
-const SETTINGS_TABS = ['general', 'knowledge', 'media', 'tts', 'external', 'other'];
+// ===== 设置页侧栏分页：七个分类通过左侧导航切换，同一时刻只显示一个分类 =====
+const SETTINGS_TABS = ['general', 'knowledge', 'memory', 'media', 'tts', 'external', 'other'];
 let _settingsTab = 'general';
 function switchSettingsTab(tab) {
   if (!SETTINGS_TABS.includes(tab)) tab = 'general';
@@ -184,12 +185,258 @@ function switchSettingsTab(tab) {
   document.querySelectorAll('#settingsView .settings-pane').forEach(pane => {
     pane.hidden = pane.dataset.settingsPane !== tab;
   });
+  const memoryView = document.getElementById('globalMemoryView');
+  if (memoryView) memoryView.hidden = true;
+  const viewRoot = document.getElementById('settingsView');
+  if (viewRoot) viewRoot.classList.remove('memory-subview-open');
   const content = document.getElementById('settingsContent');
   if (content) content.scrollTop = 0;
 }
 document.querySelectorAll('#settingsNav .settings-nav-item').forEach(btn => {
   btn.addEventListener('click', () => switchSettingsTab(btn.dataset.settingsTab));
 });
+
+function _syncMemorySwitchState() {
+  const enabled = document.getElementById('cfgMemoryEnabled');
+  const auto = document.getElementById('cfgMemoryAutoEnabled');
+  if (!enabled || !auto) return;
+  auto.disabled = !enabled.checked;
+  auto.setAttribute('aria-disabled', String(!enabled.checked));
+  const row = auto.closest('.switch-row');
+  if (row) row.classList.toggle('is-disabled', !enabled.checked);
+}
+document.getElementById('cfgMemoryEnabled').addEventListener('change', _syncMemorySwitchState);
+
+// 全局记忆在设置内容区内浏览/编辑；保存只锁定这个子视图。
+// 全局记忆编辑器复用文档编辑器的 Markdown 工具条（去掉依赖资产上下文的插入图片）。
+function _globalMemoryToolbarHtml() {
+  if (typeof _MD_TOOLBAR_HTML !== 'string') return '';
+  return _MD_TOOLBAR_HTML
+    .replace('id="mdToolbar"', 'id="globalMemoryToolbar"')
+    .replace(/<button[^>]*data-cmd="image"[^>]*>[\s\S]*?<\/button>/, '')
+    .replace(/<span class="md-tb-sep"><\/span><\/div>$/, '</div>');
+}
+function _syncGlobalMemoryToolbar(toolbar, editing) {
+  if (!toolbar) return;
+  if (!toolbar.dataset.ready) {
+    toolbar.innerHTML = _globalMemoryToolbarHtml();
+    toolbar.dataset.ready = '1';
+  }
+  toolbar.hidden = !editing;
+}
+function _gmEditor() {
+  const el = document.getElementById('globalMemoryEditor');
+  return el && !el.hidden ? el : null;
+}
+function _gmSync(el) {
+  if (_globalMemoryState && _globalMemoryState.editing) _globalMemoryState.draft = el.value;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function _gmWrap(prefix, suffix) {
+  const el = _gmEditor();
+  if (!el) return;
+  const s = el.selectionStart, e = el.selectionEnd;
+  const sel = el.value.slice(s, e) || '文本';
+  el.setRangeText(prefix + sel + suffix, s, e, 'end');
+  _gmSync(el);
+  el.focus();
+}
+function _gmLineMap(fn) {
+  const el = _gmEditor();
+  if (!el) return;
+  const v = el.value;
+  const s = v.lastIndexOf('\n', el.selectionStart - 1) + 1;
+  let e = v.indexOf('\n', el.selectionEnd);
+  if (e === -1) e = v.length;
+  el.setRangeText(v.slice(s, e).split('\n').map(fn).join('\n'), s, e, 'end');
+  _gmSync(el);
+  el.focus();
+}
+function _gmInsert(text) {
+  const el = _gmEditor();
+  if (!el) return;
+  el.setRangeText(text, el.selectionStart, el.selectionEnd, 'end');
+  _gmSync(el);
+  el.focus();
+}
+function _gmApplyCmd(cmd) {
+  const el = _gmEditor();
+  if (!el) return;
+  if (cmd === 'save') return saveGlobalMemory();
+  if (cmd === 'undo') { document.execCommand('undo'); _gmSync(el); return; }
+  if (cmd === 'redo') { document.execCommand('redo'); _gmSync(el); return; }
+  if (/^h[1-6]$/.test(cmd)) {
+    const hashes = '#'.repeat(Number(cmd.slice(1))) + ' ';
+    return _gmLineMap(line => hashes + line.replace(/^#{1,6}\s+/, ''));
+  }
+  if (cmd === 'para') return _gmLineMap(line => line.replace(/^#{1,6}\s+/, ''));
+  if (cmd === 'bold') return _gmWrap('**', '**');
+  if (cmd === 'italic') return _gmWrap('*', '*');
+  if (cmd === 'underline') return _gmWrap('<u>', '</u>');
+  if (cmd === 'strike') return _gmWrap('~~', '~~');
+  if (cmd === 'table') return _gmInsert('| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n');
+  if (cmd === 'hr') return _gmInsert('\n---\n');
+  if (cmd === 'ul') {
+    return _gmLineMap(line => (/^-\s+/.test(line) ? line.replace(/^-\s+/, '') : '- ' + line));
+  }
+  if (cmd === 'ol') {
+    return _gmLineMap(line => (/^\d+\.\s+/.test(line) ? line.replace(/^\d+\.\s+/, '') : '1. ' + line));
+  }
+  if (cmd === 'task') {
+    return _gmLineMap(line => (/^-\s+\[[ x]\]\s+/.test(line)
+      ? line.replace(/^-\s+\[[ x]\]\s+/, '') : '- [ ] ' + line));
+  }
+}
+let _globalMemoryState = null;
+function _globalMemoryDirty() {
+  return !!(_globalMemoryState && _globalMemoryState.editing
+    && _globalMemoryState.draft !== _globalMemoryState.base);
+}
+function _renderGlobalMemoryView() {
+  const st = _globalMemoryState;
+  const preview = document.getElementById('globalMemoryContent');
+  const editor = document.getElementById('globalMemoryEditor');
+  const editBtn = document.getElementById('btnGlobalMemoryEdit');
+  const saveBtn = document.getElementById('btnGlobalMemorySave');
+  const cancelBtn = document.getElementById('btnGlobalMemoryCancel');
+  const toolbar = document.getElementById('globalMemoryToolbar');
+  if (!st) {
+    editBtn.style.display = 'none';
+    saveBtn.style.display = 'none';
+    cancelBtn.style.display = 'none';
+    editor.hidden = true;
+    preview.hidden = false;
+    _syncGlobalMemoryToolbar(toolbar, false);
+    return;
+  }
+  preview.hidden = st.editing;
+  editor.hidden = !st.editing;
+  _syncGlobalMemoryToolbar(toolbar, st.editing && !st.saving);
+  editBtn.style.display = st.editing ? 'none' : '';
+  saveBtn.style.display = st.editing ? '' : 'none';
+  cancelBtn.style.display = st.editing ? '' : 'none';
+  editBtn.disabled = st.saving;
+  saveBtn.disabled = st.saving;
+  saveBtn.textContent = st.saving ? '保存中…' : '保存';
+  cancelBtn.disabled = st.saving;
+  editor.readOnly = st.saving;
+  if (st.editing) {
+    if (editor.value !== st.draft) editor.value = st.draft;
+  } else {
+    preview.className = 'doc-content';
+    preview.innerHTML = renderMarkdown(st.base || '');
+    _decorateMarkdown(preview);
+  }
+}
+
+async function openGlobalMemoryView() {
+  switchSettingsTab('memory');
+  const view = document.getElementById('globalMemoryView');
+  const content = document.getElementById('globalMemoryContent');
+  // 内容区整体替换为全局记忆的 Markdown 浏览/编辑视图（隐藏设置面板与底部操作栏），
+  // 而不是叠加显示在「工作指南与记忆」面板下方。
+  document.getElementById('settingsView').classList.add('memory-subview-open');
+  view.hidden = false;
+  // 有在途保存或未保存草稿时保留现场；否则重新读取，反映后台累积的最新内容。
+  if (_globalMemoryState && (_globalMemoryState.saving || _globalMemoryDirty())) {
+    _renderGlobalMemoryView();
+    return;
+  }
+  _globalMemoryState = null;
+  content.className = 'doc-content';
+  content.innerHTML = '<div class="doc-loading">正在加载…</div>';
+  _renderGlobalMemoryView();
+  try {
+    const resp = await fetch('/api/memory/global');
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || '加载失败');
+    _globalMemoryState = {
+      base: data.content || '', draft: data.content || '',
+      mtimeNs: data.mtime_ns, editing: false, saving: false,
+    };
+    _renderGlobalMemoryView();
+  } catch (e) {
+    content.innerHTML = '<div class="doc-error">加载失败：' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+async function closeGlobalMemoryView() {
+  const st = _globalMemoryState;
+  if (!st || !st.saving) {
+    if (_globalMemoryDirty()) {
+      const go = await appConfirm(
+        '当前被编辑的内容尚未保存，退出编辑将丢失这些修改。是否继续？',
+        { okText: '丢弃并退出', danger: true });
+      if (!go) return;
+      st.draft = st.base;
+      st.editing = false;
+    }
+  }
+  switchSettingsTab('memory');
+}
+
+async function saveGlobalMemory() {
+  const st = _globalMemoryState;
+  if (!st || !st.editing || st.saving) return;
+  const editor = document.getElementById('globalMemoryEditor');
+  st.draft = editor.value;
+  st.saving = true;
+  _renderGlobalMemoryView();
+  try {
+    const resp = await fetch('/api/memory/global', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: st.draft, mtime_ns: st.mtimeNs }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || '保存失败');
+    st.base = data.content || '';
+    st.draft = st.base;
+    st.mtimeNs = data.mtime_ns;
+    st.editing = false;
+    showToast(data.formatted ? '已保存并整理全局记忆' : '已保存全局记忆');
+  } catch (e) {
+    showToast('保存失败：' + e.message, true);
+  } finally {
+    st.saving = false;
+    if (!document.getElementById('globalMemoryView').hidden) _renderGlobalMemoryView();
+  }
+}
+
+document.getElementById('btnEditGlobalMemory').addEventListener('click', openGlobalMemoryView);
+document.getElementById('btnGlobalMemoryBack').addEventListener('click', closeGlobalMemoryView);
+document.getElementById('globalMemoryToolbar').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-cmd]');
+  if (btn) _gmApplyCmd(btn.dataset.cmd);
+});
+document.getElementById('globalMemoryEditor').addEventListener('input', () => {
+  const st = _globalMemoryState;
+  if (st && st.editing) st.draft = document.getElementById('globalMemoryEditor').value;
+});
+document.getElementById('btnGlobalMemoryEdit').addEventListener('click', () => {
+  if (!_globalMemoryState || _globalMemoryState.saving) return;
+  _globalMemoryState.editing = true;
+  _globalMemoryState.draft = _globalMemoryState.base;
+  _renderGlobalMemoryView();
+  document.getElementById('globalMemoryEditor').focus();
+});
+document.getElementById('btnGlobalMemorySave').addEventListener('click', saveGlobalMemory);
+document.getElementById('btnGlobalMemoryCancel').addEventListener('click', async () => {
+  const st = _globalMemoryState;
+  if (!st || !st.editing || st.saving) return;
+  if (_globalMemoryDirty()) {
+    const go = await appConfirm(
+      '当前被编辑的内容尚未保存，退出编辑将丢失这些修改。是否继续？',
+      { okText: '丢弃并退出', danger: true });
+    if (!go) return;
+  }
+  st.draft = st.base;
+  st.editing = false;
+  _renderGlobalMemoryView();
+});
+document.getElementById('globalMemoryEditor').addEventListener('input', (e) => {
+  if (_globalMemoryState && !_globalMemoryState.saving) _globalMemoryState.draft = e.target.value;
+});
+_syncMemorySwitchState();
 
 // 模型下拉框：填充候选 + 自定义选项，返回当前实际选中的模型名
 // allowEmpty=true 时顶部追加空选项（图像模型留空表示未启用；图生图模型留空表示未设置）
@@ -735,6 +982,9 @@ async function openSettings() {
     document.getElementById('cfgVisionLocalKey').value = c.vision_local_api_key || '';
     document.getElementById('cfgSystemPrompt').value = c.system_prompt || '';
     document.getElementById('cfgAgentsMdEnabled').checked = !!c.agents_md_enabled;
+    document.getElementById('cfgMemoryEnabled').checked = !!c.memory_enabled;
+    document.getElementById('cfgMemoryAutoEnabled').checked = !!c.memory_auto_enabled;
+    _syncMemorySwitchState();
     // 采样温度：LLM（主+辅助共用）、Vision（仅 local 端点）
     fillChoiceSelect(document.getElementById('cfgLlmTemperature'),
                      TEMPERATURE_OPTIONS.map(o => o.value),
@@ -831,6 +1081,8 @@ async function openSettings() {
       vision_temperature: c.vision_temperature != null ? c.vision_temperature : 0.2,
       system_prompt: c.system_prompt || '',
       agents_md_enabled: false,
+      memory_enabled: false,
+      memory_auto_enabled: false,
       expose_network: false,
       llm_model_choices: j.llm_model_choices || [],
       embedding_model_choices: j.embedding_model_choices || [],
@@ -952,6 +1204,9 @@ async function resetToDefaultConfig() {
   syncVideoProviderUI(d.video_provider);
   document.getElementById('cfgSystemPrompt').value = d.system_prompt;
   document.getElementById('cfgAgentsMdEnabled').checked = !!d.agents_md_enabled;
+  document.getElementById('cfgMemoryEnabled').checked = !!d.memory_enabled;
+  document.getElementById('cfgMemoryAutoEnabled').checked = !!d.memory_auto_enabled;
+  _syncMemorySwitchState();
   document.getElementById('cfgExposeNetwork').checked = !!d.expose_network;
   document.getElementById('cfgThreshold').value = String(d.retrieval_threshold != null ? d.retrieval_threshold : 0.3);
   document.getElementById('cfgBm25Weight').value = String(d.hybrid_bm25_weight != null ? d.hybrid_bm25_weight : 0.5);
@@ -1930,6 +2185,8 @@ async function saveSettings(btn, closeAfter) {
     oss_endpoint: ossEndpointValue(),
     system_prompt: document.getElementById('cfgSystemPrompt').value,
     agents_md_enabled: document.getElementById('cfgAgentsMdEnabled').checked,
+    memory_enabled: document.getElementById('cfgMemoryEnabled').checked,
+    memory_auto_enabled: document.getElementById('cfgMemoryAutoEnabled').checked,
     expose_network: document.getElementById('cfgExposeNetwork').checked,
     retrieval_threshold: Number(document.getElementById('cfgThreshold').value),
     hybrid_bm25_weight: Number(document.getElementById('cfgBm25Weight').value),

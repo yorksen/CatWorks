@@ -18,6 +18,7 @@ from pathlib import Path
 
 from sources.core.paths import BASE, SESSION_FILES_DIR
 from sources.core import app_core
+from sources.core import memory_store
 from sources.core import prompts
 
 from . import session_db
@@ -312,8 +313,9 @@ def delete_session(sid: str) -> dict:
         assets_path = ASSETS_DIR / assets_dir_name
         if assets_path.exists():
             shutil.rmtree(assets_path, ignore_errors=True)
-    # 删除该会话单独维护的交互日志
+    # 删除该会话单独维护的交互日志与长期记忆；全局记忆不受影响。
     delete_session_log(sid)
+    memory_store.delete_session(sid)
     # 清理该会话的引用解析缓存与外部文件子目录（SessionFiles/<sid>/）
     try:
         from .uploads import drop_session_docs, drop_session_ext_dir
@@ -353,7 +355,9 @@ def remove_session_record(sid: str) -> bool:
     删空时补建「空会话」——此时会话可能只写了一半，需要保留整体一致状态。
     """
     with _sessions_lock:
-        return session_db.delete_session_row(_db_path(), _SESSIONS_FILE, sid)
+        removed = session_db.delete_session_row(_db_path(), _SESSIONS_FILE, sid)
+    memory_store.delete_session(sid)
+    return removed
 
 
 # ---------- 会话交互日志 ----------

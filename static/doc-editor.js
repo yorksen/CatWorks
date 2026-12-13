@@ -18,6 +18,19 @@ function _isLrcDoc(doc) { return !!doc && /\.lrc$/i.test(doc.relPath || ''); }
 function _isPlainTextDoc(doc) {
   return !!doc && /\.(json|lrc|txt)$/i.test(doc.relPath || '');
 }
+function _isMemoryDoc(doc) { return !!doc && doc.source === 'memory'; }
+function _memoryApiPath(sid) { return `/api/memory/sessions/${encodeURIComponent(sid)}`; }
+// 记忆不进入资产未保存体系；离开视图时仅在本地保留草稿。
+const _memoryDrafts = new Map();
+const _memorySaving = new Set();
+let _memoryOpenSeq = 0;
+function _stashMemoryDraft(doc) {
+  if (!_isMemoryDoc(doc) || doc.saving) return;
+  const ta = doc.editing ? document.getElementById('docEditor') : null;
+  const text = ta ? ta.value : doc.rawMd;
+  if (doc.editing && text !== doc.baseMd) _memoryDrafts.set(doc.sid, text);
+  else _memoryDrafts.delete(doc.sid);
+}
 
 // _docEdit 非空表示当前打开的资产 md/json/lrc/txt 可编辑：
 // {ctx, sid, relPath, rawMd, baseMd, editing}
@@ -32,7 +45,7 @@ let _assetView = null;
 // 进入编辑模式时把编辑框内容（含 LLM 写入的 pending）上报后端
 let _dirtyReportTimer = null;
 function _scheduleDirtyReport() {
-  if (!_docEdit || !_docEdit.editing) return;
+  if (!_docEdit || !_docEdit.editing || _isMemoryDoc(_docEdit)) return;
   if (_dirtyReportTimer) return;
   _dirtyReportTimer = setTimeout(() => {
     _dirtyReportTimer = null;
@@ -57,6 +70,11 @@ function _discardEditorDirty(sid, relPath) {
 // 否则上报后端标记未保存。撤销/重做、退出前 flush 均复用（spec §3.8）。
 function _syncEditorDirtyNow() {
   if (!_docEdit || !_docEdit.editing) return null;
+  if (_isMemoryDoc(_docEdit)) {
+    if (_dirtyReportTimer) { clearTimeout(_dirtyReportTimer); _dirtyReportTimer = null; }
+    const memoryTa = document.getElementById('docEditor');
+    return memoryTa ? memoryTa.value : _docEdit.rawMd;
+  }
   if (_dirtyReportTimer) { clearTimeout(_dirtyReportTimer); _dirtyReportTimer = null; }
   const ta = document.getElementById('docEditor');
   if (!ta) return null;
@@ -103,7 +121,9 @@ function _clearDocViewCtx(ctx) {
 
 // 关闭主面板中的资产文档（回到聊天页；知识库文件由各自流程处理）
 function _resetMainDocView(skipFlush) {
-  if (!skipFlush) _flushDirtyReport();   // 关闭前把编辑框最新内容上报后端（未保存内容不丢失）
+  _memoryOpenSeq += 1;
+  if (_isMemoryDoc(_docEdit) && _docEdit.ctx === 'main') _stashMemoryDraft(_docEdit);
+  else if (!skipFlush) _flushDirtyReport();   // 关闭前把编辑框最新内容上报后端（未保存内容不丢失）
   if (_docEdit && _docEdit.ctx === 'main') _docEdit = null;
   if (_assetView && _assetView.ctx === 'main') _assetView = null;
   _clearDocViewCtx('main');
@@ -336,6 +356,7 @@ function _isDocEditDirty() {
   if (!_docEdit || !_docEdit.editing) return false;
   const ta = document.getElementById('docEditor');
   if (ta && ta.value !== _docEdit.baseMd) return true;
+  if (_isMemoryDoc(_docEdit)) return false;
   return typeof dirtyPathsOfSession === 'function'
     && dirtyPathsOfSession(_docEdit.sid).has(_docEdit.relPath);
 }
@@ -349,9 +370,11 @@ function _updateHistButtons() {
   if (u) u.disabled = !_docHist.undo.length;
   if (r) r.disabled = !_docHist.redo.length;
   if (s) s.disabled = !_isDocEditDirty();   // 未改动/已保存时置灰
+  if (s && _docEdit && _docEdit.saving) s.disabled = true;
 }
 
 function _docUndo() {
+  if (_docEdit && _docEdit.saving) return;
   const ta = document.getElementById('docEditor');
   if (!ta || !_docHist.undo.length) return;
   _docHist.redo.push(ta.value);
@@ -368,6 +391,7 @@ function _docUndo() {
 }
 
 function _docRedo() {
+  if (_docEdit && _docEdit.saving) return;
   const ta = document.getElementById('docEditor');
   if (!ta || !_docHist.redo.length) return;
   _docHist.undo.push(ta.value);
@@ -571,7 +595,7 @@ function _mdToggleTablePicker() {
 
 // 工具条命令分发
 function _mdApplyCmd(cmd) {
-  if (!_docEdit || !_docEdit.editing) return;
+  if (!_docEdit || !_docEdit.editing || _docEdit.saving) return;
   const ta = document.getElementById('docEditor');
   if (!ta) return;
   if (cmd === 'save') return _saveDocEditFromToolbar();
@@ -962,6 +986,7 @@ function _enterDocEdit(preserveHist) {
   _docHist.lastCoalescable = false;
   _docHist.lastTime = 0;
   ta.value = _docEdit.rawMd;
+  ta.readOnly = !!_docEdit.saving;
   _syncDocEditorHl();
   ta.addEventListener('input', (e) => {
     _syncDocEditorHl();
@@ -997,11 +1022,13 @@ function _enterDocEdit(preserveHist) {
   previewBtn.style.display = isMd ? 'inline-flex' : 'none';
   previewBtn.classList.remove('pressed');
   previewBtn.setAttribute('aria-pressed', 'false');
-  // 通知后端进入编辑态（外部变更按编辑态规则处理）
-  fetch('/api/editor/editing', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session_id: _docEdit.sid, editing: true })
-  }).catch(() => {});
+  // 普通资产通知后端进入编辑态；记忆文件不属于资产编辑体系。
+  if (!_isMemoryDoc(_docEdit)) {
+    fetch('/api/editor/editing', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: _docEdit.sid, editing: true })
+    }).catch(() => {});
+  }
   ta.focus();
   if (typeof window.findBarSetActiveWindow === 'function') window.findBarSetActiveWindow(ctx);
   window.scrollTo(0, 0);
@@ -1011,7 +1038,7 @@ function _enterDocEdit(preserveHist) {
 // 符合 Markdown 通用约定，也与导入知识库时按文档目录找图的规则一致。
 function _docBaseDir(ctx) {
   const v = (_assetView && (!ctx || _assetView.ctx === ctx)) ? _assetView : null;
-  if (!v || !v.relPath) return '';
+  if (!v || !v.relPath || v.source === 'memory') return '';
   const i = v.relPath.lastIndexOf('/');
   return i >= 0 ? v.relPath.slice(0, i) : '';
 }
@@ -1040,11 +1067,107 @@ function _renderDocMd(md) {
   _renderAssetContent(ctx, md);
 }
 
+function _syncMemorySavingUi(doc, saving) {
+  const cur = _docEdit;
+  if (!_isMemoryDoc(cur) || cur.sid !== doc.sid) return;
+  cur.saving = saving;
+  const editBtn = _dvEl(cur.ctx, 'editBtn');
+  if (editBtn) {
+    editBtn.disabled = saving;
+    editBtn.textContent = saving ? '保存中…' : (cur.editing ? '完成' : '编辑');
+  }
+  const ta = document.getElementById('docEditor');
+  if (ta && cur.editing) ta.readOnly = saving;
+  _updateHistButtons();
+}
+
+async function _commitMemoryDocEdit(doc, text) {
+  if (doc.saving || _memorySaving.has(doc.sid)) throw new Error('正在保存，请勿重复提交');
+  doc.rawMd = text;
+  doc.saving = true;
+  _memorySaving.add(doc.sid);
+  _syncMemorySavingUi(doc, true);
+  try {
+    const resp = await fetch(_memoryApiPath(doc.sid), {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: text, mtime_ns: doc.mtimeNs }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || '保存失败');
+    const finalText = data.content || '';
+    const targets = [doc];
+    if (_isMemoryDoc(_docEdit) && _docEdit.sid === doc.sid && _docEdit !== doc) {
+      targets.push(_docEdit);
+    }
+    for (const target of targets) {
+      target.rawMd = finalText;
+      target.baseMd = finalText;
+      target.mtimeNs = data.mtime_ns;
+    }
+    _memoryDrafts.delete(doc.sid);
+    const cur = _docEdit;
+    if (_isMemoryDoc(cur) && cur.sid === doc.sid) {
+      if (cur.editing) {
+        const ta = document.getElementById('docEditor');
+        if (ta) {
+          ta.value = finalText;
+          _docHist.lastVal = finalText;
+          _syncDocEditorHl();
+        }
+      } else {
+        _renderAssetContent(cur.ctx, finalText);
+      }
+    }
+    return { data, text: finalText };
+  } catch (e) {
+    // 即使用户已离开视图，失败稿也保留；下次打开可继续编辑，不静默丢稿。
+    _memoryDrafts.set(doc.sid, text);
+    if (_isMemoryDoc(_docEdit) && _docEdit.sid === doc.sid) _docEdit.rawMd = text;
+    throw e;
+  } finally {
+    doc.saving = false;
+    _memorySaving.delete(doc.sid);
+    _syncMemorySavingUi(doc, false);
+  }
+}
+
+async function _finishMemoryDocEdit() {
+  const doc = _docEdit;
+  if (!_isMemoryDoc(doc) || !doc.editing || doc.saving) return;
+  const ta = document.getElementById('docEditor');
+  doc.rawMd = ta ? ta.value : doc.rawMd;
+  try {
+    const r = await _commitDocEdit();
+    if (_isMemoryDoc(_docEdit) && _docEdit.sid === doc.sid && _docEdit.editing) {
+      _exitDocEditing(r.text);
+    }
+    showToast(r.data.formatted ? '已保存并整理会话记忆' : '已保存会话记忆');
+  } catch (e) {
+    showToast('保存失败：' + e.message, true);
+  }
+}
+
+async function _saveMemoryDocEditFromToolbar() {
+  const doc = _docEdit;
+  if (!_isMemoryDoc(doc) || !doc.editing || doc.saving || !_isDocEditDirty()) return;
+  try {
+    const r = await _commitDocEdit();
+    showToast(r.data.formatted ? '已保存并整理会话记忆' : '已保存会话记忆');
+  } catch (e) {
+    showToast('保存失败：' + e.message, true);
+  }
+}
+
 // 提交编辑框内容到后端存档。不按 text === rawMd 本地短路：编辑过程中的每次改动
 // 都已上报后端，「改了又改回原样」「LLM 写回与磁盘一致的内容」时后端仍残留未保存
 // 标记，必须统一提交、由后端比对磁盘裁决（内容一致则不写盘但清标记，返回
 // saved=false/unchanged=true）。成功后同步基线并清除本地星号（spec §3.8）。
 async function _commitDocEdit() {
+  if (_isMemoryDoc(_docEdit)) {
+    const memoryDoc = _docEdit;
+    const memoryTa = document.getElementById('docEditor');
+    return _commitMemoryDocEdit(memoryDoc, memoryTa ? memoryTa.value : memoryDoc.rawMd);
+  }
   const sid = _docEdit.sid;
   const relPath = _docEdit.relPath;
   const ta = document.getElementById('docEditor');
@@ -1089,6 +1212,7 @@ function _exitDocEditing(text) {
 // 点击"完成"：存档到原文件（后端一并清除未保存标记），成功后退出编辑并重新渲染
 async function _finishDocEdit() {
   if (!_docEdit || !_docEdit.editing) return;
+  if (_isMemoryDoc(_docEdit)) return _finishMemoryDocEdit();
   const editBtn = _dvEl(_docEdit.ctx, 'editBtn');
   if (editBtn) { editBtn.disabled = true; editBtn.textContent = '保存中…'; }
   try {
@@ -1104,6 +1228,7 @@ async function _finishDocEdit() {
 // 工具条"保存"：存档当前编辑内容但不退出编辑态（spec §1.5）
 async function _saveDocEditFromToolbar() {
   if (!_docEdit || !_docEdit.editing) return;
+  if (_isMemoryDoc(_docEdit)) return _saveMemoryDocEditFromToolbar();
   if (!_isDocEditDirty()) return;   // 未改动/已保存：与置灰按钮一致，不发起无意义存档
   const btn = document.querySelector('#mdToolbar [data-cmd="save"]');
   if (btn) btn.disabled = true;
@@ -1120,7 +1245,7 @@ async function _saveDocEditFromToolbar() {
 // 顶部"取消"：未改动则直接退出；已改动先确认，确认后丢弃编辑内容并退出，
 // 同时清除该文件与所在会话的未保存星号（spec §1.5 / §3.8）
 async function _cancelDocEdit() {
-  if (!_docEdit || !_docEdit.editing) return;
+  if (!_docEdit || !_docEdit.editing || _docEdit.saving) return;
   const sid = _docEdit.sid;
   const relPath = _docEdit.relPath;
   const ta = document.getElementById('docEditor');
@@ -1132,13 +1257,15 @@ async function _cancelDocEdit() {
     if (!go) return;
   }
   if (_dirtyReportTimer) { clearTimeout(_dirtyReportTimer); _dirtyReportTimer = null; }
-  _discardEditorDirty(sid, relPath);   // 丢弃后端未保存内容与本地星号
+  if (_isMemoryDoc(_docEdit)) _memoryDrafts.delete(sid);
+  else _discardEditorDirty(sid, relPath);   // 丢弃后端未保存内容与本地星号
   _docEdit.rawMd = _docEdit.baseMd;
   _exitDocEditing(_docEdit.baseMd);    // 回到磁盘基线内容
 }
 
 // 通知后端编辑态变化
 function _notifyEditingState(sid, editing) {
+  if (_isMemoryDoc(_docEdit) && _docEdit.sid === sid) return;
   fetch('/api/editor/editing', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ session_id: sid, editing })
@@ -1466,12 +1593,81 @@ async function openDocView(name, fromSource) {
   }
 }
 
+// 会话记忆复用主文档查看器，但不注册为资产文件，也不启动资产编辑轮询。
+async function openSessionMemoryView(sid) {
+  if (!sid || sid === '__nosession__') return;
+  if (typeof window.findBarClose === 'function') window.findBarClose();
+  const replacedSid = (_assetView && _assetView.ctx === 'main'
+    && _assetView.source !== 'memory') ? _assetView.sid : null;
+  _resetMainDocView();
+  if (replacedSid) {
+    fetch('/api/editor/close', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: replacedSid })
+    }).catch(() => {});
+  }
+  const view = document.getElementById('docView');
+  const content = document.getElementById('docContent');
+  const seq = ++_memoryOpenSeq;
+  document.getElementById('docTitle').textContent = '会话记忆.md - 会话记忆';
+  content.className = 'doc-content';
+  content.innerHTML = '<div class="doc-loading">正在加载…</div>';
+  document.getElementById('qaView').hidden = true;
+  document.getElementById('settingsView').hidden = true;
+  document.getElementById('aboutView').hidden = true;
+  document.getElementById('logView').hidden = true;
+  view.hidden = false;
+  if (typeof setActiveDocHighlight === 'function') setActiveDocHighlight('');
+  if (typeof window.findBarSetActiveWindow === 'function') window.findBarSetActiveWindow('main');
+  try {
+    const resp = await fetch(_memoryApiPath(sid));
+    const data = await resp.json();
+    if (seq !== _memoryOpenSeq) return;
+    if (!resp.ok || !data.ok) throw new Error(data.error || '加载失败');
+    const saved = data.content || '';
+    const draft = _memoryDrafts.get(sid);
+    const saving = _memorySaving.has(sid);
+    _assetView = { ctx: 'main', sid, relPath: `${sid}.md`, source: 'memory' };
+    _docEdit = {
+      ctx: 'main', sid, relPath: `${sid}.md`, source: 'memory',
+      rawMd: draft !== undefined ? draft : saved, baseMd: saved,
+      mtimeNs: data.mtime_ns, editing: false, saving,
+    };
+    _renderAssetContent('main', _docEdit.rawMd);
+    const editBtn = document.getElementById('btnDocEdit');
+    editBtn.style.display = '';
+    editBtn.classList.remove('primary');
+    editBtn.disabled = saving;
+    editBtn.textContent = saving ? '保存中…' : '编辑';
+    editBtn.title = '编辑会话记忆 Markdown 源码';
+    if (draft !== undefined && draft !== saved && !saving) _enterDocEdit();
+    _applyDocZoom('main');
+    _syncDocZoomVisibility('main');
+    _updateDocZoomButtons('main');
+  } catch (e) {
+    if (seq === _memoryOpenSeq) {
+      content.innerHTML = '<div class="doc-error">加载失败：' + escapeHtml(e.message) + '</div>';
+    }
+  }
+}
+
+function onSessionMemoryCleared(sid, mtimeNs) {
+  _memoryDrafts.delete(sid);
+  if (!_isMemoryDoc(_docEdit) || _docEdit.sid !== sid || _docEdit.saving) return;
+  _docEdit.rawMd = '';
+  _docEdit.baseMd = '';
+  _docEdit.mtimeNs = mtimeNs;
+  if (_docEdit.editing) _exitDocEditing('');
+  else _renderAssetContent('main', '');
+}
+
 // 在主面板打开临时文本内容（外部附件/引用卡片的预览）：替换聊天页，返回按钮复用 btnDocBack。
 // 与 openDocView 的差别：内容来自前端内存（无后端接口），也不做左侧列表高亮。
 function openTextDocView(name, md, opts) {
   if (!name) return;
   _stopDocTts();
-  const replacedSid = (_assetView && _assetView.ctx === 'main') ? _assetView.sid : null;
+  const replacedSid = (_assetView && _assetView.ctx === 'main'
+    && _assetView.source !== 'memory') ? _assetView.sid : null;
   _resetMainDocView();   // 主面板正显示资产文件时直接替换（未保存内容保留）
   if (replacedSid) {
     try {
@@ -1524,9 +1720,19 @@ function openTextDocView(name, md, opts) {
 // 同时通知后端清除该会话的「当前打开文件」记录（未保存内容保留）：面板关闭后
 // LLM 的 get_current_asset_file 不应再拿到该文件（尤其是切换会话场景）。
 async function _closeAssetPanel(ctx, skipFlush) {
+  const isMemory = !!(_assetView && _assetView.ctx === ctx && _assetView.source === 'memory');
   const sid = (_assetView && _assetView.ctx === ctx && _assetView.sid)
     || (ctx === 'main' ? (_mainPanelFile && _mainPanelFile.sid)
                        : (_editorPanelFile && _editorPanelFile.sid));
+  if (isMemory) {
+    if (_isMemoryDoc(_docEdit)) _stashMemoryDraft(_docEdit);
+    _resetMainDocView(true);
+    document.getElementById('docView').hidden = true;
+    document.getElementById('qaView').hidden = false;
+    if (typeof setActiveDocHighlight === 'function') setActiveDocHighlight('');
+    window.scrollTo(0, 0);
+    return;
+  }
   if (!skipFlush) _flushDirtyReport();   // 关闭前上报编辑框最新内容
   if (sid) {
     try {
@@ -1555,7 +1761,8 @@ async function closeOpenAssetPanels(skipFlush) {
       && typeof _closeAssetPanel === 'function') {
     await _closeAssetPanel('editor', skipFlush);
   }
-  if (typeof _mainPanelFile !== 'undefined' && _mainPanelFile
+  if (typeof _mainPanelFile !== 'undefined' && (_mainPanelFile
+      || (_assetView && _assetView.ctx === 'main' && _assetView.source === 'memory'))
       && typeof _closeAssetPanel === 'function') {
     await _closeAssetPanel('main', skipFlush);
   }

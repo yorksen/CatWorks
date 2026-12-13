@@ -357,6 +357,7 @@
   .doc-editor.hl-input::selection { background: rgba(102,126,234,.22); -webkit-text-fill-color: transparent; }
   /* md 编辑工具条：Word 风格图标按钮，吸顶跟随 */
   .md-toolbar { position: sticky; top: 50px; z-index: 4; display: flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 5px 8px; margin-bottom: 10px; background: rgba(255,255,255,.97); border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 1px 4px rgba(17,24,39,.06); -webkit-user-select: none; user-select: none; }
+  .md-toolbar[hidden] { display: none; }
   .md-tb-btn svg, .md-tb-btn .md-tb-letter, .md-tb-btn .md-tb-text { pointer-events: none; -webkit-user-drag: none; }
   .md-tb-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 28px; padding: 0 5px; border: none; border-radius: 5px; background: transparent; color: #374151; cursor: pointer; transition: background .12s, color .12s; }
   .md-tb-btn:hover { background: #eef1fe; color: #4f6bf0; }
@@ -483,6 +484,14 @@
   .settings-nav-item:hover { background: #f2f3f7; }
   .settings-nav-item.active { background: #e6e9f0; color: #1f2937; font-weight: 600; }
   .settings-content { flex: 1; min-width: 0; overflow-y: auto; padding: var(--settings-top-pad) var(--settings-side-pad) 32px; }
+  .global-memory-view:not([hidden]) { display: flex; flex-direction: column; min-height: 100%; }
+  .global-memory-header { flex: none; margin-bottom: 8px; padding-left: 0; padding-right: 0; }
+  .global-memory-view .doc-content { flex: 1; max-width: none; margin: 0; padding: 18px 0; }
+  .global-memory-editor:not([hidden]) { display: block; flex: 1; width: 100%; min-height: 55vh; box-sizing: border-box;
+    padding: 14px 16px; border: 1px solid #e5e7eb; border-radius: 8px; color: #1f2937;
+    background: #fff; resize: vertical; outline: none; }
+  .global-memory-editor[readonly] { background: #f6f7fb; opacity: .75; }
+  .switch-row.is-disabled .switch-text { opacity: .55; }
   .settings-pane-title { margin: 0 0 var(--settings-title-gap); font-size: 22px; line-height: var(--settings-title-line); font-weight: 700; color: #111827; }
   .settings-card { background: #f6f7fb; border: 1px solid #e8eaf0; border-radius: 12px; padding: 22px 24px; margin-bottom: 18px; }
   .settings-card h2 { margin: 0 0 4px; font-size: 15px; color: #1f2937; }
@@ -567,6 +576,9 @@
   /* 底部操作栏：固定在设置页底部，切换分类时保持不变 */
   .settings-actions { flex: none; display: flex; justify-content: flex-end; gap: 12px; background: #fff; padding: 12px 32px; border-top: 1px solid #e8eaf0; z-index: 10; }
   .settings-actions button { padding: 9px 26px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
+  /* 全局记忆子视图：内容区整体替换为 Markdown 浏览/编辑视图，不叠加在设置面板下方 */
+  .settings-view.memory-subview-open .settings-pane { display: none; }
+  .settings-view.memory-subview-open .settings-actions { display: none; }
   .btn-settings-cancel { background: #fff; color: #4b5563; border-color: #d1d5db !important; }
   .btn-settings-cancel:hover { background: #f3f4f6; }
   .btn-settings-apply { background: #fff; color: #667eea; border-color: #c7d2fe !important; }
@@ -964,6 +976,12 @@
   /* 工作指南（AGENTS.md）：气泡最前面的灰色小字提示 */
   .msg-work-guide { margin: 0 0 6px; font-size: 12px; line-height: 1.6; color: #99a0b3;
                     white-space: pre-wrap; word-break: break-word; user-select: text; }
+  .memory-recall-body { user-select: text; }
+  .memory-recall-section + .memory-recall-section { margin-top: 8px; }
+  .memory-recall-heading { margin-bottom: 2px; color: #8b96ab; }
+  .memory-recall-list { margin: 0; padding-left: 18px; }
+  .memory-recall-list li { margin: 2px 0; padding-left: 2px; white-space: pre-wrap;
+    word-break: break-word; user-select: text; }
 
   /* 深度思考 / 工具调用：可折叠块，无边框无底色，与聊天窗口融为一体 */
   .msg-deep-thinking,

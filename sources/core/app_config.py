@@ -140,6 +140,9 @@ DEFAULTS = {
     "system_prompt": "",
     # 工作指南：开启后每次请求读取会话资产目录根目录下的 AGENTS.md 并注入当前消息
     "agents_md_enabled": False,
+    # 长期记忆：总开关与自动累积开关均默认关闭
+    "memory_enabled": False,
+    "memory_auto_enabled": False,
     # 是否暴露到网络：false=仅监听 127.0.0.1（本机访问）；true=监听 0.0.0.0（局域网可访问）
     "expose_network": False,
     # 检索相似度阈值（0~1）：向量检索 / BM25向量检索中，最终相似度低于该值的文档不会被选用；
@@ -490,8 +493,10 @@ def _coerce(values: dict) -> dict:
     out["oss_endpoint"] = endpoint or DEFAULTS["oss_endpoint"]
     # 自定义系统提示词：原样保存（允许空字符串表示使用默认）
     out["system_prompt"] = str(values.get("system_prompt", "") or "")
-    # 工作指南开关：仅接受布尔真值
+    # 工作指南与长期记忆开关：仅接受布尔真值
     out["agents_md_enabled"] = bool(values.get("agents_md_enabled", False))
+    out["memory_enabled"] = bool(values.get("memory_enabled", False))
+    out["memory_auto_enabled"] = bool(values.get("memory_auto_enabled", False))
     # 是否暴露到网络：仅接受布尔真值
     out["expose_network"] = bool(values.get("expose_network", False))
     # 重建并发数：1~100 的整数，非法值回退默认

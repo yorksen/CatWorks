@@ -15,6 +15,8 @@ from sources.core import app_config
 from sources.core import chat_history
 from sources.core import fs_atomic
 from sources.core import history_compactor as compactor
+from sources.core import memory_extractor
+from sources.core import memory_recall
 from sources.agents import react_agent
 from sources.imggen import image_io
 from sources.media import cancel as media_cancel
@@ -394,6 +396,10 @@ async def _run_compaction_async(sid, history, should_stop, emit_event):
             emit_event(done_ev, True)
         except (BrokenPipeError, ConnectionResetError):
             pass
+        try:
+            memory_extractor.schedule_refine(sid, result.get("summary") or "")
+        except Exception as e:
+            print(f"[记忆精炼] 调度失败：{type(e).__name__}: {e}")
         _log_compaction(sid, plan, elapsed_ms, True, result.get("source_chars", 0),
                         result.get("summary_chars", 0))
         return effective, {**base, "applied": True, "model": result.get("model", ""),
@@ -429,6 +435,40 @@ def _log_compaction(sid, plan, duration_ms, ok, source_chars, summary_chars):
             duration_ms=int(duration_ms), ok=bool(ok))
     except Exception:
         pass
+
+
+def _recall_memory_for_request(query, sid):
+    """按原始问题召回本轮实际注入的记忆；异常时静默降级。"""
+    if not app_config.get("memory_enabled"):
+        return None
+    recall_sid = None if sid in (None, "", "__nosession__") else sid
+    try:
+        result = memory_recall.recall(query, recall_sid)
+        if result.get("session") or result.get("global"):
+            return result
+    except Exception as e:
+        print(f"[记忆召回] 本轮已降级为不注入：{type(e).__name__}: {e}")
+    return None
+
+
+def _schedule_memory_done(sid, event, query, answer, turn_events, resume_answer=None):
+    """仅为正常完成且有最终回答的会话轮次调度记忆抽取。"""
+    if not sid or sid == "__nosession__" or not str(answer or "").strip():
+        return False
+    status = str((event or {}).get("task_run_status") or "")
+    if status in ("waiting_for_user", "stopped", "failed", "blocked",
+                  "completed_with_errors"):
+        return False
+    if any(isinstance(ev, dict) and ev.get("type") == "error"
+           for ev in turn_events or []):
+        return False
+    try:
+        memory_extractor.schedule_done(
+            sid, query, answer, resume_answer=resume_answer)
+    except Exception as e:
+        print(f"[记忆抽取] 调度失败：{type(e).__name__}: {e}")
+        return False
+    return True
 
 
 class AskApiMixin:
@@ -538,6 +578,9 @@ class AskApiMixin:
                 }
                 resume_answer = answer
 
+            memory_turn_open = True
+            memory_turn_scheduled = False
+            memory_extractor.note_turn_start(sid)
             turn_id = uuid.uuid4().hex
             stop_evt = threading.Event()
             with _ask_turns_lock:
@@ -559,6 +602,7 @@ class AskApiMixin:
                     sid, board.get("approval_mode", "manual"))
 
             async def _emit():
+                nonlocal memory_turn_open, memory_turn_scheduled
                 turn_events.append(resolved_ev)
                 self.wfile.write(
                     ("data: " + json.dumps(resolved_ev, ensure_ascii=False) + "\n\n")
@@ -580,6 +624,11 @@ class AskApiMixin:
                                         "role": "assistant", "content": final,
                                         "events": turn_events,
                                     }])
+                            if _schedule_memory_done(
+                                    sid, ev, board.get("request") or "", final,
+                                    turn_events, resume_answer=resume_answer):
+                                memory_turn_scheduled = True
+                                memory_turn_open = False
                         if ev.get("type") == "done":
                             tone = completion_notifications.dispatch_done(
                                 sid, ev, board.get("request") or "",
@@ -610,6 +659,8 @@ class AskApiMixin:
             finally:
                 with _ask_turns_lock:
                     _ASK_TURNS.pop(turn_id, None)
+                if memory_turn_open and not memory_turn_scheduled:
+                    memory_extractor.note_turn_end(sid)
         finally:
             _release_exec(sid)
 
@@ -922,6 +973,8 @@ class AskApiMixin:
             # 工作指南：开关开启时读取当前会话资产目录根目录下的 AGENTS.md
             work_guide = react_agent.load_work_guide(
                 _assets_root(session_id) if session_id else None)
+            memory_hit = _recall_memory_for_request(query, session_id)
+            memory_block = memory_recall.build_block(memory_hit) if memory_hit else ""
             # 引用型附件：无会话上下文，外部临时引用无法按名取回内容（占位说明）
             external_docs = resolve_ref_docs(None, external_docs, None)
             print(f"\n[提问] ({mode}) {query}" + (f" 附文件: {pinned_files}" if pinned_files else "")
@@ -929,6 +982,9 @@ class AskApiMixin:
                   + (f" 联网搜索: 开" if web_search else "")
                   + (f" 深度思考: {deep_think}" if deep_think != "off" else ""))
             t0 = time.time()
+            memory_turn_open = bool(session_id and session_id != "__nosession__")
+            if memory_turn_open:
+                memory_extractor.note_turn_start(session_id)
             # 与流式链路执行同样的历史压缩：只改变发给模型的上下文，
             # 结果对象携带 compaction 元数据；该接口不渲染灰字提示。
             effective_history = history
@@ -947,9 +1003,18 @@ class AskApiMixin:
                 result = react_agent.run_query(query, mode=mode, history=effective_history,
                                                files=pinned_files, external_docs=external_docs,
                                                web_search=web_search, deep_think=deep_think,
-                                               session_id=session_id, work_guide=work_guide)
+                                               session_id=session_id, work_guide=work_guide,
+                                               memory_block=memory_block)
+                run_ok = True
             except Exception as e:
+                run_ok = False
                 result = {"answer": f"问答失败：{type(e).__name__}: {e}", "tool_calls": []}
+            memory_scheduled = False
+            if run_ok:
+                memory_scheduled = _schedule_memory_done(
+                    session_id, {}, query, result.get("answer") or "", [])
+            if memory_turn_open and not memory_scheduled:
+                memory_extractor.note_turn_end(session_id)
             if compaction is not None:
                 result["compaction"] = {
                     "applied": bool(compaction.get("applied")),
@@ -1003,6 +1068,8 @@ class AskApiMixin:
             # 工作指南：开关开启时读取当前会话资产目录根目录下的 AGENTS.md
             assets_root = _assets_root(session_id) if session_id else None
             work_guide = react_agent.load_work_guide(assets_root)
+            memory_hit = _recall_memory_for_request(query, session_id)
+            memory_block = memory_recall.build_block(memory_hit) if memory_hit else ""
             # 引用型附件解析：先缓存本次携带全文的文档，再把 ref 条目按名解析为文本
             #（ext→会话缓存；asset/asset-folder→资产目录现读；知识库引用在前端已并入 files）
             store_session_docs(session_id, [d for d in external_docs if not d.get("ref")])
@@ -1047,6 +1114,10 @@ class AskApiMixin:
                 self._send_json({"ok": False, "code": "busy",
                                  "error": "该会话正在执行其他请求，请稍后再试"}, 409)
                 return True
+            memory_turn_open = bool(session_id and session_id != "__nosession__")
+            memory_turn_scheduled = False
+            if memory_turn_open:
+                memory_extractor.note_turn_start(session_id)
             # TaskIntake：任何任务副作用之前先做结构化接入（direct / task_run）
             task_plan = None
             intake_usage = None
@@ -1058,6 +1129,9 @@ class AskApiMixin:
                 print(f"[TaskIntake] 接入异常：{type(e).__name__}: {e}")
             if plan is not None:
                 if plan.get("mode") == "error":
+                    if memory_turn_open:
+                        memory_extractor.note_turn_end(session_id)
+                        memory_turn_open = False
                     _release_exec(session_id)
                     self._send_json({"ok": False, "code": "intake_failed",
                                      "error": plan.get("error") or "任务接入失败"}, 422)
@@ -1094,7 +1168,7 @@ class AskApiMixin:
                 return _approval_mode_for_session(session_id, approval_mode)
 
             async def _emit():
-                nonlocal stream_meta, done_seen
+                nonlocal stream_meta, done_seen, memory_turn_open, memory_turn_scheduled
                 # 工作指南事件：必须先于思考 / 工具 / 回答事件下发，前端据此把灰色
                 # 提示放在气泡最前面；随 turn_events 持久化，会话恢复时仍可见。
                 if work_guide:
@@ -1103,6 +1177,18 @@ class AskApiMixin:
                     turn_events.append(_wg_ev)
                     self.wfile.write(
                         ("data: " + json.dumps(_wg_ev, ensure_ascii=False) + "\n\n")
+                        .encode("utf-8"))
+                    self.wfile.flush()
+                # 记忆召回事件紧随工作指南，且先于压缩、思考、工具与回答事件。
+                if memory_hit:
+                    _memory_ev = {
+                        "type": "memory_recall",
+                        "session": list(memory_hit.get("session") or []),
+                        "global": list(memory_hit.get("global") or []),
+                    }
+                    turn_events.append(_memory_ev)
+                    self.wfile.write(
+                        ("data: " + json.dumps(_memory_ev, ensure_ascii=False) + "\n\n")
                         .encode("utf-8"))
                     self.wfile.flush()
                 # 1) 先记录本轮用户输入（日志时间顺序的起点）；附件名一并记录
@@ -1155,6 +1241,7 @@ class AskApiMixin:
                                                              deep_think=deep_think,
                                                              should_stop=_stop_evt.is_set,
                                                              work_guide=work_guide,
+                                                             memory_block=memory_block,
                                                              task_plan=task_plan,
                                                              intake_usage=intake_usage,
                                                              approval_mode=approval_mode,
@@ -1197,6 +1284,10 @@ class AskApiMixin:
                                     msg_attachments, reasoning_content=_reasoning,
                                     options=_turn_options, allow_empty_answer=_waiting,
                                     user_ts=_user_ts)
+                                if _schedule_memory_done(
+                                        session_id, ev, query, _final_answer, turn_events):
+                                    memory_turn_scheduled = True
+                                    memory_turn_open = False
                             if etype == "done":
                                 tone = completion_notifications.dispatch_done(
                                     session_id, ev, query, msg_attachments, turn_id,
@@ -1264,6 +1355,8 @@ class AskApiMixin:
             finally:
                 with _ask_turns_lock:
                     _ASK_TURNS.pop(turn_id, None)
+                if memory_turn_open and not memory_turn_scheduled:
+                    memory_extractor.note_turn_end(session_id)
                 _release_exec(session_id)
             print(f"[完成·流式] {query}")
         else:

@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from sources.core import fs_atomic
+from sources.core import memory_store
 from sources.core.paths import BASE
 from sources.webui import session_transfer, sessions, uploads
 from sources.webui.api_sessions import SessionsApiMixin
@@ -32,6 +33,8 @@ def transfer_env(tmp_path, monkeypatch):
     monkeypatch.setattr(sessions, "SESSION_LOGS_DIR", tmp_path / "session_logs")
     monkeypatch.setattr(uploads, "SESSION_FILES_DIR", tmp_path / "SessionFiles")
     monkeypatch.setattr(fs_atomic, "STAGING_ROOT", tmp_path / ".staging")
+    monkeypatch.setattr(memory_store, "MEMORY_DIR", tmp_path / "Memory")
+    monkeypatch.setattr(memory_store, "SESSION_MEMORY_DIR", tmp_path / "Memory" / "sessions")
     # 任务注册表为进程级全局，逐个测试隔离
     monkeypatch.setattr(session_transfer, "EXPORT_TASKS", {})
     monkeypatch.setattr(session_transfer, "IMPORT_TASKS", {})
@@ -70,11 +73,14 @@ def _session_payload(name="导入会话", old_sid="oldsid0123456789", messages=N
     }
 
 
-def _make_zip(path, session, extra=None, log_text=None, version=1, summary=None):
+def _make_zip(path, session, extra=None, log_text=None, version=1, summary=None,
+              session_memory=None):
     path = Path(path)
     payload = {"schema_version": version, "session": session}
     if summary is not None:
         payload["summary"] = summary
+    if session_memory is not None:
+        payload["session_memory"] = session_memory
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("session.json", json.dumps(payload, ensure_ascii=False))
         if log_text is not None:
@@ -126,6 +132,32 @@ def test_export_zip_contains_all_sections(transfer_env):
     # 清理临时文件
     session_transfer.cleanup_export_path(res["task_id"], ready)
     assert not Path(ready).exists()
+
+
+def test_export_carries_only_nonempty_session_memory(transfer_env):
+    sess = sessions.create_session("携带记忆")
+    sid = sess["id"]
+    memory_text = "# 会话记忆\n\n## 其他\n- 喜欢简洁回答 (2026-12-13)\n"
+    memory_store.write_text("session", memory_text, sid)
+    memory_store.write_text("global", "- 不应导出的全局秘密\n")
+
+    res = session_transfer.start_export(sid)
+    status = _wait_export(res["task_id"])
+    assert status["status"] == "ready"
+    ready = session_transfer.EXPORT_TASKS[res["task_id"]]["ready_path"]
+    with zipfile.ZipFile(ready) as zf:
+        payload = json.loads(zf.read("session.json"))
+        assert payload["session_memory"] == memory_text
+        assert "全局秘密" not in json.dumps(payload, ensure_ascii=False)
+
+    memory_store.write_text("session", "", sid)
+    # 清理上一个任务后再导出，避免重复导出防护干扰。
+    session_transfer.cleanup_export_path(res["task_id"], ready)
+    res2 = session_transfer.start_export(sid)
+    status2 = _wait_export(res2["task_id"])
+    ready2 = session_transfer.EXPORT_TASKS[res2["task_id"]]["ready_path"]
+    with zipfile.ZipFile(ready2) as zf:
+        assert "session_memory" not in json.loads(zf.read("session.json"))
 
 
 def test_export_duplicate_rejected(transfer_env):
@@ -220,6 +252,34 @@ def test_import_restores_full_session(transfer_env):
     assert log_path.is_file() and "你好" in log_path.read_text(encoding="utf-8")
     # 导入事务标记与暂存目录均已清理
     assert not (sessions.ASSETS_DIR / restored["assets_dir"] / session_transfer.IMPORT_MARKER).exists()
+
+
+def test_import_restores_session_memory_and_ignores_invalid_field(transfer_env):
+    memory_text = "自定义标题\n\n- 原样恢复，不做整理\n散文也保留\n"
+    src = _make_zip(transfer_env / "memory.zip", _session_payload("记忆导入"),
+                    session_memory=memory_text)
+    res = session_transfer.start_import(src)
+    status = _wait_import(res["task_id"])
+    assert status["status"] == "done"
+    new_sid = status["session_id"]
+    assert memory_store.read_file("session", new_sid, max_bytes=None) == memory_text
+
+    for bad in ({"invalid": "field"}, [1, 2], 123):
+        src_bad = _make_zip(transfer_env / f"bad-{type(bad).__name__}.zip",
+                            _session_payload("非法记忆字段"), session_memory=bad)
+        res_bad = session_transfer.start_import(src_bad)
+        status_bad = _wait_import(res_bad["task_id"])
+        assert status_bad["status"] == "done"
+        assert memory_store.read_file(
+            "session", status_bad["session_id"], max_bytes=None) == ""
+
+
+def test_import_rollback_deletes_restored_memory(transfer_env):
+    sess = sessions.create_session("回滚记忆")
+    sid = sess["id"]
+    memory_store.write_text("session", "- 待删除\n", sid)
+    session_transfer._rollback_import(sid, sess["assets_dir"], True)
+    assert memory_store.read_file("session", sid, max_bytes=None) == ""
 
 
 def test_import_minimal_session(transfer_env):

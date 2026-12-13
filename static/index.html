@@ -92,6 +92,9 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
 <div class="ctx-menu" id="sessCtxMenu">
   <button data-action="open-temp-dir" id="sessCtxOpenTempDir" style="display:none"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="ctx-mi-label">打开会话文件目录</span></button>
   <div class="ctx-sep" id="sessCtxOpenTempSep" style="display:none"></div>
+  <button data-action="edit-memory" id="sessCtxEditMemory"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 15l3 3 5-6"/></svg><span class="ctx-mi-label">编辑会话记忆</span></button>
+  <button data-action="clear-memory" id="sessCtxClearMemory"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg><span class="ctx-mi-label">清空会话记忆</span></button>
+  <div class="ctx-sep" id="sessCtxMemorySep"></div>
   <button data-action="export"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="ctx-mi-label">导出会话</span></button>
   <button data-action="rename"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg><span class="ctx-mi-label">重命名</span><span class="ctx-mi-accel">F2</span></button>
   <button data-action="copy-name"><svg class="ctx-mi-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span class="ctx-mi-label">复制名称</span><span class="ctx-mi-accel">Ctrl+Shift+C</span></button>
@@ -261,6 +264,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
     <nav class="settings-nav" id="settingsNav" aria-label="设置分类">
       <button type="button" class="settings-nav-item active" data-settings-tab="general">通用</button>
       <button type="button" class="settings-nav-item" data-settings-tab="knowledge">知识库</button>
+      <button type="button" class="settings-nav-item" data-settings-tab="memory">工作指南与记忆</button>
       <button type="button" class="settings-nav-item" data-settings-tab="media">图片视频生成</button>
       <button type="button" class="settings-nav-item" data-settings-tab="tts">语音阅读</button>
       <button type="button" class="settings-nav-item" data-settings-tab="external">外部服务</button>
@@ -405,20 +409,6 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
             <div class="form-hint">提示：清空文本框并应用，可恢复为仅使用内置提示词。</div>
           </div>
         </div>
-        <div class="settings-card">
-          <h2>工作指南</h2>
-          <p class="card-sub">开启后，每次发送消息时会读取当前会话资产目录根目录下的 AGENTS.md，并作为工作指南附加到本条消息；文件不存在时不附加，也不会报错。</p>
-          <div class="form-row switch-row">
-            <div class="switch-text">
-              <label for="cfgAgentsMdEnabled">开启 AGENTS.md</label>
-              <div class="form-hint">仅读取资产目录根目录下的 AGENTS.md，不递归子目录；文件由用户在资产面板自行创建或上传。</div>
-            </div>
-            <label class="switch" title="开启/关闭 AGENTS.md 工作指南">
-              <input type="checkbox" id="cfgAgentsMdEnabled">
-              <span class="slider"></span>
-            </label>
-          </div>
-        </div>
       </div>
       <div class="settings-pane" data-settings-pane="knowledge" hidden>
         <h2 class="settings-pane-title">知识库</h2>
@@ -560,6 +550,62 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
             <button type="button" class="btn-danger" id="btnCleanKb">清空知识库</button>
           </div>
         </div>
+      </div>
+      <div class="settings-pane" data-settings-pane="memory" hidden>
+        <h2 class="settings-pane-title">工作指南与记忆</h2>
+        <div class="settings-card">
+          <h2>工作指南</h2>
+          <p class="card-sub">开启后，每次发送消息时会读取当前会话资产目录根目录下的 AGENTS.md，并作为工作指南附加到本条消息；文件不存在时不附加，也不会报错。</p>
+          <div class="form-row switch-row">
+            <div class="switch-text">
+              <label for="cfgAgentsMdEnabled">开启 AGENTS.md</label>
+              <div class="form-hint">仅读取资产目录根目录下的 AGENTS.md，不递归子目录；文件由用户在资产面板自行创建或上传。</div>
+            </div>
+            <label class="switch" title="开启/关闭 AGENTS.md 工作指南">
+              <input type="checkbox" id="cfgAgentsMdEnabled">
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>记忆</h2>
+          <p class="card-sub">按当前问题相关性召回会话记忆与全局记忆；关闭开关不会删除已保存的记忆文件。</p>
+          <div class="form-row switch-row">
+            <div class="switch-text">
+              <label for="cfgMemoryEnabled">启用记忆</label>
+              <div class="form-hint">控制相关性注入、记忆召回工具与自动累积；编辑和清空入口始终可用。</div>
+            </div>
+            <label class="switch" title="开启/关闭长期记忆">
+              <input type="checkbox" id="cfgMemoryEnabled">
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="form-row switch-row">
+            <div class="switch-text">
+              <label for="cfgMemoryAutoEnabled">自动生成记忆</label>
+              <div class="form-hint">正常回答完成后在后台累积稳定、可复用的信息；需先启用记忆。</div>
+            </div>
+            <label class="switch" title="开启/关闭自动生成记忆">
+              <input type="checkbox" id="cfgMemoryAutoEnabled">
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="form-row">
+            <button type="button" class="btn-back btn-edit" id="btnEditGlobalMemory">编辑全局记忆</button>
+          </div>
+        </div>
+      </div>
+      <div id="globalMemoryView" class="global-memory-view" hidden>
+        <div class="doc-header global-memory-header">
+          <button id="btnGlobalMemoryBack" class="btn-back" title="返回工作指南与记忆"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg><span>返回</span></button>
+          <button id="btnGlobalMemoryEdit" class="btn-back btn-edit" title="编辑全局记忆 Markdown 源码">编辑</button>
+          <button id="btnGlobalMemorySave" class="btn-back btn-edit primary" title="保存全局记忆" style="display:none">保存</button>
+          <button id="btnGlobalMemoryCancel" class="btn-back" title="取消编辑" style="display:none">取消</button>
+          <span class="doc-title">全局记忆</span>
+        </div>
+        <div class="md-toolbar" id="globalMemoryToolbar" hidden></div>
+        <div id="globalMemoryContent" class="doc-content"></div>
+        <textarea id="globalMemoryEditor" class="doc-editor global-memory-editor" spellcheck="false" hidden></textarea>
       </div>
       <div class="settings-pane" data-settings-pane="media" hidden>
         <h2 class="settings-pane-title">图片视频生成</h2>

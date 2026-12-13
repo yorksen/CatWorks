@@ -25,6 +25,7 @@ import zipfile
 from pathlib import Path
 
 from sources.core import fs_atomic
+from sources.core import memory_store
 from sources.core.paths import BASE
 
 from . import sessions as sessions_mod
@@ -111,6 +112,14 @@ def _collect_export_items(sid: str, sess: dict) -> dict:
     summary = sessions_mod.get_session_summary(sid)
     if summary:
         payload["summary"] = summary
+    # 会话记忆作为可选顶层字段全文携带；全局记忆不随会话包导出。
+    try:
+        session_memory = memory_store.read_file("session", sid, max_bytes=None)
+    except Exception as e:
+        print(f"[会话导出] 读取会话记忆失败：{type(e).__name__}: {e}")
+        session_memory = ""
+    if session_memory:
+        payload["session_memory"] = session_memory
     session_bytes = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
 
     files = []
@@ -340,6 +349,7 @@ def validate_zip(path) -> tuple[dict | None, str | None]:
             "name": session_data.get("name") or "导入会话",
             "total": max(total, 1),
             "summary": summary if isinstance(summary, dict) else None,
+            "session_memory": payload.get("session_memory"),
         }, None
     finally:
         try:
@@ -681,6 +691,10 @@ def _run_import(task_id: str, meta: dict, zip_path: Path, staging: Path):
 
         sessions_mod.add_imported_session(restored)
         added = True
+        # 会话记忆按新 sid 原样还原，不做格式整理；旧包或非法字段静默忽略。
+        session_memory = meta.get("session_memory")
+        if isinstance(session_memory, str) and session_memory:
+            memory_store.write_text("session", session_memory, new_sid)
         # 包内摘要：校验通过则直接复用（下一轮不触发压缩），否则静默忽略
         _restore_summary(meta.get("summary"), new_sid, restored)
         try:
@@ -740,6 +754,7 @@ def reconcile_import_markers() -> int:
             except Exception:
                 pass
         if sid:
+            memory_store.delete_session(sid)
             shutil.rmtree(uploads_mod.SESSION_FILES_DIR / sid, ignore_errors=True)
             try:
                 (sessions_mod.SESSION_LOGS_DIR / f"{sid}.jsonl").unlink(missing_ok=True)
