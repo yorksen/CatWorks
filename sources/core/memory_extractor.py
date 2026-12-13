@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 EXTRACT_TIMEOUT = 120
 EXTRACT_RETRY_BACKOFF = 60
 EXTRACT_MAX_INFLIGHT = 2
+# 默认值；实际以配置 memory_idle_delay / memory_min_interval 为准（设置页可调）
 EXTRACT_IDLE_DELAY = 30
 EXTRACT_MIN_INTERVAL = 120
 REFINE_TIMEOUT = 180
@@ -57,6 +58,19 @@ def _enabled(auto: bool) -> bool:
     return bool(app_config.get("memory_auto_enabled")) if auto else True
 
 
+def _timing(key: str, fallback: int) -> float:
+    """读取可配置的记忆生成时间（秒），非法值回退内置默认。"""
+    try:
+        raw = app_config.get(key, fallback)
+    except TypeError:
+        # 测试里可能注入只收 key 的假 get
+        raw = app_config.get(key)
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return float(fallback)
+
+
 def _cancel_timer(state: _SessionState) -> None:
     timer = state.timer
     state.timer = None
@@ -88,8 +102,8 @@ def _schedule_locked(sid: str, state: _SessionState) -> None:
     now = time.monotonic()
     delay = max(
         0.0,
-        float(EXTRACT_IDLE_DELAY),
-        state.last_started + EXTRACT_MIN_INTERVAL - now,
+        _timing("memory_idle_delay", EXTRACT_IDLE_DELAY),
+        state.last_started + _timing("memory_min_interval", EXTRACT_MIN_INTERVAL) - now,
         state.cooldown_until - now,
     )
     timer = threading.Timer(delay, _scheduled_start, args=(sid,))
@@ -185,7 +199,8 @@ def _scheduled_start(sid: str) -> None:
                 state.pending.clear()
             return
         now = time.monotonic()
-        earliest = max(state.cooldown_until, state.last_started + EXTRACT_MIN_INTERVAL)
+        earliest = max(state.cooldown_until,
+                       state.last_started + _timing("memory_min_interval", EXTRACT_MIN_INTERVAL))
         if now < earliest:
             _schedule_locked(sid, state)
             return

@@ -409,3 +409,135 @@ def test_memory_recall_replays_but_never_enters_tool_trace_summary():
     assert "memory_recall" not in trace
     assert set(re.findall(r"ev\.type\s*===\s*'([^']+)'", trace)) == {
         "tool_call", "tool_result"}
+
+
+def test_global_memory_clear_button_and_confirm():
+    """「清空全局记忆」按钮位于「编辑全局记忆」右侧，点击先弹危险确认框。"""
+    html = _read("index.html")
+    edit_at = html.index('id="btnEditGlobalMemory"')
+    clear_at = html.index('id="btnClearGlobalMemory"')
+    assert edit_at < clear_at
+
+    settings = _read("settings.js")
+    assert "async function clearGlobalMemory()" in settings
+    assert "将清空全部全局记忆，且不可恢复。是否继续？" in settings
+    assert "okText: '是', cancelText: '否', danger: true" in settings
+    assert "if (!go) return;" in settings
+    assert "/api/memory/global/clear" in settings
+    assert ("getElementById('btnClearGlobalMemory').addEventListener('click', clearGlobalMemory)"
+            in settings)
+    # 子视图打开时同步清空内容与版本号，并回到浏览态
+    assert "_globalMemoryState.mtimeNs = data.mtime_ns" in settings
+    assert "_globalMemoryState.editing = false;" in settings
+
+
+def test_memory_switches_have_spacing_between_rows():
+    """「自动生成记忆」与上方「启用记忆」说明文字之间保持 16px 间距，不再贴在一起。"""
+    css = _read("app.css")
+    assert ".switch-row { display: flex;" in css
+    assert ".switch-row + .switch-row { margin-top: 16px; }" in css
+
+
+def test_global_memory_buttons_use_outline_styles():
+    """编辑=蓝框蓝字、清空=红框红字，与「清空知识库」同一 outline 风格。"""
+    html = _read("index.html")
+    assert 'class="btn-outline-primary" id="btnEditGlobalMemory"' in html
+    assert 'class="btn-danger" id="btnClearGlobalMemory"' in html
+    assert 'class="btn-danger" id="btnCleanKb"' in html
+
+    css = _read("app.css")
+    shared = ".btn-danger, .btn-outline-primary { flex: none; padding: 9px 20px;"
+    assert shared in css  # 尺寸与「清空知识库」一致
+    assert ".btn-outline-primary { color: #667eea; border: 1px solid #a5b4fc !important; }" in css
+    assert ".btn-danger { color: #dc2626; border: 1px solid #fca5a5 !important; }" in css
+    assert ".btn-outline-primary:hover { background: #eef2ff;" in css
+
+
+def test_global_memory_buttons_have_top_spacing():
+    """「全局记忆管理」为独立分组，与上方「自动生成记忆」开关行隔开。"""
+    html = _read("index.html")
+    assert '<div class="form-row memory-item memory-actions">' in html
+    row_at = html.index('<div class="form-row memory-item memory-actions">')
+    block = html[row_at:html.index('</div>\n        </div>', row_at)]
+    assert '<label class="memory-item-title">全局记忆管理</label>' in block
+    assert "全局记忆跨会话生效，可直接编辑或清空。" in block
+    assert "不受上方两个开关影响" not in block
+    assert 'id="btnEditGlobalMemory"' in block
+    assert 'id="btnClearGlobalMemory"' in block
+    # 按钮不得再挂在「自动生成记忆」开关行内
+    auto_at = html.index('id="cfgMemoryAutoEnabled"')
+    assert auto_at < row_at
+
+    css = _read("app.css")
+    assert ".settings-card .memory-item { margin-top: 20px; margin-bottom: 0; }" in css
+    assert ".memory-buttons { display: flex; gap: 10px; }" in css
+
+
+def test_memory_timing_setting_options_and_labels():
+    """「记忆生成时间」两个下拉的候选值与默认值，标签使用「记忆累积延迟时间」。"""
+    html = _read("index.html")
+    assert '<label class="memory-item-title">记忆生成时间</label>' in html
+    assert '<label for="cfgMemoryIdleDelay">记忆累积延迟时间</label>' in html
+    assert '<label for="cfgMemoryMinInterval">最小间隔</label>' in html
+
+    idle = html[html.index('id="cfgMemoryIdleDelay"'):html.index('id="cfgMemoryMinInterval"')]
+    for value, label in (("20", "20 秒"), ("30", "30 秒（默认）"),
+                         ("40", "40 秒"), ("50", "50 秒"), ("60", "60 秒")):
+        assert f'<option value="{value}"' in idle and label in idle
+    assert '<option value="30" selected>' in idle
+
+    gap = html[html.index('id="cfgMemoryMinInterval"'):]
+    gap = gap[:gap.index("</select>")]
+    for value, label in (("60", "1 分钟"), ("120", "2 分钟（默认）"),
+                         ("180", "3 分钟"), ("240", "4 分钟"), ("300", "5 分钟")):
+        assert f'<option value="{value}"' in gap and label in gap
+    assert '<option value="120" selected>' in gap
+
+    settings = _read("settings.js")
+    assert "memory_idle_delay: Number(document.getElementById('cfgMemoryIdleDelay').value)" in settings
+    assert ("memory_min_interval: Number(document.getElementById('cfgMemoryMinInterval').value)"
+            in settings)
+
+
+def test_memory_card_items_share_one_spacing_rhythm():
+    """记忆卡片内各项目统一 20px 间隔、标题下 6px、控件前 10px；时间下拉各占一行。"""
+    html = _read("index.html")
+    card = html[html.index("<h2>记忆</h2>"):html.index('id="globalMemoryView"')]
+    # 四个项目都带 memory-item（两个开关 + 记忆生成时间 + 全局记忆管理）
+    assert card.count('class="form-row switch-row memory-item"') == 2
+    assert card.count('<div class="form-row memory-item">') == 1
+    assert card.count('<div class="form-row memory-item memory-actions">') == 1
+    # 三个块标题统一样式
+    assert card.count('class="memory-item-title"') == 2
+    # 两个时间下拉各占一行：不再使用并排的 form-row-selects
+    assert "form-row-selects" not in card
+    assert card.count('<div class="form-row memory-field">') == 2
+    idle_at = card.index('class="form-row memory-field"')
+    gap_at = card.index('class="form-row memory-field"', idle_at + 1)
+    assert card.index('id="cfgMemoryIdleDelay"') < gap_at
+    assert gap_at < card.index('id="cfgMemoryMinInterval"')
+
+    css = _read("app.css")
+    assert ".memory-item .form-hint { margin-top: 0; margin-bottom: 10px; }" in css
+    assert ".memory-item-title { display: block; margin-bottom: 6px; }" in css
+    assert ".memory-field { margin-bottom: 12px; }" in css
+    # 记忆卡片内的项目间距不被通用开关行规则覆盖
+    assert css.index(".settings-card .memory-item") > css.index(".switch-row + .switch-row")
+
+
+def test_disabled_switch_renders_gray():
+    """总开关关闭时「自动生成记忆」被禁用，开关本身要呈灰色而不是保持蓝色。"""
+    css = _read("app.css")
+    assert ".switch input:disabled + .slider { background: #e2e8f0; cursor: not-allowed; }" in css
+    assert ".switch input:disabled:checked + .slider { background: #cbd5e1; }" in css
+    # 勾选态的蓝色规则必须排在禁用规则之前，否则禁用样式会被覆盖
+    assert css.index(".switch input:checked + .slider {") < css.index(
+        ".switch input:disabled + .slider {")
+    # 文字同样淡化
+    assert ".switch-row.is-disabled .switch-text { opacity: .55; }" in css
+
+    settings = _read("settings.js")
+    body = settings[settings.index("function _syncMemorySwitchState"):]
+    body = body[:body.index("addEventListener")]
+    assert "auto.disabled = !enabled.checked;" in body
+    assert "is-disabled" in body

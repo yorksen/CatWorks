@@ -555,3 +555,22 @@ def test_apply_api_key_invalid_body_rejected(cfg_mocks):
     h._route_post_config("/api/config/apply_api_key", b"not-json")
     obj, status = h.responses[-1]
     assert status == 400 and obj["ok"] is False
+
+
+def test_memory_timing_fields_roundtrip(cfg_mocks):
+    """记忆生成时间随配置读写；只提交其它字段时沿用旧值。"""
+    h = Handler()
+    h._route_post_config("/api/config", json.dumps({
+        "memory_idle_delay": 50, "memory_min_interval": 300,
+    }).encode("utf-8"))
+    saved = cfg_mocks["saved"][-1]
+    assert saved["memory_idle_delay"] == 50
+    assert saved["memory_min_interval"] == 300
+    resp = h.responses[-1][0]["config"]
+    assert resp["memory_idle_delay"] == 50
+    assert resp["memory_min_interval"] == 300
+
+    h2 = Handler()
+    h2._route_post_config("/api/config", json.dumps({"chunk_size": 1000}).encode("utf-8"))
+    assert cfg_mocks["saved"][-1]["memory_idle_delay"] == 50
+    assert cfg_mocks["saved"][-1]["memory_min_interval"] == 300

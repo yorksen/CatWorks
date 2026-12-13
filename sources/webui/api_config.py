@@ -143,6 +143,8 @@ class ConfigApiMixin:
                     "agents_md_enabled": bool(cfg.get("agents_md_enabled", False)),
                     "memory_enabled": bool(cfg.get("memory_enabled", False)),
                     "memory_auto_enabled": bool(cfg.get("memory_auto_enabled", False)),
+                    "memory_idle_delay": cfg.get("memory_idle_delay", 30),
+                    "memory_min_interval": cfg.get("memory_min_interval", 120),
                     "expose_network": bool(cfg.get("expose_network", False)),
                     "retrieval_threshold": cfg.get("retrieval_threshold", 0.3),
                     "hybrid_bm25_weight": cfg.get("hybrid_bm25_weight", 0.5),
@@ -514,6 +516,10 @@ class ConfigApiMixin:
                     "memory_enabled", old_cfg.get("memory_enabled", False))),
                 "memory_auto_enabled": bool(_pick(
                     "memory_auto_enabled", old_cfg.get("memory_auto_enabled", False))),
+                "memory_idle_delay": _pick(
+                    "memory_idle_delay", old_cfg.get("memory_idle_delay", 30)),
+                "memory_min_interval": _pick(
+                    "memory_min_interval", old_cfg.get("memory_min_interval", 120)),
                 "expose_network": bool(expose_network),
                 "retrieval_threshold": _pick("retrieval_threshold", 0.3),
                 "hybrid_bm25_weight": _pick("hybrid_bm25_weight", 0.5),
@@ -621,6 +627,8 @@ class ConfigApiMixin:
                 "agents_md_enabled": bool(saved["agents_md_enabled"]),
                 "memory_enabled": bool(saved["memory_enabled"]),
                 "memory_auto_enabled": bool(saved["memory_auto_enabled"]),
+                "memory_idle_delay": int(saved["memory_idle_delay"]),
+                "memory_min_interval": int(saved["memory_min_interval"]),
                 "expose_network": bool(saved["expose_network"]),
                 "retrieval_threshold": saved["retrieval_threshold"],
                 "hybrid_bm25_weight": saved["hybrid_bm25_weight"],

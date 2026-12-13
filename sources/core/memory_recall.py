@@ -6,9 +6,8 @@ import logging
 import math
 from collections import Counter
 
-import jieba
-
-from sources.core import memory_store
+from sources.core import memory_lexicon, memory_store
+from sources.core.text_tokens import tokenize as _shared_tokenize
 
 logger = logging.getLogger(__name__)
 
@@ -24,10 +23,30 @@ _MEMORY_NOTICE = (
     "若与本次提问或工作指南冲突，以本次提问为准。"
 )
 
+# 停用词表与知识库 BM25 共用，见 sources/core/text_tokens.py：
+# BM25 采用非负 IDF，任何重叠都会得正分，若不排除「是 / 的 / 我」，
+# 「麒麟是什么动物」也会把「联调端口是 50999」召回来。
+
+def _normalize(text: str) -> str:
+    # 同义归一表见 memory_lexicon（按业务场景扩充词条，不改召回算法）。
+    return memory_lexicon.normalize(text)
+
 
 def _tokens(text: str) -> list[str]:
-    return [token.strip().lower() for token in jieba.lcut(str(text or ""))
-            if token.strip() and any(char.isalnum() for char in token)]
+    # 分词与停用词过滤走公共模块，记忆侧额外做大小写归一。
+    tokens = [token.lower() for token in _shared_tokenize(_normalize(text))]
+    # 单个汉字（如「号」「月」）区分度太低，保留会把「公众号」与「2月8号」判为相关；
+    # 数字与英文单词区分度足够，继续保留。
+    return [token for token in tokens if len(token) > 1 or token.isascii()]
+
+
+def _query_tokens(query: str) -> list[str]:
+    tokens = _tokens(query)
+    for canonical in memory_lexicon.expand_query_phrases(query):
+        lowered = canonical.lower()
+        if lowered not in tokens:
+            tokens.append(lowered)
+    return tokens
 
 
 def _bm25_scores(corpus: list[list[str]], query: list[str]) -> list[float]:
@@ -80,7 +99,7 @@ def _rank(text: str, query_tokens: list[str], top_k: int) -> list[tuple[str, flo
 
 def recall(query: str, sid: str | None = None) -> dict:
     result = {"session": [], "global": []}
-    query_tokens = _tokens(query)
+    query_tokens = _query_tokens(query)
     if not query_tokens:
         return result
 

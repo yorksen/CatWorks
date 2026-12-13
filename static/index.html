@@ -540,11 +540,10 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         </div>
         <div class="settings-card danger">
           <h2>清空知识库</h2>
-          <p class="card-sub">等同于运行 pipeline.py --clean，仅清除派生产物，不删除 Raw 原始文件。</p>
+          <p class="card-sub">仅清空知识库数据，不影响已上传的原始文件。</p>
           <div class="danger-row">
             <div class="danger-text">
-              将删除派生源文档（source，含 Word 分页 md 与提取图片）、<b>实体 / 概念页面</b>、index.md、
-              <b>SQLite 关联索引</b>与 <b>FAISS 向量数据库</b>；Workspace/Raw 中的原始文件会保留。
+              将清空已建立的<b>实体数据库</b>与<b>向量数据库</b>，已上传的原始文件会保留。
               清空后问答将无知识库可用，需重新构建才能恢复。
             </div>
             <button type="button" class="btn-danger" id="btnCleanKb">清空知识库</button>
@@ -570,7 +569,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         <div class="settings-card">
           <h2>记忆</h2>
           <p class="card-sub">按当前问题相关性召回会话记忆与全局记忆；关闭开关不会删除已保存的记忆文件。</p>
-          <div class="form-row switch-row">
+          <div class="form-row switch-row memory-item">
             <div class="switch-text">
               <label for="cfgMemoryEnabled">启用记忆</label>
               <div class="form-hint">控制相关性注入、记忆召回工具与自动累积；编辑和清空入口始终可用。</div>
@@ -580,7 +579,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
               <span class="slider"></span>
             </label>
           </div>
-          <div class="form-row switch-row">
+          <div class="form-row switch-row memory-item">
             <div class="switch-text">
               <label for="cfgMemoryAutoEnabled">自动生成记忆</label>
               <div class="form-hint">正常回答完成后在后台累积稳定、可复用的信息；需先启用记忆。</div>
@@ -590,8 +589,37 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
               <span class="slider"></span>
             </label>
           </div>
-          <div class="form-row">
-            <button type="button" class="btn-back btn-edit" id="btnEditGlobalMemory">编辑全局记忆</button>
+          <div class="form-row memory-item">
+            <label class="memory-item-title">记忆生成时间</label>
+            <div class="form-hint">记忆累积延迟时间：回答结束后等待多久才开始累积。最小间隔：同一会话两次自动累积之间的最短间隔。</div>
+            <div class="form-row memory-field">
+              <label for="cfgMemoryIdleDelay">记忆累积延迟时间</label>
+              <select id="cfgMemoryIdleDelay">
+                <option value="20">20 秒</option>
+                <option value="30" selected>30 秒（默认）</option>
+                <option value="40">40 秒</option>
+                <option value="50">50 秒</option>
+                <option value="60">60 秒</option>
+              </select>
+            </div>
+            <div class="form-row memory-field">
+              <label for="cfgMemoryMinInterval">最小间隔</label>
+              <select id="cfgMemoryMinInterval">
+                <option value="60">1 分钟</option>
+                <option value="120" selected>2 分钟（默认）</option>
+                <option value="180">3 分钟</option>
+                <option value="240">4 分钟</option>
+                <option value="300">5 分钟</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row memory-item memory-actions">
+            <label class="memory-item-title">全局记忆管理</label>
+            <div class="form-hint">全局记忆跨会话生效，可直接编辑或清空。</div>
+            <div class="memory-buttons">
+              <button type="button" class="btn-outline-primary" id="btnEditGlobalMemory">编辑全局记忆</button>
+              <button type="button" class="btn-danger" id="btnClearGlobalMemory">清空全局记忆</button>
+            </div>
           </div>
         </div>
       </div>
@@ -943,7 +971,7 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
         </div>
         <div class="settings-card">
           <h2>阿里云 OSS 媒体托管（可选）</h2>
-          <p class="card-sub">把本地音频等素材上传为公网可访问链接，供视频生成等服务端拉取。密钥保存在本地配置文件 Workspace/config.json 中。</p>
+          <p class="card-sub">仅在使用阿里百炼平台做音频生视频、视频编辑任务时才需要：把本地音频等素材上传为公网可访问链接，供服务端拉取。密钥保存在本地配置文件 Workspace/config.json 中。</p>
           <div class="form-row">
             <label for="cfgOssAccessKeyId">RAM AccessKey ID</label>
             <input type="text" id="cfgOssAccessKeyId" autocomplete="off" placeholder="LTAI...">

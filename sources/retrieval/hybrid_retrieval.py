@@ -14,10 +14,10 @@ BM25 索引在进程内懒加载构建（706 切片，jieba 分词，亚秒级�
 """
 
 import math
-import re
 import numpy as np
-import jieba
 from rank_bm25 import BM25Okapi
+
+from sources.core.text_tokens import tokenize as _shared_tokenize
 
 from sources.core.app_core import (
     MAX_FINAL_DOCS,
@@ -49,28 +49,12 @@ _bm25 = None
 _chunks = None       # 行号顺序的切片文本
 _sources = None      # 行号顺序的源文档名
 
-# 分词时丢弃的功能词（短切片粒度下这些词 IDF 不低，但只反映疑问句式，
-# 巧合命中会把不相关文档的分数抬高）。建索引与查询必须用同一套过滤规则。
-_BM25_STOPWORDS = {
-    "的", "了", "和", "与", "或", "在", "是", "我", "你", "他", "她", "它", "们",
-    "这", "那", "之", "其", "以", "及", "等", "也", "都", "就", "还", "又", "把",
-    "被", "让", "给", "对", "向", "从", "到", "为", "中", "上", "下", "里", "吗",
-    "呢", "吧", "啊", "呀", "哦", "哈", "么", "什么", "如何", "怎么", "怎样",
-    "为什么", "哪", "哪里", "哪些", "谁", "多少", "几", "请", "用", "有", "没有",
-    "不", "没", "个", "能", "会", "可以", "需要", "关于", "对于", "以及", "或者",
-    "还是", "但是", "可是", "然后", "因为", "所以", "如果", "虽然", "而且", "并且",
-    "一个", "一句", "一句话", "一些", "这个", "那个",
-}
-# 仅保留含中文/字母/数字的词元，顺带滤掉 ？，。！「」（）等标点
-_TOKEN_KEEP = re.compile(r"[0-9A-Za-z\u4e00-\u9fff]")
-
-
+# 分词时丢弃功能词：短切片粒度下这些词 IDF 不低，但只反映疑问句式，
+# 巧合命中会把不相关文档的分数抬高。建索引与查询必须用同一套过滤规则。
+# 停用词表与过滤逻辑与记忆召回共用，见 sources/core/text_tokens.py。
 def _bm25_tokenize(text: str):
     """BM25 专用分词：jieba 粗切后去空白、标点与功能词。建索引/查询共用。"""
-    return [
-        t for t in jieba.cut(text)
-        if t.strip() and _TOKEN_KEEP.search(t) and t not in _BM25_STOPWORDS
-    ]
+    return _shared_tokenize(text)
 
 
 def _ensure_bm25():

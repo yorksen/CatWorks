@@ -484,6 +484,8 @@
   .settings-nav-item:hover { background: #f2f3f7; }
   .settings-nav-item.active { background: #e6e9f0; color: #1f2937; font-weight: 600; }
   .settings-content { flex: 1; min-width: 0; overflow-y: auto; padding: var(--settings-top-pad) var(--settings-side-pad) 32px; }
+  /* 右侧留白与「关于」页保持一致（.about-body 右侧 28px），避免卡片贴住滚动条 */
+  .settings-content { padding-right: 28px; }
   .global-memory-view:not([hidden]) { display: flex; flex-direction: column; min-height: 100%; }
   .global-memory-header { flex: none; margin-bottom: 8px; padding-left: 0; padding-right: 0; }
   .global-memory-view .doc-content { flex: 1; max-width: none; margin: 0; padding: 18px 0; }
@@ -599,15 +601,29 @@
   .danger-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
   .danger-row .danger-text { flex: 1; font-size: 12.5px; color: #6b7280; line-height: 1.7; }
   .danger-row .danger-text b { color: #b91c1c; }
-  .btn-danger { flex: none; padding: 9px 20px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; background: #fff; color: #dc2626; border: 1px solid #fca5a5 !important; }
+  .btn-danger, .btn-outline-primary { flex: none; padding: 9px 20px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; background: #fff; }
+  .btn-danger { color: #dc2626; border: 1px solid #fca5a5 !important; }
+  .btn-outline-primary { color: #667eea; border: 1px solid #a5b4fc !important; }
   .btn-danger:hover { background: #fef2f2; border-color: #dc2626 !important; }
-  .btn-danger:disabled { opacity: .6; cursor: not-allowed; }
+  .btn-outline-primary:hover { background: #eef2ff; border-color: #667eea !important; }
+  .btn-danger:disabled, .btn-outline-primary:disabled { opacity: .6; cursor: not-allowed; }
+  #btnClearGlobalMemory { margin-left: 8px; }
   /* 版本号：徽标样式 */
   .version-value { display: inline-block; padding: 5px 14px; border-radius: 8px; background: #eef2ff;
     border: 1px solid #c7d2fe; color: #4f46e5; font-size: 13px; font-weight: 600;
     font-family: ui-monospace, Menlo, monospace; }
   /* 「暴露到网络」行：文字在左、开关在右 */
   .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 0; }
+  /* 相邻开关行之间保留与普通表单项一致的间距（.form-row 的 16px 被上行覆盖为 0） */
+  .switch-row + .switch-row { margin-top: 16px; }
+  /* 记忆栏目：所有项目统一「标题 → 6px → 说明 → 10px → 控件」，项目之间统一 20px */
+  .settings-card .memory-item { margin-top: 20px; margin-bottom: 0; }
+  .memory-item-title { display: block; margin-bottom: 6px; }
+  .memory-item .form-hint { margin-top: 0; margin-bottom: 10px; }
+  /* 两个时间下拉各占一行，避免左右不等高导致控件错位 */
+  .memory-field { margin-bottom: 12px; }
+  .memory-field:last-child { margin-bottom: 0; }
+  .memory-buttons { display: flex; gap: 10px; }
   .switch-text { flex: 1; min-width: 0; }
   .switch-text label { margin-bottom: 6px; }
   .switch { position: relative; display: inline-block; width: 48px; height: 27px; flex: none; }
@@ -618,6 +634,10 @@
   .switch input:checked + .slider { background: #667eea; }
   .switch input:checked + .slider::before { transform: translateX(21px); }
   .switch input:focus-visible + .slider { box-shadow: 0 0 0 3px rgba(102,126,234,.35); }
+  /* 禁用的开关呈灰色且不可点：即便勾选态也要灰掉，否则看不出已被禁用 */
+  .switch input:disabled + .slider { background: #e2e8f0; cursor: not-allowed; }
+  .switch input:disabled + .slider::before { background: #f8fafc; box-shadow: 0 1px 2px rgba(15,23,42,.12); }
+  .switch input:disabled:checked + .slider { background: #cbd5e1; }
   /* 滚动容器铺满问答区，滚动条始终贴问答区右缘（侧栏收起时即窗口最右缘），
      与文件/资产列表一致；内容列仍按原 900px（含左右 28px 留白）限宽居中：
      左右内边距 = max(28px, (100% − 844px)/2)，宽屏内容 844px、窄屏左右各 28px，

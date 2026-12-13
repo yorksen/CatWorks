@@ -120,3 +120,30 @@ def test_one_source_read_failure_does_not_block_other(monkeypatch, caplog):
         result = recall_module.recall("alpha", "broken")
     assert result == {"session": [], "global": ["global alpha"]}
     assert "记忆召回失败" in caplog.text
+
+
+def test_stopwords_prevent_unrelated_recall():
+    """常见虚词不再贡献分数：无关条目不得因「是 / 的 / 我」被召回（AC-16）。"""
+    _write("session", "- 联调端口是 50999\n- 用户所在城市是杭州\n", "stop")
+    assert recall_module.recall("麒麟是什么动物", "stop") == {"session": [], "global": []}
+    assert recall_module.recall("我的爱好是什么", "stop") == {"session": [], "global": []}
+    # 内容词仍能正常命中
+    assert recall_module.recall("联调端口是多少", "stop")["session"] == ["联调端口是 50999"]
+
+
+def test_synonym_normalization_matches_name_and_birthday():
+    """同义表达归一化：名字↔姓名↔名叫、生日↔出生日期。"""
+    _write("session", "- 用户名叫杨苏\n- 出生日期是2月8号\n", "syn")
+    result = recall_module.recall("我叫什么名字", "syn")
+    assert "用户名叫杨苏" in result["session"]
+    result = recall_module.recall("我的生日是哪天", "syn")
+    assert "出生日期是2月8号" in result["session"]
+
+
+def test_intent_phrase_extends_bare_identity_question():
+    """「我是谁」过滤停用词后没有内容词，靠意图短语补主题词召回姓名条目。"""
+    _write("session", "- 用户名叫杨苏\n- 出生日期是2月8号\n- 联调端口是 50999\n", "intent")
+    result = recall_module.recall("我是谁？", "intent")
+    assert result["session"] == ["用户名叫杨苏"]
+    result = recall_module.recall("我的生日是哪天", "intent")
+    assert result["session"] == ["出生日期是2月8号"]

@@ -54,6 +54,26 @@ _ALWAYS_TOOLS = ({"get_current_datetime", "mermaid_syntax"}
 _RETRIEVAL = {"entity_retrieve", "vector_retrieve", "hybrid_retrieve"}
 
 
+@pytest.fixture(autouse=True)
+def _memory_switch_off(monkeypatch):
+    """本组用例只关注检索模式与工具绑定，与「长期记忆」总开关无关。
+
+    显式关闭 memory_enabled，避免全局 config 打开时工具集多出 memory_recall。
+    """
+    original_get = ra.app_config.get
+
+    def _get(key, default=None):
+        if key == "memory_enabled":
+            return False
+        try:
+            return original_get(key, default)
+        except TypeError:
+            # 其它用例可能注入只收 key 的假 get
+            return original_get(key)
+
+    monkeypatch.setattr(ra.app_config, "get", _get)
+
+
 @pytest.fixture()
 def agent_factory(monkeypatch):
     """记录 _build_agent 调用参数并以廉价对象冒充 agent，避免真实构建 LangChain agent。"""

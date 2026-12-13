@@ -96,6 +96,11 @@ def test_knowledge_pane_contents():
     assert pane.count('class="settings-card') == 6
     assert 'class="settings-note"' in pane
     assert 'class="settings-card danger"' in pane
+    # 清空知识库描述面向用户，不暴露 pipeline / SQLite / FAISS 等内部实现细节
+    assert "pipeline.py" not in pane
+    assert "FAISS" not in pane and "SQLite" not in pane and "index.md" not in pane
+    assert "实体数据库" in pane and "向量数据库" in pane
+    assert "清空后问答将无知识库可用，需重新构建才能恢复" in pane
 
 
 def test_media_pane_splits_image_and_video_cards():
@@ -116,6 +121,7 @@ def test_external_pane_splits_tavily_and_oss_cards():
     assert pane.count('class="settings-card') == 2
     assert 'id="cfgTavilyKey"' in pane
     assert "<h2>阿里云 OSS 媒体托管（可选）</h2>" in pane
+    assert "仅在使用阿里百炼平台做音频生视频、视频编辑任务时才需要" in pane
     for field in ("cfgOssAccessKeyId", "cfgOssAccessKeySecret",
                   "cfgOssEndpointSelect", "cfgOssBucket"):
         assert f'id="{field}"' in pane, f"OSS 卡片缺少 {field}"
@@ -198,3 +204,11 @@ def test_page_white_background_and_gray_cards():
     assert "background: #fff;" in view
     card = next(l for l in css.splitlines() if l.strip().startswith(".settings-card {"))
     assert "background: #f6f7fb;" in card
+
+
+def test_content_right_padding_matches_about_page():
+    """设置页内容区右侧留白与「关于」页一致（28px），不贴住滚动条。"""
+    css = _css()
+    assert ".settings-content { padding-right: 28px; }" in css
+    about = next(l for l in css.splitlines() if l.strip().startswith(".about-body {"))
+    assert "padding: 0 28px 40px" in about
