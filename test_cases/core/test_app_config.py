@@ -402,3 +402,17 @@ def test_compaction_timeout_default_is_five(config_module):
     assert config_module.AGENT_COMPACTION_TIMEOUT_CHOICES == (5, 10, 15, 20, 25, 30)
     cfg = config_module.save_config({})
     assert cfg["agent_compaction_timeout_min"] == 5
+
+
+@pytest.mark.parametrize("value,expected", [(20, 20), (60, 60), (0, 30), (999, 30)])
+def test_memory_idle_delay_whitelist(config_module, value, expected):
+    """记忆累积延迟时间仅接受 20/30/40/50/60，非法值回退 30。"""
+    cfg = config_module.save_config({"memory_idle_delay": value})
+    assert cfg["memory_idle_delay"] == expected
+
+
+@pytest.mark.parametrize("value,expected", [(60, 60), (300, 300), (0, 120), (90, 120)])
+def test_memory_min_interval_whitelist(config_module, value, expected):
+    """记忆累积最小间隔仅接受 60/120/180/240/300，非法值回退 120。"""
+    cfg = config_module.save_config({"memory_min_interval": value})
+    assert cfg["memory_min_interval"] == expected

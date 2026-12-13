@@ -287,6 +287,30 @@ function _gmApplyCmd(cmd) {
       ? line.replace(/^-\s+\[[ x]\]\s+/, '') : '- [ ] ' + line));
   }
 }
+async function clearGlobalMemory() {
+  const go = await appConfirm(
+    '将清空全部全局记忆，且不可恢复。是否继续？',
+    { okText: '是', cancelText: '否', danger: true });
+  if (!go) return;
+  try {
+    const resp = await fetch('/api/memory/global/clear', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || '清空失败');
+    if (_globalMemoryState) {
+      // 子视图已打开：同步清空后的内容与版本号，回到浏览态，避免后续保存误判冲突。
+      _globalMemoryState.content = data.content;
+      _globalMemoryState.draft = data.content;
+      _globalMemoryState.mtimeNs = data.mtime_ns;
+      _globalMemoryState.editing = false;
+      _renderGlobalMemoryView();
+    }
+    showToast('已清空全局记忆');
+  } catch (e) {
+    showToast('清空全局记忆失败：' + e.message, true);
+  }
+}
 let _globalMemoryState = null;
 function _globalMemoryDirty() {
   return !!(_globalMemoryState && _globalMemoryState.editing
@@ -403,6 +427,7 @@ async function saveGlobalMemory() {
 }
 
 document.getElementById('btnEditGlobalMemory').addEventListener('click', openGlobalMemoryView);
+document.getElementById('btnClearGlobalMemory').addEventListener('click', clearGlobalMemory);
 document.getElementById('btnGlobalMemoryBack').addEventListener('click', closeGlobalMemoryView);
 document.getElementById('globalMemoryToolbar').addEventListener('click', (ev) => {
   const btn = ev.target.closest('button[data-cmd]');
@@ -984,6 +1009,8 @@ async function openSettings() {
     document.getElementById('cfgAgentsMdEnabled').checked = !!c.agents_md_enabled;
     document.getElementById('cfgMemoryEnabled').checked = !!c.memory_enabled;
     document.getElementById('cfgMemoryAutoEnabled').checked = !!c.memory_auto_enabled;
+    document.getElementById('cfgMemoryIdleDelay').value = String(c.memory_idle_delay ?? 30);
+    document.getElementById('cfgMemoryMinInterval').value = String(c.memory_min_interval ?? 120);
     _syncMemorySwitchState();
     // 采样温度：LLM（主+辅助共用）、Vision（仅 local 端点）
     fillChoiceSelect(document.getElementById('cfgLlmTemperature'),
@@ -1206,6 +1233,8 @@ async function resetToDefaultConfig() {
   document.getElementById('cfgAgentsMdEnabled').checked = !!d.agents_md_enabled;
   document.getElementById('cfgMemoryEnabled').checked = !!d.memory_enabled;
   document.getElementById('cfgMemoryAutoEnabled').checked = !!d.memory_auto_enabled;
+  document.getElementById('cfgMemoryIdleDelay').value = String(d.memory_idle_delay ?? 30);
+  document.getElementById('cfgMemoryMinInterval').value = String(d.memory_min_interval ?? 120);
   _syncMemorySwitchState();
   document.getElementById('cfgExposeNetwork').checked = !!d.expose_network;
   document.getElementById('cfgThreshold').value = String(d.retrieval_threshold != null ? d.retrieval_threshold : 0.3);
@@ -2187,6 +2216,8 @@ async function saveSettings(btn, closeAfter) {
     agents_md_enabled: document.getElementById('cfgAgentsMdEnabled').checked,
     memory_enabled: document.getElementById('cfgMemoryEnabled').checked,
     memory_auto_enabled: document.getElementById('cfgMemoryAutoEnabled').checked,
+    memory_idle_delay: Number(document.getElementById('cfgMemoryIdleDelay').value),
+    memory_min_interval: Number(document.getElementById('cfgMemoryMinInterval').value),
     expose_network: document.getElementById('cfgExposeNetwork').checked,
     retrieval_threshold: Number(document.getElementById('cfgThreshold').value),
     hybrid_bm25_weight: Number(document.getElementById('cfgBm25Weight').value),

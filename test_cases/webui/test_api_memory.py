@@ -117,11 +117,21 @@ def test_invalid_routes_and_payloads_never_resolve_arbitrary_paths(memory_api_en
     ):
         assert h._route_get_memory(path) is False
         assert h._route_put_memory(path, b"{}") is False
-    assert h._route_post_memory("/api/memory/global/clear", b"") is False
-
     obj, status = _put("/api/memory/global", "x", "not-a-number")
     assert status == 400
     h = Handler()
     assert h._route_put_memory(
         "/api/memory/global", json.dumps({"content": 123}).encode("utf-8")) is True
     assert h.responses[-1][1] == 400
+
+
+def test_clear_global_memory_keeps_empty_file(memory_api_env):
+    memory_store.write_text("global", "- 用户不喜欢吃辣\n")
+    h = Handler()
+    assert h._route_post_memory("/api/memory/global/clear", b"") is True
+    obj, status = h.responses[-1]
+    assert status == 200 and obj["ok"] is True
+    assert obj["scope"] == "global" and obj["content"] == ""
+    assert isinstance(obj["mtime_ns"], str)
+    path = memory_store.memory_path("global")
+    assert path.is_file() and path.read_text(encoding="utf-8") == ""

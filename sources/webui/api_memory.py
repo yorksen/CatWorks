@@ -98,6 +98,11 @@ class MemoryApiMixin:
         return True
 
     def _route_post_memory(self, path, body):
+        if path == "/api/memory/global/clear":
+            # 清空全局记忆：保留空文件（不删除），仅内容清空并刷新 mtime。
+            memory_store.write_text("global", "")
+            self._send_json(_payload(path, "global", None, ""))
+            return True
         target = _target(path, "/clear")
         if target is None:
             return False

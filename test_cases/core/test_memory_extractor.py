@@ -460,3 +460,24 @@ def test_schedule_refine_async_slot_reuse_and_switch_guard(memory_env):
     memory_env["config"]["memory_auto_enabled"] = False
     assert extractor.schedule_refine("r4", "摘要") is False
     assert memory_env["workers"] == []
+
+
+def test_timing_reads_configurable_values(memory_env):
+    """累积延迟与最小间隔以配置为准，且非法值回退内置默认。"""
+    memory_env["config"]["memory_idle_delay"] = 20
+    memory_env["config"]["memory_min_interval"] = 60
+    assert extractor._timing("memory_idle_delay", extractor.EXTRACT_IDLE_DELAY) == 20.0
+    assert extractor._timing("memory_min_interval", extractor.EXTRACT_MIN_INTERVAL) == 60.0
+
+    memory_env["config"]["memory_idle_delay"] = "非法"
+    assert extractor._timing("memory_idle_delay", extractor.EXTRACT_IDLE_DELAY) == 30.0
+
+
+def test_schedule_uses_configured_idle_delay(memory_env):
+    """去抖计时器按配置的延迟时间创建。"""
+    memory_env["config"]["memory_idle_delay"] = 50
+    memory_env["config"]["memory_min_interval"] = 60
+    extractor.note_turn_start("cfg")
+    assert extractor.schedule_done("cfg", "问题", "回答") is False
+    assert _FakeTimer.instances, "应创建去抖计时器"
+    assert _FakeTimer.instances[-1].delay >= 50

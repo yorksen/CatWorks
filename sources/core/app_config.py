@@ -143,6 +143,10 @@ DEFAULTS = {
     # 长期记忆：总开关与自动累积开关均默认关闭
     "memory_enabled": False,
     "memory_auto_enabled": False,
+    # 记忆生成时间：空闲去抖秒数（上次回答结束后等多久才开始累积）与
+    # 同一会话两次自动累积的最小启动间隔秒数（避免频繁调用模型）
+    "memory_idle_delay": 30,
+    "memory_min_interval": 120,
     # 是否暴露到网络：false=仅监听 127.0.0.1（本机访问）；true=监听 0.0.0.0（局域网可访问）
     "expose_network": False,
     # 检索相似度阈值（0~1）：向量检索 / BM25向量检索中，最终相似度低于该值的文档不会被选用；
@@ -175,6 +179,10 @@ _TEMPLATE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # 允许的切片大小 / overlap 比例（与设置页下拉项保持一致）
 CHUNK_SIZE_CHOICES = (250, 500, 1000, 2000)
 CHUNK_OVERLAP_RATIO_CHOICES = (0.1, 0.2, 0.3)
+
+# 记忆生成时间下拉候选：空闲去抖秒数 / 最小启动间隔秒数（与设置页下拉项一致）
+MEMORY_IDLE_DELAY_CHOICES = (20, 30, 40, 50, 60)
+MEMORY_MIN_INTERVAL_CHOICES = (60, 120, 180, 240, 300)
 
 # 重建文档并发数：下拉候选（允许自定义 1~100 的整数）
 REBUILD_WORKER_CHOICES = (1, 2, 4, 8, 16, 32)
@@ -497,6 +505,14 @@ def _coerce(values: dict) -> dict:
     out["agents_md_enabled"] = bool(values.get("agents_md_enabled", False))
     out["memory_enabled"] = bool(values.get("memory_enabled", False))
     out["memory_auto_enabled"] = bool(values.get("memory_auto_enabled", False))
+    # 记忆生成时间：仅接受白名单值，非法值回退默认
+    for key, choices in (("memory_idle_delay", MEMORY_IDLE_DELAY_CHOICES),
+                         ("memory_min_interval", MEMORY_MIN_INTERVAL_CHOICES)):
+        try:
+            v = int(float(values.get(key, DEFAULTS[key])))
+            out[key] = v if v in choices else DEFAULTS[key]
+        except (TypeError, ValueError):
+            out[key] = DEFAULTS[key]
     # 是否暴露到网络：仅接受布尔真值
     out["expose_network"] = bool(values.get("expose_network", False))
     # 重建并发数：1~100 的整数，非法值回退默认
