@@ -2245,6 +2245,11 @@ function applyStreamEvent(rec, ev) {
         window.taskQuestionApplyEvent(ev);
       }
       break;
+    case 'chat_question':
+      // 普通聊天结构化提问：在回答气泡内渲染可点选的选项卡片
+      renderChatQuestionCard(rec, ev.question);
+      scroll();
+      break;
     case 'task_run_reset':
       // 任务模式收尾前清空本轮已流出的过程文本，随后下发服务端白板汇总
       rec.streamedText = '';
@@ -2324,14 +2329,7 @@ function _questionCardHtml(q) {
   const hint = q.question_type === 'open'
     ? '请在下方输入框输入答复后发送'
     : '也可以直接在下方输入框输入其他答复';
-  return `<div class="msg-bubble task-question-card" role="group" aria-label="需要你确认">
-    <div class="tq-head">需要你确认</div>
-    <div class="tq-title">${title}</div>
-    ${summary}${risk}
-    ${opts ? `<div class="tq-options">${opts}</div>` : ''}
-    <div class="tq-hint">${hint}</div>
-    <button type="button" class="tq-ai" data-action="ai">让 AI 代答</button>
-  </div>`;
+  return `<div class="msg-bubble task-question-card" role="group" aria-label="需要你确认"><div class="tq-head">需要你确认</div><div class="tq-title">${title}</div>${summary}${risk}${opts ? `<div class="tq-options">${opts}</div>` : ''}<div class="tq-hint">${hint}</div><button type="button" class="tq-ai" data-action="ai">让 AI 代答</button></div>`;
 }
 
 function renderTaskQuestionCard(runId, q) {
@@ -2400,6 +2398,101 @@ function taskQuestionApplyEvent(ev) {
     resolveTaskQuestionCard(ev.run_id, ev);
   }
 }
+
+// ===== 普通聊天的选项 / 确认卡片（chat_question 事件）=====
+// 模型通过 ask_user 提问后本轮即结束；卡片内嵌在回答气泡里，点选项直接作为
+// 下一条用户消息发出。历史重放时卡片只作展示，只有「会话最后一条就是该提问」
+// 才重新可点（说明用户还没答复）。
+const pendingChatQuestions = new Map();  // sid -> {cardEl, question, rec}
+
+function _chatQuestionHtml(q, replay) {
+  const title = escapeHtml(q.title || q.question || '请选择');
+  const summary = (q.summary && q.summary !== q.title)
+    ? `<div class="tq-summary">${escapeHtml(q.summary)}</div>` : '';
+  const canPick = q.question_type !== 'open';
+  const opts = !canPick ? '' : (q.options || []).map(o =>
+    `<button type="button" class="tq-option cq-option" data-label="${escapeHtml(o.label)}"${replay ? ' disabled' : ''}>${escapeHtml(o.label)}</button>`
+  ).join('');
+  const hint = replay ? '历史问题：可直接在下方输入答复继续'
+    : (canPick ? '也可以直接在下方输入框输入其他答复'
+               : '请在下方输入框输入答复后发送');
+  return `<div class="task-question-card chat-question-card" role="group" aria-label="请选择"><div class="tq-head">${canPick ? '请选择' : '需要你补充'}</div><div class="tq-title">${title}</div>${summary}${opts ? `<div class="tq-options">${opts}</div>` : ''}<div class="tq-hint">${hint}</div></div>`;
+}
+
+function _chatQuestionResolve(sid, answer) {
+  const p = pendingChatQuestions.get(sid);
+  if (!p) return;
+  pendingChatQuestions.delete(sid);
+  const card = p.cardEl;
+  if (!card) return;
+  card.querySelectorAll('.cq-option').forEach(b => { b.disabled = true; });
+  const done = document.createElement('div');
+  done.className = 'tq-resolved';
+  done.textContent = answer ? `已选择：${answer}` : '已答复';
+  const box = card.querySelector('.chat-question-card');
+  if (box && !box.querySelector('.tq-resolved')) box.appendChild(done);
+}
+
+function _wireChatQuestionOptions(wrap, rec, q) {
+  wrap.querySelectorAll('.cq-option').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const label = btn.dataset.label || btn.textContent || '';
+      // 上一轮还没完全收尾时只回填输入框，避免答复丢失
+      if (typeof curInflight === 'function' && curInflight()) {
+        const input = document.getElementById('query');
+        if (input) { input.value = label; input.focus(); }
+        return;
+      }
+      _chatQuestionResolve(rec.sid, label);
+      const input = document.getElementById('query');
+      if (input) input.value = label;
+      ask();
+    });
+  });
+}
+
+function renderChatQuestionCard(rec, q) {
+  if (!rec || !rec.bubble || !q) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'chat-question-wrap';
+  wrap.dataset.mid = rec.mid != null ? String(rec.mid) : '';
+  wrap.dataset.question = JSON.stringify(q);
+  wrap.innerHTML = _chatQuestionHtml(q, !!rec.replaying);
+  rec.bubble.appendChild(wrap);
+  rec.chatQuestion = q;
+  if (rec.replaying) return;  // 历史重放：只展示，不绑定点击
+  _wireChatQuestionOptions(wrap, rec, q);
+  pendingChatQuestions.set(rec.sid, {cardEl: wrap, question: q, rec});
+}
+
+// 会话恢复：最后一条消息若就是未答复的提问，卡片重新可点
+function chatQuestionRestoreLast(sid, msgs) {
+  if (!sid || !Array.isArray(msgs) || !msgs.length) return;
+  let last = null;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m.role === 'user') return;      // 最后一条是用户消息：问题已答复
+    if (m.role !== 'assistant') continue;
+    last = m;
+    break;
+  }
+  if (!last || !Array.isArray(last.events)) return;
+  const qev = last.events.slice().reverse()
+    .find(e => e && e.type === 'chat_question' && e.question);
+  if (!qev) return;
+  const wrap = document.querySelector(
+    `.chat-question-wrap[data-mid="${String(last.mid)}"]`);
+  if (!wrap) return;
+  const hint = wrap.querySelector('.tq-hint');
+  if (hint) hint.textContent = qev.question.question_type === 'open'
+    ? '请在下方输入框输入答复后发送' : '也可以直接在下方输入框输入其他答复';
+  wrap.querySelectorAll('.cq-option').forEach(b => { b.disabled = false; });
+  const rec = {sid, mid: last.mid, bubble: wrap.parentElement};
+  _wireChatQuestionOptions(wrap, rec, qev.question);
+  pendingChatQuestions.set(sid, {cardEl: wrap, question: qev.question, rec});
+}
+
+window.chatQuestionRestoreLast = chatQuestionRestoreLast;
 
 // 提交问题答复（选项 / 自由文本 / AI 代答），复用一套 SSE 渲染
 async function answerTaskQuestion(runId, payload) {
@@ -2577,6 +2670,8 @@ async function ask(opts) {
   // 发送新消息立即停止当前朗读；同时借这次用户交互解锁自动播放
   if (window.ttsStopAll) window.ttsStopAll();
   if (window.ttsUnlockAudio) window.ttsUnlockAudio();
+  // 普通聊天：真正发出下一条消息即视为答复了上一轮提问的选项卡片
+  if (!fromQueue) _chatQuestionResolve(_qSid(), '');
   const userTs = Date.now();          // 本轮用户消息发出时刻（毫秒 epoch）
   const thisMid = ++_msgSeq;
 
@@ -2810,8 +2905,23 @@ async function ask(opts) {
       window.ttsSpeakChat(rec.bubble, rec.ansRaw);
     }
 
+    // 普通聊天结构化提问：助手正文用本轮已流出的文本（没有则用问题文本），
+    // 选项一并写进历史，下一轮模型才知道刚才问过什么、有哪些候选
+    if (!stopped && rec.chatQuestion) {
+      const q = rec.chatQuestion;
+      const labels = (q.options || []).map(o => o.label).filter(Boolean);
+      let content = (rec.ansRaw || '').trim() || q.question || q.title || '';
+      if (labels.length) {
+        content += (content ? '\n\n' : '') + `（可选：${labels.join(' / ')}）`;
+      }
+      if (content.trim()) {
+        rec.hist.push({mid: rec.mid, role: 'assistant', content: content.trim()});
+        const trace = toolTraceSummary(rec.events);
+        if (trace) rec.hist.push({role: 'system', content: trace});
+      }
+    }
     // 只有非「停止」且回答已完整（收到了 finalize_answer）时才保存到该会话的对话历史
-    if (!stopped && rec.finalAnswer && rec.ansRaw.trim()) {
+    else if (!stopped && rec.finalAnswer && rec.ansRaw.trim()) {
       rec.hist.push({mid: rec.mid, role: 'assistant', content: rec.ansRaw.trim()});
       // 工具轨迹作为独立 system 条目：绝不拼进 assistant 正文，否则模型会照抄成回答格式
       const trace = toolTraceSummary(rec.events);

@@ -522,6 +522,8 @@
     // 刷新行内按钮状态：停止结束后「强行插入」需从禁用恢复为可用
     render();
     if (rec.wasStopped) return;
+    // 普通聊天在等用户答复选项时保留队列：自动续发会被误当成对该问题的答复
+    if (rec.chatQuestion) return;
     // 任务运行以白板终态为准：completed / completed_with_errors 都视为本轮结束，
     // 自动续发队首；只有 blocked/stopped/failed 才保留队列。
     // 任务过程中单个 pass 的 error 事件可能已恢复，不应因 hadError 拦截已完成的运行。

@@ -258,6 +258,30 @@ def test_post_ask_stream_persist_messages_called(ask_mocks):
     assert len(p["events"]) == 5
 
 
+def test_post_ask_stream_chat_question_persists_question_text(ask_mocks, monkeypatch):
+    """普通聊天只提问、没有正文时，用问题文本作为助手消息正文落盘。"""
+    async def fake_stream_query(query, **kwargs):
+        yield {"type": "chat_question", "question": {
+            "question_type": "choice",
+            "title": "判断题：猫是纯肉食动物",
+            "summary": "判断题：猫是纯肉食动物。请选「对」或「错」",
+            "question": "判断题：猫是纯肉食动物。请选「对」或「错」",
+            "options": [{"id": "a", "label": "对"}, {"id": "b", "label": "错"}],
+        }}
+        yield {"type": "done", "metadata": [], "file_ops": [],
+               "awaiting_user": True}
+
+    monkeypatch.setattr(mod.react_agent, "stream_query", fake_stream_query)
+    h = Handler()
+    body = json.dumps({"query": "给我出一道判断题", "session_id": "s1"}).encode("utf-8")
+    h._route_post_ask("/api/ask/stream", body)
+    p = ask_mocks["persist"][0]
+    assert p["answer"] == "判断题：猫是纯肉食动物。请选「对」或「错」"
+    assert any(e.get("type") == "chat_question" for e in p["events"])
+    # 提问事件随本轮事件持久化，刷新会话后仍能重放选项卡片
+    assert p["events"][-1]["type"] == "done"
+
+
 def test_post_ask_stream_persists_client_msg_ts(ask_mocks):
     """请求体 msg_ts 作为用户消息时间戳透传给持久化层，供聊天窗口时间分隔。"""
     client_ts = 1765430000123

@@ -51,6 +51,9 @@ def _outcome(event, turn_events):
     if run_id:
         outcome = _RUN_OUTCOMES.get(str(event.get("task_run_status") or ""))
         return run_id, outcome
+    if event.get("awaiting_user"):
+        # 普通聊天里模型提出待答复问题时本轮收尾在等用户答复，不算任务完成
+        return "", None
     if event.get("task_run_status") in ("waiting_for_user", "stopped"):
         return "", None
     failed = any(isinstance(ev, dict) and ev.get("type") == "error"

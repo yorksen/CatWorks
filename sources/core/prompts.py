@@ -260,6 +260,21 @@ SYSTEM_PROMPT_TASK = """
 - 不要输出最终总结，也不要提前处理后续任务；完成当前任务后系统会自动推进下一项。"""
 
 
+# 普通聊天（direct 模式）追加：向用户提问时使用 ask_user 生成可点选的选项按钮。
+SYSTEM_PROMPT_ASK = """
+
+## 需要用户选择时（ask_user 工具）
+- 当继续回答必须由用户做决定时——让用户在 2-6 个方案中选择、回答「是/否」、
+  或补充只有用户才知道的信息——调用 `ask_user` 提出问题并给出选项；
+- 不要在正文里罗列选项让用户自己打字回答（如「请选『对』或『错』」「回复 A 或 B」），
+  应调用 `ask_user`，由界面渲染出可点选的按钮；
+- 出题、投票、让用户猜答案等互动玩法同样走 `ask_user`，把候选项放进 options；
+- 问题正文写清题干（不超过 200 字），选项简短（不超过 20 字）；
+  调用后本轮立即结束，等待用户答复再继续；
+- 不要用它询问可以自行确认的事情（知识库、当前时间、文件内容等），
+  这类情况直接调用工具查清后回答。"""
+
+
 # 开启联网搜索时追加到系统提示，告诉 LLM 可以使用 Tavily 工具
 SYSTEM_PROMPT_WEB = """
 
@@ -598,6 +613,9 @@ def build_system_prompt(web_search: bool = False, web_search_available: bool = F
     base += SYSTEM_PROMPT_VIDEO
     if task_mode:
         base += SYSTEM_PROMPT_TASK
+    else:
+        # 普通聊天同样注册 ask_user：让用户点选而不是在正文里罗列选项
+        base += SYSTEM_PROMPT_ASK
     custom = (custom or "").strip()
     if custom:
         return base + "\n\n## 用户自定义系统提示词\n" + custom

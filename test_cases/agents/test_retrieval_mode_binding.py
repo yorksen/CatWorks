@@ -48,7 +48,7 @@ _MEDIA_TOOL_NAMES = {"split_audio", "clip_audio", "clip_video", "extract_video_a
                      "extract_video_frames", "get_video_info", "get_audio_info",
                      "merge_videos"}
 _MTV_TOOL_NAMES = {"parse_lrc", "prepare_mtv_segments"}
-_ALWAYS_TOOLS = ({"get_current_datetime", "mermaid_syntax"}
+_ALWAYS_TOOLS = ({"get_current_datetime", "mermaid_syntax", "ask_user"}
                  | _FILEOPS_TOOL_NAMES | _IMAGE_TOOL_NAMES | _VIDEO_TOOL_NAMES
                  | _MEDIA_TOOL_NAMES | _MTV_TOOL_NAMES)
 _RETRIEVAL = {"entity_retrieve", "vector_retrieve", "hybrid_retrieve"}

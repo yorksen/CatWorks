@@ -303,11 +303,12 @@ def test_task_pass_prompt_requires_full_answer_in_result():
     assert "不能只写「已完成/已生成」等摘要" in prompt
 
 
-def test_ask_user_not_registered_outside_task_mode():
+def test_ask_user_registered_in_task_and_direct_mode():
+    """两种模式都有 ask_user：任务模式走白板等待，direct 模式渲染选项卡片。"""
     names = [getattr(t, "name", "") for t in ra._build_tools(task_mode=True)]
     assert "ask_user" in names and "write_todos" in names
     direct = [getattr(t, "name", "") for t in ra._build_tools(task_mode=False)]
-    assert "ask_user" not in direct and "write_todos" not in direct
+    assert direct.count("ask_user") == 1 and "write_todos" not in direct
 
 
 def test_direct_path_unchanged_no_task_events(monkeypatch):

@@ -677,6 +677,10 @@ async function openSession(sid) {
     // 恢复该会话的等待发送队列（磁盘恢复的条目不自动发送）
     if (typeof window.msgQueueOnSessionOpen === 'function') window.msgQueueOnSessionOpen(sid);
     if (typeof window.taskBoardOnSessionOpen === 'function') window.taskBoardOnSessionOpen(sid);
+    // 普通聊天：最后一条消息若是未答复的提问，恢复选项卡片可点
+    if (typeof window.chatQuestionRestoreLast === 'function') {
+      window.chatQuestionRestoreLast(sid, msgs);
+    }
   } catch (e) {
     // 构建中途异常时清理可能残留的离屏测量容器，避免它挂在页面里
     if (measureWrap && measureWrap.isConnected) measureWrap.remove();
