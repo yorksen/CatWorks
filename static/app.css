@@ -1349,26 +1349,32 @@
   .task-row-waiting .task-icon { color: #b8860b; }
   .task-question-msg { margin: 8px 0; }
   .task-question-card { border: 1px solid #dfe3ec; border-left: 3px solid #667eea;
-                        border-radius: 10px; background: #fbfcff; padding: 10px 12px;
-                        max-width: 560px; }
+                        border-radius: 10px; background: #fbfcff; padding: 8px 12px;
+                        max-width: 560px;
+                        /* 气泡正文是 pre-wrap：卡片内部必须收回 normal，否则模板里的
+                           换行与缩进会被当成空白行，把卡片撑得很高 */
+                        white-space: normal; line-height: 1.5; }
   .tq-head { font-size: 12px; color: #667eea; font-weight: 600; }
-  .tq-title { font-size: 13.5px; color: #333a4d; margin: 4px 0 2px; word-break: break-word; }
-  .tq-summary { font-size: 12.5px; color: #6b7385; margin: 2px 0 6px; word-break: break-word; }
+  .tq-title { font-size: 13.5px; color: #333a4d; margin: 2px 0 0; word-break: break-word; }
+  .tq-summary { font-size: 12.5px; color: #6b7385; margin: 2px 0 4px; word-break: break-word; }
   .tq-risk { font-size: 12px; color: #9a6b00; background: #fff8e6; border: 1px solid #f3e2b3;
-             border-radius: 6px; padding: 4px 8px; margin: 4px 0 8px; }
-  .tq-options { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 6px; }
+             border-radius: 6px; padding: 4px 8px; margin: 4px 0 6px; }
+  .tq-options { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
   .tq-option { border: 1px solid #c9d0ea; background: #fff; color: #3d4a6b;
-               border-radius: 16px; padding: 5px 14px; font-size: 12.5px; cursor: pointer;
+               border-radius: 16px; padding: 4px 12px; font-size: 12.5px; cursor: pointer;
                font-family: inherit; transition: all .15s; }
   .tq-option:hover:not(:disabled) { border-color: #667eea; color: #667eea; background: #f2f4ff; }
   .tq-option:disabled { opacity: .55; cursor: default; }
   .tq-option:focus-visible, .tq-ai:focus-visible { outline: 2px solid #667eea; outline-offset: 2px; }
-  .tq-hint { font-size: 11.5px; color: #9aa1b5; margin-top: 4px; }
-  .tq-ai { margin-top: 6px; border: none; background: transparent; color: #667eea;
+  .tq-hint { font-size: 11.5px; color: #9aa1b5; margin-top: 2px; }
+  .tq-ai { margin-top: 4px; border: none; background: transparent; color: #667eea;
            font-size: 12px; cursor: pointer; padding: 2px 0; text-decoration: underline;
            font-family: inherit; }
   .tq-ai:hover:not(:disabled) { color: #5568d3; }
   .tq-ai:disabled { opacity: .5; text-decoration: none; cursor: default; }
-  .tq-resolved { margin-top: 8px; font-size: 12px; color: #2e9e5b; }
+  .tq-resolved { margin-top: 6px; font-size: 12px; color: #2e9e5b; }
+  /* 普通聊天的选项卡片：内嵌在回答气泡里，样式沿用任务确认卡片 */
+  .chat-question-wrap { margin: 8px 0 0; }
+  .chat-question-card { margin: 0; }
 
   .doc-ext-bar { display: flex; justify-content: flex-end; margin-bottom: 10px; }

@@ -10,6 +10,8 @@
   - metadata   ：工具执行时收集的元数据（实体、关系图、召回/选用文档）
   - reference_images：本条消息可用的参考图注册表（资产相对路径 / 外部落盘 key / 原名），
                       供 edit_image 解析 references
+  - chat_question：普通聊天（非任务模式）中模型通过 ask_user 提出的待答复问题，
+                   本轮据此提前收尾并在聊天窗口渲染选项卡片
 """
 
 import contextvars
@@ -24,6 +26,8 @@ _ctx_reference_images = contextvars.ContextVar("reference_images", default=None)
 # 本轮问答的取消信号：无参可调用对象，返回 True 表示已请求停止。
 # 工具内的长轮询循环可主动读取，在轮询间隙尽快退出（事件边界仍由 react_agent 兜底）。
 _ctx_should_stop = contextvars.ContextVar("should_stop", default=None)
+# 普通聊天的待答复问题：ask_user 工具写入，react_agent 在 pass 结束时读取并下发事件
+_ctx_chat_question = contextvars.ContextVar("chat_question", default=None)
 
 
 def _get_assets_root():
@@ -110,3 +114,27 @@ def _should_stop():
         return bool(fn())
     except Exception:
         return False
+
+
+def _reset_chat_question():
+    """为本轮问答建立待答复问题的可变槽位（每轮开始时调用）。
+
+    工具在子任务/线程里执行，直接写 contextvar 不会回传给调用方；这里放一个
+    可变 dict，子任务继承到的是同一个对象，写入即可被本轮收尾逻辑读到。
+    """
+    slot = {"question": None}
+    _ctx_chat_question.set(slot)
+    return slot
+
+
+def _set_chat_question(entry):
+    slot = _ctx_chat_question.get()
+    if isinstance(slot, dict):
+        slot["question"] = entry
+    else:
+        _ctx_chat_question.set({"question": entry})
+
+
+def _get_chat_question():
+    slot = _ctx_chat_question.get()
+    return slot.get("question") if isinstance(slot, dict) else None

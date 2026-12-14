@@ -1267,6 +1267,15 @@ class AskApiMixin:
                                 stream_meta = ev.get("metadata", [])
                                 # 4) 记录大模型最终回答（排在工具调用/结果之后，符合时间顺序）
                                 _final_answer = "".join(answer_parts).strip()
+                                # 普通聊天结构化提问：模型只提出问题、没有正文时，
+                                # 用问题文本作为助手消息正文落盘，保证刷新后上下文仍在
+                                if not _final_answer:
+                                    for _ev in turn_events:
+                                        if isinstance(_ev, dict) and _ev.get("type") == "chat_question":
+                                            _q = _ev.get("question") or {}
+                                            _final_answer = str(
+                                                _q.get("summary") or _q.get("question") or "").strip()
+                                            break
                                 _reasoning = ev.get("reasoning_content", "") or ""
                                 if session_id and _final_answer:
                                     append_session_log(session_id, "answer", text=_final_answer,

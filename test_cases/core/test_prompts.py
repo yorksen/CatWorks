@@ -18,18 +18,21 @@ from sources.core import prompts
 # ---- build_system_prompt 组合分支 ----
 
 def test_default_returns_base_prompt():
-    """默认（无联网、知识库启用、无自定义）返回 BASE + 视频能力说明。"""
-    assert prompts.build_system_prompt() == prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_VIDEO
+    """默认（无联网、知识库启用、无自定义）返回 BASE + 视频 + 提问工具说明。"""
+    assert prompts.build_system_prompt() == (
+        prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_VIDEO
+        + prompts.SYSTEM_PROMPT_ASK)
 
 
 def test_web_search_appended_only_when_available():
     """联网提示词仅在 开关开启 且 Tavily 可用 时追加。"""
     with_web = prompts.build_system_prompt(web_search=True, web_search_available=True)
     assert with_web == (prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_WEB
-                        + prompts.SYSTEM_PROMPT_VIDEO)
+                        + prompts.SYSTEM_PROMPT_VIDEO + prompts.SYSTEM_PROMPT_ASK)
 
     unavailable = prompts.build_system_prompt(web_search=True, web_search_available=False)
-    assert unavailable == prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_VIDEO
+    assert unavailable == (prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_VIDEO
+                           + prompts.SYSTEM_PROMPT_ASK)
 
 
 def test_kb_disabled_uses_none_prompt():
@@ -58,16 +61,25 @@ def test_kb_disabled_with_web_appends_web_none():
 
 
 def test_custom_prompt_appended_after_builtin():
-    """用户自定义提示词始终追加到内置提示词（含视频能力说明）之后。"""
+    """用户自定义提示词始终追加到内置提示词（含视频能力与提问说明）之后。"""
     text = prompts.build_system_prompt(custom="  始终用表格回答。  ")
     assert text == (prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_VIDEO
+                    + prompts.SYSTEM_PROMPT_ASK
                     + "\n\n## 用户自定义系统提示词\n始终用表格回答。")
 
 
 def test_blank_custom_prompt_ignored():
     """空白自定义提示词不追加。"""
     assert prompts.build_system_prompt(custom="   ") == (
-        prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_VIDEO)
+        prompts.SYSTEM_PROMPT_BASE + prompts.SYSTEM_PROMPT_VIDEO
+        + prompts.SYSTEM_PROMPT_ASK)
+
+
+def test_task_mode_uses_task_prompt_instead_of_ask_prompt():
+    """任务模式追加任务提示词，且不重复追加 direct 模式的 ask_user 说明。"""
+    text = prompts.build_system_prompt(task_mode=True)
+    assert text.endswith(prompts.SYSTEM_PROMPT_TASK)
+    assert prompts.SYSTEM_PROMPT_ASK not in text
 
 
 def test_video_prompt_always_appended():

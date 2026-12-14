@@ -118,6 +118,7 @@ def test_task_run_terminal_titles_and_run_id_deduplication(
     (_done(task_run_id="run-wait", task_run_status="waiting_for_user"), "turn-wait"),
     (_done(task_run_id="run-running", task_run_status="running"), "turn-running"),
     (_done(task_run_status="waiting_for_user"), "turn-direct-wait"),
+    (_done(awaiting_user=True), "turn-direct-question"),
     (_done(), ""),
 ])
 def test_non_terminal_or_missing_identity_does_not_notify(monkeypatch, event, turn_id):

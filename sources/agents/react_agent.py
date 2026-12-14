@@ -65,11 +65,12 @@ from sources.agents.thinking_strategy import (
 from sources.agents import thinking_capability
 from sources.agents.agent_context import (
     _append_metadata, _file_ops_flagged, _file_ops_list, _flag_file_ops,
-    _get_assets_root, _get_reference_images, _get_session_id, _metadata_list,
-    _reset_file_ops_ctx, _reset_metadata_ctx, _set_assets_root,
-    _set_reference_images, _set_session_id, _set_should_stop,
+    _get_assets_root, _get_chat_question, _get_reference_images, _get_session_id,
+    _metadata_list, _reset_chat_question, _reset_file_ops_ctx, _reset_metadata_ctx,
+    _set_assets_root, _set_reference_images, _set_session_id, _set_should_stop,
 )
 from sources.agents.tools_fileops import FILEOPS_TOOLS
+from sources.chat.clarify import CHAT_ASK_TOOL
 from sources.tasks import approval as task_approval_mod
 from sources.tasks import board as task_board
 from sources.tasks import controller as task_controller_mod
@@ -821,9 +822,12 @@ def _build_tools(web_search: bool = False, mode: str = "auto",
         tools = tools + [_tavily_tool]
     if web_search and _tavily_image_tool is not None:
         tools = tools + [_tavily_image_tool]
-    # 任务模式额外注册 write_todos；direct 模式保持原工具集不变
+    # 任务模式额外注册 write_todos 与任务版 ask_user；direct 模式注册聊天版
+    # ask_user（普通聊天同样支持向用户提出可选/是否/补充类结构化问题）
     if task_mode:
         tools = tools + list(TASK_TOOLS)
+    else:
+        tools = tools + [CHAT_ASK_TOOL]
     return tools
 
 
@@ -1602,6 +1606,7 @@ def _run_once(query: str, mode: str = "auto", history: list = None, files: list 
         mode = "auto"
     _reset_metadata_ctx()
     _reset_file_ops_ctx()
+    _reset_chat_question()
     _set_assets_root(assets_root)
     _set_session_id(session_id)
     _set_reference_images(_build_reference_registry(external_docs))
@@ -1667,6 +1672,19 @@ def _run_once(query: str, mode: str = "auto", history: list = None, files: list 
     elif not answer:
         # 回答只有被复述的工具轨迹段：换成中立的轨迹说明
         answer = _honest_claim_text("trace", failed)
+
+    # 普通聊天结构化提问：同步链路没有事件通道，把问题与选项并入答案文本，
+    # 避免模型调用 ask_user 后返回空回答
+    chat_question = _get_chat_question()
+    if chat_question is not None:
+        _reset_chat_question()
+        lines = [chat_question.get("summary") or chat_question.get("question") or ""]
+        labels = [o.get("label") for o in chat_question.get("options") or [] if o.get("label")]
+        if labels:
+            lines.append("选项：" + " / ".join(labels))
+        qtext = "\n\n".join(s for s in lines if s)
+        if qtext:
+            answer = qtext if answer in ("", "（未能生成回答）") else answer + "\n\n" + qtext
 
     return {"answer": answer, "tool_calls": tool_calls, "metadata": _metadata_list()}
 
@@ -1780,6 +1798,7 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
     level = normalize_level(deep_think)
     _reset_metadata_ctx()
     _reset_file_ops_ctx()
+    _reset_chat_question()
     _set_assets_root(assets_root)
     _set_session_id(session_id)
     _set_reference_images(_build_reference_registry(external_docs))
@@ -1989,6 +2008,10 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                     if start is not None:
                         result_ev["video_elapsed"] = max(0, round(time.monotonic() - start))
                 yield result_ev
+                # 普通聊天：ask_user 提出结构化问题后本轮立即结束，不再执行其他工具
+                # （与任务模式同语义），问题随 chat_question 事件下发给前端卡片
+                if task_controller is None and name == "ask_user":
+                    break
                 # write_todos 被接受或 ask_user 提出确认问题后，当前 pass 立即关闭：
                 # 同一 pass 内不再接受其他业务工具调用，保证证据与问题只归属当前任务
                 if task_controller is not None and (
@@ -2062,6 +2085,18 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                 yield {"type": "finalize_answer", "text": cleaned}
             else:
                 yield {"type": "finalize_answer", "text": pending_final}
+
+        # 普通聊天结构化提问：先定稿本轮已流出的正文（若模型没有正文则只有卡片），
+        # 再下发 chat_question 事件；done 携带 awaiting_user 表示本轮在等用户答复
+        chat_question = _get_chat_question()
+        if chat_question is not None and not (callable(should_stop) and should_stop()):
+            if pending_final is None:
+                qtext = (final_answer or "".join(streamed_parts)).strip()
+                if qtext:
+                    final_answer = qtext
+                    yield {"type": "finalize_answer", "text": qtext}
+            yield {"type": "chat_question",
+                   "question": task_question_mod.question_event(chat_question)}
     except GraphRecursionError:
         if task_controller is not None:
             # 任务模式：本 pass 未产生明确结果，交由控制器计无进展并续跑
@@ -2099,10 +2134,14 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
         return
     # 最终回答已通过 thinking_token + finalize_answer 流式输出给前端，
     # 这里发送结束信号与汇总的工具元数据、本轮文件操作列表、token 用量与完整思考过程。
-    yield {"type": "done", "metadata": _metadata_list(),
-           "file_ops": _file_ops_list(),
-           "token_usage": token_usage if usage_seen else {},
-           "reasoning_content": reasoning_content}
+    _done = {"type": "done", "metadata": _metadata_list(),
+             "file_ops": _file_ops_list(),
+             "token_usage": token_usage if usage_seen else {},
+             "reasoning_content": reasoning_content}
+    # 普通聊天提出问题后收尾：前端据此知道本轮在等用户答复（不当作任务完成）
+    if _get_chat_question() is not None:
+        _done["awaiting_user"] = True
+    yield _done
 
 
 async def task_intake(query: str, history: list = None):
