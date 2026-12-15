@@ -22,28 +22,38 @@ def test_menu_item_is_first():
     assert 'data-action="ttsReadFrom" style="display:none"' in HTML
 
 
-def test_read_from_item_shares_visibility_rule():
+def test_read_from_item_only_for_doc_selection():
+    """「从此处阅读」只在文档正文里出现；聊天窗口只有「阅读」。"""
     assert "textMenu.querySelector('[data-action=\"ttsReadFrom\"]')" in BOOT_JS
-    assert "if (ttsFromItem) ttsFromItem.style.display = _ttsCtxRange ? '' : 'none';" in BOOT_JS
+    assert "if (ttsFromItem) ttsFromItem.style.display = docRange ? '' : 'none';" in BOOT_JS
 
 
 def test_read_from_click_starts_at_selection_end_of_doc():
-    assert "window.ttsSpeakFromSelection(_ttsCtxRange, box, _ttsCtxButton(box));" in BOOT_JS
+    assert "window.ttsSpeakFromSelection(_ttsCtxRange, _ttsCtxBox, _ttsCtxButton(_ttsCtxBox));" in BOOT_JS
     assert "window.ttsSpeakFromSelection = function (range, container, button) {\n    stopAll();" in TTS_JS
     assert "from.setStart(range.startContainer, range.startOffset);" in TTS_JS
     assert "from.setEnd(container, container.childNodes.length);" in TTS_JS
     assert "const segments = extractSegments(container, from, MAX_SEGMENT);" in TTS_JS
 
 
-def test_item_only_for_doc_body_selection():
+def test_item_only_for_doc_body_or_chat_selection():
     assert "el.closest('#docContent, .doc-content, #docPreviewPane')" in BOOT_JS
     assert "const docBox = !editable && el.closest" in BOOT_JS
-    assert "_ttsCtxRange = (docBox && hasSel && sel && sel.rangeCount)" in BOOT_JS
+    assert "const docRange = rangeIn(docBox);" in BOOT_JS
+    assert "_ttsCtxRange = docRange || rangeIn(chatBox);" in BOOT_JS
     assert "sel.getRangeAt(0).cloneRange()" in BOOT_JS
 
 
+def test_chat_window_selection_can_read_selected_text():
+    """聊天窗口正文选区同样提供「阅读」，但不联动文档顶部按钮。"""
+    assert "const chatBox = !editable && el.closest ? el.closest('#chatList') : null;" in BOOT_JS
+    assert "box.contains(sel.getRangeAt(0).commonAncestorContainer)" in BOOT_JS
+    assert "_ttsCtxBox = docRange ? docBox : (_ttsCtxRange ? chatBox : null);" in BOOT_JS
+    assert "isDocBox ? _ttsCtxButton(_ttsCtxBox) : null" in BOOT_JS
+
+
 def test_menu_click_reads_saved_range():
-    assert "window.ttsSpeakSelection(_ttsCtxRange, box, _ttsCtxButton(box));" in BOOT_JS
+    assert "window.ttsSpeakSelection(_ttsCtxRange, _ttsCtxBox," in BOOT_JS
     assert "window.ttsSpeakSelection = function (range, container, button) {" in TTS_JS
     assert "if (!segments.length) {\n      showError('选中的文字没有可朗读的内容');" in TTS_JS
 

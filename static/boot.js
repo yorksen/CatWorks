@@ -152,6 +152,8 @@ window.addEventListener('DOMContentLoaded', function () {
   let _textCtxTarget = null;
   // 右键时刻克隆的正文选区 Range：菜单点击时原生选区可能已被清除
   let _ttsCtxRange = null;
+  // 该 Range 所属容器（文档正文 / 聊天窗口正文），决定朗读高亮与跟随范围
+  let _ttsCtxBox = null;
 
   function _isEditable(el) {
     return el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable);
@@ -179,16 +181,26 @@ window.addEventListener('DOMContentLoaded', function () {
     if (!editable && !hasSel) { e.preventDefault(); return; }  // 无文字操作场景：静默阻止原生菜单
     e.preventDefault();
     _textCtxTarget = el;
-    // 仅文档正文区域且有文字选区时提供「阅读」
+    // 文档正文与聊天窗口正文都支持「阅读」；「从此处阅读」仅文档有意义
     const docBox = !editable && el.closest
       ? el.closest('#docContent, .doc-content, #docPreviewPane') : null;
+    const chatBox = !editable && el.closest ? el.closest('#chatList') : null;
     const sel = window.getSelection();
-    _ttsCtxRange = (docBox && hasSel && sel && sel.rangeCount)
-      ? sel.getRangeAt(0).cloneRange() : null;
+    // 只认选区确实落在该容器内的场景，避免把别处的选区当成这里的正文朗读
+    const rangeIn = (box) => {
+      if (!box || !hasSel || !sel || !sel.rangeCount) return null;
+      try {
+        return box.contains(sel.getRangeAt(0).commonAncestorContainer)
+          ? sel.getRangeAt(0).cloneRange() : null;
+      } catch (err) { return null; }
+    };
+    const docRange = rangeIn(docBox);
+    _ttsCtxRange = docRange || rangeIn(chatBox);
+    _ttsCtxBox = docRange ? docBox : (_ttsCtxRange ? chatBox : null);
     const ttsItem = textMenu.querySelector('[data-action="ttsRead"]');
     if (ttsItem) ttsItem.style.display = _ttsCtxRange ? '' : 'none';
     const ttsFromItem = textMenu.querySelector('[data-action="ttsReadFrom"]');
-    if (ttsFromItem) ttsFromItem.style.display = _ttsCtxRange ? '' : 'none';
+    if (ttsFromItem) ttsFromItem.style.display = docRange ? '' : 'none';
     // 可编辑时显示全部菜单项；不可编辑时只显示拷贝+全选
     textMenu.querySelector('[data-action="cut"]').style.display = editable ? '' : 'none';
     textMenu.querySelector('[data-action="paste"]').style.display = editable ? '' : 'none';
@@ -258,14 +270,16 @@ window.addEventListener('DOMContentLoaded', function () {
         if (isTI) el.select();
         else document.execCommand('selectAll');
       } else if (action === 'ttsRead') {
-        const box = el.closest ? el.closest('#docContent, .doc-content, #docPreviewPane') : null;
-        if (_ttsCtxRange && box && window.ttsSpeakSelection) {
-          window.ttsSpeakSelection(_ttsCtxRange, box, _ttsCtxButton(box));
+        // 文档正文朗读联动顶部「阅读」按钮；聊天窗口没有该按钮，不点亮任何按钮
+        const isDocBox = !!(_ttsCtxBox && _ttsCtxBox.closest &&
+          _ttsCtxBox.closest('#docContent, .doc-content, #docPreviewPane'));
+        if (_ttsCtxRange && _ttsCtxBox && window.ttsSpeakSelection) {
+          window.ttsSpeakSelection(_ttsCtxRange, _ttsCtxBox,
+            isDocBox ? _ttsCtxButton(_ttsCtxBox) : null);
         }
       } else if (action === 'ttsReadFrom') {
-        const box = el.closest ? el.closest('#docContent, .doc-content, #docPreviewPane') : null;
-        if (_ttsCtxRange && box && window.ttsSpeakFromSelection) {
-          window.ttsSpeakFromSelection(_ttsCtxRange, box, _ttsCtxButton(box));
+        if (_ttsCtxRange && _ttsCtxBox && window.ttsSpeakFromSelection) {
+          window.ttsSpeakFromSelection(_ttsCtxRange, _ttsCtxBox, _ttsCtxButton(_ttsCtxBox));
         }
       }
     });
