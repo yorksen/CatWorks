@@ -1245,10 +1245,19 @@
   .media-viewer { position: fixed; inset: 0; z-index: 2100; background: rgba(17,24,39,.88); display: none; align-items: center; justify-content: center; }
   .media-viewer.open { display: flex; }
   .mv-toolbar { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 2; display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 12px; background: rgba(255,255,255,.92); border: 1px solid #e5e7eb; box-shadow: 0 4px 18px rgba(0,0,0,.25); max-width: calc(100vw - 32px); -webkit-user-select: none; user-select: none; }
-  .mv-title { max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; color: #374151; font-size: 13px; }
+  .mv-title { flex: 0 1 auto; min-width: 0; max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; color: #374151; font-size: 13px; }
   .mv-download { text-decoration: none; }
-  .mv-stage { width: min(960px, 92vw); max-height: 86vh; display: flex; align-items: center; justify-content: center; }
-  .mv-video { width: 100%; max-height: 86vh; background: #000; border-radius: 10px; }
+  /* 视频缩放工具组：音频没有画幅时整组隐藏（hidden 属性优先于 display:flex） */
+  .mv-zoom { display: flex; align-items: center; gap: 6px; }
+  .mv-zoom[hidden] { display: none; }
+  /* 舞台铺满遮罩：视频按固有分辨率置于缩放层内，可平移查看放大后的局部 */
+  .mv-stage { position: absolute; inset: 0; overflow: hidden; touch-action: none; display: flex; align-items: center; justify-content: center; }
+  .mv-content { position: absolute; left: 50%; top: 50%; user-select: none; -webkit-user-select: none; }
+  .mv-content.dragging { cursor: grabbing; }
+  .mv-canvas { display: block; transform-origin: 50% 50%; }
+  .mv-video { display: block; background: #000; border-radius: 10px; max-width: 92vw; max-height: 86vh; }
+  /* 装载进缩放层后由画幅尺寸决定大小（1:1 像素对应固有分辨率），不再受视口约束 */
+  .mv-canvas .mv-video { width: 100%; height: 100%; max-width: none; max-height: none; }
   .mv-audio { width: min(560px, 90vw); }
 
   .img-viewer { position: fixed; inset: 0; z-index: 2000; background: rgba(255,255,255,.9); display: none; }
