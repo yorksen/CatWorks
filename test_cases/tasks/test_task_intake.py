@@ -241,3 +241,51 @@ def test_classify_chat_exception_falls_back_for_single_request():
     res = _run(ti.classify("解释一下什么是 ReAct", chat))
     assert res["mode"] == "task_run"
     assert res["fallback"] is True
+
+
+def test_protective_task_moved_before_overwriting_actions():
+    """「不要删除原文件、我要做对比」必须排在超分/覆盖动作之前，不能变成末尾收尾任务。"""
+    query = "把视频片段seg_001分别超分到720P和1080P, 不要删除原来的文件, 我要做对比"
+    data = {"mode": "task_run", "tasks": [
+        {"title": "seg_001 超分到 720P", "instruction": "把 seg_001 超分到 720P",
+         "source_spans": ["把视频片段seg_001分别超分到720P"], "expects": "action",
+         "targets": ["超分视频片段/720P/seg_001.mp4"], "expected_writes": 1},
+        {"title": "seg_001 超分到 1080P", "instruction": "把 seg_001 超分到 1080P",
+         "source_spans": ["和1080P"], "expects": "action",
+         "targets": ["超分视频片段/1080P/seg_001.mp4"], "expected_writes": 1,
+         "depends_on": [0]},
+        {"title": "保留原片用于对比", "instruction": "保留原片，不要删除",
+         "source_spans": ["不要删除原来的文件"], "expects": "answer"},
+    ]}
+    norm, err = ti.validate_intake(data, query)
+    assert not err, err
+    tasks = norm["tasks"]
+    assert tasks[0]["title"] == "保留原片用于对比"
+    # 顺序变化后旧下标失效，依赖必须清空，避免指向被挪走的任务
+    assert [t["step_id"] for t in tasks] == ["s1", "s2", "s3"]
+    assert all(t["depends_on"] == [] for t in tasks)
+
+
+def test_protective_task_already_first_is_untouched():
+    """保护性任务本来就在首位时，顺序与依赖都不改动。"""
+    query = "保留原片不要删除，然后把 seg_001 超分到 720P"
+    data = {"mode": "task_run", "tasks": [
+        {"title": "保留原片", "instruction": "复制原片到备份目录",
+         "source_spans": ["保留原片不要删除"], "expects": "action",
+         "targets": ["备份/seg_001.mp4"], "expected_writes": 1},
+        {"title": "超分到 720P", "instruction": "把 seg_001 超分到 720P",
+         "source_spans": ["然后把 seg_001 超分到 720P"], "expects": "action",
+         "targets": ["720P/seg_001.mp4"], "expected_writes": 1, "depends_on": [0]},
+    ]}
+    norm, err = ti.validate_intake(data, query)
+    assert not err, err
+    assert [t["title"] for t in norm["tasks"]] == ["保留原片", "超分到 720P"]
+    assert norm["tasks"][1]["depends_on"] == [0]
+
+
+def test_intake_prompt_requires_protective_requirement_first():
+    """接入提示词必须显式要求保护性要求排在覆盖性动作之前。"""
+    p = ti.intake_prompt("把视频超分到720P，不要删除原片")
+    assert "保护性" in p
+    assert "不要删除原片" in p
+    assert "第 1 个任务" in p

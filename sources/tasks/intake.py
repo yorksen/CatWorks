@@ -32,6 +32,12 @@ _TOOL_NAME_SHAPE_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$")
 # 短句指代（如「依次删除它们」）本身不含任务细节，允许用整句作为原文锚点。
 _FOLLOWUP_MARKERS = ("它们", "他们", "这些", "那些", "上述", "以上", "刚才", "前面",
                      "继续", "依次", "逐个", "全部")
+# 保护性/约束性要求（「不要删除原片」「保留原件做对比」「先备份」）是对后续所有动作的限制，
+# 不是独立的收尾步骤：排到末尾时，前面的覆盖性写入会先把原件毁掉，导致最后一步无片可留。
+_PROTECTIVE_RE = re.compile(
+    r"(不要|不得|别|勿|切勿|避免|禁止)\s*(删除|删掉|删了|覆盖|改动|破坏|清空|动原)"
+    r"|保留(原|已有)|留住原|先(备份|复制|拷贝)|备份"
+)
 
 # 显式清单行：数字编号、项目符号、中文序号、圈码
 _LIST_LINE_RE = re.compile(
@@ -165,6 +171,31 @@ def _is_followup_query(query: str, history) -> bool:
     return any(marker in q for marker in _FOLLOWUP_MARKERS)
 
 
+def _is_protective_task(task) -> bool:
+    """任务是否为保护性要求（保留原件/不要覆盖/先备份）。"""
+    parts = [task.get("title") or "", task.get("instruction") or ""]
+    parts.extend(task.get("source_spans") or [])
+    return bool(_PROTECTIVE_RE.search(" ".join(parts)))
+
+
+def _reorder_protective(tasks):
+    """把保护性要求前移到首位，保证它在任何覆盖性写入之前生效。
+
+    返回 (tasks, moved)。顺序变化后旧的任务下标引用全部失效，依赖统一清空，
+    避免 depends_on 指向被挪走或错位的任务。
+    """
+    pos = next((i for i, t in enumerate(tasks) if _is_protective_task(t)), None)
+    if pos in (None, 0):
+        return tasks, False
+    head = tasks[pos]
+    out = [head] + [t for i, t in enumerate(tasks) if i != pos]
+    for t in out:
+        t["depends_on"] = []
+    for i, t in enumerate(out):
+        t["step_id"] = f"s{i + 1}"
+    return out, True
+
+
 def validate_intake(data, query: str, history=None):
     """校验并规整接入结果。
 
@@ -267,6 +298,8 @@ def validate_intake(data, query: str, history=None):
             positions.append((query or "").find(first))
         if any(b < a for a, b in zip(positions, positions[1:])):
             return None, "任务顺序与清单项顺序不一致"
+    # 保护性要求必须排在最前：否则前面的超分/覆盖动作会先把原件替换掉，最后一步已无片可留。
+    tasks, _moved = _reorder_protective(tasks)
     return {"mode": MODE_TASK_RUN, "tasks": tasks, "direct_reason": ""}, ""
 
 
@@ -319,6 +352,10 @@ task_run 的 tasks 必须是按用户原意顺序排列的有序列表，每项�
 6. 用户提到某个工具名（如 write_todos、write_todo、create_file）只是说明执行方式，
    不能写进 targets，也不能因此判为 action；生成文案、方案、总结、诗句等纯文本产出
    属于 answer 型。targets 只填具体文件路径或产物名称。
+7. 保护性/约束性要求（如「不要删除原片」「不要覆盖」「保留原件」「先备份」
+   「我要拿原片做对比」）是对后续动作的限制，不是可以放到最后的独立收尾任务：
+   必须作为第 1 个任务排在最前面，且必须排在所有会写入、覆盖、移动这些文件的任务之前；
+   需要覆盖或删除原文件的动作，前面必须先有保留原文件的任务。
 """
     text = base + _history_block(history) + "\n本次用户原文（最后一条用户消息）：\n" + (query or "")
     if repair_error:
