@@ -3,7 +3,7 @@
   "name": "SeedVR2 视频超分",
   "media": "video",
   "task": "upscale",
-  "description": "SeedVR2 7B Sharp INT8 视频超分，目标 720P / 1080P，保留原音频、帧率与画幅。",
+  "description": "SeedVR2 7B Sharp FP8 视频超分，目标 720P / 1080P，保留原音频、帧率与画幅。",
   "defaults": {
     "TARGET": "720P",
     "TEMPORAL_CHUNK": true,
@@ -85,7 +85,7 @@
     "66:52": {
       "class_type": "UNETLoader",
       "inputs": {
-        "unet_name": "seedvr2_7b_sharp_int8_convrot.safetensors",
+        "unet_name": "seedvr2_7b_sharp_fp8_e4m3fn.safetensors",
         "weight_dtype": "default"
       },
       "_meta": {
@@ -253,7 +253,7 @@
     "66:59": {
       "class_type": "SeedVR2PostProcessing",
       "inputs": {
-        "color_correction_method": "wavelet",
+        "color_correction_method": "lab",
         "images": [
           "66:55",
           0
