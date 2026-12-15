@@ -83,6 +83,9 @@ def test_runtime_substitutes_all_placeholders(patch_transport):
         1.4988, abs=1e-4)
     assert isinstance(graph["66:54"]["inputs"]["seed"], int)
     assert graph["66:105"]["inputs"]["value"] is True
+    assert graph["66:99"]["inputs"]["chunking_mode"] == "manual"
+    assert graph["66:99"]["inputs"]["chunking_mode.frames_per_chunk"] == 21
+    assert graph["66:99"]["inputs"]["temporal_overlap"] == 2
     assert graph["76"]["inputs"]["filename_prefix"].startswith("video/upscaled_")
     assert "{{" not in json.dumps(graph, ensure_ascii=False)
 
@@ -104,6 +107,31 @@ def test_runtime_temporal_chunk_follows_template(patch_transport):
     tpl["defaults"]["TEMPORAL_CHUNK"] = False
     _run(tpl)
     assert patch_transport["graph"]["66:105"]["inputs"]["value"] is False
+
+
+def test_runtime_temporal_plan_per_target(patch_transport):
+    """AC-16：1080P 用更短的时间块，避免高分辨率下显存放不下；块间保留交叉淡化。"""
+    _run(_builtin("seedvr2_video_upscale"), target="1080P")
+    chunk = patch_transport["graph"]["66:99"]["inputs"]
+    assert chunk["chunking_mode.frames_per_chunk"] == 13
+    assert chunk["temporal_overlap"] == 2
+
+
+def test_runtime_temporal_plan_follows_template_defaults(patch_transport):
+    """AC-16：模板 defaults 显式给出分块参数时优先使用，非法块长回退 4n+1 默认值。"""
+    tpl = copy.deepcopy(_builtin("seedvr2_video_upscale"))
+    tpl["defaults"].update({"FRAMES_PER_CHUNK": 9, "TEMPORAL_OVERLAP": 1})
+    _run(tpl)
+    chunk = patch_transport["graph"]["66:99"]["inputs"]
+    assert chunk["chunking_mode.frames_per_chunk"] == 9
+    assert chunk["temporal_overlap"] == 1
+
+    bad = copy.deepcopy(_builtin("seedvr2_video_upscale"))
+    bad["defaults"].update({"FRAMES_PER_CHUNK": 10, "TEMPORAL_OVERLAP": -3})
+    _run(bad)
+    chunk = patch_transport["graph"]["66:99"]["inputs"]
+    assert chunk["chunking_mode.frames_per_chunk"] == 21
+    assert chunk["temporal_overlap"] == 0
 
 
 def test_runtime_progress_and_specific_messages(patch_transport):

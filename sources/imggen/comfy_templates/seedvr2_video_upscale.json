@@ -3,7 +3,7 @@
   "name": "SeedVR2 视频超分",
   "media": "video",
   "task": "upscale",
-  "description": "SeedVR2 3B INT8 视频超分，目标 720P / 1080P，保留原音频、帧率与画幅。",
+  "description": "SeedVR2 7B Sharp INT8 视频超分，目标 720P / 1080P，保留原音频、帧率与画幅。",
   "defaults": {
     "TARGET": "720P",
     "TEMPORAL_CHUNK": true,
@@ -85,7 +85,7 @@
     "66:52": {
       "class_type": "UNETLoader",
       "inputs": {
-        "unet_name": "seedvr2_3b_int8_convrot.safetensors",
+        "unet_name": "seedvr2_7b_sharp_int8_convrot.safetensors",
         "weight_dtype": "default"
       },
       "_meta": {
@@ -93,23 +93,19 @@
       }
     },
     "66:48": {
-      "class_type": "VAEEncodeTiled",
+      "class_type": "VAEEncode",
       "inputs": {
-        "overlap": 128,
         "pixels": [
           "66:58",
           0
         ],
-        "temporal_overlap": 8,
-        "temporal_size": 64,
-        "tile_size": 512,
         "vae": [
           "66:51",
           0
         ]
       },
       "_meta": {
-        "title": "VAE Encode (Tiled)"
+        "title": "VAE Encode"
       }
     },
     "66:105": {
@@ -124,12 +120,13 @@
     "66:99": {
       "class_type": "SeedVR2TemporalChunk",
       "inputs": {
-        "chunking_mode": "auto",
+        "chunking_mode": "manual",
+        "chunking_mode.frames_per_chunk": "{{FRAMES_PER_CHUNK}}",
         "latent": [
           "66:48",
           0
         ],
-        "temporal_overlap": 0
+        "temporal_overlap": "{{TEMPORAL_OVERLAP}}"
       },
       "_meta": {
         "title": "Split SeedVR2 Latent"
@@ -238,29 +235,25 @@
       }
     },
     "66:55": {
-      "class_type": "VAEDecodeTiled",
+      "class_type": "VAEDecode",
       "inputs": {
-        "overlap": 128,
         "samples": [
           "66:103",
           0
         ],
-        "temporal_overlap": 8,
-        "temporal_size": 64,
-        "tile_size": 512,
         "vae": [
           "66:51",
           0
         ]
       },
       "_meta": {
-        "title": "VAE Decode (Tiled)"
+        "title": "VAE Decode"
       }
     },
     "66:59": {
       "class_type": "SeedVR2PostProcessing",
       "inputs": {
-        "color_correction_method": "none",
+        "color_correction_method": "wavelet",
         "images": [
           "66:55",
           0
@@ -304,8 +297,10 @@
       "class_type": "SaveVideo",
       "inputs": {
         "filename_prefix": "{{OUTPUT_PREFIX}}",
-        "format": "auto",
-        "format.codec": "auto",
+        "format": "mp4",
+        "format.codec": "h264",
+        "format.codec.encoding": "re-encode",
+        "format.codec.encoding.crf": 12,
         "video": [
           "66:75",
           0

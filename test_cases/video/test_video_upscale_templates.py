@@ -59,11 +59,31 @@ def test_builtin_upscale_seeded(dirs):
 
     classes = {n["class_type"] for n in tpl["graph"].values()}
     for name in ("LoadVideo", "GetVideoComponents", "SeedVR2Preprocess",
-                 "VAEEncodeTiled", "SeedVR2TemporalChunk",
+                 "VAEEncode", "SeedVR2TemporalChunk",
                  "SeedVR2Conditioning", "KSampler", "SeedVR2TemporalMerge",
-                 "VAEDecodeTiled", "SeedVR2PostProcessing", "CreateVideo",
+                 "VAEDecode", "SeedVR2PostProcessing", "CreateVideo",
                  "SaveVideo"):
         assert name in classes
+
+    # VAE 不做分块（分块会在时间/空间接缝处产生残影与发虚）
+    assert "VAEEncodeTiled" not in classes and "VAEDecodeTiled" not in classes
+    # 时间分块改为手动块长 + 块间交叉淡化，并接上工具注入的占位符
+    chunk = tpl["graph"]["66:99"]["inputs"]
+    assert chunk["chunking_mode"] == "manual"
+    assert chunk["chunking_mode.frames_per_chunk"] == "{{FRAMES_PER_CHUNK}}"
+    assert chunk["temporal_overlap"] == "{{TEMPORAL_OVERLAP}}"
+    # 校色默认 wavelet，压住块间色差闪烁并保留超分出的高频细节
+    assert tpl["graph"]["66:59"]["inputs"]["color_correction_method"] == "wavelet"
+    # 主模型为 7B Sharp INT8（画质优先）
+    assert tpl["graph"]["66:52"]["inputs"]["unet_name"] == "seedvr2_7b_sharp_int8_convrot.safetensors"
+    # 输出走 H.264 重编码 + 低 CRF，避免默认压缩吃掉超分细节
+    # CRF 是 encoding 子选项下的必填项，键名必须是完整路径 format.codec.encoding.crf
+    save = tpl["graph"]["76"]["inputs"]
+    assert save["format"] == "mp4"
+    assert save["format.codec"] == "h264"
+    assert save["format.codec.encoding"] == "re-encode"
+    assert save["format.codec.encoding.crf"] <= 14
+    assert "format.codec.crf" not in save, "CRF 键必须是 format.codec.encoding.crf，否则提交报「Required input is missing」"
 
 
 def test_builtin_upgraded_with_backup_when_changed(dirs):

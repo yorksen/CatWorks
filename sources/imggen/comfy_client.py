@@ -352,7 +352,18 @@ def _node_errors(payload) -> str:
         for node_id, detail in errors.items():
             msg = detail.get("errors") if isinstance(detail, dict) else None
             if isinstance(msg, list):
-                texts = [str((x or {}).get("message") or x) for x in msg]
+                texts = []
+                for x in msg:
+                    if not isinstance(x, dict):
+                        texts.append(str(x))
+                        continue
+                    text = str(x.get("message") or x.get("type") or "")
+                    # details 常带出具体输入名（如 format.codec.encoding.crf）；
+                    # 只有 message（如 Required input is missing）时无法定位缺的是哪个输入
+                    item = x.get("details")
+                    if item and str(item) not in text:
+                        text = f"{text}（{item}）"
+                    texts.append(text)
                 parts.append(f"节点 {node_id}：{'；'.join(texts)}")
             else:
                 parts.append(f"节点 {node_id}：{detail}")

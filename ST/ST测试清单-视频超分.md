@@ -11,7 +11,7 @@ ComfyUI 节点需具备 `SeedVR2Preprocess` / `SeedVR2Conditioning` /
 
 | 文件 | 目标目录 |
 | --- | --- |
-| `seedvr2_3b_int8_convrot.safetensors` | `ComfyUI/models/diffusion_models/` |
+| `seedvr2_7b_sharp_int8_convrot.safetensors` | `ComfyUI/models/diffusion_models/` |
 | `seedvr2_ema_vae_fp16.safetensors` | `ComfyUI/models/vae/` |
 
 每轮开始前记录设置页「视频」分类的原始配置，结束后恢复；准备一段 480P、
@@ -49,8 +49,8 @@ ComfyUI 节点需具备 `SeedVR2Preprocess` / `SeedVR2Conditioning` /
 | ST-16 | 864×480 超分到 1080P | 输出约 1944×1080，短边 1080（±2 px） | AC-13 |
 | ST-17 | 480×854 竖屏超分到 720P | 输出约 720×1280，短边为宽 | AC-12 |
 | ST-18 | 320×180 超分到 1080P | 拒绝并提示需要放大约 6 倍、超过上限 4 倍 | AC-14 |
-| ST-19 | 查看提交到 ComfyUI 的节点图 | `{{VIDEO}}` / `{{UPSCALE_FACTOR}}` / `{{SEED}}` / `{{TEMPORAL_CHUNK}}` / `{{OUTPUT_PREFIX}}` 均已替换，磁盘模板未变 | AC-15 |
-| ST-20 | 内置模板 `defaults.TEMPORAL_CHUNK=true` | 提交图走时间分块分支（16G 显存可完成 720P） | AC-16 |
+| ST-19 | 查看提交到 ComfyUI 的节点图 | `{{VIDEO}}` / `{{UPSCALE_FACTOR}}` / `{{SEED}}` / `{{TEMPORAL_CHUNK}}` / `{{FRAMES_PER_CHUNK}}` / `{{TEMPORAL_OVERLAP}}` / `{{OUTPUT_PREFIX}}` 均已替换，磁盘模板未变 | AC-15 |
+| ST-20 | 分别以 720P / 1080P 提交超分 | 提交图为 `chunking_mode=manual`：720P 每块 21 帧、1080P 每块 13 帧，`temporal_overlap=2`；16G 显存可完成 720P | AC-16 |
 
 ## 四、结果、存储与进度
 
@@ -82,3 +82,11 @@ ComfyUI 节点需具备 `SeedVR2Preprocess` / `SeedVR2Conditioning` /
 | ST-34 | 导入缺少 `LoadVideo` 或 `SaveVideo` 的模板 | 拒绝并提示缺失节点 | AC-27 |
 | ST-35 | 导入 UI 格式工作流 | 拒绝并提示导出 API 格式 | AC-27 |
 | ST-36 | 导入合法超分模板后设为当前超分模板 | 调用超分使用新模板；还原内置后恢复 | AC-27 |
+
+## 七、画质基线
+
+| 编号 | 步骤 | 预期 | 对应 AC |
+| --- | --- | --- | --- |
+| ST-37 | 用同一段 480P 运动镜头分别超分到 720P | 画面无块状接缝、无双重曝光残影；块边界无明暗跳变或画面闪缩 | AC-34 |
+| ST-38 | 检查提交图与内置模板 | 主模型为 `seedvr2_7b_sharp_int8_convrot.safetensors`；VAE 为 `VAEEncode` / `VAEDecode`（非 Tiled），`color_correction_method=wavelet`；`SaveVideo` 为 `mp4/h264/re-encode/crf=12` | AC-34 |
+| ST-39 | 分别提交一次 720P 与 1080P 超分 | 均提交成功，不出现「节点 76：Required input is missing」；`SaveVideo` 输入键为 `format` / `format.codec` / `format.codec.encoding` / `format.codec.encoding.crf` | AC-34 |

@@ -36,6 +36,14 @@ _VIDEO_MIME = {
 MAX_INPUT_BYTES = 1024 * 1024 * 1024
 _UPLOAD_READ_TIMEOUT = 600
 _TARGET_SHORT_EDGE = {"720P": 720, "1080P": 1080}
+# 时间分块方案：SeedVR2 采样显存墙约为 0.55 GiB/(Mpx·latent帧) + 8.5 GiB 固定占用，
+# 7B Sharp INT8 权重大约 8.3 GiB，16G 卡上块长比 3B 更要收着算；块长越大时间一致性越好，
+# 但显存放不下。每块帧数必须是 4n+1，temporal_overlap 为块间交叉淡化的 latent 帧数
+# （0 等于硬拼接，块边界会跳变）。
+_TEMPORAL_PLAN = {
+    "720P": {"frames_per_chunk": 21, "temporal_overlap": 2},
+    "1080P": {"frames_per_chunk": 13, "temporal_overlap": 2},
+}
 
 
 class UpscaleError(VideoGenError):
@@ -145,6 +153,28 @@ def _temporal_chunk(template):
     return bool(value)
 
 
+def _temporal_plan(template, target):
+    """返回时间分块的 (每块帧数, 块间重叠 latent 帧数)。
+
+    模板 defaults 显式给出 FRAMES_PER_CHUNK / TEMPORAL_OVERLAP 时优先使用，
+    否则按目标档位取默认方案；每块帧数会兜底成 4n+1，避免节点直接报错。
+    """
+    plan = _TEMPORAL_PLAN.get(str(target or "").strip().upper()) or _TEMPORAL_PLAN["720P"]
+    defaults = template.get("defaults") if isinstance(template, dict) else None
+    defaults = defaults if isinstance(defaults, dict) else {}
+    try:
+        frames = int(defaults.get("FRAMES_PER_CHUNK", plan["frames_per_chunk"]))
+    except (TypeError, ValueError):
+        frames = plan["frames_per_chunk"]
+    if frames < 1 or (frames - 1) % 4:
+        frames = plan["frames_per_chunk"]
+    try:
+        overlap = int(defaults.get("TEMPORAL_OVERLAP", plan["temporal_overlap"]))
+    except (TypeError, ValueError):
+        overlap = plan["temporal_overlap"]
+    return frames, max(0, overlap)
+
+
 def upscale_video(source_path, *, base_url, template, target, width, height,
                   timeout=3600, submit_timeout=60,
                   on_progress=None, sid=None) -> dict:
@@ -164,11 +194,14 @@ def upscale_video(source_path, *, base_url, template, target, width, height,
         base = _ci._base_url(base_url)
         video_name = _upload_video(base, source_path, timeout=submit_timeout)
         seed = random.randint(0, 2 ** 63 - 1)
+        frames_per_chunk, temporal_overlap = _temporal_plan(template, target)
         values = {
             "{{VIDEO}}": video_name,
             "{{UPSCALE_FACTOR}}": factor,
             "{{SEED}}": seed,
             "{{TEMPORAL_CHUNK}}": _temporal_chunk(template),
+            "{{FRAMES_PER_CHUNK}}": frames_per_chunk,
+            "{{TEMPORAL_OVERLAP}}": temporal_overlap,
             "{{OUTPUT_PREFIX}}": f"video/upscaled_{uuid.uuid4().hex[:10]}",
         }
         graph = _ci._substitute(copy.deepcopy(template["graph"]), values)
