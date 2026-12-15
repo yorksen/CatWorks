@@ -169,6 +169,14 @@ def test_node_errors_message():
     payload = {"node_errors": {"23:7": {"errors": [{"message": "seed 非法"}]}}}
     assert "节点 23:7" in cc._node_errors(payload)
     assert cc._node_errors({}) == ""
+    # details 里的具体输入名必须带出来，否则「Required input is missing」无法定位缺哪个输入
+    payload = {"node_errors": {"76": {"errors": [{
+        "type": "required_input_missing",
+        "message": "Required input is missing",
+        "details": "format.codec.encoding.crf",
+    }]}}}
+    text = cc._node_errors(payload)
+    assert "节点 76" in text and "format.codec.encoding.crf" in text
 
 
 # ---- 完整调用流程 ----
