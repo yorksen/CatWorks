@@ -72,10 +72,10 @@ def test_builtin_upscale_seeded(dirs):
     assert chunk["chunking_mode"] == "manual"
     assert chunk["chunking_mode.frames_per_chunk"] == "{{FRAMES_PER_CHUNK}}"
     assert chunk["temporal_overlap"] == "{{TEMPORAL_OVERLAP}}"
-    # 校色默认 wavelet，压住块间色差闪烁并保留超分出的高频细节
-    assert tpl["graph"]["66:59"]["inputs"]["color_correction_method"] == "wavelet"
-    # 主模型为 7B Sharp INT8（画质优先）
-    assert tpl["graph"]["66:52"]["inputs"]["unet_name"] == "seedvr2_7b_sharp_int8_convrot.safetensors"
+    # 校色用 lab：把色彩对齐原片但保留超分出的细节（wavelet 会把低频替换成插值原图，实测更软）
+    assert tpl["graph"]["66:59"]["inputs"]["color_correction_method"] == "lab"
+    # 主模型为 7B Sharp FP8：同条件下比 3B 少掉平坦区颗粒，又避开 INT8 量化路径的退化风险
+    assert tpl["graph"]["66:52"]["inputs"]["unet_name"] == "seedvr2_7b_sharp_fp8_e4m3fn.safetensors"
     # 输出走 H.264 重编码 + 低 CRF，避免默认压缩吃掉超分细节
     # CRF 是 encoding 子选项下的必填项，键名必须是完整路径 format.codec.encoding.crf
     save = tpl["graph"]["76"]["inputs"]

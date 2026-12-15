@@ -11,7 +11,7 @@ ComfyUI 节点需具备 `SeedVR2Preprocess` / `SeedVR2Conditioning` /
 
 | 文件 | 目标目录 |
 | --- | --- |
-| `seedvr2_7b_sharp_int8_convrot.safetensors` | `ComfyUI/models/diffusion_models/` |
+| `seedvr2_7b_sharp_fp8_e4m3fn.safetensors` | `ComfyUI/models/diffusion_models/` |
 | `seedvr2_ema_vae_fp16.safetensors` | `ComfyUI/models/vae/` |
 
 每轮开始前记录设置页「视频」分类的原始配置，结束后恢复；准备一段 480P、
@@ -88,5 +88,5 @@ ComfyUI 节点需具备 `SeedVR2Preprocess` / `SeedVR2Conditioning` /
 | 编号 | 步骤 | 预期 | 对应 AC |
 | --- | --- | --- | --- |
 | ST-37 | 用同一段 480P 运动镜头分别超分到 720P | 画面无块状接缝、无双重曝光残影；块边界无明暗跳变或画面闪缩 | AC-34 |
-| ST-38 | 检查提交图与内置模板 | 主模型为 `seedvr2_7b_sharp_int8_convrot.safetensors`；VAE 为 `VAEEncode` / `VAEDecode`（非 Tiled），`color_correction_method=wavelet`；`SaveVideo` 为 `mp4/h264/re-encode/crf=12` | AC-34 |
+| ST-38 | 检查提交图与内置模板 | 主模型为 `seedvr2_7b_sharp_fp8_e4m3fn.safetensors`；VAE 为 `VAEEncode` / `VAEDecode`（非 Tiled），`color_correction_method=lab`；`SaveVideo` 为 `mp4/h264/re-encode/crf=12` | AC-34 |
 | ST-39 | 分别提交一次 720P 与 1080P 超分 | 均提交成功，不出现「节点 76：Required input is missing」；`SaveVideo` 输入键为 `format` / `format.codec` / `format.codec.encoding` / `format.codec.encoding.crf` | AC-34 |
