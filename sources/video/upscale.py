@@ -36,13 +36,22 @@ _VIDEO_MIME = {
 MAX_INPUT_BYTES = 1024 * 1024 * 1024
 _UPLOAD_READ_TIMEOUT = 600
 _TARGET_SHORT_EDGE = {"720P": 720, "1080P": 1080}
-# 时间分块方案：SeedVR2 采样显存墙约为 0.55 GiB/(Mpx·latent帧) + 8.5 GiB 固定占用，
-# 7B Sharp INT8 权重大约 8.3 GiB，16G 卡上块长比 3B 更要收着算；块长越大时间一致性越好，
-# 但显存放不下。每块帧数必须是 4n+1，temporal_overlap 为块间交叉淡化的 latent 帧数
+# 时间分块方案（16G 显卡实测定档）：SeedVR2 采样显存墙约为 0.55 GiB/(Mpx·latent帧)
+# + 8.5 GiB 固定占用，7B Sharp FP8 权重大约 8.2 GiB；每块帧数必须是 4n+1
+# （SeedVR2 VAE 时间压缩 4 倍），temporal_overlap 为块间交叉淡化的 latent 帧数
 # （0 等于硬拼接，块边界会跳变）。
+# 实测（源 864×480、overlap=1）：
+#   720P 73/77/81/85/89/93/97/101/105/109 帧全部通过且单帧耗时恒定，109 帧块边界尖峰比
+#        0.699 低于 21 帧块的 1.003，故取 109；
+#   1080P 109/101/93 帧必 OOM，85 帧一次成功一次 OOM（临界不可靠），81 帧连跑两次均成功
+#        但仅余约 5% 显存，故取 73 帧留约 14% 余量。
+# 块长超过 21 帧后画质不再提升（周期伪影指标 0.17~0.21 与 21 帧块持平，真正的改善发生在
+# 13→21 帧：0.45→0.21），继续加大只减少块边界数量与重叠重算开销。
+# overlap 取 1：1 个 latent 帧约等于 4 个像素帧被 Hann 窗混合，取 2 会让块内大比例帧参与
+# 跨块淡化，运动画面叠出两个时刻的重影（480P→1080P 实测残影即此原因）。
 _TEMPORAL_PLAN = {
-    "720P": {"frames_per_chunk": 21, "temporal_overlap": 2},
-    "1080P": {"frames_per_chunk": 13, "temporal_overlap": 2},
+    "720P": {"frames_per_chunk": 109, "temporal_overlap": 1},
+    "1080P": {"frames_per_chunk": 73, "temporal_overlap": 1},
 }
 
 

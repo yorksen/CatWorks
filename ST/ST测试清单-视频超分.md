@@ -50,7 +50,7 @@ ComfyUI 节点需具备 `SeedVR2Preprocess` / `SeedVR2Conditioning` /
 | ST-17 | 480×854 竖屏超分到 720P | 输出约 720×1280，短边为宽 | AC-12 |
 | ST-18 | 320×180 超分到 1080P | 拒绝并提示需要放大约 6 倍、超过上限 4 倍 | AC-14 |
 | ST-19 | 查看提交到 ComfyUI 的节点图 | `{{VIDEO}}` / `{{UPSCALE_FACTOR}}` / `{{SEED}}` / `{{TEMPORAL_CHUNK}}` / `{{FRAMES_PER_CHUNK}}` / `{{TEMPORAL_OVERLAP}}` / `{{OUTPUT_PREFIX}}` 均已替换，磁盘模板未变 | AC-15 |
-| ST-20 | 分别以 720P / 1080P 提交超分 | 提交图为 `chunking_mode=manual`：720P 每块 21 帧、1080P 每块 13 帧，`temporal_overlap=2`；16G 显存可完成 720P | AC-16 |
+| ST-20 | 分别以 720P / 1080P 提交超分 | 提交图为 `chunking_mode=manual`：720P 每块 109 帧、1080P 每块 73 帧，`temporal_overlap=1`；16G 显存可完成 720P 与 1080P（1080P 块长 85 帧为临界值，实测会偶发 OOM，不得回调到 85 以上） | AC-16 |
 
 ## 四、结果、存储与进度
 

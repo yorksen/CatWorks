@@ -84,8 +84,8 @@ def test_runtime_substitutes_all_placeholders(patch_transport):
     assert isinstance(graph["66:54"]["inputs"]["seed"], int)
     assert graph["66:105"]["inputs"]["value"] is True
     assert graph["66:99"]["inputs"]["chunking_mode"] == "manual"
-    assert graph["66:99"]["inputs"]["chunking_mode.frames_per_chunk"] == 21
-    assert graph["66:99"]["inputs"]["temporal_overlap"] == 2
+    assert graph["66:99"]["inputs"]["chunking_mode.frames_per_chunk"] == 109
+    assert graph["66:99"]["inputs"]["temporal_overlap"] == 1
     assert graph["76"]["inputs"]["filename_prefix"].startswith("video/upscaled_")
     assert "{{" not in json.dumps(graph, ensure_ascii=False)
 
@@ -110,11 +110,22 @@ def test_runtime_temporal_chunk_follows_template(patch_transport):
 
 
 def test_runtime_temporal_plan_per_target(patch_transport):
-    """AC-16：1080P 用更短的时间块，避免高分辨率下显存放不下；块间保留交叉淡化。"""
+    """AC-16：720P 用 109 帧块、1080P 用更短的 73 帧块（16G 显存实测定档）。
+
+    1080P 109/101/93 帧必 OOM、85 帧一次成功一次 OOM（临界不可靠），故取 73 帧留余量；
+    块间只留 1 个 latent 帧淡化：overlap 单位是 latent 帧（约 4 个像素帧），取 2 会让块内
+    大比例帧参与跨块混合，运动画面出现重影。
+    """
+    patch_transport["graph"] = None
+    _run(_builtin("seedvr2_video_upscale"), target="720P")
+    assert patch_transport["graph"]["66:99"][
+        "inputs"]["chunking_mode.frames_per_chunk"] == 109
+    assert patch_transport["graph"]["66:99"]["inputs"]["temporal_overlap"] == 1
+
     _run(_builtin("seedvr2_video_upscale"), target="1080P")
     chunk = patch_transport["graph"]["66:99"]["inputs"]
-    assert chunk["chunking_mode.frames_per_chunk"] == 13
-    assert chunk["temporal_overlap"] == 2
+    assert chunk["chunking_mode.frames_per_chunk"] == 73
+    assert chunk["temporal_overlap"] == 1
 
 
 def test_runtime_temporal_plan_follows_template_defaults(patch_transport):
@@ -130,7 +141,7 @@ def test_runtime_temporal_plan_follows_template_defaults(patch_transport):
     bad["defaults"].update({"FRAMES_PER_CHUNK": 10, "TEMPORAL_OVERLAP": -3})
     _run(bad)
     chunk = patch_transport["graph"]["66:99"]["inputs"]
-    assert chunk["chunking_mode.frames_per_chunk"] == 21
+    assert chunk["chunking_mode.frames_per_chunk"] == 109
     assert chunk["temporal_overlap"] == 0
 
 
