@@ -162,21 +162,33 @@ def _temporal_chunk(template):
     return bool(value)
 
 
-def _temporal_plan(template, target):
+def _temporal_plan(template, target, frames_override=None):
     """返回时间分块的 (每块帧数, 块间重叠 latent 帧数)。
 
-    模板 defaults 显式给出 FRAMES_PER_CHUNK / TEMPORAL_OVERLAP 时优先使用，
-    否则按目标档位取默认方案；每块帧数会兜底成 4n+1，避免节点直接报错。
+    每块帧数的取值优先级：模板 defaults 显式声明的 FRAMES_PER_CHUNK（自定义模板
+    自带定档）→ 外部传入的用户设置（frames_override）→ 内置定档；任一来源不是
+    4n+1（或无法解析）就继续向下一优先级回退，最终兜底为内置定档，避免节点报错。
+    temporal_overlap 默认固定为 1，不随块长变化；模板显式声明时仍以模板为准。
     """
-    plan = _TEMPORAL_PLAN.get(str(target or "").strip().upper()) or _TEMPORAL_PLAN["720P"]
+    name = str(target or "").strip().upper()
+    plan = _TEMPORAL_PLAN.get(name) or _TEMPORAL_PLAN["720P"]
     defaults = template.get("defaults") if isinstance(template, dict) else None
     defaults = defaults if isinstance(defaults, dict) else {}
-    try:
-        frames = int(defaults.get("FRAMES_PER_CHUNK", plan["frames_per_chunk"]))
-    except (TypeError, ValueError):
-        frames = plan["frames_per_chunk"]
-    if frames < 1 or (frames - 1) % 4:
-        frames = plan["frames_per_chunk"]
+    candidates = []
+    if "FRAMES_PER_CHUNK" in defaults:
+        candidates.append(defaults.get("FRAMES_PER_CHUNK"))
+    if frames_override is not None:
+        candidates.append(frames_override)
+    candidates.append(plan["frames_per_chunk"])
+    frames = plan["frames_per_chunk"]
+    for raw in candidates:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if value >= 1 and (value - 1) % 4 == 0:
+            frames = value
+            break
     try:
         overlap = int(defaults.get("TEMPORAL_OVERLAP", plan["temporal_overlap"]))
     except (TypeError, ValueError):
@@ -185,11 +197,12 @@ def _temporal_plan(template, target):
 
 
 def upscale_video(source_path, *, base_url, template, target, width, height,
-                  timeout=3600, submit_timeout=60,
+                  timeout=3600, submit_timeout=60, frames_per_chunk=None,
                   on_progress=None, sid=None) -> dict:
     """按超分模板放大视频，返回含 video_url 与超分元数据的字典。
 
     width / height 为工具层 ffmpeg 探测到的源分辨率，避免重复探测。
+    frames_per_chunk 为用户设置的块长覆盖（模板 defaults 显式声明时以模板为准）。
     失败抛 UpscaleError（继承 VideoGenError）。
     """
     if not isinstance(template, dict) or not isinstance(template.get("graph"), dict):
@@ -203,7 +216,8 @@ def upscale_video(source_path, *, base_url, template, target, width, height,
         base = _ci._base_url(base_url)
         video_name = _upload_video(base, source_path, timeout=submit_timeout)
         seed = random.randint(0, 2 ** 63 - 1)
-        frames_per_chunk, temporal_overlap = _temporal_plan(template, target)
+        frames_per_chunk, temporal_overlap = _temporal_plan(
+            template, target, frames_per_chunk)
         values = {
             "{{VIDEO}}": video_name,
             "{{UPSCALE_FACTOR}}": factor,

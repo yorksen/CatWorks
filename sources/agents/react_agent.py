@@ -351,12 +351,12 @@ _RETRIEVAL_TOOL_NAMES = {
 }
 
 # 图像生成工具：on_tool_end 时把本次调用新增的 metadata 作为图片卡片数据下发给前端
-_IMAGE_TOOL_NAMES = {"generate_image", "edit_image"}
+_IMAGE_TOOL_NAMES = {"generate_image", "edit_image", "grade_image"}
 # 视频生成工具：三种模式拆分。_VIDEO_TOOL_NAMES 用于进度计时、metadata 下发、
 # full_input 字段、错误熔断等通用逻辑，覆盖所有视频生成工具。
 _VIDEO_TOOL_NAMES = {
     "generate_video", "generate_video_frames", "generate_video_references",
-    "edit_video", "extend_video", "upscale_video",
+    "edit_video", "extend_video", "upscale_video", "grade_video",
 }
 # 媒体操作工具：提帧返回图片卡片，合并/截取返回视频或音频卡片，均按新增 metadata 下发
 _MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos", "clip_video",
@@ -1387,11 +1387,11 @@ _WRITE_TOOL_DOMAINS = {
     "save_current_edit_file": "file", "delete_session_file": "file",
     # 图片
     "generate_image": "image", "edit_image": "image", "search_images": "image",
-    "save_image_to_assets": "image",
+    "save_image_to_assets": "image", "grade_image": "image",
     # 视频
     "generate_video": "video", "generate_video_frames": "video",
     "generate_video_references": "video", "edit_video": "video",
-    "extend_video": "video", "upscale_video": "video",
+    "extend_video": "video", "upscale_video": "video", "grade_video": "video",
     "save_video_to_assets": "video",
     # 音视频处理
     "split_audio": "media", "clip_audio": "media", "clip_video": "media",

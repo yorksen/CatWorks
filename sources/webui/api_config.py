@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from sources.core import app_config
 from sources.core import app_core
 from sources.agents import react_agent
+from sources.mediaops import color
 
 from .network import _lan_ip, _schedule_rebind
 from .version import APP_VERSION
@@ -135,6 +136,10 @@ class ConfigApiMixin:
                     "video_upscale_submit_timeout":
                         cfg.get("video_upscale_submit_timeout", 60),
                     "audio_split_seconds": cfg.get("audio_split_seconds", 0),
+                    "video_upscale_chunk_720p": cfg.get("video_upscale_chunk_720p", 109),
+                    "video_upscale_chunk_1080p": cfg.get("video_upscale_chunk_1080p", 73),
+                    "image_color_style": cfg.get("image_color_style", "natural"),
+                    "video_color_style": cfg.get("video_color_style", "natural"),
                     "oss_access_key_id": cfg.get("oss_access_key_id", ""),
                     "oss_access_key_secret": cfg.get("oss_access_key_secret", ""),
                     "oss_bucket": cfg.get("oss_bucket", ""),
@@ -171,6 +176,10 @@ class ConfigApiMixin:
                 "video_upscale_submit_timeout_choices": list(
                     app_config.VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES),
                 "audio_split_seconds_choices": list(app_config.AUDIO_SPLIT_SECONDS_CHOICES),
+                "upscale_chunk_choices": list(app_config.UPSCALE_CHUNK_CHOICES),
+                # 调色风格：id / label / description 三字段由后端统一下发，
+                # 设置页下拉框、选中提示行与生成指南共用同一份定义
+                "color_style_choices": color.style_choices(),
                 "rebuild_worker_choices": list(app_config.REBUILD_WORKER_CHOICES),
                 "agent_max_turns_choices": list(app_config.AGENT_MAX_TURNS_CHOICES),
                 "agent_compaction_timeout_choices": list(
@@ -504,6 +513,16 @@ class ConfigApiMixin:
                     app_config.DEFAULTS["video_upscale_submit_timeout"]),
                 "audio_split_seconds": _pick("audio_split_seconds",
                                              app_config.DEFAULTS["audio_split_seconds"]),
+                "video_upscale_chunk_720p": _pick(
+                    "video_upscale_chunk_720p",
+                    app_config.DEFAULTS["video_upscale_chunk_720p"]),
+                "video_upscale_chunk_1080p": _pick(
+                    "video_upscale_chunk_1080p",
+                    app_config.DEFAULTS["video_upscale_chunk_1080p"]),
+                "image_color_style": _pick(
+                    "image_color_style", app_config.DEFAULTS["image_color_style"]),
+                "video_color_style": _pick(
+                    "video_color_style", app_config.DEFAULTS["video_color_style"]),
                 "oss_access_key_id": _pick("oss_access_key_id", ""),
                 "oss_access_key_secret": _pick("oss_access_key_secret", ""),
                 "oss_bucket": _pick("oss_bucket", ""),
@@ -624,6 +643,10 @@ class ConfigApiMixin:
                 "video_comfy_template_ref2v": saved["video_comfy_template_ref2v"],
                 "video_comfy_gen_timeout": saved["video_comfy_gen_timeout"],
                 "video_comfy_submit_timeout": saved["video_comfy_submit_timeout"],
+                "video_upscale_chunk_720p": saved["video_upscale_chunk_720p"],
+                "video_upscale_chunk_1080p": saved["video_upscale_chunk_1080p"],
+                "image_color_style": saved["image_color_style"],
+                "video_color_style": saved["video_color_style"],
                 "agents_md_enabled": bool(saved["agents_md_enabled"]),
                 "memory_enabled": bool(saved["memory_enabled"]),
                 "memory_auto_enabled": bool(saved["memory_auto_enabled"]),

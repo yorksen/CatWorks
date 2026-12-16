@@ -120,6 +120,13 @@ const ABOUT_TOOL_GROUPS = [
     ],
   },
   {
+    title: '调色',
+    tools: [
+      { name: 'grade_image', desc: '按设置页选定的相机风格给图片调色，产出新文件，源文件不变。' },
+      { name: 'grade_video', desc: '按设置页选定的相机风格给整段视频调色，可选保留原音轨。' },
+    ],
+  },
+  {
     title: '音频编辑',
     tools: [
       { name: 'split_audio', desc: '按固定秒数把音频切成编号子音频。' },
@@ -535,6 +542,46 @@ const AUDIO_SPLIT_CHOICES = [0, 5, 10, 15];
 function fmtAudioSplitChoice(v) {
   return Number(v) === 0 ? '跟随模型' : (Number(v) + ' 秒');
 }
+// 超分时间分块帧数候选：必须 4n+1（21、25、…、109，共 23 项），与后端一致
+const UPSCALE_CHUNK_CHOICES = Array.from({ length: 23 }, (_, i) => 21 + i * 4);
+// 两档内置定档默认值，与后端 app_config.DEFAULTS 保持一致；下拉中该值标注「(默认)」
+const UPSCALE_CHUNK_DEFAULT_720P = 109;
+const UPSCALE_CHUNK_DEFAULT_1080P = 73;
+function fmtChunkChoice(v, def) {
+  return Number(v) + ' 帧' + (Number(v) === Number(def) ? ' (默认)' : '');
+}
+// 调色风格候选：正常由后端 color_style_choices 下发（id / label / description），
+// 此处仅作接口异常时的兜底，文案必须与后端 sources/mediaops/color.py 保持一致
+const COLOR_STYLE_CHOICES_FALLBACK = [
+  { id: 'natural', label: '自然增强', description: '中性提彩，不改变原有冷暖结构' },
+  { id: 'leica_classic', label: '徕卡经典', description: '柔和对比、黑位轻抬、中性不偏暖' },
+  { id: 'leica_chrome', label: '徕卡铬色', description: '强对比、冷暗部 + 暖高光' },
+  { id: 'leica_vivid', label: '徕卡鲜明', description: '浓郁、色彩更实、冷暗部暖高光' },
+  { id: 'hasselblad', label: '哈苏', description: '中画幅自然通透、色彩准确、对比克制' },
+  { id: 'zeiss', label: '蔡司', description: '高微反差、冷峻、偏蓝调' },
+  { id: 'fujifilm', label: '富士', description: '胶片调、青绿暗部、肤色偏粉暖' },
+  { id: 'ricoh', label: '理光', description: '高反差低饱和、纪实扫街感' },
+  { id: 'sony', label: '索尼', description: '数码感强、锐利、蓝绿偏冷' },
+  { id: 'kodak', label: '柯达', description: '暖调胶片、金黄高光' },
+  { id: 'canon', label: '佳能', description: '肤色粉暖、整体柔和' },
+  { id: 'nikon', label: '尼康', description: '冷调、锐利、肤色微黄绿' },
+];
+let _COLOR_STYLE_CHOICES = [];
+// 调色风格下拉：选项文案统一为「中文名 —— 风格定位」，窄窗口截断时靠下方提示行补全
+function fillColorStyleSelect(sel, choices, current) {
+  if (!sel) return;
+  if (Array.isArray(choices) && choices.length) _COLOR_STYLE_CHOICES = choices;
+  else if (!_COLOR_STYLE_CHOICES.length) _COLOR_STYLE_CHOICES = COLOR_STYLE_CHOICES_FALLBACK;
+  sel.innerHTML = '';
+  _COLOR_STYLE_CHOICES.forEach(item => {
+    const o = document.createElement('option');
+    o.value = item.id;
+    o.textContent = item.label + ' —— ' + item.description;
+    sel.appendChild(o);
+  });
+  sel.value = current;
+  if (sel.selectedIndex < 0 && sel.options.length) sel.selectedIndex = 0;
+}
 // 历史对话压缩最长等待时间档位（分钟）
 const COMPACTION_TIMEOUT_CHOICES = [5, 10, 15, 20, 25, 30];
 function fmtMinuteChoice(v) {
@@ -891,6 +938,12 @@ async function openSettings() {
   fillChoiceSelect(document.getElementById('cfgVideoComfyGenTimeout'), VIDEO_TIMEOUT_CHOICES, 1800, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgVideoComfySubmitTimeout'), VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES, 60, fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'), AUDIO_SPLIT_CHOICES, 0, fmtAudioSplitChoice);
+  fillChoiceSelect(document.getElementById('cfgVideoUpscaleChunk720p'), UPSCALE_CHUNK_CHOICES,
+                   UPSCALE_CHUNK_DEFAULT_720P, v => fmtChunkChoice(v, UPSCALE_CHUNK_DEFAULT_720P));
+  fillChoiceSelect(document.getElementById('cfgVideoUpscaleChunk1080p'), UPSCALE_CHUNK_CHOICES,
+                   UPSCALE_CHUNK_DEFAULT_1080P, v => fmtChunkChoice(v, UPSCALE_CHUNK_DEFAULT_1080P));
+  fillColorStyleSelect(document.getElementById('cfgImageColorStyle'), [], 'natural');
+  fillColorStyleSelect(document.getElementById('cfgVideoColorStyle'), [], 'natural');
   // 语音阅读：先置默认值，避免加载失败时残留旧输入
   document.getElementById('cfgTtsEngine').value = 'edge';
   document.getElementById('cfgTtsRate').value = '0';
@@ -977,6 +1030,18 @@ async function openSettings() {
     fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'),
                      j.audio_split_seconds_choices || AUDIO_SPLIT_CHOICES,
                      c.audio_split_seconds || 0, fmtAudioSplitChoice);
+    fillChoiceSelect(document.getElementById('cfgVideoUpscaleChunk720p'),
+                     j.upscale_chunk_choices || UPSCALE_CHUNK_CHOICES,
+                     c.video_upscale_chunk_720p || UPSCALE_CHUNK_DEFAULT_720P,
+                     v => fmtChunkChoice(v, UPSCALE_CHUNK_DEFAULT_720P));
+    fillChoiceSelect(document.getElementById('cfgVideoUpscaleChunk1080p'),
+                     j.upscale_chunk_choices || UPSCALE_CHUNK_CHOICES,
+                     c.video_upscale_chunk_1080p || UPSCALE_CHUNK_DEFAULT_1080P,
+                     v => fmtChunkChoice(v, UPSCALE_CHUNK_DEFAULT_1080P));
+    fillColorStyleSelect(document.getElementById('cfgImageColorStyle'),
+                         j.color_style_choices || [], c.image_color_style || 'natural');
+    fillColorStyleSelect(document.getElementById('cfgVideoColorStyle'),
+                         j.color_style_choices || [], c.video_color_style || 'natural');
     // 语音阅读：引擎 / 音色 / 语速 / 音量 / 专用 Key
     document.getElementById('cfgTtsEngine').value = c.tts_engine || 'edge';
     document.getElementById('cfgTtsRate').value = String(c.tts_rate != null ? c.tts_rate : 0);
@@ -1088,6 +1153,10 @@ async function openSettings() {
       video_comfy_template_upscale: 'seedvr2_video_upscale',
       video_upscale_gen_timeout: 3600,
       video_upscale_submit_timeout: 60,
+      video_upscale_chunk_720p: 109,
+      video_upscale_chunk_1080p: 73,
+      image_color_style: 'natural',
+      video_color_style: 'natural',
       audio_split_seconds: 0,
       tts_engine: 'edge',
       tts_voice: 'zh-CN-XiaoxiaoNeural',
@@ -1122,6 +1191,9 @@ async function openSettings() {
       video_comfy_gen_timeout_choices: j.video_comfy_gen_timeout_choices || VIDEO_TIMEOUT_CHOICES,
       video_comfy_submit_timeout_choices: j.video_comfy_submit_timeout_choices || VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES,
       audio_split_seconds_choices: j.audio_split_seconds_choices || AUDIO_SPLIT_CHOICES,
+      upscale_chunk_choices: j.upscale_chunk_choices || UPSCALE_CHUNK_CHOICES,
+      color_style_choices: (j.color_style_choices && j.color_style_choices.length)
+        ? j.color_style_choices : COLOR_STYLE_CHOICES_FALLBACK,
       rebuild_worker_choices: j.rebuild_worker_choices || [],
       agent_max_turns_choices: j.agent_max_turns_choices || [],
       agent_compaction_timeout_choices: j.agent_compaction_timeout_choices || COMPACTION_TIMEOUT_CHOICES,
@@ -1189,6 +1261,16 @@ async function resetToDefaultConfig() {
                    fmtImageTimeoutChoice);
   fillChoiceSelect(document.getElementById('cfgAudioSplitSeconds'),
                    d.audio_split_seconds_choices, d.audio_split_seconds, fmtAudioSplitChoice);
+  fillChoiceSelect(document.getElementById('cfgVideoUpscaleChunk720p'),
+                   d.upscale_chunk_choices, d.video_upscale_chunk_720p,
+                   v => fmtChunkChoice(v, UPSCALE_CHUNK_DEFAULT_720P));
+  fillChoiceSelect(document.getElementById('cfgVideoUpscaleChunk1080p'),
+                   d.upscale_chunk_choices, d.video_upscale_chunk_1080p,
+                   v => fmtChunkChoice(v, UPSCALE_CHUNK_DEFAULT_1080P));
+  fillColorStyleSelect(document.getElementById('cfgImageColorStyle'),
+                       d.color_style_choices, d.image_color_style);
+  fillColorStyleSelect(document.getElementById('cfgVideoColorStyle'),
+                       d.color_style_choices, d.video_color_style);
   document.getElementById('cfgTtsEngine').value = d.tts_engine;
   document.getElementById('cfgTtsRate').value = String(d.tts_rate);
   document.getElementById('cfgTtsVolume').value = String(d.tts_volume);
@@ -2202,6 +2284,10 @@ async function saveSettings(btn, closeAfter) {
     video_comfy_template_upscale: document.getElementById('cfgVideoComfyUpscale').value,
     video_upscale_gen_timeout: parseInt(document.getElementById('cfgVideoUpscaleGenTimeout').value, 10) || 3600,
     video_upscale_submit_timeout: parseInt(document.getElementById('cfgVideoUpscaleSubmitTimeout').value, 10) || 60,
+    video_upscale_chunk_720p: parseInt(document.getElementById('cfgVideoUpscaleChunk720p').value, 10) || 109,
+    video_upscale_chunk_1080p: parseInt(document.getElementById('cfgVideoUpscaleChunk1080p').value, 10) || 73,
+    image_color_style: document.getElementById('cfgImageColorStyle').value || 'natural',
+    video_color_style: document.getElementById('cfgVideoColorStyle').value || 'natural',
     audio_split_seconds: parseInt(document.getElementById('cfgAudioSplitSeconds').value, 10) || 0,
     tts_engine: ttsEngine,
     tts_voice: document.getElementById('cfgTtsVoice').value,

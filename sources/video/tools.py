@@ -49,7 +49,6 @@ AUDIO_REF_MAX_BYTES = 15 * 1024 * 1024
 MAX_UPSCALE_SECONDS = 60
 # 超分输入不接受这些协议；本地路径 / 附件名走 resolve_media_source
 _UPSCALE_REJECT_SCHEMES = ("http", "https", "oss", "data", "file", "ftp")
-_BAD_NAME_CHARS = str.maketrans({c: "_" for c in '\\/:*?"<>|'})
 
 
 def _config_or_error():
@@ -194,20 +193,6 @@ def _check_audio(url):
     if Path(path).suffix not in media_io.REF_AUDIO_SUFFIXES:
         return "错误：参考音频仅支持 wav / mp3。"
     return None
-
-
-def _clean_output_name(name):
-    """清洗产物主名：非法字符替换为 _，去空白，最长 60 字符。"""
-    text = str(name or "").strip().translate(_BAD_NAME_CHARS).strip("._ ")
-    return text[:60]
-
-
-def _apply_output_name(target, name):
-    """把用户指定的 name 应用到已解析的目标路径（保留目录与后缀）。"""
-    clean = _clean_output_name(name)
-    if not clean:
-        return target
-    return Path(target).parent / f"{clean}{Path(target).suffix or '.mp4'}"
 
 
 def _is_public_audio(text):
@@ -586,7 +571,7 @@ def _run_comfy_generate(cfg, mode, text, first, last, refs, audios, duration,
 
 @tool
 def generate_video(prompt: str, path: str = "", duration: float = 0, resolution: str = "",
-                   ratio: str = "", audio_url: str = "", name: str = "",
+                   ratio: str = "", audio_url: str = "",
                    silent: bool = False) -> str:
     """文生视频：只根据提示词生成 MP4，不接受任何图片输入。
 
@@ -595,6 +580,8 @@ def generate_video(prompt: str, path: str = "", duration: float = 0, resolution:
 
     参数：
       prompt       视频描述（镜头、动作、风格）
+      path         留空 = 输出到会话临时目录；非空按资产相对路径落盘，末段带扩展名
+                   即为完整文件名（如 "成片/主题_seg_001.mp4"）
       duration     可选，视频时长（秒），支持小数（如 6.93）；有参考音频时按精确
                    音频时长传入即可，工具会保证成片完整覆盖音频。
       silent       可选，为 true 时成片完全不带音轨（既无参考音频、也无模型生成
@@ -602,7 +589,7 @@ def generate_video(prompt: str, path: str = "", duration: float = 0, resolution:
     """
     return _run_video_generate(
         mode="text", prompt=prompt, path=path, duration=duration,
-        resolution=resolution, ratio=ratio, audio_url=audio_url, name=name,
+        resolution=resolution, ratio=ratio, audio_url=audio_url,
         first_frame="", last_frame="", references=None, silent=silent)
 
 
@@ -610,7 +597,7 @@ def generate_video(prompt: str, path: str = "", duration: float = 0, resolution:
 def generate_video_frames(prompt: str, first_frame: str = "", last_frame: str = "",
                           path: str = "", duration: float = 0, resolution: str = "",
                           ratio: str = "", audio_url: str = "",
-                          name: str = "", silent: bool = False) -> str:
+                          silent: bool = False) -> str:
     """首尾帧生视频：以一张（或两张）指定图片控制视频的开场/结束画面。
 
     参数：
@@ -618,6 +605,8 @@ def generate_video_frames(prompt: str, first_frame: str = "", last_frame: str = 
       first_frame  可选，首帧图片；资产相对路径、会话临时 key、外部拖入原名均可
       last_frame   可选，尾帧图片；首帧与尾帧至少提供一个。
                    ComfyUI 支持只首帧、只尾帧、首尾都给；DashScope 不支持只尾帧。
+      path         留空 = 输出到会话临时目录；非空按资产相对路径落盘，末段带扩展名
+                   即为完整文件名（如 "成片/主题_seg_001.mp4"）
       duration     可选，视频时长（秒），支持小数（如 6.93）；有参考音频时按精确
                    音频时长传入即可，工具会保证成片完整覆盖音频。
       silent       可选，为 true 时成片完全不带音轨；此时不得同时传 audio_url。
@@ -626,7 +615,7 @@ def generate_video_frames(prompt: str, first_frame: str = "", last_frame: str = 
     """
     return _run_video_generate(
         mode="frames", prompt=prompt, path=path, duration=duration,
-        resolution=resolution, ratio=ratio, audio_url=audio_url, name=name,
+        resolution=resolution, ratio=ratio, audio_url=audio_url,
         first_frame=first_frame, last_frame=last_frame, references=None,
         silent=silent)
 
@@ -635,7 +624,7 @@ def generate_video_frames(prompt: str, first_frame: str = "", last_frame: str = 
 def generate_video_references(prompt: str, references: list,
                               path: str = "", duration: float = 0, resolution: str = "",
                               ratio: str = "", audio_url: str = "",
-                              name: str = "", audio_urls: list = None,
+                              audio_urls: list = None,
                               first_guide_image: str = "",
                               silent: bool = False) -> str:
     """参考图生视频：提供一张或多张图片作为主体/风格参考，生成的视频整体向参考图靠拢。
@@ -645,6 +634,8 @@ def generate_video_references(prompt: str, references: list,
                    例如「角色外观参考第 1 张图、服装参考第 2 张图」。
                    若本段明确不衔接上一段（切镜/全新场景），在 prompt 中写入
                    标记 [[不衔接]]，工具会忽略 first_guide_image 并从 prompt 剔除该标记。
+      path         留空 = 输出到会话临时目录；非空按资产相对路径落盘，末段带扩展名
+                   即为完整文件名（如 "成片/主题_seg_001.mp4"）
       references   必填，参考图列表；数量上限以当前模型/模板为准；传了
                    first_guide_image 且发生退化时，衔接帧也计入该上限。
       audio_urls   可选参考音频列表（ComfyUI 最多 3 段，每段 1~15 秒、≤15MB、
@@ -666,7 +657,7 @@ def generate_video_references(prompt: str, references: list,
     """
     return _run_video_generate(
         mode="references", prompt=prompt, path=path, duration=duration,
-        resolution=resolution, ratio=ratio, audio_url=audio_url, name=name,
+        resolution=resolution, ratio=ratio, audio_url=audio_url,
         first_frame="", last_frame="", references=references,
         audio_urls=audio_urls, first_guide_image=first_guide_image,
         silent=silent)
@@ -689,7 +680,7 @@ def _strip_no_link_tag(text):
 
 
 def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
-                        audio_url, name, first_frame, last_frame, references,
+                        audio_url, first_frame, last_frame, references,
                         audio_urls=None, first_guide_image="", silent=False):
     """三个公开视频生成工具共用的内部实现。mode: text | frames | references。"""
     cfg, err = _config_or_error()
@@ -712,7 +703,6 @@ def _run_video_generate(mode, prompt, path, duration, resolution, ratio,
         target, err = _resolve_temp_target(temp_root, prompt)
         if err:
             return err
-    target = _apply_output_name(target, name)
     text, err = _check_prompt(prompt)
     if err:
         return err
@@ -1087,8 +1077,7 @@ def _upload_source_video(src):
 
 @tool
 def edit_video(prompt: str, source_video: str, reference_images: list = None,
-               path: str = "", duration: int = -1, resolution: str = "",
-               name: str = "") -> str:
+               path: str = "", duration: int = -1, resolution: str = "") -> str:
     """视频编辑：用自然语言指令修改已有视频，未被点名的部分保持不变。
 
     参数：
@@ -1099,11 +1088,11 @@ def edit_video(prompt: str, source_video: str, reference_images: list = None,
                        本地图片传会话临时 key / 资产路径 / 附件名，公网图片传 https URL。
                        提示词中源视频统一称「源视频」，参考图按顺序称「图1、图2…」，
                        例如「把源视频中的人物换成图1的角色」
-      path             留空（默认）= 输出到会话临时目录；非空按资产相对路径落盘
+      path             留空（默认）= 输出到会话临时目录；非空按资产相对路径落盘，
+                       末段带扩展名即为完整文件名（如 "成片/主题_seg_001.mp4"）
       duration         输出时长秒数；-1 / 0 表示跟随源视频；显式值限制在
                        [2, min(30, 30-源视频时长)]，超出自动降级并告知
       resolution       输出分辨率；留空表示不指定，非空按支持档位就近归一
-      name             产物文件主名
 
     画幅固定为 adaptive（保持原视频宽高比）。编辑结果默认临时，用户要求留档时用
     save_video_to_assets；不得用 generate_video* 重新生成冒充编辑。
@@ -1112,20 +1101,19 @@ def edit_video(prompt: str, source_video: str, reference_images: list = None,
     仅当满足模型限制（单段 ≤15 秒、≤100MB、≥16fps、单边 ≤4096、长宽比 ≤8:1）时才直接调用本工具。
     超限必须先分段：clip_video(source_video, start_second=k×15, duration=15,
     max_duration=15, max_size_mb=100) 逐段截取，再逐段调用本工具
-    （同一 prompt、resolution 一致、name="<主题>_seg_NNN"），最后用 sort_media 排序、
+    （同一 prompt、resolution 一致、path 传 "<目录>/<主题>_seg_NNN.mp4" 统一命名），最后用 sort_media 排序、
     merge_videos 合并；分段之间可能存在人物外观、光线、动作衔接不一致，必须在回答中如实说明。
     不得在已知超限时直接硬调本工具等报错，也不得用 generate_video* 冒充编辑结果。
     """
     return _run_video_edit(
         mode="edit", prompt=prompt, source_video=source_video,
         reference_images=reference_images, path=path, duration=duration,
-        resolution=resolution, name=name)
+        resolution=resolution)
 
 
 @tool
 def extend_video(prompt: str, source_video: str, reference_images: list = None,
-                 path: str = "", duration: int = -1, resolution: str = "",
-                 name: str = "") -> str:
+                 path: str = "", duration: int = -1, resolution: str = "") -> str:
     """视频延长：在已有视频基础上向前 / 向后 / 双向延长。
 
     参数与校验规则与 edit_video 完全一致（reference_images 规则、默认临时与落盘规则相同），
@@ -1143,18 +1131,18 @@ def extend_video(prompt: str, source_video: str, reference_images: list = None,
     仅当满足模型限制（单段 ≤15 秒、≤100MB、≥16fps、单边 ≤4096、长宽比 ≤8:1）时才直接调用本工具。
     超限必须先分段：clip_video(source_video, start_second=k×15, duration=15,
     max_duration=15, max_size_mb=100) 逐段截取，再逐段调用本工具
-    （同一 prompt、resolution 一致、name="<主题>_seg_NNN"），最后用 sort_media 排序、
+    （同一 prompt、resolution 一致、path 传 "<目录>/<主题>_seg_NNN.mp4" 统一命名），最后用 sort_media 排序、
     merge_videos 合并；分段之间可能存在人物外观、光线、动作衔接不一致，必须在回答中如实说明。
     不得在已知超限时直接硬调本工具等报错，也不得用 generate_video* 冒充延长结果。
     """
     return _run_video_edit(
         mode="extend", prompt=prompt, source_video=source_video,
         reference_images=reference_images, path=path, duration=duration,
-        resolution=resolution, name=name)
+        resolution=resolution)
 
 
 def _run_video_edit(mode, prompt, source_video, reference_images, path,
-                    duration, resolution, name):
+                    duration, resolution):
     """edit_video / extend_video 共用的内部实现。mode: edit | extend。"""
     tool_name = "edit_video" if mode == "edit" else "extend_video"
     action = "编辑" if mode == "edit" else "延长"
@@ -1182,7 +1170,6 @@ def _run_video_edit(mode, prompt, source_video, reference_images, path,
         target, err = _resolve_temp_target(temp_root, prompt)
         if err:
             return err
-    target = _apply_output_name(target, name)
     text, err = _check_prompt(prompt)
     if err:
         return err
@@ -1357,7 +1344,7 @@ def save_video_to_assets(path: str, target_path: str = "") -> str:
 
 @tool
 def upscale_video(source_video: str, resolution: str = "720P",
-                  path: str = "", name: str = "") -> str:
+                  path: str = "") -> str:
     """视频超分：把已有视频提升到 720P / 1080P（SeedVR2，ComfyUI）。
 
     只用于「已有视频提升分辨率」，不是重新生成、不是编辑、不是补帧：
@@ -1365,7 +1352,7 @@ def upscale_video(source_video: str, resolution: str = "720P",
         不支持 http(s)://、oss://、data:、file:// 等远程地址；
       - resolution 只接受 720P / 1080P，短边为目标值，保持原画幅；
       - 源短边已达到目标、或需要放大超过模板上限（默认 4 倍）时不执行；
-      - 默认输出到会话临时目录，传 path 时写入资产目录，name 可指定文件名主干；
+      - 默认输出到会话临时目录，传 path 时写入资产目录（path 末段带扩展名即完整文件名）；
       - 单次输入上限 60 秒 / 1GB，超长先用 clip_video 分段，再逐段超分、merge_videos 合并。
 
     调用的前置建议：需要先知道源视频规格时可调用 get_video_info(source_video)；
@@ -1443,7 +1430,6 @@ def upscale_video(source_video: str, resolution: str = "720P",
             temp_root, f"{src.stem}-超分")
     if err:
         return err
-    target_path = _apply_output_name(target_path, name)
 
     sid = _get_session_id()
     job = progress.begin(sid, "upscale_video", "seedvr2")
@@ -1457,6 +1443,9 @@ def upscale_video(source_video: str, resolution: str = "720P",
             target=target, width=width, height=height,
             timeout=cfg.get("upscale_gen_timeout") or 3600,
             submit_timeout=cfg.get("upscale_submit_timeout") or 60,
+            # 时间分块帧数按目标档位取用户设置（模板 defaults 显式声明时以模板为准）
+            frames_per_chunk=cfg.get(
+                "upscale_chunk_1080p" if target == "1080P" else "upscale_chunk_720p"),
             on_progress=on_progress, sid=sid)
     except (client.VideoGenError, comfy_client.ComfyError) as e:
         progress.finish(job)

@@ -199,7 +199,8 @@ def test_get_image_config_shape(config_module):
                    "comfy_base_url": "http://127.0.0.1:8188",
                    "comfy_template_t2i": "minimax_h3_image_t2i",
                    "comfy_template_i2i": "minimax_h3_image_edit",
-                   "comfy_enable_pe": False}
+                   "comfy_enable_pe": False,
+                   "color_style": "natural"}
 
 
 def test_image_timeout_defaults_and_choices(config_module):

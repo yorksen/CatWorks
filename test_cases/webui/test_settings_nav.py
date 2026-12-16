@@ -104,14 +104,15 @@ def test_knowledge_pane_contents():
 
 
 def test_media_pane_splits_image_and_video_cards():
-    """图片视频生成：图像生成模型与视频生成模型各占一张卡片，无分割线小节标题。"""
+    """图片视频生成：图像生成模型、视频生成模型与调色各占一张卡片，无分割线小节标题。"""
     pane = _pane("media")
-    assert pane.count('class="settings-card') == 2
+    assert pane.count('class="settings-card') == 3
     assert "<h2>图像生成模型</h2>" in pane
     assert "<h2>视频生成模型</h2>" in pane
+    assert "<h2>调色</h2>" in pane
     assert 'id="cfgImgModel"' in pane and 'id="cfgVideoModel"' in pane
-    # 图像卡片在视频卡片之前
-    assert pane.index("图像生成模型") < pane.index("视频生成模型")
+    # 图像卡片在视频卡片之前，调色卡片在最后
+    assert pane.index("图像生成模型") < pane.index("视频生成模型") < pane.index("<h2>调色</h2>")
     assert "form-subgroup-title" not in pane
 
 

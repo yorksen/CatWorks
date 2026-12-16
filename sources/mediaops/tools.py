@@ -11,6 +11,7 @@ sources/mediaops/ffmpeg.py 与 naming.py，避免与 Web 端右键菜单重复�
 
 from datetime import datetime
 import math
+import os
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -21,8 +22,8 @@ from sources.agents.agent_context import (
     _get_assets_root,
     _get_session_id,
 )
-from sources.core import app_core, asset_paths
-from sources.mediaops import ffmpeg, naming
+from sources.core import app_core, asset_paths, fs_atomic
+from sources.mediaops import color, ffmpeg, naming
 from sources.mediaops.resolve import (
     AUDIO_SUFFIXES,
     VIDEO_SUFFIXES,
@@ -245,7 +246,7 @@ def split_audio(source: str, segment_seconds: int = 0, path: str = "") -> str:
         lines.append(f"  {i}. {rel}｜{round(start, 2)}s–{round(end, 2)}s")
         start = end
     lines.append("下一步：逐段把上列切片作为 generate_video 的 audio_url，"
-                 "并按 seg 编号为每段传 name=\"<主题>_seg_NNN\"。")
+                 "并按 seg 编号用 path=\"视频片段/<主题>_seg_NNN.mp4\" 指定输出文件名。")
     return "\n".join(lines)
 
 
@@ -1212,7 +1213,298 @@ def merge_videos(sources: list[str], path: str = "") -> str:
     return "\n".join(lines)
 
 
+# ===== 调色（图片 / 视频共用相机风格预设，见 color.py）=====
+
+# 调色源支持的图片后缀；输出只支持 png / jpg / webp（.bmp 源统一输出 png）
+IMAGE_GRADE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+IMAGE_OUTPUT_SUFFIXES = (".png", ".jpg", ".webp")
+_IMAGE_FAMILIES = {".jpeg": ".jpg", ".bmp": ".png"}
+# 调色源支持的视频后缀；webm 容器不接受 H.264，输出统一归一为 mp4 / mov / mkv
+VIDEO_GRADE_SUFFIXES = (".mp4", ".mov", ".mkv", ".webm")
+VIDEO_OUTPUT_SUFFIXES = (".mp4", ".mov", ".mkv")
+_VIDEO_FAMILIES = {".m4v": ".mp4", ".webm": ".mp4"}
+# 视频调色输入上限：与视频超分保持一致（1GB）
+GRADE_MAX_BYTES = 1024 * 1024 * 1024
+
+
+def _same_path(a, b):
+    """判断两个路径是否指向同一文件（解析失败按不同处理）。"""
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return False
+
+
+def _grade_target(media, path, *, output_suffixes, families, fallback_suffix,
+                  default_dir, strict_suffix):
+    """解析调色产物落点，返回 (目标路径, storage, 输出后缀, 归属根, 错误文案)。
+
+    - `path` 为空 → 会话临时目录 `videos/调色-<源stem>-<时间戳>.<ext>`；
+    - `path` 非空 → 资产目录：末段带扩展名即完整文件名，否则视为目录并自动命名；
+    - strict_suffix=True（图片）时 `path` 带不支持的后缀直接报错，
+      否则（视频）静默归一为容器支持的格式。
+    """
+    raw = (path or "").strip()
+    src = media["path"]
+    src_ext = src.suffix.lower()
+    src_suffix = families.get(src_ext, src_ext)
+    if src_suffix not in output_suffixes:
+        src_suffix = fallback_suffix
+    if not raw:
+        temp_root, err = _session_root_or_error()
+        if err:
+            return None, None, None, None, err
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = Path(temp_root) / "videos" / f"调色-{src.stem}-{stamp}{src_suffix}"
+        return _unique_path(target), "temp", src_suffix, Path(temp_root), None
+    asset_root, err = _asset_root_or_error()
+    if err:
+        return None, None, None, None, err
+    raw_ext = Path(raw).suffix.lower()
+    given = families.get(raw_ext, raw_ext)
+    if strict_suffix and given and given not in output_suffixes:
+        allowed = " / ".join(s.lstrip(".") for s in output_suffixes)
+        return None, None, None, None, (
+            f"错误：调色输出仅支持 {allowed} 格式（收到 {raw_ext}）。")
+    suffix = given if given in output_suffixes else src_suffix
+    # 末段无扩展名一律视为目录（如 path="调色"），由 resolve_output_target 自动命名
+    dir_path = raw if raw.endswith("/") or raw_ext else raw + "/"
+    target, err = asset_paths.resolve_output_target(
+        asset_root, dir_path, default_dir=default_dir,
+        default_prefix=f"调色-{src.stem}", default_stem=f"调色-{src.stem}",
+        suffix=suffix, allowed_suffixes=output_suffixes, families=families)
+    if err:
+        return None, None, None, None, err
+    if _same_path(target, src):
+        return None, None, None, None, (
+            "错误：调色输出路径与源文件相同，调色产物必须保存为新文件。")
+    return _unique_path(target), "asset", suffix, Path(asset_root), None
+
+
+def _grade_error(exc, label):
+    """调色失败的统一中文提示：磁盘写满单独识别，源文件始终保持完好。"""
+    if fs_atomic.is_disk_full(exc):
+        return (f"错误：磁盘空间不足（disk_full），{label}产物未写入，"
+                "源文件未受影响；请清理空间后重试。")
+    if isinstance(exc, ffmpeg.FFmpegError):
+        return f"错误：{label}失败：{exc}"
+    return f"错误：{label}失败：{type(exc).__name__}: {exc}"
+
+
+@tool
+def grade_image(source: str, path: str = "", quality: int = 95,
+                keep_alpha: bool = True) -> str:
+    """给图片按「设置页选定的相机风格」调色，产出新文件（不改动源文件）。
+
+    风格由「设置 → 图片视频生成 → 调色 → 图片调色风格」决定，
+    本工具不接受风格参数；用户要求换风格时，请让用户先在设置页改风格再重跑。
+
+    参数：
+      source      图片引用：会话临时文件或资产相对路径
+                  （png / jpg / jpeg / webp / bmp）
+      path        可选。留空 = 产物写入会话临时目录 videos/
+                  调色-<源stem>-<时间戳>.<ext>（随会话清理）；
+                  传资产相对路径 = 写入资产目录：末段带扩展名即完整文件名
+                  （仅 png / jpg / webp），否则视为目录并自动命名
+      quality     JPG / WEBP 质量 1~100（默认 95）；PNG 输出为无损、忽略该值
+      keep_alpha  是否保留透明通道（默认 true，仅 PNG / WEBP 有意义）
+
+    输出格式由目标文件名决定：不带扩展名时沿用源格式（.jpeg → .jpg、.bmp → .png）。
+    源文件不会被覆盖：目标与源相同会直接报错，同名已存在时自动避让。
+    """
+    media, err = resolve_media_source(source, IMAGE_GRADE_SUFFIXES, "图片")
+    if err:
+        return err
+    try:
+        quality_val = int(quality)
+    except (TypeError, ValueError):
+        return "错误：quality 必须是 1~100 的整数。"
+    if not 1 <= quality_val <= 100:
+        return f"错误：quality 需在 1~100 之间，收到 {quality}。"
+
+    # 延迟导入，避免 mediaops 与 imggen 在模块加载阶段互相牵扯
+    from sources.imggen.image_io import probe_image_info
+
+    src_info, info_err = probe_image_info(media["path"])
+    if info_err:
+        return f"错误：{info_err}"
+
+    target, storage, suffix, root, err = _grade_target(
+        media, path, output_suffixes=IMAGE_OUTPUT_SUFFIXES,
+        families=_IMAGE_FAMILIES, fallback_suffix=".png", default_dir="images",
+        strict_suffix=True)
+    if err:
+        return err
+
+    style = color.resolve_style(app_core.get_image_config().get("color_style"))
+    part = target.with_name(target.name + ".part")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        ffmpeg.grade_image(media["path"], part, color.filter_chain(style), suffix,
+                           quality=quality_val, keep_alpha=bool(keep_alpha))
+        out_info, out_err = probe_image_info(part)
+        if out_err:
+            raise ValueError(out_err)
+        if (out_info.get("width"), out_info.get("height")) != (
+                src_info.get("width"), src_info.get("height")):
+            raise ValueError("调色产物尺寸与源不一致")
+        os.replace(part, target)
+    except Exception as e:
+        _unlink_quietly(part)
+        return _grade_error(e, "图片调色")
+
+    try:
+        size_bytes = target.stat().st_size
+    except OSError:
+        size_bytes = 0
+    rel = asset_paths.rel_posix(root, target)
+    if storage == "asset":
+        _flag_file_ops({"tool": "grade_image", "path": rel})
+    _append_metadata({"tool": "grade_image", "images": [{
+        "path": rel,
+        "storage": storage,
+        "prompt": f"调色（{style['label']}）",
+        "size_bytes": size_bytes,
+    }]})
+
+    where = "已保存到资产" if storage == "asset" else "临时"
+    lines = [
+        f"已完成图片调色（{where}）：{rel}",
+        f"  源：{source}",
+        f"  风格：{style['label']}（{style['id']}）—— {style['description']}",
+        (f"  输出：{out_info.get('width')}x{out_info.get('height')}"
+         f"，{size_bytes} 字节，格式 {suffix.lstrip('.').upper()}"),
+    ]
+    if storage != "asset":
+        lines.append("提示：这是本次会话的临时结果，随会话清理；"
+                     "如需长期保存，请要求保存到资产目录。")
+    return "\n".join(lines)
+
+
+@tool
+def grade_video(source: str, path: str = "", crf: int = 12,
+                keep_audio: bool = True) -> str:
+    """给整段视频按「设置页选定的相机风格」调色，产出新文件（不改动源文件）。
+
+    风格由「设置 → 图片视频生成 → 调色 → 视频调色风格」决定，
+    本工具不接受风格参数；用户要求换风格时，请让用户先在设置页改风格再重跑。
+
+    参数：
+      source      视频引用：会话临时视频 key（videos/…）、资产相对路径或聊天附件名
+                  （mp4 / mov / mkv / webm）
+      path        可选。留空 = 产物写入会话临时目录 videos/
+                  调色-<源stem>-<时间戳>.mp4（随会话清理）；
+                  传资产相对路径 = 写入资产目录：末段带扩展名即完整文件名，
+                  否则视为目录并自动命名
+      crf         输出画质 12~23（默认 12，与原超分产物一致；越小越清晰、体积越大）
+      keep_audio  是否保留音轨（默认 true，音轨原样 -c:a copy 透传）
+
+    调色为整段处理，不做分段；源文件不会被覆盖（目标与源相同直接报错，
+    同名已存在自动避让）。单次输入上限 1GB，超长可先用 clip_video 分段。
+    """
+    media, err = resolve_media_source(source, VIDEO_GRADE_SUFFIXES, "视频")
+    if err:
+        return err
+    src = media["path"]
+    try:
+        size_bytes = src.stat().st_size
+    except OSError:
+        return "错误：无法读取源视频文件。"
+    if size_bytes > GRADE_MAX_BYTES:
+        return "错误：源视频超过 1GB，请先用 clip_video 分段后再调色。"
+    try:
+        crf_val = int(crf)
+    except (TypeError, ValueError):
+        return "错误：crf 必须是 12~23 的整数。"
+    if not 12 <= crf_val <= 23:
+        return f"错误：crf 需在 12~23 之间，收到 {crf}。"
+
+    try:
+        info = ffmpeg.probe_video_info(src)
+    except ffmpeg.FFmpegError as e:
+        return f"错误：无法读取源视频信息：{e}"
+    duration = float(info.get("duration") or 0)
+    if duration <= 0:
+        return "错误：无法读取视频时长。"
+    total_frames = int(info.get("total_frames_estimated") or 0)
+
+    target, storage, suffix, root, err = _grade_target(
+        media, path, output_suffixes=VIDEO_OUTPUT_SUFFIXES,
+        families=_VIDEO_FAMILIES, fallback_suffix=".mp4", default_dir="videos",
+        strict_suffix=False)
+    if err:
+        return err
+
+    keep_audio = bool(keep_audio)
+    style = color.resolve_style(app_core.get_video_config().get("color_style"))
+    # 延迟导入，避免 mediaops 与 video 包在模块加载阶段形成循环依赖
+    from sources.video import progress as video_progress
+
+    job = video_progress.begin(_get_session_id(), "grade_video",
+                               f"ffmpeg:{style['id']}")
+    video_progress.update(job, stage="encoding", percent=0)
+    part = target.with_name(target.name + ".part")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        ffmpeg.grade_video(
+            src, part, color.filter_chain(style), suffix,
+            crf=crf_val, keep_audio=keep_audio, total_frames=total_frames,
+            on_percent=lambda pct: video_progress.update(
+                job, percent=round(float(pct), 1)))
+        out_info = ffmpeg.probe_video_info(part)
+        out_duration = float(out_info.get("duration") or 0)
+        if abs(out_duration - duration) > 0.2:
+            raise ValueError(
+                f"调色产物时长 {out_duration:.2f} 秒与源 {duration:.2f} 秒不一致")
+        if keep_audio and info.get("audio_streams"):
+            _, src_audio = ffmpeg.probe_stream_signature(src)
+            _, out_audio = ffmpeg.probe_stream_signature(part)
+            if src_audio is None or out_audio != src_audio:
+                raise ValueError("调色产物音轨与源不一致（应为 -c:a copy 原样透传）")
+        os.replace(part, target)
+    except Exception as e:
+        _unlink_quietly(part)
+        video_progress.finish(job)
+        return _grade_error(e, "视频调色")
+    video_progress.finish(job)
+
+    try:
+        size_bytes = target.stat().st_size
+    except OSError:
+        size_bytes = 0
+    rel = asset_paths.rel_posix(root, target)
+    if storage == "asset":
+        _flag_file_ops({"tool": "grade_video", "path": rel})
+    width = out_info.get("width") or info.get("width")
+    height = out_info.get("height") or info.get("height")
+    fps = out_info.get("fps") or info.get("fps")
+    _append_metadata({"tool": "grade_video", "videos": [{
+        "path": rel,
+        "storage": storage,
+        "prompt": f"调色（{style['label']}）",
+        "width": width,
+        "height": height,
+        "duration": round(out_duration, 2),
+        "fps": fps,
+        "size_bytes": size_bytes,
+        "color_style": style["id"],
+    }]})
+
+    where = "已保存到资产" if storage == "asset" else "临时"
+    lines = [
+        f"已完成视频调色（{where}）：{rel}",
+        f"  源：{source}",
+        f"  风格：{style['label']}（{style['id']}）—— {style['description']}",
+        (f"  输出：{width}x{height}，时长 {round(out_duration, 2)} 秒，"
+         f"大小 {size_bytes} 字节，音轨{'保留' if keep_audio else '已去除'}"),
+    ]
+    if storage != "asset":
+        lines.append("提示：这是本次会话的临时结果，随会话清理；"
+                     "如需长期保存，请要求保存到资产目录。")
+    return "\n".join(lines)
+
+
 MEDIA_TOOLS = [split_audio, clip_audio, clip_video, extract_video_audio,
                remove_video_audio, replace_video_audio,
                extract_video_frames, get_video_info, get_audio_info,
-               sort_media, merge_videos]
+               sort_media, merge_videos, grade_image, grade_video]

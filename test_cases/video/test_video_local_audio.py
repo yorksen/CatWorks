@@ -194,23 +194,27 @@ def test_local_audio_duration_defaults_to_clip_length(env, monkeypatch):
     assert durations == [15]
 
 
-def test_name_overrides_temp_filename(env, monkeypatch):
+def test_name_param_removed_keeps_auto_name(env, monkeypatch):
+    """AC-25（改）：不再提供 name 参数，临时产物沿用自动命名。"""
     tools, ctx, _, session_files = env
     _install_gen(monkeypatch, tools)
+    assert "name" not in tools.generate_video.args
     out = tools.generate_video.invoke({"prompt": "猫", "name": "主题_seg_001"})
     assert not out.startswith("错误")
-    assert (session_files / "s1" / "videos" / "主题_seg_001.mp4").is_file()
-    meta = ctx._metadata_list()[0]
-    assert meta["videos"][0]["path"] == "videos/主题_seg_001.mp4"
-
-
-def test_name_sanitizes_illegal_chars(env, monkeypatch):
-    tools, _, _, session_files = env
-    _install_gen(monkeypatch, tools)
-    out = tools.generate_video.invoke({"prompt": "猫", "name": 'a/b:c*?"<>|d'})
-    assert not out.startswith("错误")
     files = list((session_files / "s1" / "videos").glob("*.mp4"))
-    assert files and all(x.name.startswith("a_b_c") for x in files)
+    assert files and files[0].name.startswith("猫-")
+    assert ctx._metadata_list()[0]["videos"][0]["path"].startswith("videos/猫-")
+
+
+def test_path_extension_decides_asset_filename(env, monkeypatch):
+    """AC-25（改）：资产模式下 path 末段带扩展名即按该文件名落盘。"""
+    tools, ctx, assets, _ = env
+    _install_gen(monkeypatch, tools)
+    out = tools.generate_video.invoke({
+        "prompt": "猫", "path": "视频片段/主题_seg_001.mp4"})
+    assert not out.startswith("错误")
+    assert (assets / "视频片段" / "主题_seg_001.mp4").is_file()
+    assert ctx._file_ops_list()[0]["path"] == "视频片段/主题_seg_001.mp4"
 
 
 def test_silent_strips_audio_after_download(env, monkeypatch):

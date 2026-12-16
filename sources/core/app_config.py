@@ -38,6 +38,7 @@ import threading
 from pathlib import Path
 
 from sources.core.paths import BASE
+from sources.mediaops.color import STYLE_IDS
 CONFIG_FILE = BASE / "Workspace" / "config.json"
 
 # 内置默认值
@@ -127,6 +128,14 @@ DEFAULTS = {
     "video_comfy_template_upscale": "seedvr2_video_upscale",
     "video_upscale_gen_timeout": 3600,
     "video_upscale_submit_timeout": 60,
+    # 超分时间分块帧数：必须是 4n+1（SeedVR2 的 VAE 时间压缩为 4 倍）；
+    # 默认值来自 16G 显卡实测定档，块长越大显存占用越高、块边界越少
+    "video_upscale_chunk_720p": 109,
+    "video_upscale_chunk_1080p": 73,
+    # 图片 / 视频调色默认风格：grade_image / grade_video 始终使用该值，
+    # 工具调用时不可临时指定；取值来自 sources/mediaops/color.py 的预设 ID，非法值回退 natural
+    "image_color_style": "natural",
+    "video_color_style": "natural",
     # 参考音频切分长度（秒）：0 = 跟随当前视频模型画像的音频上限；
     # 5/10/15 = 用户手动指定（超过画像上限时工具直接报错，不静默提交）
     "audio_split_seconds": 0,
@@ -202,6 +211,9 @@ VIDEO_COMFY_SUBMIT_TIMEOUT_CHOICES = (30, 60, 120, 300)
 
 # 参考音频切分长度（秒）：0 表示跟随当前视频模型画像的音频上限，其余为手动档位
 AUDIO_SPLIT_SECONDS_CHOICES = (0, 5, 10, 15)
+
+# 超分时间分块帧数：必须是 4n+1（21、25、…、109，共 23 项），与设置页下拉一致
+UPSCALE_CHUNK_CHOICES = tuple(range(21, 110, 4))
 
 # 最大对话轮数：固定档位 25、30、…、100（步进 5），与设置页下拉一致
 AGENT_MAX_TURNS_CHOICES = tuple(range(25, 101, 5))
@@ -464,6 +476,17 @@ def _coerce(values: dict) -> dict:
         )
     except (TypeError, ValueError):
         out["audio_split_seconds"] = DEFAULTS["audio_split_seconds"]
+    # 图片 / 视频调色默认风格：白名单校验，非法值静默回退 natural（不抛错）
+    for key in ("image_color_style", "video_color_style"):
+        style = str(values.get(key, "") or "").strip()
+        out[key] = style if style in STYLE_IDS else DEFAULTS[key]
+    # 超分时间分块帧数：仅接受 4n+1 预设档，越界 / 非数字 / 非 4n+1 一律回退内置定档
+    for key in ("video_upscale_chunk_720p", "video_upscale_chunk_1080p"):
+        try:
+            frames = int(float(values.get(key, DEFAULTS[key])))
+            out[key] = frames if frames in UPSCALE_CHUNK_CHOICES else DEFAULTS[key]
+        except (TypeError, ValueError):
+            out[key] = DEFAULTS[key]
     # 语音阅读：引擎白名单、语速/音量限幅、音色按当前引擎清单回落
     from sources.tts.voices import TTS_ENGINES, default_voice, voice_ids
 

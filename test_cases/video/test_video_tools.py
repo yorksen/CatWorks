@@ -136,7 +136,7 @@ def test_frames_tool_rejects_references(env, monkeypatch):
     # 所以用内部函数绕过签名层，测运行时互斥校验仍然生效。
     out = _run_video_generate(
         "frames", prompt="一只猫", path="", duration=0, resolution="", ratio="",
-        audio_url="", name="", first_frame="a.png", last_frame="", references=["b.png"])
+        audio_url="", first_frame="a.png", last_frame="", references=["b.png"])
     assert out.startswith("错误") and "不接受 references" in out
 
 
@@ -145,7 +145,7 @@ def test_references_tool_rejects_frames(env, monkeypatch):
     from sources.video.tools import _run_video_generate
     out = _run_video_generate(
         "references", prompt="一只猫", path="", duration=0, resolution="", ratio="",
-        audio_url="", name="", first_frame="a.png", last_frame="", references=["b.png"])
+        audio_url="", first_frame="a.png", last_frame="", references=["b.png"])
     assert out.startswith("错误") and "不接受 first_frame" in out
 
 

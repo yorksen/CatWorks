@@ -178,8 +178,8 @@ def test_drawing_prompt_kept_when_kb_disabled():
     assert "## 绘画与改图（必须真实调用图像工具，最高优先级）" in text
 
 
-def test_self_intro_lists_drawing_video_and_audio_edit_capabilities():
-    """自我介绍覆盖绘画、视频生成与本地音轨后处理，禁用知识库时同样保留。"""
+def test_self_intro_lists_drawing_video_audio_edit_and_grading():
+    """自我介绍覆盖绘画、视频生成、本地音轨后处理与图片/视频调色，禁用知识库时同样保留。"""
     p = prompts.SYSTEM_PROMPT_BASE
     assert "画图表" in p and "Mermaid" in p
     assert "绘画：AI 文生图与改图" in p
@@ -189,10 +189,14 @@ def test_self_intro_lists_drawing_video_and_audio_edit_capabilities():
     assert "从视频提取音轨" in p
     assert "消除视频声音" in p
     assert "用指定音频替换视频音轨" in p
+    assert "调色：给图片或视频套用镜头风格" in p
+    assert "徕卡经典" in p and "哈苏" in p and "索尼" in p
+    assert "源文件不会被改动" in p
     assert "不是 Mermaid 图表" in p
 
     derived = prompts.build_none_system_prompt()
-    for text in ("从视频提取音轨", "消除视频声音", "用指定音频替换视频音轨"):
+    for text in ("从视频提取音轨", "消除视频声音", "用指定音频替换视频音轨",
+                 "调色：给图片或视频套用镜头风格", "超分到 720P / 1080P"):
         assert text in derived
 
 
