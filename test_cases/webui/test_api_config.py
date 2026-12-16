@@ -574,3 +574,54 @@ def test_memory_timing_fields_roundtrip(cfg_mocks):
     h2._route_post_config("/api/config", json.dumps({"chunk_size": 1000}).encode("utf-8"))
     assert cfg_mocks["saved"][-1]["memory_idle_delay"] == 50
     assert cfg_mocks["saved"][-1]["memory_min_interval"] == 300
+
+
+# ---- 调色与超分分块配置（specs/planning 两份 Spec）----
+
+def test_get_config_exposes_color_style_and_chunk(cfg_mocks):
+    """GET 回传调色风格与超分块长，并下发共用 choices。"""
+    from sources.core import app_config
+    from sources.mediaops import color
+
+    h = Handler("/api/config")
+    assert h._route_get_config("/api/config") is True
+    obj = h.responses[-1][0]
+    cfg = obj["config"]
+    assert cfg["image_color_style"] == "natural"
+    assert cfg["video_color_style"] == "natural"
+    assert cfg["video_upscale_chunk_720p"] == 109
+    assert cfg["video_upscale_chunk_1080p"] == 73
+    assert obj["upscale_chunk_choices"] == list(app_config.UPSCALE_CHUNK_CHOICES)
+    assert [c["id"] for c in obj["color_style_choices"]] == list(color.STYLE_IDS)
+
+
+def test_post_config_saves_color_style_and_chunk(cfg_mocks):
+    h = Handler()
+    body = json.dumps({
+        "image_color_style": "leica_vivid",
+        "video_color_style": "fujifilm",
+        "video_upscale_chunk_720p": 41,
+        "video_upscale_chunk_1080p": 25,
+    }).encode("utf-8")
+    assert h._route_post_config("/api/config", body) is True
+    saved = cfg_mocks["saved"][-1]
+    assert saved["image_color_style"] == "leica_vivid"
+    assert saved["video_color_style"] == "fujifilm"
+    assert saved["video_upscale_chunk_720p"] == 41
+    assert saved["video_upscale_chunk_1080p"] == 25
+    resp = h.responses[-1][0]["config"]
+    assert resp["image_color_style"] == "leica_vivid"
+    assert resp["video_upscale_chunk_1080p"] == 25
+
+
+def test_post_config_missing_color_keys_keep_defaults(cfg_mocks):
+    """只提交其它字段时不覆盖调色与块长配置。"""
+    from sources.core import app_config
+
+    h = Handler()
+    h._route_post_config("/api/config", json.dumps({"chunk_size": 1000}).encode("utf-8"))
+    saved = cfg_mocks["saved"][-1]
+    assert saved["image_color_style"] == app_config.DEFAULTS["image_color_style"]
+    assert saved["video_color_style"] == app_config.DEFAULTS["video_color_style"]
+    assert saved["video_upscale_chunk_720p"] == app_config.DEFAULTS["video_upscale_chunk_720p"]
+    assert saved["video_upscale_chunk_1080p"] == app_config.DEFAULTS["video_upscale_chunk_1080p"]

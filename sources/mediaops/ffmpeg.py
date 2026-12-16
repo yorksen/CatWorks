@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
@@ -661,3 +662,146 @@ def merge_videos(paths, out_path):
             detail = _last_error_line(out2) if code2 != 0 else _last_error_line(copy_out)
             raise FFmpegError(f"视频合并失败：{detail}")
         return True
+
+
+# ---------------------------------------------------------------------------
+# 调色：图片 / 视频共用 color.py 生成的滤镜链
+# ---------------------------------------------------------------------------
+
+# 视频调色输出容器：H.264 只能装进 mp4 / mov / mkv（webm 容器不接受 H.264）
+_GRADE_VIDEO_MUXERS = {".mp4": "mp4", ".mov": "mov", ".mkv": "matroska"}
+
+
+def _run_with_progress(args, total_frames=0, on_percent=None, timeout=1800):
+    """执行 ffmpeg 并按已处理帧数回报百分比。
+
+    与 _run 的差异：额外加 -progress pipe:1，把进度行从 stdout 读出来换算百分比，
+    其余（进程登记、取消、超时、错误归一）与 _run 完全一致，保证用户终止任务时
+    仍能按会话精确终止该 ffmpeg。on_percent 只在 0~99 区间回报，100 由调用方在
+    校验产物通过后自行上报，避免「进度 100% 但产物无效」。
+    """
+    cmd = [ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error",
+           "-progress", "pipe:1", "-nostats"] + list(args)
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            **(_subprocess_kwargs()))
+    except FileNotFoundError as e:
+        raise FFmpegError(f"无法启动 ffmpeg：{e}")
+    key = id(proc)
+    with _PROCS_LOCK:
+        _PROCS[key] = {"proc": proc, "owner": _current_owner()}
+    err_lines = []
+
+    def _drain_stderr():
+        try:
+            err_lines.extend((proc.stderr.read() or b"").decode(
+                "utf-8", errors="replace").splitlines())
+        except Exception:
+            pass
+
+    stderr_reader = threading.Thread(target=_drain_stderr, daemon=True)
+    stderr_reader.start()
+    cancelled = False
+    timed_out = False
+    deadline = time.monotonic() + max(1, timeout)
+    last_pct = -1.0
+    try:
+        try:
+            for raw in proc.stdout:
+                line = raw.decode("utf-8", errors="replace").strip()
+                if line.startswith("frame=") and total_frames > 0 and on_percent:
+                    try:
+                        frames = int(line.split("=", 1)[1])
+                    except ValueError:
+                        frames = None
+                    if frames is not None:
+                        pct = max(0.0, min(99.0, frames * 100.0 / total_frames))
+                        if pct >= last_pct:
+                            last_pct = pct
+                            try:
+                                on_percent(pct)
+                            except Exception:
+                                pass
+                if time.monotonic() > deadline:
+                    timed_out = True
+                    proc.kill()
+                    break
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        finally:
+            with _PROCS_LOCK:
+                _PROCS.pop(key, None)
+                cancelled = key in _CANCELLED
+                _CANCELLED.discard(key)
+            stderr_reader.join(timeout=5)
+    finally:
+        try:
+            if proc.stdout:
+                proc.stdout.close()
+        except Exception:
+            pass
+    if timed_out:
+        raise FFmpegError("ffmpeg 处理超时。")
+    if cancelled:
+        raise FFmpegError("ffmpeg 执行已被用户停止。")
+    return proc.returncode, "\n".join(err_lines)
+
+
+def _image_encode_args(suffix, quality, keep_alpha):
+    """图片调色输出的编码参数：按扩展名选编码器，quality 仅对 JPG / WEBP 生效。"""
+    if suffix == ".jpg":
+        # mjpeg 的 qscale 2~31（值越小画质越高），quality 1~100 线性映射过去
+        qscale = max(2, min(31, int(round(31 - float(quality) * 0.29))))
+        return ["-c:v", "mjpeg", "-q:v", str(qscale), "-pix_fmt", "yuvj420p"]
+    if suffix == ".webp":
+        return ["-c:v", "libwebp", "-quality", str(int(quality)),
+                "-pix_fmt", "bgra" if keep_alpha else "yuv420p"]
+    # PNG：无损，quality 忽略
+    return ["-c:v", "png", "-pred", "mixed",
+            "-pix_fmt", "rgba" if keep_alpha else "rgb24"]
+
+
+def grade_image(src, out_path, filters, suffix, quality=95, keep_alpha=True,
+                timeout=300):
+    """对单张图片调色并写出新文件（原子替换由调用方负责）。
+
+    滤镜链统一在 RGBA / RGB 空间执行，与视频同预设观感一致，输出尺寸与源一致。
+    """
+    pix = "rgba" if keep_alpha else "rgb24"
+    vf = f"format={pix},{filters},format={pix}"
+    args = (["-y", "-i", str(src), "-frames:v", "1", "-vf", vf]
+            + _image_encode_args(suffix, quality, keep_alpha)
+            + ["-f", "image2", str(out_path)])
+    code, out = _run(args, timeout=timeout)
+    if code != 0 or not Path(out_path).is_file():
+        raise FFmpegError(f"图片调色失败：{_last_error_line(out)}")
+
+
+def grade_video(src, out_path, filters, suffix, crf=12, keep_audio=True,
+                total_frames=0, on_percent=None, timeout=7200):
+    """对整段视频调色并写出新文件（原子替换由调用方负责）。
+
+    视频在 RGB 空间调色后再转回 yuv420p，显式写入 bt709 色彩标签；
+    keep_audio 为真时音轨 -c:a copy 原样透传，保证编码/采样率/声道与源一致。
+    """
+    muxer = _GRADE_VIDEO_MUXERS.get(suffix, "mp4")
+    args = ["-y", "-i", str(src), "-map", "0:v:0"]
+    args += ["-map", "0:a:0?", "-c:a", "copy"] if keep_audio else ["-an"]
+    args += [
+        "-vf", f"format=rgb24,{filters},format=yuv420p",
+        "-c:v", "libx264", "-preset", "medium", "-crf", str(int(crf)),
+        "-pix_fmt", "yuv420p",
+        "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-colorspace", "bt709",
+    ]
+    if muxer in ("mp4", "mov"):
+        args += ["-movflags", "+faststart"]
+    args += ["-f", muxer, str(out_path)]
+    code, out = _run_with_progress(args, total_frames=total_frames,
+                                   on_percent=on_percent, timeout=timeout)
+    if code != 0 or not Path(out_path).is_file():
+        raise FFmpegError(f"视频调色失败：{_last_error_line(out)}")

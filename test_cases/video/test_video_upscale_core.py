@@ -132,12 +132,13 @@ def _install(monkeypatch, tools, *, up_exc=None, download_exc=None):
     calls = []
 
     def fake_upscale(src, *, base_url, template, target, width, height,
-                      timeout=3600, submit_timeout=60, on_progress=None,
-                      sid=None):
+                      timeout=3600, submit_timeout=60, frames_per_chunk=None,
+                      on_progress=None, sid=None):
         calls.append({"src": str(src), "base_url": base_url,
                       "template": template.get("id"), "target": target,
                       "width": width, "height": height,
                       "timeout": timeout, "submit_timeout": submit_timeout,
+                      "frames_per_chunk": frames_per_chunk,
                       "sid": sid})
         if up_exc is not None:
             raise up_exc
@@ -304,14 +305,14 @@ def test_attachment_display_name(env, monkeypatch):
 
 
 def test_asset_output_and_name(env, monkeypatch):
-    """AC-19：传 path 写资产，name 覆盖文件名主干，登记 file_ops。"""
+    """AC-19：传 path 带扩展名即按该文件名写资产，登记 file_ops。"""
     tools, ctx, assets, session_files = env
     _seed_video(session_files)
     _install_probe(monkeypatch, tools)
     _install(monkeypatch, tools)
     out = tools.upscale_video.invoke({
         "source_video": "videos/source.mp4",
-        "path": "clips/out.mp4", "name": "成品"})
+        "path": "clips/成品.mp4"})
     assert not out.startswith("错误"), out
     assert "已完成视频超分（资产）" in out
     assert (assets / "clips" / "成品.mp4").exists()

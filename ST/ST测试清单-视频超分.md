@@ -58,7 +58,7 @@ ComfyUI 节点需具备 `SeedVR2Preprocess` / `SeedVR2Conditioning` /
 | --- | --- | --- | --- |
 | ST-21 | 完成一次 720P 超分 | 输出为可播放 MP4；时长偏差 ≤0.2 秒；帧率一致；源有音轨时保留音轨 | AC-17、AC-18 |
 | ST-22 | 不传 `path` | 结果写入会话临时 `videos/超分-…mp4`，卡片含超分标识与源视频、目标档位、宽高、时长、大小、耗时 | AC-20 |
-| ST-23 | 传 `path`（文件 / 目录）与 `name` | 写入资产目录；目录自动命名；同名追加 (1)(2) | AC-19 |
+| ST-23 | 传 `path`（目录 / 带扩展名的文件路径） | 写入资产目录；目录自动命名；带扩展名时按该文件名落盘；同名追加 (1)(2) | AC-19 |
 | ST-24 | 观察进度圆环 | 依次展示提交、排队、生成（百分比）、下载（字节占比），文案为超分语境 | AC-21 |
 | ST-25 | 关闭 WebSocket 或让其不可用 | 自动降级轮询，阶段仍更新 | AC-21 |
 
@@ -90,3 +90,13 @@ ComfyUI 节点需具备 `SeedVR2Preprocess` / `SeedVR2Conditioning` /
 | ST-37 | 用同一段 480P 运动镜头分别超分到 720P | 画面无块状接缝、无双重曝光残影；块边界无明暗跳变或画面闪缩 | AC-34 |
 | ST-38 | 检查提交图与内置模板 | 主模型为 `seedvr2_7b_sharp_fp8_e4m3fn.safetensors`；VAE 为 `VAEEncode` / `VAEDecode`（非 Tiled），`color_correction_method=lab`；`SaveVideo` 为 `mp4/h264/re-encode/crf=12` | AC-34 |
 | ST-39 | 分别提交一次 720P 与 1080P 超分 | 均提交成功，不出现「节点 76：Required input is missing」；`SaveVideo` 输入键为 `format` / `format.codec` / `format.codec.encoding` / `format.codec.encoding.crf` | AC-34 |
+
+## 八、时间分块块长配置（对应 specs/done/超分时间分块可配置.md）
+
+| 编号 | 步骤 | 预期 | 对应 AC |
+| --- | --- | --- | --- |
+| ST-40 | 打开 设置 → 图片视频生成 → 「视频设置」卡片 | 在「视频超分提交超时」下方依次出现「视频超分720P分块帧数」「视频超分1080P分块帧数」两个下拉框；候选为 21、25 … 109 共 23 项，默认 109 / 73 | AC-1、AC-2、AC-3 |
+| ST-41 | 把 720P 块长改为 41、1080P 改为 25，保存并重启应用 | 两项仍为 41 / 25；分别以 720P、1080P 提交超分，提交图 `66:99` 的 `chunking_mode.frames_per_chunk` 分别为 41 / 25，两个档位互不影响，`temporal_overlap` 仍为 1 | AC-4、AC-5、AC-9、AC-10 |
+| ST-42 | 导入 `defaults` 显式写 `FRAMES_PER_CHUNK=57` 的超分模板并设为当前模板，再提交一次 | 提交图使用 57，用户设置不覆盖模板 | AC-6 |
+| ST-43 | 手工把配置改成 22（非 4n+1）后重启并提交 | 回退内置定档（720P=109 / 1080P=73），超分正常完成、不报错 | AC-7、AC-11 |
+| ST-44 | 用一段 2 秒、总帧数远小于块长的视频做 720P 超分 | 只生成单块，输出总帧数与源一致 | AC-8 |

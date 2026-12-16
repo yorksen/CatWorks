@@ -1,0 +1,59 @@
+"""webui.assets._build_tree：资产树排序规则测试。
+
+覆盖：
+- 目录排在文件之前；
+- 文件名自然序：编号按数值比较（调色2 在 调色10 之前）；
+- 主文件排在其编号副本之前（调色.png 在 调色2.png 之前）；
+- 跳过 `.` 开头的隐藏项；
+- 递归子目录同样按自然序。
+"""
+from sources.webui.assets import _build_tree
+
+
+def _names(nodes):
+    return [n["name"] for n in nodes]
+
+
+def _mk(root, *rels):
+    for rel in rels:
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x", encoding="utf-8")
+
+
+def test_numeric_suffix_sorted_by_value(tmp_path):
+    """编号后缀按数值排序：调色2 在 调色10 之前。"""
+    _mk(tmp_path, "调色10.png", "调色2.png", "调色1.png")
+    assert _names(_build_tree(tmp_path)) == ["调色1.png", "调色2.png", "调色10.png"]
+
+
+def test_base_name_before_numbered_copies(tmp_path):
+    """无编号的主文件排在带编号的副本之前。"""
+    _mk(tmp_path, "调色2.png", "调色.png", "调色10.png")
+    assert _names(_build_tree(tmp_path)) == ["调色.png", "调色2.png", "调色10.png"]
+
+
+def test_copy_suffix_natural_order(tmp_path):
+    """「 副本」系列同样按自然序，且无编号的原副本在前。"""
+    _mk(tmp_path, "猫 副本 10.png", "猫 副本.png", "猫 副本 2.png")
+    assert _names(_build_tree(tmp_path)) == [
+        "猫 副本.png", "猫 副本 2.png", "猫 副本 10.png"]
+
+
+def test_dirs_first_then_files(tmp_path):
+    """目录整体排在文件之前，且跳过 `.` 开头的隐藏项与隐藏目录。"""
+    _mk(tmp_path, "b.png", "a.png", "sub10/c.txt", "sub2/d.txt", ".hidden.png")
+    (tmp_path / ".secret").mkdir()
+    nodes = _build_tree(tmp_path)
+    assert _names(nodes) == ["sub2", "sub10", "a.png", "b.png"]
+    assert nodes[0]["type"] == "dir"
+    assert _names(nodes[0]["children"]) == ["d.txt"]
+    assert nodes[2]["type"] == "file"
+
+
+def test_recursive_children_sorted_naturally(tmp_path):
+    """子目录内的文件同样按自然序。"""
+    _mk(tmp_path, "images/截图11.png", "images/截图2.png", "images/截图.png")
+    nodes = _build_tree(tmp_path)
+    assert _names(nodes) == ["images"]
+    assert _names(nodes[0]["children"]) == ["截图.png", "截图2.png", "截图11.png"]

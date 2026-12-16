@@ -1040,6 +1040,9 @@ const TOOL_LABELS = {
   get_video_info: '视频信息',
   get_audio_info: '音频信息',
   merge_videos: '合并视频',
+  // 调色（图片 / 视频共用相机风格预设）
+  grade_image: '图片调色',
+  grade_video: '视频调色',
   // MTV / 音乐短片
   parse_lrc: '解析歌词',
   prepare_mtv_segments: '生成 MTV 分段',

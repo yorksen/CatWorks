@@ -32,6 +32,31 @@ def editor_state_module():
     editor_state.EditorState.reset()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_session_storage(tmp_path, monkeypatch):
+    """全局隔离会话存储，杜绝用例误写真实 ``Workspace``。
+
+    会话库路径由 ``sessions._SESSIONS_FILE`` 推导，资产与日志目录是各自独立的
+    模块级常量；``assets`` / ``uploads`` 还用 ``from .sessions import ASSETS_DIR``
+    绑定了独立引用，因此必须逐个改到临时目录。缺少这层兜底时，任何漏写隔离的
+    用例都可能删改用户的真实会话库与资产目录。
+    """
+    try:
+        from sources.webui import sessions as webui_sessions
+        from sources.webui import assets as webui_assets
+        from sources.webui import uploads as webui_uploads
+    except Exception:  # 依赖缺失时不影响用例本身的收集
+        return
+    root = tmp_path / "_isolated_workspace"
+    assets = root / "Wiki" / "assets"
+    monkeypatch.setattr(webui_sessions, "_SESSIONS_FILE", root / "sessions.json")
+    monkeypatch.setattr(webui_sessions, "ASSETS_DIR", assets)
+    monkeypatch.setattr(webui_sessions, "SESSION_LOGS_DIR", root / "session_logs")
+    monkeypatch.setattr(webui_assets, "ASSETS_DIR", assets)
+    monkeypatch.setattr(webui_uploads, "ASSETS_DIR", assets)
+
+
+
 # ============================== PDF 构造工具 ==============================
 
 PAGE_WIDTH, PAGE_HEIGHT = 612, 792

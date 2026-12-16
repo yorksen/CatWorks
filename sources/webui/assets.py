@@ -10,6 +10,7 @@ from sources.core import vector_store
 from sources.kb import build_index_db
 from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
+from sources.mediaops.naming import natural_key
 
 from .sessions import ASSETS_DIR, get_session_assets_dir
 
@@ -38,11 +39,22 @@ def _safe_assets_path(root: Path, rel: str) -> Path | None:
     return target
 
 
+def _tree_sort_key(entry: Path):
+    """文件树排序键：目录在前，同类按自然序比较文件名。
+
+    文件先比主名再比扩展名，保证「调色.png」排在其编号副本「调色2.png」之前，
+    且「调色2」排在「调色10」之前。
+    """
+    if entry.is_dir():
+        return (0, natural_key(entry.name), ())
+    return (1, natural_key(entry.stem), natural_key(entry.suffix))
+
+
 def _build_tree(path: Path) -> list:
-    """递归构建文件树（目录优先、按名排序、跳过隐藏文件）。"""
+    """递归构建文件树（目录优先、按文件名自然排序、跳过隐藏文件）。"""
     result = []
     try:
-        for entry in sorted(path.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower())):
+        for entry in sorted(path.iterdir(), key=_tree_sort_key):
             if entry.name.startswith('.'):
                 continue
             if entry.is_dir():

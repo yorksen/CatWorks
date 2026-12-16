@@ -145,6 +145,8 @@ def get_image_config() -> dict:
         "comfy_template_t2i": cfg.get("image_comfy_template_t2i", ""),
         "comfy_template_i2i": cfg.get("image_comfy_template_i2i", ""),
         "comfy_enable_pe": bool(cfg.get("image_comfy_enable_pe", False)),
+        # 图片调色默认风格：grade_image 始终使用该值（工具不接受风格参数）
+        "color_style": cfg.get("image_color_style", "natural"),
     }
 
 
@@ -181,6 +183,11 @@ def get_video_config() -> dict:
         "comfy_template_upscale": cfg.get("video_comfy_template_upscale", ""),
         "upscale_gen_timeout": cfg.get("video_upscale_gen_timeout", 3600),
         "upscale_submit_timeout": cfg.get("video_upscale_submit_timeout", 60),
+        # 超分时间分块帧数（4n+1）：按目标档位分别取值，模板显式指定时以模板为准
+        "upscale_chunk_720p": cfg.get("video_upscale_chunk_720p", 109),
+        "upscale_chunk_1080p": cfg.get("video_upscale_chunk_1080p", 73),
+        # 视频调色默认风格：grade_video 始终使用该值（工具不接受风格参数）
+        "color_style": cfg.get("video_color_style", "natural"),
         # 0 表示跟随当前模型画像的音频上限；5/10/15 为手动指定
         "audio_split_seconds": cfg.get("audio_split_seconds", 0),
     }

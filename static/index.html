@@ -862,6 +862,15 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
               <label for="cfgVideoUpscaleSubmitTimeout">视频超分提交超时</label>
               <select id="cfgVideoUpscaleSubmitTimeout"></select>
             </div>
+            <div class="form-row">
+              <label for="cfgVideoUpscaleChunk720p">视频超分720P分块帧数</label>
+              <select id="cfgVideoUpscaleChunk720p"></select>
+            </div>
+            <div class="form-row">
+              <label for="cfgVideoUpscaleChunk1080p">视频超分1080P分块帧数</label>
+              <select id="cfgVideoUpscaleChunk1080p"></select>
+            </div>
+            <p class="card-sub">时间分块帧数越大，显存占用越高、块边界越少；显存不足时请调小。模板内已显式指定块长时以模板为准。</p>
             <details class="comfy-tpl-manager">
               <summary>视频工作流模板管理</summary>
               <div id="videoComfyTplList" class="comfy-tpl-list"></div>
@@ -903,6 +912,18 @@ if (/Mac/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAge
               </div>
               <input type="file" id="cfgVideoComfyConvertFile" accept=".json,application/json" hidden>
             </details>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>调色</h2>
+          <p class="card-sub">调整指定图片或视频的镜头风格</p>
+          <div class="form-row">
+            <label for="cfgImageColorStyle">图片调色风格</label>
+            <select id="cfgImageColorStyle"></select>
+          </div>
+          <div class="form-row">
+            <label for="cfgVideoColorStyle">视频调色风格</label>
+            <select id="cfgVideoColorStyle"></select>
           </div>
         </div>
       </div>

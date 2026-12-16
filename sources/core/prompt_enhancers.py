@@ -10,6 +10,8 @@ LLM 仅在真正画图时才获取对应图型的语法参考与正误示例。
   2. 在 react_agent.py 增加对应的 @tool 并在 LLM 可见的提示词中说明用法
 """
 
+from sources.mediaops import color
+
 # ---------------------------------------------------------------------------
 # Mermaid 语法知识库（与当前打包的 Mermaid 10.9.1 对齐）
 # ---------------------------------------------------------------------------
@@ -338,6 +340,9 @@ _IMAGE_OPS_GUIDE = """【图像生成工具指南】
 5) get_image_info(reference) —— 查询图片规格：格式、像素尺寸、位深、色彩模式、文件大小。
    用户问「这图多大 / 分辨率多少 / 什么格式 / 占多大体积」时用它，不要用 describe_image。
 6) image_gen_guide() —— 本指南。
+7) grade_image(source, path="", quality=95, keep_alpha=True) —— **图片调色**：
+   按设置页选定的相机风格给已有图片调色，产出新图；**不接受风格参数**，
+   只在用户明确要求调色时使用。
 
 - 先检查已有图片，避免重复生成（必须先执行）
   在调用 `generate_image`（文生图）之前，必须先检查当前会话临时目录与资产目录是否已有
@@ -418,6 +423,25 @@ _IMAGE_OPS_GUIDE = """【图像生成工具指南】
 6. 写入资产 md 时，图片引用按「相对该 md 所在目录」解析（与导入知识库的规则一致）；
    临时图片引用（含嵌套 images/ key）由系统自动复制到 md 同目录并改写，无需手工处理。
 
+- 图片调色（grade_image）
+1. 触发：用户明确说「调色 / 换个色调 / 统一成某风格 / 调成某相机那种感觉」时才调用；
+   用户没要求时不得自动调色，也不要在生成后顺手加一步调色。
+2. 分工：先有图片成品再调色；不要为了调色重新生成图片，也不得用调色替代生成。
+3. 风格：由「设置 → 图片视频生成 → 调色 → 图片调色风格」决定，
+   **工具调用时无法临时指定**。可用预设（ID（中文名）—— 风格定位）：
+{color_styles}
+4. 用户要求「换成富士 / 徕卡那种风格」时：明确告知需先在设置页把「图片调色风格」
+   改为目标风格，再重新调用本工具；不得声称工具能直接按指定风格调色。
+5. 参数：source 支持会话临时图片或资产图片（png / jpg / jpeg / webp / bmp）；
+   quality 仅影响 JPG / WEBP（默认 95；PNG 输出无损）；keep_alpha 仅对 PNG / WEBP 有意义
+   （默认 true）。
+6. 存储：path 留空 → 会话临时目录 videos/调色-<源stem>-<时间戳>；path 非空 → 资产目录，
+   末段带扩展名视为完整文件名（仅 png / jpg / webp），否则视为目录并自动命名。
+7. 安全：产出的是新文件，源图不会被修改；同名已存在时自动避让。
+8. 批量：多张图要统一风格时逐个调用，同一批风格自然一致（都取自同一份设置）。
+9. 失败：工具本身不因风格报错；观感不符合预期时提示用户在设置页换风格后重跑，
+   不要反复调用同一工具盲试。
+
 - 失败语义与禁止事项
 1. 工具返回以「错误：」开头时，表示本次没有生成任何图片；必须据实告知用户并说明原因，
    不得声称已生成、不得编造路径。
@@ -477,7 +501,8 @@ def get_image_ops_guide() -> str:
             "超过上限会直接报错。用户上传多张参考图并要求参考时，应把所有相关参考图"
             "传入 references（不超过上限），不要自行删减。"
         )
-    return _IMAGE_OPS_GUIDE.replace("{ref_limit_hint}", hint)
+    return (_IMAGE_OPS_GUIDE.replace("{ref_limit_hint}", hint)
+            .replace("{color_styles}", "\n".join(color.guide_lines())))
 
 
 # ---------------------------------------------------------------------------
@@ -491,12 +516,12 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 
 - 工具一览（按用途选，**一次只选一个**）
 1) generate_video(prompt, path="", duration=0, resolution="", ratio="",
-   audio_url="", name="", silent=False) —— **文生视频**：只靠提示词生成，**不接受任何图片输入**。
+   audio_url="", silent=False) —— **文生视频**：只靠提示词生成，**不接受任何图片输入**。
 2) generate_video_frames(prompt, first_frame, last_frame="", path="",
-   duration=0, resolution="", ratio="", audio_url="", name="", silent=False)
+   duration=0, resolution="", ratio="", audio_url="", silent=False)
    —— **首尾帧生视频**：以指定图片控制开场/结束画面，**不接受 references**。
 3) generate_video_references(prompt, references, path="", duration=0,
-   resolution="", ratio="", audio_url="", name="", silent=False)
+   resolution="", ratio="", audio_url="", silent=False)
    —— **参考图生视频**：提供 1 张或多张图片作主体/风格参考，**不接受 first_frame/last_frame**。
 4) save_video_to_assets(path, target_path="") —— 把已生成的临时视频复制到资产目录
    （用于事后「落盘 / 留档 / 放进资产」；不要重新生成，也不要改用写文件工具）。
@@ -530,12 +555,15 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
     split_audio / clip_audio 前调用可确认总时长与编码规格。
 16) video_gen_guide() —— 本指南。
 17) edit_video(prompt, source_video, reference_images=None, path="", duration=-1,
-    resolution="", name="") —— **视频编辑**：用自然语言指令修改已有视频，
+    resolution="") —— **视频编辑**：用自然语言指令修改已有视频，
     未被点名的部分保持不变；可增删改元素、换风格 / 光线、改台词。
 18) extend_video(prompt, source_video, reference_images=None, path="", duration=-1,
-    resolution="", name="") —— **视频延长**：在已有视频基础上向前 / 向后 / 双向延长。
-19) upscale_video(source_video, resolution="720P", path="", name="") —— **视频超分**：
+    resolution="") —— **视频延长**：在已有视频基础上向前 / 向后 / 双向延长。
+19) upscale_video(source_video, resolution="720P", path="") —— **视频超分**：
     把已有视频提升到 720P / 1080P（SeedVR2），只提升分辨率与细节，不改内容。
+20) grade_video(source, path="", crf=12, keep_audio=True) —— **视频调色**：
+    按设置页选定的相机风格给整段视频调色，产出新视频；**不接受风格参数**，
+    只在用户明确要求调色时使用。
 
 - 何时生成视频而不是图片
 1. 用户明确要「视频 / 片段 / 动起来 / 几秒钟的画面」→ 视频生成。
@@ -550,8 +578,10 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    时长 1~15 秒、单文件 ≤15MB；也接受会话临时音频 key 或资产相对路径
    （工具会在提交前自动上传 OSS、本轮结束立即删除对象，需先在设置页配置 OSS）。
    长音频不能整段提交，必须先 split_audio 切分后逐段引用。
-5. name：产物文件主名（不含目录与后缀）；分段成片时必须传 "<主题>_seg_NNN"，
-   编号与所参考的子音频完全同号，便于后续按编号合并。
+5. path：产物落盘位置。留空 = 只输出到会话临时目录；传资产相对路径 = 落到资产目录。
+   末段带扩展名即按该文件名落盘（分段成片时用 "视频片段/<主题>_seg_NNN.mp4"，
+   编号与所参考的子音频完全同号，便于后续按编号合并）；只传目录则在目录内自动命名。
+   三个生成工具都没有 name 参数，文件名一律由 path 表达。
 6. silent：为 true 时成片完全不带音轨（既不会直通参考音频，也不会由模型生成环境音）；
    仅在用户明确要求「静音 / 不要任何声音」时传 true，且此时禁止同时传 audio_url / audio_urls。
    用户只是说「这一段不用配音」时不要传 silent——不传音频即可，模型会按提示词原生生环境音。
@@ -620,7 +650,7 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
    clip_video(source, start_second=k×15, duration=15, max_duration=15, max_size_mb=100)
    逐段截取，起点按累计时长推进；段数与每段起止时间要在回答中告知用户。
 3. 逐段编辑：每段调用 edit_video / extend_video，prompt 使用同一条指令；
-   duration 保持默认 -1；各段 resolution 保持一致；name="<主题>_seg_NNN"，编号与裁剪顺序一致；
+   duration 保持默认 -1；各段 resolution 保持一致；path="<目录>/<主题>_seg_NNN.mp4"，编号与裁剪顺序一致；
    使用参考图时每一段都传同一组、同顺序的 reference_images，否则跨段角色 / 风格会漂移。
 4. 合并：全部子视频生成后先调用 sort_media 排序，再把排序结果传给 merge_videos；
    不得跳过 sort_media 自行推断子视频顺序，也不得声称分段结果「与直接编辑整片完全一致」。
@@ -646,6 +676,25 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 6. 超分通常比生成更耗时（5 秒 720P 约数分钟，1080P 更久），调用前告知用户耐心等待；
    默认输出到会话临时目录，用户要求留档时再传 path。
 7. 输出保持源帧率、时长与画幅，源有音轨时保留音轨；实际分辨率以工具返回为准。
+
+- 视频调色（grade_video）
+1. 触发：用户明确说「调色 / 换个色调 / 统一成某风格 / 调成某相机那种感觉」时才调用；
+   用户没要求时不得自动调色，超分与生成流程都不会自动调色。
+2. 分工：先有视频成品再调色；不要为了调色重新生成，也不得用调色替代编辑或超分。
+3. 风格：由「设置 → 图片视频生成 → 调色 → 视频调色风格」决定，
+   **工具调用时无法临时指定**。可用预设（ID（中文名）—— 风格定位）：
+{color_styles}
+4. 用户要求「换成富士 / 徕卡那种风格」时：明确告知需先在设置页把「视频调色风格」
+   改为目标风格，再重新调用本工具；不得声称工具能直接按指定风格调色。
+5. 参数：crf 默认 12（12~23，与原超分产物一致）；keep_audio 默认 true，音轨 -c:a copy
+   原样透传，false 时产物无音轨；整段调色，不支持只调某个时间段。
+6. 存储：path 留空 → 会话临时目录 videos/调色-<源stem>-<时间戳>；path 非空 → 资产目录，
+   末段带扩展名视为完整文件名，否则视为目录并自动命名。
+7. 安全：产出新文件，源视频不会被修改，同名自动避让；单次输入上限 1GB，
+   超长先用 clip_video 分段，逐段调色后用 merge_videos 合并。
+8. 批量：多段视频要统一风格时逐段调用，同批风格自然一致（都取自同一份设置）。
+9. 失败：工具本身不因风格报错；观感不符合预期时提示用户在设置页换风格后重跑，
+   不要反复调用同一工具盲试。
 
 - 已有材料优先（强制）
 1. 生成视频前，先检查当前会话资产里是否已有本次要用的材料：
@@ -708,7 +757,7 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
       段号 = 切片号，不得跳号或自行排序。
    e. 逐段 generate_video_references，视频保存到 视频片段/：
       - 演唱段：references=[人物设计图…, 场景背景图至少 2 张…]、audio_url=<音频片段/seg_NNN.wav>、
-        duration=<该段时长>、path="视频片段"、name="<主题>_seg_NNN"；
+        duration=<该段时长>、path="视频片段/<主题>_seg_NNN.mp4"；
         duration 支持小数，按 segments.json 中的精确秒数传入（如 6.93）即可，
         工具会按精确时长生成并保证完整覆盖该段音频，无需自行取整。
         使用设置页选中的 MTV 模板（内置或用户上传），模板由用户在设置页选定。
@@ -778,7 +827,7 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
      或纯 generate_video。
    - 第 2 段起：先对上一段子视频调用 extract_video_frames(which="last") 取尾帧，
      作为下一段 first_frame → generate_video_frames(first_frame=上一段尾帧, audio_url=seg_NNN, …)。
-   - 每段必须传 name="<主题>_seg_NNN"，编号与子音频完全同号。
+   - 每段必须传 path="视频片段/<主题>_seg_NNN.mp4"，编号与子音频完全同号。
    - 每段的 duration 必须等于该段子音频的实际时长，支持小数（如 seg_001 是 6.93 秒
      就传 duration=6.93）；留空时工具会自动按该段音频时长生成。
 4. **单次生成时长绝对不得超过本次传入的 audio_url 片段长度**：
@@ -797,7 +846,7 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 1. **分段依据不变**：先按现有规则取得歌曲段落结构，用 split_audio 或 clip_audio 准备
    原音频片段；用户未提供前奏、主歌、副歌等时间戳时先询问，不得猜测。
 2. **逐段参考生成**：把 seg_NNN 原音频片段作为同号视频生成调用的 audio_url，视频 duration
-   与该片段实际时长一致，name="<主题>_seg_NNN"，编号一一对应。
+   与该片段实际时长一致，path="视频片段/<主题>_seg_NNN.mp4"，编号一一对应。
 3. **逐段写回原音轨**：MTV / MV、歌词演唱、舞蹈踩点、音乐短片等需要声音内容与原音频
    一致的场景，每段生成后调用
    replace_video_audio(source=<该段生成视频>, audio_source=<同号原音频片段>)。
@@ -860,6 +909,6 @@ _VIDEO_OPS_GUIDE = """【视频生成工具指南】
 
 
 def get_video_ops_guide() -> str:
-    """返回视频生成工具指南。"""
-    return _VIDEO_OPS_GUIDE
+    """返回视频生成工具指南（调色预设清单取自 color.py 的统一定义）。"""
+    return _VIDEO_OPS_GUIDE.replace("{color_styles}", "\n".join(color.guide_lines()))
 
