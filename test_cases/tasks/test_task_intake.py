@@ -80,6 +80,23 @@ def test_validate_multi_task_with_exact_spans():
     assert norm["tasks"][1]["depends_on"] == [0]
 
 
+def test_validate_accepts_more_than_twenty_tasks():
+    """批量任务列表不设固定数量上限，25 个任务应全部保留。"""
+    query = "将视频片段 seg_003 到 seg_027 依次超分到 1080P"
+    data = {"mode": "task_run", "tasks": [
+        {"title": f"超分 seg_{i:03d}",
+         "instruction": f"将 seg_{i:03d}.mp4 超分到 1080P",
+         "source_spans": [query], "expects": "action",
+         "targets": [f"超分视频片段/1080P/seg_{i:03d}.mp4"],
+         "expected_writes": 1}
+        for i in range(3, 28)
+    ]}
+    norm, err = ti.validate_intake(data, query)
+    assert not err, err
+    assert len(norm["tasks"]) == 25
+    assert [task["step_id"] for task in norm["tasks"]] == [f"s{i}" for i in range(1, 26)]
+
+
 def test_validate_rejects_fabricated_span():
     data = {"mode": "task_run", "tasks": [
         {"title": "编造", "instruction": "做", "source_spans": ["用户没说的事"],

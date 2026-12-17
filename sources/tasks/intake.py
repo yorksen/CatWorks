@@ -13,7 +13,6 @@ from .board import EXPECTS_ACTION, EXPECTS_ANSWER
 MODE_DIRECT = "direct"
 MODE_TASK_RUN = "task_run"
 
-MAX_TASKS = 20
 # 接入只看最近少量对话，避免历史过长挤占上下文；仅用于理解“它们/继续”等指代。
 MAX_HISTORY_MESSAGES = 6
 MAX_HISTORY_CHARS = 500
@@ -212,9 +211,6 @@ def validate_intake(data, query: str, history=None):
     raw_tasks = data.get("tasks")
     if not isinstance(raw_tasks, list) or not raw_tasks:
         return None, "task_run 必须提供非空 tasks"
-    if len(raw_tasks) > MAX_TASKS:
-        return None, f"任务数量超过上限 {MAX_TASKS}"
-
     tasks = []
     for i, raw in enumerate(raw_tasks):
         if not isinstance(raw, dict):
