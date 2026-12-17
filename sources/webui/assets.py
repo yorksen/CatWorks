@@ -5,6 +5,8 @@ import os
 import shutil
 from pathlib import Path
 
+from pypinyin import lazy_pinyin
+
 from sources.core import fs_atomic
 from sources.core import vector_store
 from sources.kb import build_index_db
@@ -39,15 +41,22 @@ def _safe_assets_path(root: Path, rel: str) -> Path | None:
     return target
 
 
+def _pinyin_natural_key(name: str):
+    """中文按拼音、数字按数值生成排序键，其他字符原样保留。"""
+    text = "".join(lazy_pinyin(str(name or ""), errors=lambda chars: list(chars)))
+    return natural_key(text)
+
+
 def _tree_sort_key(entry: Path):
-    """文件树排序键：目录在前，同类按自然序比较文件名。
+    """文件树排序键：目录在前，同类按中文拼音与数字自然序比较文件名。
 
     文件先比主名再比扩展名，保证「调色.png」排在其编号副本「调色2.png」之前，
-    且「调色2」排在「调色10」之前。
+    且「调色2」排在「调色10」之前。拼音相同的名称再以原名兜底，保证顺序稳定。
     """
+    fallback = (entry.name.casefold(), entry.name)
     if entry.is_dir():
-        return (0, natural_key(entry.name), ())
-    return (1, natural_key(entry.stem), natural_key(entry.suffix))
+        return (0, _pinyin_natural_key(entry.name), (), *fallback)
+    return (1, _pinyin_natural_key(entry.stem), _pinyin_natural_key(entry.suffix), *fallback)
 
 
 def _build_tree(path: Path) -> list:
