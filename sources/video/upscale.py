@@ -53,6 +53,11 @@ _TEMPORAL_PLAN = {
     "720P": {"frames_per_chunk": 109, "temporal_overlap": 1},
     "1080P": {"frames_per_chunk": 73, "temporal_overlap": 1},
 }
+# 尾块最短帧数：实测块长 13→21 帧时周期伪影指标 0.45→0.21，超过 21 帧后画质不再提升，
+# 因此 21 帧是尾块可获得完整时序上下文的下限。尾块过短（极端时仅 1~2 帧）时，该块既缺乏
+# 时序上下文，后面也没有后继块做交叉淡化，块内误差无法被平均。注意：1080P 嘴部那道细白线
+# 已用「整段不分块」对照实验排除与分块的关系（不分块同样出现），属空间通路问题，不由此处解决。
+_MIN_TAIL_FRAMES = 21
 
 
 class UpscaleError(VideoGenError):
@@ -162,12 +167,51 @@ def _temporal_chunk(template):
     return bool(value)
 
 
-def _temporal_plan(template, target, frames_override=None):
+def plan_chunk_frames(total_frames, cap):
+    """按实际片长在不超过 cap 的前提下选择 4n+1 块长，避免尾块过短。
+
+    cap 是显存实测定档（或用户设置）的块长上限，本函数只向下调整，因此显存占用
+    不会超出现有定档。规则：
+      - 总帧数未知（<=0）或不超过 cap：保持 cap（单块或原行为）；
+      - 总帧数超过 cap：从 cap 起按 4 帧步长向下找第一个「尾块 >= 21 帧」的块长，
+        整除时尾块等于块长本身，自然满足；优先保持块数不变（与 cap 方案相同），
+        同块数无解时才接受多一块的方案；全部无解时回退 cap（原行为）。
+
+    例：220 帧、cap=73 → 原方案 73/73/73/1（尾块仅 1 帧），本函数给出 65，
+    分块为 65/65/65/25，尾块 25 帧具备完整时序上下文。
+    """
+    try:
+        total = int(total_frames)
+        cap = int(cap)
+    except (TypeError, ValueError):
+        return cap
+    if total <= 0 or cap < _MIN_TAIL_FRAMES or (cap - 1) % 4:
+        return cap
+    if total <= cap:
+        return cap
+    min_chunks = -(-total // cap)
+    fallback = None
+    candidate = cap
+    while candidate >= _MIN_TAIL_FRAMES:
+        chunks = -(-total // candidate)
+        tail = total - (chunks - 1) * candidate
+        if tail >= _MIN_TAIL_FRAMES:
+            if chunks == min_chunks:
+                return candidate
+            if fallback is None:
+                fallback = candidate
+        candidate -= 4
+    return fallback if fallback is not None else cap
+
+
+def _temporal_plan(template, target, frames_override=None, total_frames=None):
     """返回时间分块的 (每块帧数, 块间重叠 latent 帧数)。
 
     每块帧数的取值优先级：模板 defaults 显式声明的 FRAMES_PER_CHUNK（自定义模板
     自带定档）→ 外部传入的用户设置（frames_override）→ 内置定档；任一来源不是
     4n+1（或无法解析）就继续向下一优先级回退，最终兜底为内置定档，避免节点报错。
+    取到的值作为块长上限，再按 total_frames 做尾块自适应（见 plan_chunk_frames），
+    避免尾块帧数过少导致尾段伪影；total_frames 缺省时保持原样。
     temporal_overlap 默认固定为 1，不随块长变化；模板显式声明时仍以模板为准。
     """
     name = str(target or "").strip().upper()
@@ -193,16 +237,17 @@ def _temporal_plan(template, target, frames_override=None):
         overlap = int(defaults.get("TEMPORAL_OVERLAP", plan["temporal_overlap"]))
     except (TypeError, ValueError):
         overlap = plan["temporal_overlap"]
-    return frames, max(0, overlap)
+    return plan_chunk_frames(total_frames, frames), max(0, overlap)
 
 
 def upscale_video(source_path, *, base_url, template, target, width, height,
                   timeout=3600, submit_timeout=60, frames_per_chunk=None,
-                  on_progress=None, sid=None) -> dict:
+                  total_frames=None, on_progress=None, sid=None) -> dict:
     """按超分模板放大视频，返回含 video_url 与超分元数据的字典。
 
     width / height 为工具层 ffmpeg 探测到的源分辨率，避免重复探测。
     frames_per_chunk 为用户设置的块长覆盖（模板 defaults 显式声明时以模板为准）。
+    total_frames 为工具层探测的源总帧数（估计值即可），用于尾块自适应；缺省不调整。
     失败抛 UpscaleError（继承 VideoGenError）。
     """
     if not isinstance(template, dict) or not isinstance(template.get("graph"), dict):
@@ -217,7 +262,7 @@ def upscale_video(source_path, *, base_url, template, target, width, height,
         video_name = _upload_video(base, source_path, timeout=submit_timeout)
         seed = random.randint(0, 2 ** 63 - 1)
         frames_per_chunk, temporal_overlap = _temporal_plan(
-            template, target, frames_per_chunk)
+            template, target, frames_per_chunk, total_frames=total_frames)
         values = {
             "{{VIDEO}}": video_name,
             "{{UPSCALE_FACTOR}}": factor,

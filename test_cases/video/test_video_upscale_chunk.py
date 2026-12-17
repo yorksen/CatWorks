@@ -79,6 +79,99 @@ def test_temporal_plan_tolerates_bad_template_shape():
 
 
 # ---------------------------------------------------------------------------
+# plan_chunk_frames：尾块自适应（AC-12 ~ AC-15）
+# ---------------------------------------------------------------------------
+
+def test_plan_chunk_keeps_cap_when_tail_is_healthy():
+    """尾块本来就有足够帧数、或恰好整除时，保持定档不变。"""
+    assert upscale.plan_chunk_frames(219, 73) == 73      # 73×3 整除
+    assert upscale.plan_chunk_frames(1000, 73) == 73     # 尾块 51 帧
+    assert upscale.plan_chunk_frames(146, 73) == 73      # 73×2
+    assert upscale.plan_chunk_frames(220, 65) == 65      # 尾块 25 帧
+
+
+def test_plan_chunk_fixes_degenerate_tail():
+    """220 帧按 73 切会留下 1 帧尾块，应下调到 65（65/65/65/25）。"""
+    assert upscale.plan_chunk_frames(220, 73) == 65
+    # 720P：220 帧按 109 切留下 2 帧尾块，应下调到 97（97/97/26）
+    assert upscale.plan_chunk_frames(220, 109) == 97
+
+
+def test_plan_chunk_never_exceeds_cap_and_keeps_4n_plus_1():
+    """任何片长下：块长不超过上限、恒为 4n+1、尾块不短于 21 帧（除非回退原值）。"""
+    for cap in (73, 109, 41, 21):
+        for total in range(1, 640):
+            frames = upscale.plan_chunk_frames(total, cap)
+            assert frames <= cap, (total, cap, frames)
+            assert frames >= 1 and (frames - 1) % 4 == 0, (total, cap, frames)
+            if total <= cap:
+                assert frames == cap
+                continue
+            if frames != cap:  # 发生自适应时，尾块必须达到最短帧数
+                chunks = -(-total // frames)
+                tail = total - (chunks - 1) * frames
+                assert tail >= 21, (total, cap, frames, tail)
+
+
+def test_plan_chunk_prefers_unchanged_chunk_count():
+    """同块数有解时不增加块数（显存与耗时都不变）。"""
+    for total in (110, 147, 220, 221, 500, 999):
+        cap = 73
+        frames = upscale.plan_chunk_frames(total, cap)
+        if frames != cap:
+            assert -(-total // frames) == -(-total // cap), (total, frames)
+
+
+def test_plan_chunk_handles_unknown_or_invalid_input():
+    """总帧数未知、非法，或上限本身非法时保持原值，不抛错。"""
+    assert upscale.plan_chunk_frames(None, 73) == 73
+    assert upscale.plan_chunk_frames(0, 73) == 73
+    assert upscale.plan_chunk_frames(-5, 73) == 73
+    assert upscale.plan_chunk_frames("abc", 73) == 73
+    assert upscale.plan_chunk_frames(500, 70) == 70    # 上限非 4n+1 时不动
+    assert upscale.plan_chunk_frames(100, 21) == 21    # 上限已到下限
+    assert upscale.plan_chunk_frames(30, 73) == 73     # 单块场景不变
+
+
+def test_temporal_plan_applies_adaptive_when_total_known():
+    """_temporal_plan 拿到总帧数后做尾块自适应；缺省时保持定档。"""
+    assert upscale._temporal_plan(_EMPTY_TEMPLATE, "1080P", 73, 220) == (65, 1)
+    assert upscale._temporal_plan(_EMPTY_TEMPLATE, "1080P", 73, 219) == (73, 1)
+    assert upscale._temporal_plan(_EMPTY_TEMPLATE, "1080P", 73) == (73, 1)
+    assert upscale._temporal_plan(_EMPTY_TEMPLATE, "720P", None, 220) == (97, 1)
+    # 模板显式声明的块长同样只是上限，尾块自适应依然生效
+    template = {"defaults": {"FRAMES_PER_CHUNK": 73}}
+    assert upscale._temporal_plan(template, "1080P", None, 220) == (65, 1)
+
+
+def test_upscale_video_forwards_total_frames(monkeypatch):
+    """upscale_video 把 total_frames 交给 _temporal_plan 做尾块自适应。"""
+    calls = []
+    monkeypatch.setattr(upscale._ci, "_base_url", lambda url: "http://comfy")
+    monkeypatch.setattr(upscale, "_upload_video", lambda *a, **k: "src.mp4")
+
+    def spy(template, target, frames_override=None, total_frames=None):
+        calls.append((target, frames_override, total_frames))
+        raise upscale.UpscaleError("stop")
+
+    monkeypatch.setattr(upscale, "_temporal_plan", spy)
+    with pytest.raises(upscale.UpscaleError):
+        upscale.upscale_video("a.mp4", base_url="http://comfy",
+                              template={"id": "t", "graph": {}},
+                              target="1080P", width=864, height=480,
+                              frames_per_chunk=73, total_frames=220)
+    assert calls == [("1080P", 73, 220)]
+
+
+def test_upscale_tool_passes_estimated_total_frames():
+    """工具层把探测到的总帧数估计值传入协议层。"""
+    from sources.core.paths import PROJECT_ROOT
+
+    src = (PROJECT_ROOT / "sources" / "video" / "tools.py").read_text(encoding="utf-8")
+    assert 'total_frames=info.get("total_frames_estimated")' in src
+
+
+# ---------------------------------------------------------------------------
 # upscale_video：把用户设置作为块长覆盖传入
 # ---------------------------------------------------------------------------
 
@@ -88,7 +181,7 @@ def test_upscale_video_forwards_chunk_override(monkeypatch):
     monkeypatch.setattr(upscale._ci, "_base_url", lambda url: "http://comfy")
     monkeypatch.setattr(upscale, "_upload_video", lambda *a, **k: "src.mp4")
 
-    def spy(template, target, frames_override=None):
+    def spy(template, target, frames_override=None, total_frames=None):
         calls.append((target, frames_override))
         raise upscale.UpscaleError("stop")
 
@@ -107,7 +200,7 @@ def test_upscale_video_forwards_none_when_unset(monkeypatch):
     monkeypatch.setattr(upscale._ci, "_base_url", lambda url: "http://comfy")
     monkeypatch.setattr(upscale, "_upload_video", lambda *a, **k: "src.mp4")
 
-    def spy(template, target, frames_override=None):
+    def spy(template, target, frames_override=None, total_frames=None):
         calls.append((target, frames_override))
         raise upscale.UpscaleError("stop")
 

@@ -133,12 +133,13 @@ def _install(monkeypatch, tools, *, up_exc=None, download_exc=None):
 
     def fake_upscale(src, *, base_url, template, target, width, height,
                       timeout=3600, submit_timeout=60, frames_per_chunk=None,
-                      on_progress=None, sid=None):
+                      total_frames=None, on_progress=None, sid=None):
         calls.append({"src": str(src), "base_url": base_url,
                       "template": template.get("id"), "target": target,
                       "width": width, "height": height,
                       "timeout": timeout, "submit_timeout": submit_timeout,
                       "frames_per_chunk": frames_per_chunk,
+                      "total_frames": total_frames,
                       "sid": sid})
         if up_exc is not None:
             raise up_exc
@@ -262,6 +263,8 @@ def test_success_temp_and_metadata(env, monkeypatch):
     assert calls[0]["target"] == "720P"
     assert calls[0]["sid"] == "s1"
     assert calls[0]["timeout"] == 3600 and calls[0]["submit_timeout"] == 60
+    # 源总帧数估计值必须透传给协议层，用于尾块自适应（超分时间分块可配置 AC-15）
+    assert calls[0]["total_frames"] and calls[0]["total_frames"] > 0
     meta = ctx._metadata_list()[0]
     assert meta["tool"] == "upscale_video"
     video = meta["videos"][0]
