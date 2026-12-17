@@ -781,6 +781,35 @@ def grade_image(src, out_path, filters, suffix, quality=95, keep_alpha=True,
         raise FFmpegError(f"图片调色失败：{_last_error_line(out)}")
 
 
+def scale_video(src, out_path, out_width, out_height, crf=12,
+                total_frames=0, on_percent=None, timeout=3600):
+    """把视频按目标尺寸放大/重采样并写出新文件（原子替换由调用方负责）。
+
+    放大不产生新细节，画质只取决于重采样精度与编码损失：lanczos 配合
+    accurate_rnd + full_chroma_int + bitexact 减少色度抽样与舍入误差，
+    libx264 CRF 12 + preset slow 与超分模板一致；显式写 bt709 三件套与
+    -video_track_timescale 12288，使产物流签名与超分产物逐项对齐，
+    便于 merge_videos 走 -c copy 无损拼接。音轨 -c:a copy 原样透传。
+    """
+    vf = (f"scale={int(out_width)}:{int(out_height)}:"
+          "flags=lanczos+accurate_rnd+full_chroma_int+bitexact")
+    args = ["-y", "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?",
+            "-c:a", "copy", "-vf", vf]
+    args += [
+        "-c:v", "libx264", "-preset", "slow", "-crf", str(int(crf)),
+        "-pix_fmt", "yuv420p",
+        "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-colorspace", "bt709",
+        "-video_track_timescale", "12288",
+        "-movflags", "+faststart",
+        "-f", "mp4", str(out_path),
+    ]
+    code, out = _run_with_progress(args, total_frames=total_frames,
+                                   on_percent=on_percent, timeout=timeout)
+    if code != 0 or not Path(out_path).is_file():
+        raise FFmpegError(f"视频改分辨率失败：{_last_error_line(out)}")
+
+
 def grade_video(src, out_path, filters, suffix, crf=12, keep_audio=True,
                 total_frames=0, on_percent=None, timeout=7200):
     """对整段视频调色并写出新文件（原子替换由调用方负责）。

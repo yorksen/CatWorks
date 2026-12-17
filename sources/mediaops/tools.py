@@ -819,15 +819,7 @@ def replace_video_audio(source: str, audio_source: str, path: str = "") -> str:
 
 def _unique_path(target):
     """返回不存在的目标路径；同名时追加 (1)(2)…"""
-    target = Path(target)
-    parent, stem, suffix = target.parent, target.stem, target.suffix
-    candidate = target
-    for i in range(50):
-        if i:
-            candidate = parent / f"{stem} ({i}){suffix}"
-        if not candidate.exists():
-            return candidate
-    return target
+    return asset_paths.unique_path(target)
 
 
 def _asset_frame_target(root, path, stem, suffix):
@@ -1208,6 +1200,8 @@ def merge_videos(sources: list[str], path: str = "") -> str:
         lines.append("已按编号重排：传入顺序与编号顺序不同。")
     if reencoded:
         lines.append("已重编码：源流参数不一致，无损拼接失败后已自动转码（H.264 + AAC）。")
+    else:
+        lines.append("无损拼接：各片段流参数完全一致，已用 -c copy 直接拼接，未重编码。")
     if not want_asset:
         lines.append("提示：这是本次会话的临时结果，随会话清理；如需长期保存，请要求保存到资产目录。")
     return "\n".join(lines)
