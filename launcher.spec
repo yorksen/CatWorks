@@ -11,6 +11,8 @@ block_cipher = None
 COLLECT_PACKAGES = [
     "faiss",
     "jieba",
+    # pypinyin：资产树中文拼音排序，需随包收集词库数据
+    "pypinyin",
     "langchain",
     "langchain_core",
     "langchain_community",

@@ -2,10 +2,11 @@
 
 覆盖：
 - 目录排在文件之前；
+- 中文按拼音排序（背景在场景之前），不使用 Unicode 码位顺序；
 - 文件名自然序：编号按数值比较（调色2 在 调色10 之前）；
 - 主文件排在其编号副本之前（调色.png 在 调色2.png 之前）；
 - 跳过 `.` 开头的隐藏项；
-- 递归子目录同样按自然序。
+- 递归子目录同样按中文拼音与自然序。
 """
 from sources.webui.assets import _build_tree
 
@@ -57,3 +58,32 @@ def test_recursive_children_sorted_naturally(tmp_path):
     nodes = _build_tree(tmp_path)
     assert _names(nodes) == ["images"]
     assert _names(nodes[0]["children"]) == ["截图.png", "截图2.png", "截图11.png"]
+
+
+def test_root_dirs_sorted_by_chinese_pinyin(tmp_path):
+    """根目录按中文拼音排序，不再按 Unicode 码位排序。"""
+    for name in ("人物设计", "其他", "分段清单", "分镜", "场景背景", "成片",
+                 "放大视频片段", "样片", "空镜头素材", "衔接帧", "视频片段",
+                 "调色视频", "超分视频片段"):
+        (tmp_path / name).mkdir()
+    assert _names(_build_tree(tmp_path)) == [
+        "场景背景", "超分视频片段", "成片", "放大视频片段", "分段清单", "分镜",
+        "空镜头素材", "其他", "人物设计", "视频片段", "调色视频", "衔接帧", "样片",
+    ]
+
+
+def test_nested_files_sorted_by_pinyin_then_number(tmp_path):
+    """子目录文件先按中文拼音分组，同组编号再按数值升序。"""
+    _mk(tmp_path, "场景背景/场景18.jpg", "场景背景/背景10.jpg",
+        "场景背景/场景3.jpg", "场景背景/背景2.jpg", "场景背景/背景1.JPG")
+    nodes = _build_tree(tmp_path)
+    assert _names(nodes) == ["场景背景"]
+    assert _names(nodes[0]["children"]) == [
+        "背景1.JPG", "背景2.jpg", "背景10.jpg", "场景3.jpg", "场景18.jpg",
+    ]
+
+
+def test_same_pinyin_names_have_deterministic_order(tmp_path):
+    """拼音与编号键相同的名称使用原名兜底，不受目录枚举顺序影响。"""
+    _mk(tmp_path, "背景01.png", "背景1.png")
+    assert _names(_build_tree(tmp_path)) == ["背景01.png", "背景1.png"]
