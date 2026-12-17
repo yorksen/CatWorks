@@ -358,10 +358,12 @@ _VIDEO_TOOL_NAMES = {
     "generate_video", "generate_video_frames", "generate_video_references",
     "edit_video", "extend_video", "upscale_video", "grade_video",
 }
-# 媒体操作工具：提帧返回图片卡片，合并/截取返回视频或音频卡片，均按新增 metadata 下发
+# 媒体操作工具：提帧返回图片卡片，合并/截取/放大返回视频或音频卡片，均按新增 metadata 下发。
+# resize_video 是纯本地 ffmpeg 插值放大，不占 GPU、失败可重试，归入媒体组：
+# 既能下发视频卡片与日志明细，又不会触发视频生成的连续失败熔断。
 _MEDIA_TOOL_NAMES = {"extract_video_frames", "merge_videos", "clip_video",
                      "clip_audio", "extract_video_audio", "remove_video_audio",
-                     "replace_video_audio"}
+                     "replace_video_audio", "resize_video"}
 
 # 媒体类工具的关键入参：工具气泡只显示提示词摘要，会话日志另存这些字段，
 # 便于事后核对本次到底走了首帧模式还是参考图模式、引用了哪些素材、产物如何命名。
@@ -1392,6 +1394,7 @@ _WRITE_TOOL_DOMAINS = {
     "generate_video": "video", "generate_video_frames": "video",
     "generate_video_references": "video", "edit_video": "video",
     "extend_video": "video", "upscale_video": "video", "grade_video": "video",
+    "resize_video": "video",
     "save_video_to_assets": "video",
     # 音视频处理
     "split_audio": "media", "clip_audio": "media", "clip_video": "media",

@@ -231,10 +231,30 @@ def test_merge_defaults_temp_and_sorts(env, monkeypatch):
     assert "已合并视频（临时）" in out
     assert calls and calls[0] == ["主题_seg_001.mp4", "主题_seg_002.mp4"]
     assert "已按编号重排" in out
+    assert "无损拼接" in out and "未重编码" in out
     meta = ctx._metadata_list()[0]
     assert meta["videos"][0]["storage"] == "temp"
     assert meta["videos"][0]["path"].startswith("videos/合并-")
     assert ctx._file_ops_list() == []
+
+
+def test_merge_reports_reencoded_when_streams_differ(env, monkeypatch):
+    tools, ctx, assets, session_files = env
+    for name in ("混合_seg_001.mp4", "混合_seg_002.mp4"):
+        p = session_files / "s1" / "videos" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(MP4_BYTES)
+
+    def fake_merge(paths, out_path):
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(MP4_BYTES)
+        return True, None
+
+    monkeypatch.setattr(tools, "merge_local_videos", fake_merge)
+    monkeypatch.setattr(tools.ffmpeg, "probe_duration", lambda p: 6.0)
+    out = tools.merge_videos.invoke({"sources": [
+        "videos/混合_seg_001.mp4", "videos/混合_seg_002.mp4"]})
+    assert "已重编码" in out and "未重编码" not in out
 
 
 def test_merge_asset_path_flags_file_ops(env, monkeypatch):

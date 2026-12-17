@@ -105,6 +105,7 @@ const ABOUT_TOOL_GROUPS = [
       { name: 'generate_video_references', desc: '用一张或多张参考图控制视频的主体与风格。' },
       { name: 'extend_video', desc: '在已有视频基础上向前、向后或双向延长。' },
       { name: 'upscale_video', desc: '用 SeedVR2 把已有视频提升到 720P 或 1080P。' },
+      { name: 'resize_video', desc: '只用本地插值把已有视频放大到 720P 或 1080P，不做 AI 超分。' },
       { name: 'save_video_to_assets', desc: '把会话临时目录中的视频保存到资产目录。' },
       { name: 'video_gen_guide', desc: '查询视频生成参数格式、模型能力差异与限制。' },
     ],

@@ -13,6 +13,7 @@
 
 from pathlib import Path
 import math
+import os
 import shutil
 import uuid
 from urllib.parse import urlsplit
@@ -27,13 +28,21 @@ from sources.agents.agent_context import (
     _get_reference_images,
     _get_session_id,
 )
-from sources.core import asset_paths, app_core, prompt_enhancers
+from sources.core import asset_paths, app_core, fs_atomic, prompt_enhancers
 from sources.imggen import comfy_templates, image_io
 from sources.media import media_io
 from sources.mediaops import ffmpeg as media_ffmpeg
 from sources.mediaops.resolve import resolve_media_source
 from sources.osshost import client as oss_client
-from sources.video import capabilities, client, comfy_client, progress, upscale, video_io
+from sources.video import (
+    capabilities,
+    client,
+    comfy_client,
+    progress,
+    resize,
+    upscale,
+    video_io,
+)
 
 MAX_PROMPT_CHARS = 5000
 # 视频参考图/首尾帧单张上限（wan3.0-video 官方 20MB，与图像编辑的 10MB 不同）
@@ -169,6 +178,55 @@ def _resolve_upscale_asset_target(root, path, stem_hint=""):
         allowed_suffixes=_MP4_SUFFIXES, families={".m4v": ".mp4"},
         default_stem=stem_hint,
     )
+
+
+def _resolve_resize_temp_target(root, stem_hint=""):
+    """放大临时目标：<sid>/videos/<源主名>-放大<档位>.mp4（重名追加序号）。"""
+    target, err = asset_paths.resolve_output_target(
+        root, "",
+        default_dir="videos", default_prefix="放大", suffix=".mp4",
+        allowed_suffixes=_MP4_SUFFIXES, families={".m4v": ".mp4"},
+        default_stem=stem_hint, append_stamp=False,
+    )
+    return (asset_paths.unique_path(target) if target else target), err
+
+
+def _resolve_resize_asset_target(root, path, stem_hint=""):
+    """放大资产目标：按用户资产相对路径解析；传目录时按默认命名规则生成。"""
+    target, err = asset_paths.resolve_output_target(
+        root, path,
+        default_dir="", default_prefix="放大", suffix=".mp4",
+        allowed_suffixes=_MP4_SUFFIXES, families={".m4v": ".mp4"},
+        default_stem=stem_hint, append_stamp=False,
+    )
+    return (asset_paths.unique_path(target) if target else target), err
+
+
+def _resize_default_target():
+    """默认档位与超分工具一致：取超分模板 upscale.default，读不到时回退 720P。
+
+    纯插值放大不依赖 ComfyUI，因此模板缺失或未配置时不能让工具失败，
+    只把默认档位退回 720P（目标档位本身固定为 720P / 1080P）。
+    """
+    cfg, err = _upscale_config_or_error()
+    if err:
+        return "720P"
+    template, err = _upscale_template(cfg)
+    if err:
+        return "720P"
+    configured = str((template.get("upscale") or {}).get("default") or "").strip().upper()
+    return configured if configured in resize.TARGETS else "720P"
+
+
+def _resize_error(exc):
+    """放大失败的统一中文提示：磁盘写满单独识别，源文件始终保持完好。"""
+    if fs_atomic.is_disk_full(exc):
+        return ("错误：磁盘空间不足（disk_full），放大产物未写入，源文件未受影响；"
+                "请清理空间后重试。")
+    if isinstance(exc, resize.ResizeError):
+        message = str(exc)
+        return message if message.startswith("错误：") else f"错误：{message}"
+    return f"错误：视频改分辨率失败：{type(exc).__name__}: {exc}"
 
 
 def _supports_last_frame(model, profile):
@@ -1524,6 +1582,142 @@ def upscale_video(source_video: str, resolution: str = "720P",
 
 
 @tool
+def resize_video(source_video: str, resolution: str = "720P",
+                 path: str = "") -> str:
+    """视频改分辨率：仅按目标档位放大画面尺寸（本地 ffmpeg 插值重采样，秒级完成）。
+
+    不做 AI 超分、不增强画质、不重建细节、不锐化、不降噪、不补帧：
+      - 用户说「超分 / 提升画质 / 增强细节 / 变清晰」→ 用 upscale_video（AI 超分）；
+      - 用户说「放大 / 改分辨率 / 拉到 1080P / 只是把尺寸变大 / 不要 AI 处理」→ 用本工具；
+      - 用户说「先超分到 720P 再放大到 1080P」→ 先 upscale_video，再用本工具放大；
+      - source_video 支持会话临时视频 key（videos/…）、资产相对路径、聊天附件显示名；
+        不支持 http(s)://、oss://、data:、file:// 等远程地址；
+      - resolution 只接受 720P / 1080P，短边为目标值，保持原画幅；
+      - 源短边已达到或超过目标档位时报错，本工具只放大、不做缩小；
+      - 音轨原样透传（-c:a copy），帧率与时长与源一致；
+      - 默认输出到会话临时目录，传 path 时写入资产目录（path 末段带扩展名即完整文件名）；
+      - 单次输入上限 1GB，超长先用 clip_video 分段，逐段放大后再 merge_videos 合并。
+    """
+    text = str(source_video or "").strip()
+    if not text:
+        return "错误：请提供要放大的源视频。"
+    target = str(resolution or "").strip().upper() or _resize_default_target()
+    if target not in resize.TARGETS:
+        return "错误：目标分辨率仅支持 720P / 1080P。"
+    try:
+        scheme = (urlsplit(text).scheme or "").lower()
+    except Exception:
+        scheme = ""
+    if scheme in _UPSCALE_REJECT_SCHEMES or "://" in text:
+        return ("错误：视频改分辨率仅支持会话临时文件或资产目录中的本地视频，"
+                "不支持公网 URL；请先把视频下载 / 上传到会话。")
+
+    media, err = resolve_media_source(text, resize.VIDEO_SUFFIXES, "源视频")
+    if err:
+        return err
+    src = media["path"]
+    try:
+        size_bytes = src.stat().st_size
+    except OSError:
+        return "错误：无法读取源视频文件。"
+    if size_bytes > resize.MAX_INPUT_BYTES:
+        return "错误：源视频超过 1GB，请先用 clip_video 分段后再放大。"
+
+    try:
+        info = media_ffmpeg.probe_video_info(src)
+    except media_ffmpeg.FFmpegError as e:
+        detail = str(e).replace("无法读取视频信息：", "", 1)
+        return f"错误：无法读取源视频信息：{detail}"
+    width, height = info.get("width"), info.get("height")
+    if not width or not height:
+        return "错误：无法读取视频分辨率，请确认源文件包含视频流。"
+    out_w, out_h, err = resize.plan_resize(width, height, target)
+    if err:
+        return err
+
+    temp_root, err = _session_temp_root()
+    if err:
+        return err
+    want_asset = bool((path or "").strip())
+    stem_hint = f"{src.stem}-放大{target}"
+    if want_asset:
+        asset_root, err = _asset_root_or_error()
+        if err:
+            return err
+        target_path, err = _resolve_resize_asset_target(asset_root, path, stem_hint)
+    else:
+        asset_root = None
+        target_path, err = _resolve_resize_temp_target(temp_root, stem_hint)
+    if err:
+        return err
+
+    sid = _get_session_id()
+    job = progress.begin(sid, "resize_video", "ffmpeg")
+    progress.update(job, stage="encoding", percent=0)
+    # 写 .part 后校验再原子替换：校验不过或编码失败都不会留下半成品
+    part = target_path.with_name(target_path.name + ".part")
+    try:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        resize.resize_video(
+            src, part, out_width=out_w, out_height=out_h,
+            total_frames=int(info.get("total_frames_estimated") or 0),
+            on_percent=lambda pct: progress.update(
+                job, percent=round(float(pct), 1)))
+        out_info, verify_err = resize.verify_output(
+            src, part, info, out_w, out_h)
+        if verify_err:
+            raise resize.ResizeError(verify_err)
+        os.replace(part, target_path)
+    except Exception as e:
+        try:
+            part.unlink()
+        except OSError:
+            pass
+        progress.finish(job)
+        return _resize_error(e)
+    progress.finish(job)
+
+    root = asset_root if want_asset else temp_root
+    rel = asset_paths.rel_posix(root, target_path)
+    if want_asset:
+        _flag_file_ops({"tool": "resize_video", "path": rel})
+    out_bytes = resize.output_size_bytes(target_path)
+    _append_metadata({
+        "tool": "resize_video",
+        "videos": [{
+            "path": rel,
+            "storage": "asset" if want_asset else "temp",
+            "source": media.get("ref") or text,
+            "target_resolution": target,
+            "width": out_info["width"],
+            "height": out_info["height"],
+            "duration": round(out_info["duration"], 2),
+            "fps": out_info["fps"],
+            "size_bytes": out_bytes,
+            "has_audio": out_info["has_audio"],
+            "resized": True,
+        }],
+    })
+
+    storage = "资产" if want_asset else "临时"
+    fps_text = f"{out_info['fps']:g}fps" if out_info["fps"] else ""
+    audio_text = "音轨已原样保留" if out_info["has_audio"] else "源视频无音轨"
+    lines = [
+        f"已完成视频改分辨率（{storage}）：{rel}",
+        (f"（源 {media.get('ref') or text}，目标 {target}，"
+         f"{width}x{height} → {out_info['width']}x{out_info['height']}，"
+         f"时长 {out_info['duration']:.1f} 秒"
+         + (f"，{fps_text}" if fps_text else "")
+         + f"，大小 {video_io.human_size(out_bytes)}，{audio_text}）"),
+        "提示：本工具只做插值放大，不生成新细节；需要真实细节请用 upscale_video 超分。",
+    ]
+    if not want_asset:
+        lines.append("提示：这是本次会话的临时结果，随会话清理；"
+                     "如需长期保存，请要求保存到资产目录。")
+    return "\n".join(lines)
+
+
+@tool
 def video_gen_guide() -> str:
     """视频生成指南：在首次生成视频前先调用，了解参数格式、模型能力差异、存储规则与限制。"""
     return prompt_enhancers.get_video_ops_guide()
@@ -1531,4 +1725,4 @@ def video_gen_guide() -> str:
 
 VIDEO_TOOLS = [video_gen_guide, generate_video, generate_video_frames,
                generate_video_references, edit_video, extend_video,
-               upscale_video, save_video_to_assets]
+               upscale_video, resize_video, save_video_to_assets]

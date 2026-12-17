@@ -46,7 +46,7 @@ _VIDEO_TOOL_NAMES = {"video_gen_guide", "generate_video", "generate_video_frames
 _MEDIA_TOOL_NAMES = {"split_audio", "clip_audio", "clip_video", "extract_video_audio",
                      "remove_video_audio", "replace_video_audio", "sort_media",
                      "extract_video_frames", "get_video_info", "get_audio_info",
-                     "merge_videos"}
+                     "merge_videos", "resize_video"}
 _MTV_TOOL_NAMES = {"parse_lrc", "prepare_mtv_segments"}
 _ALWAYS_TOOLS = ({"get_current_datetime", "mermaid_syntax", "ask_user"}
                  | _FILEOPS_TOOL_NAMES | _IMAGE_TOOL_NAMES | _VIDEO_TOOL_NAMES

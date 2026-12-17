@@ -105,6 +105,19 @@ def resolve_output_target(root, path, *, default_dir, default_prefix, suffix,
     return target, None
 
 
+def unique_path(target):
+    """返回尚未被占用的目标路径；同名已存在时追加 " (1)"、" (2)"…，绝不覆盖。"""
+    target = Path(target)
+    parent, stem, suffix = target.parent, target.stem, target.suffix
+    candidate = target
+    for i in range(50):
+        if i:
+            candidate = parent / f"{stem} ({i}){suffix}"
+        if not candidate.exists():
+            return candidate
+    return target
+
+
 def open_exclusive(root, target):
     """独占创建打开目标文件（"xb"），返回 (文件句柄, 最终 Path, 错误文案)。
 

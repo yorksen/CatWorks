@@ -1027,6 +1027,7 @@ const TOOL_LABELS = {
   edit_video: '视频编辑',
   extend_video: '视频延长',
   upscale_video: '视频超分',
+  resize_video: '视频改分辨率',
   save_video_to_assets: '视频落盘',
   // 媒体操作
   split_audio: '切分音频',
