@@ -1504,6 +1504,8 @@ def upscale_video(source_video: str, resolution: str = "720P",
             # 时间分块帧数按目标档位取用户设置（模板 defaults 显式声明时以模板为准）
             frames_per_chunk=cfg.get(
                 "upscale_chunk_1080p" if target == "1080P" else "upscale_chunk_720p"),
+            # 源总帧数（时长×帧率的估计值）用于尾块自适应，避免尾块仅个位数帧
+            total_frames=info.get("total_frames_estimated"),
             on_progress=on_progress, sid=sid)
     except (client.VideoGenError, comfy_client.ComfyError) as e:
         progress.finish(job)
