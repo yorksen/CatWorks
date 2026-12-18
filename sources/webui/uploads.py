@@ -46,8 +46,9 @@ from sources.core.fs_atomic import (  # noqa: E402
 
 # 解析工作目录前缀（api_ask 的 wiki_ctx_、api_assets 的 wiki_asset_）
 _STALE_TEMP_PREFIXES = ("wiki_ctx_", "wiki_asset_")
-# 残留清理的年龄阈值：太新的目录可能属于另一个正在运行的实例，跳过
-_STALE_MIN_AGE = 3600.0
+# 残留清理的年龄阈值：太新的目录可能属于另一个正在运行的实例，跳过。
+# 与 .staging 孤儿清理、传输卡死兜底统一为 30 分钟。
+_STALE_MIN_AGE = 1800.0
 
 
 def cleanup_stale_artifacts(min_age=_STALE_MIN_AGE):

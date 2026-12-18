@@ -25,8 +25,10 @@ _PART_SUFFIX = ".part"
 RESERVE_FLOOR = 64 * 1024 * 1024
 RESERVE_RATIO = 0.01
 
-# 暂存目录默认保留时长：更旧的目录视为上次进程遗留，可安全清理
-STAGING_MIN_AGE = 3600.0
+# 暂存目录默认保留时长：更旧的目录视为上次进程遗留，可安全清理。
+# 与传输任务卡死兜底同为 30 分钟：本机上传/下载/打包正常为秒级到分钟级，
+# 进行中的操作会持续刷新目录 mtime，不会误伤。
+STAGING_MIN_AGE = 1800.0
 
 
 class DiskFull(OSError):
