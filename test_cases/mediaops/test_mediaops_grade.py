@@ -201,6 +201,20 @@ def test_tool_labels_and_about_catalog_include_grade_tools():
     assert "name: 'grade_video'" in settings_js
 
 
+def test_video_grade_progress_row_is_wired_in_frontend():
+    """AC-36：视频调色必须接入前端进度轮询，长任务期间显示百分比与耗时。"""
+    from sources.core.paths import STATIC_DIR
+    js = (STATIC_DIR / "app-core.js").read_text(encoding="utf-8")
+    assert ("const VIDEO_PROGRESS_TOOL_NAMES = new Set([...VIDEO_TOOL_NAMES, "
+            "'grade_video',\n  'resize_video', 'clip_video', 'merge_videos']);") in js
+    assert "else if (VIDEO_PROGRESS_TOOL_NAMES.has(ev.tool))" in js
+    assert "const isVideoTool = VIDEO_PROGRESS_TOOL_NAMES.has(ev.tool);" in js
+    # encoding 阶段有专属文案（带百分比），结束后耗时行显示「视频调色」
+    assert "stage === 'encoding'" in js
+    assert "正在调色并编码视频" in js
+    assert "grade_video: '视频调色'" in js
+
+
 def test_settings_js_color_style_fallback_matches_backend():
     """前端兜底文案必须与后端预设定义一致，避免接口异常时文案漂移。"""
     from sources.core.paths import STATIC_DIR
@@ -498,6 +512,28 @@ def test_grade_video_disk_full_rolls_back(env, monkeypatch):
 def _ffmpeg():
     from sources.mediaops import ffmpeg
     return ffmpeg
+
+
+def test_grade_video_encode_args_keep_quality_preset(tmp_path, monkeypatch):
+    """AC-37：编码预设保持 medium（画质优先），流签名相关参数保持不变。"""
+    ff = _ffmpeg()
+    captured = []
+
+    def fake_run(args, total_frames=0, on_percent=None, timeout=0):
+        captured.append(args)
+        Path(args[-1]).write_bytes(b"x")
+        return 0, ""
+
+    monkeypatch.setattr(ff, "_run_with_progress", fake_run)
+    ff.grade_video(tmp_path / "i.mp4", tmp_path / "o.mp4", "curves=all='0/0 1/1'",
+                   ".mp4", crf=12, keep_audio=True, total_frames=48)
+
+    text = " ".join(captured[0])
+    for needle in ("-c:v libx264", "-preset medium", "-crf 12", "-pix_fmt yuv420p",
+                   "-color_primaries bt709", "-color_trc bt709", "-colorspace bt709",
+                   "-map 0:a:0?", "-c:a copy", "-movflags +faststart", "-f mp4"):
+        assert needle in text
+    assert "-preset veryfast" not in text
 
 
 def test_grade_image_real_alpha_and_dimensions(env, monkeypatch):

@@ -71,16 +71,18 @@ def test_probe_stream_signature_raises_without_video(monkeypatch):
 # --------------------------------------------------------------------------- #
 
 def _make_fake_run(monkeypatch, probes, copy_status=0, reencode_status=0):
-    """构造 ffmpeg._run 的 mock：按路径返回探测文本，并模拟 copy / 重编码。
+    """构造 ffmpeg 执行替身：按路径返回探测文本，并模拟 copy / 重编码。
 
     probes: dict {路径: 探测输出文本}
     copy_status: -c copy 尝试的退出码（0 成功且写文件，非 0 失败）
     reencode_status: 重编码的退出码
     返回 calls 列表，记录每次调用的参数，便于断言。
+
+    merge_videos 走 _run_with_progress（带进度回调），探测仍走 _run，两者共用替身。
     """
     calls = []
 
-    def fake_run(args, timeout=120):
+    def fake_run(args, total_frames=0, on_percent=None, timeout=0):
         calls.append(list(args))
         if len(args) == 2 and args[0] == "-i":
             # 探测调用
@@ -97,7 +99,8 @@ def _make_fake_run(monkeypatch, probes, copy_status=0, reencode_status=0):
                 f.write(b"reencoded")
         return reencode_status, "reencode ok" if reencode_status == 0 else "reencode failed"
 
-    monkeypatch.setattr(ffmpeg, "_run", fake_run)
+    monkeypatch.setattr(ffmpeg, "_run_with_progress", fake_run)
+    monkeypatch.setattr(ffmpeg, "_run", lambda args, timeout=120: fake_run(args))
     return calls
 
 

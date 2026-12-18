@@ -208,7 +208,7 @@ def test_sort_media_failure_stops_order(env):
 def _fake_merge(monkeypatch):
     calls = []
 
-    def fake_merge(paths, out_path):
+    def fake_merge(paths, out_path, on_percent=None):
         calls.append([p.name for p in paths])
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(MP4_BYTES)
@@ -245,7 +245,7 @@ def test_merge_reports_reencoded_when_streams_differ(env, monkeypatch):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(MP4_BYTES)
 
-    def fake_merge(paths, out_path):
+    def fake_merge(paths, out_path, on_percent=None):
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(MP4_BYTES)
         return True, None
@@ -255,6 +255,60 @@ def test_merge_reports_reencoded_when_streams_differ(env, monkeypatch):
     out = tools.merge_videos.invoke({"sources": [
         "videos/混合_seg_001.mp4", "videos/混合_seg_002.mp4"]})
     assert "已重编码" in out and "未重编码" not in out
+
+
+def test_merge_videos_reports_progress(env, monkeypatch):
+    """AC-39：合并期间在视频进度注册表登记 merge_videos 与百分比，结束后清空。"""
+    tools, ctx, assets, session_files = env
+    for name in ("进度_seg_001.mp4", "进度_seg_002.mp4"):
+        p = session_files / "s1" / "videos" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(MP4_BYTES)
+    from sources.video import progress
+    seen = {}
+
+    def fake_merge(paths, out_path, on_percent=None):
+        on_percent(40.0)
+        seen.update(progress.snapshot("s1"))
+        on_percent(90.0)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(MP4_BYTES)
+        return False, None
+
+    monkeypatch.setattr(tools, "merge_local_videos", fake_merge)
+    monkeypatch.setattr(tools.ffmpeg, "probe_duration", lambda p: 6.0)
+    out = tools.merge_videos.invoke({"sources": [
+        "videos/进度_seg_001.mp4", "videos/进度_seg_002.mp4"]})
+    assert "已合并视频" in out
+    assert seen["tool"] == "merge_videos" and seen["stage"] == "encoding"
+    assert 39.0 <= seen["percent"] <= 40.0
+    assert progress.snapshot("s1") == {"active": False}
+
+
+def test_clip_video_reports_progress(env, monkeypatch):
+    """AC-40：视频截取是重编码长任务，截取期间上报百分比，结束后清空。"""
+    tools, ctx, assets, session_files = env
+    p = session_files / "s1" / "videos" / "截取进度.mp4"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(MP4_BYTES)
+    from sources.video import progress
+    seen = {}
+
+    def fake_clip(src, out_path, start_second, duration, on_percent=None):
+        on_percent(30.0)
+        seen.update(progress.snapshot("s1"))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(MP4_BYTES)
+        return out_path, None
+
+    monkeypatch.setattr(tools, "clip_local_video", fake_clip)
+    monkeypatch.setattr(tools.ffmpeg, "probe_duration", lambda p: 2.0)
+    out = tools.clip_video.invoke({
+        "source": "videos/截取进度.mp4", "start_second": 0, "duration": 2})
+    assert "已截取视频片段" in out
+    assert seen["tool"] == "clip_video" and seen["stage"] == "encoding"
+    assert 29.0 <= seen["percent"] <= 30.0
+    assert progress.snapshot("s1") == {"active": False}
 
 
 def test_merge_asset_path_flags_file_ops(env, monkeypatch):
@@ -542,7 +596,7 @@ def _patch_clip(monkeypatch, tools):
     calls = {"audio": [], "video": []}
 
     def _make(kind, payload):
-        def fake(src, out_path, start_second, duration):
+        def fake(src, out_path, start_second, duration, on_percent=None):
             calls[kind].append((Path(src).name, float(start_second), float(duration)))
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_bytes(payload)
@@ -688,7 +742,7 @@ def _patch_extract(monkeypatch, tools, payload=b"ID3" + b"\x00" * 20):
 
     calls = []
 
-    def fake(src, out_path, start_second, duration):
+    def fake(src, out_path, start_second, duration, on_percent=None):
         calls.append((Path(src).name, float(start_second), float(duration)))
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(payload)

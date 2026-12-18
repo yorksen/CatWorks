@@ -1395,3 +1395,16 @@ def test_move_does_not_migrate_editor_dirty_state(assets_api_env, editor_state_m
     _post(h, "move", {"paths": ["A/a.md"], "target_dir": "B"})
     assert es.get_dirty("s1", "A/a.md") == "未保存"
     assert es.get_dirty("s1", "B/a.md") is None
+
+
+# ---- 资产面板合并视频进度（前端接线） ----
+
+def test_frontend_merge_video_polls_progress():
+    """AC-42：合并视频轮询视频进度注册表，toast 就地刷新百分比与已用时。"""
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[2] / "static" / "assets-sidebar.js").read_text(
+        encoding="utf-8")
+    assert "_startMergeProgressPoll" in src
+    assert "/api/video/progress?key=" in src
+    assert "'#assets'" in src
+    assert "正在合并视频 " in src

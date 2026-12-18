@@ -664,15 +664,21 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
     } else if (action === 'merge-videos') {
       const targets = _downloadTargetPaths();
       if (!targets.length) return;
-      showToast('正在合并视频…');
-      const r = await fetch('/api/assets/merge_videos', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({sid: currentSessionId, paths: targets})
-      });
-      const j = await r.json().catch(() => ({}));
-      if (j.tree) { _assetsTree = j.tree; renderAssetsTree(); }
-      if (!j.ok) { showToast(j.error || '合并失败', true); return; }
-      showToast(j.reencoded ? `已合并并按编号重编码：${j.path}` : `已合并：${j.path}`);
+      // 合并可能重编码整片（长片可达数分钟）：轮询视频进度注册表，让 toast 显示
+      // 实时百分比与已用时，而不是一条静止的「正在合并视频…」
+      const poll = _startMergeProgressPoll(currentSessionId);
+      try {
+        const r = await fetch('/api/assets/merge_videos', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({sid: currentSessionId, paths: targets})
+        });
+        const j = await r.json().catch(() => ({}));
+        if (j.tree) { _assetsTree = j.tree; renderAssetsTree(); }
+        if (!j.ok) { showToast(j.error || '合并失败', true); return; }
+        showToast(j.reencoded ? `已合并并按编号重编码：${j.path}` : `已合并：${j.path}`);
+      } finally {
+        poll.stop();
+      }
     } else if (action === 'reveal-in-finder') {
       // 后端按父目录分组去重 + 跨平台 reveal；不阻止继续操作
       const targets = _downloadTargetPaths();  // 与下载/删除共用的目标集合逻辑
@@ -729,6 +735,31 @@ assetsCtxMenu.querySelectorAll('button').forEach(btn => {
 
 // 删除批处理进行中标记：右键菜单再次触发时直接忽略（spec §6.7）
 let _assetsDeleteBusy = false;
+
+// 合并视频的进度轮询：后端在视频进度注册表的「<sid>#assets」下登记 merge_videos
+// 与百分比，这里每 500ms 拉一次，就地改写同一个 toast（含已用时），
+// 避免静态提示让用户以为卡死；stop() 后不再更新，由调用方写最终结果。
+function _startMergeProgressPoll(sid) {
+  const t0 = Date.now();
+  let stopped = false;
+  const tick = async () => {
+    const localSec = (Date.now() - t0) / 1000;
+    let text = '正在合并视频… 已用时 ' + _elapsedText(localSec);
+    try {
+      const r = await fetch('/api/video/progress?key='
+        + encodeURIComponent(sid + '#assets'));
+      const p = await r.json();
+      if (p && p.active && typeof p.percent === 'number') {
+        const sec = (typeof p.elapsed === 'number' && p.elapsed > 0) ? p.elapsed : localSec;
+        text = '正在合并视频 ' + Math.round(p.percent) + '%… 已用时 ' + _elapsedText(sec);
+      }
+    } catch (e) { /* 单次网络抖动忽略，下一轮继续 */ }
+    if (!stopped) showToast(text);
+  };
+  tick();
+  const timer = setInterval(tick, 500);
+  return { stop() { stopped = true; clearInterval(timer); } };
+}
 
 // 项目名称摘要：单个用「名称」，多个用 ` N 项（a、b、c… ）`（沿用现有截断写法）
 function _deleteNameDesc(names) {

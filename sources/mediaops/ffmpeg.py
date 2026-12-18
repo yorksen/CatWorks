@@ -158,6 +158,13 @@ def _last_error_line(text):
     return lines[-1] if lines else "未知错误"
 
 
+def _unlink_quietly(path):
+    try:
+        Path(path).unlink()
+    except OSError:
+        pass
+
+
 def probe_video_info(path):
     """读取视频元信息：时长、分辨率、帧率、码率、估算总帧数。
 
@@ -430,17 +437,21 @@ def clip_media(src, out_path, start_second, duration, audio_codec=""):
     return out_path
 
 
-def clip_video(src, out_path, start_second, duration):
+def clip_video(src, out_path, start_second, duration, total_frames=0,
+               on_percent=None):
     """精确截取视频片段：起点与时长按帧对齐，保留音频轨。
 
     视频轨重编码（libx264 veryfast crf20 yuv420p），因此可以从任意时间点起切，
     不会被关键帧吸附；音频轨优先无损复制，容器/编码不兼容时自动降级 aac。
+    重编码耗时随片段长度线性增长，on_percent 非空时按已编码帧数回报百分比。
 
     Args:
         src: 输入视频路径
         out_path: 输出路径（mp4 / m4v）
         start_second: 起始秒数（含）；支持小数
         duration: 截取时长（秒）；必须 > 0
+        total_frames: 片段总帧数；0 表示按源帧率与 duration 自动推算
+        on_percent: 进度回调（0~99）
 
     Returns:
         输出文件 Path
@@ -456,6 +467,15 @@ def clip_video(src, out_path, start_second, duration):
         raise FFmpegError(f"源文件不存在：{src}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
+    # 进度分母：截取时长换算的帧数，探测失败就不报百分比（只保留耗时行）
+    if on_percent and total_frames <= 0:
+        try:
+            fps = float(probe_video_info(src).get("fps") or 0)
+            if fps > 0:
+                total_frames = max(1, int(round(dur * fps)))
+        except FFmpegError:
+            total_frames = 0
+
     # -ss 放在 -i 之前仍能精确起切：重编码时 accurate_seek 默认开启，
     # 会从关键帧解码并丢弃到目标位置。加 1e-6 秒避免请求恰好落在帧边界
     # 时因浮点取整退到前一帧。
@@ -467,14 +487,17 @@ def clip_video(src, out_path, start_second, duration):
     last_error = ""
     for attempt in attempts:
         args = base + ["-c:a", *attempt, str(out_path)]
-        code, out = _run(args, timeout=1800)
+        try:
+            code, out = _run_with_progress(
+                args, total_frames=total_frames, on_percent=on_percent,
+                timeout=1800)
+        except FFmpegError:
+            _unlink_quietly(out_path)
+            raise
         if code == 0 and out_path.is_file():
             return out_path
         last_error = _last_error_line(out)
-        try:
-            out_path.unlink()
-        except OSError:
-            pass
+        _unlink_quietly(out_path)
     raise FFmpegError(f"视频截取失败：{last_error}")
 
 
@@ -611,7 +634,7 @@ def replace_audio(src, audio_src, out_path):
     return out_path
 
 
-def merge_videos(paths, out_path):
+def merge_videos(paths, out_path, on_percent=None):
     """按给定顺序合并视频；流参数完全一致时 -c copy 无损拼接，否则统一重编码。
 
     合并前先用 probe_stream_signature 比对各片段的视频/音频流参数：只有全部一致
@@ -620,10 +643,20 @@ def merge_videos(paths, out_path):
     留下解码失败的损坏流，导致播放器在拼接点卡住（如 AAC 44100Hz 与 32000Hz 混
     拼），因此必须主动跳过重编码；copy 尝试本身失败时同样降级重编码。重编码强制
     统一音频为 AAC 44100Hz 立体声，保证拼接处参数连续、成片可正常播放。
+    on_percent 非空时按已处理帧数回报百分比（copy 与重编码两条路径都汇报）。
     返回 True 表示发生了重编码；失败抛 FFmpegError（不留半成品）。
     """
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # 进度分母：各片段估算帧数之和（探测失败则该片段不计入，进度会偏快但仍单调）
+    total_frames = 0
+    if on_percent:
+        for p in paths:
+            try:
+                total_frames += int(probe_video_info(p).get("total_frames_estimated") or 0)
+            except FFmpegError:
+                pass
 
     # 探测所有片段的流签名，判断能否安全 -c copy；任一探测失败就保守走重编码，
     # 由 ffmpeg 在重编码阶段给出最终的可读错误
@@ -639,26 +672,26 @@ def merge_videos(paths, out_path):
         _write_concat_list(paths, list_file)
         base = ["-y", "-f", "concat", "-safe", "0", "-i", str(list_file)]
         copy_out = ""
-        if can_copy:
-            code, copy_out = _run(base + ["-c", "copy", str(out_path)], timeout=1800)
-            if code == 0 and out_path.is_file():
-                return False
-            try:
-                out_path.unlink()
-            except OSError:
-                pass
-        # 统一重编码：视频 libx264 yuv420p，音频强制 AAC 44100Hz 立体声，
-        # 消除各片段参数差异，保证拼接处解码连续、成片可正常播放
-        code2, out2 = _run(
-            base + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                    "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)],
-            timeout=3600)
+        try:
+            if can_copy:
+                code, copy_out = _run_with_progress(
+                    base + ["-c", "copy", str(out_path)],
+                    total_frames=total_frames, on_percent=on_percent, timeout=1800)
+                if code == 0 and out_path.is_file():
+                    return False
+                _unlink_quietly(out_path)
+            # 统一重编码：视频 libx264 yuv420p，音频强制 AAC 44100Hz 立体声，
+            # 消除各片段参数差异，保证拼接处解码连续、成片可正常播放
+            code2, out2 = _run_with_progress(
+                base + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                        "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)],
+                total_frames=total_frames, on_percent=on_percent, timeout=3600)
+        except FFmpegError:
+            _unlink_quietly(out_path)
+            raise
         if code2 != 0 or not out_path.is_file():
-            try:
-                out_path.unlink()
-            except OSError:
-                pass
+            _unlink_quietly(out_path)
             detail = _last_error_line(out2) if code2 != 0 else _last_error_line(copy_out)
             raise FFmpegError(f"视频合并失败：{detail}")
         return True
@@ -820,6 +853,9 @@ def grade_video(src, out_path, filters, suffix, crf=12, keep_audio=True,
     muxer = _GRADE_VIDEO_MUXERS.get(suffix, "mp4")
     args = ["-y", "-i", str(src), "-map", "0:v:0"]
     args += ["-map", "0:a:0?", "-c:a", "copy"] if keep_audio else ["-an"]
+    # 预设保持 medium：veryfast 虽快约 2.2 倍，但用户更看重画质，明确要求
+    # 用回 medium（逐帧决策更充分）。调色耗时集中在逐像素 RGB 滤镜与 x264 决策
+    # 搜索，分块并行实测无收益（单进程已吃满 CPU 核心），故不引入并行。
     args += [
         "-vf", f"format=rgb24,{filters},format=yuv420p",
         "-c:v", "libx264", "-preset", "medium", "-crf", str(int(crf)),

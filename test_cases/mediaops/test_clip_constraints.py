@@ -54,7 +54,7 @@ def _fake_clip(monkeypatch, tools, *, bytes_per_second=500000):
     """替身：按请求时长写入对应字节数，用于大小上限循环。"""
     calls = []
 
-    def fake(src, out_path, start_second, duration):
+    def fake(src, out_path, start_second, duration, on_percent=None):
         calls.append(round(duration, 3))
         out_path.parent.mkdir(parents=True, exist_ok=True)
         size = max(1, int(duration * bytes_per_second))

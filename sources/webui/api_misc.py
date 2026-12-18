@@ -27,9 +27,12 @@ class MiscApiMixin:
         if path == "/api/rebuild/status":
             self._send_json(doc_rebuilder.get_status())
         elif path == "/api/video/progress":
-            # 视频生成进度：按 sid 读取进程内注册表；无任务返回 {"active": false}
-            sid = parse_qs(urlparse(self.path).query).get("sid", [""])[0]
-            self._send_json(progress.snapshot(sid))
+            # 视频进度：按 key（缺省为 sid）读取进程内注册表；无任务返回 {"active": false}
+            # 资产面板合并用 "<sid>#assets" 独立命名空间，避免覆盖聊天里正在跑的
+            # 生成/调色/截取任务
+            qs = parse_qs(urlparse(self.path).query)
+            key = qs.get("key", [""])[0] or qs.get("sid", [""])[0]
+            self._send_json(progress.snapshot(key))
         elif path == "/api/image/progress":
             # 图像生成进度：与视频注册表隔离（key 为 <sid>#image）
             sid = parse_qs(urlparse(self.path).query).get("sid", [""])[0]

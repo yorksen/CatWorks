@@ -495,3 +495,15 @@ def test_agent_registers_resize_tool():
 
     assert "resize_video" in react_agent._MEDIA_TOOL_NAMES
     assert react_agent._WRITE_TOOL_DOMAINS["resize_video"] == "video"
+
+
+def test_frontend_shows_resize_progress_row():
+    """AC-23：放大是本地 ffmpeg 长任务，前端必须轮询进度并显示百分比与中文耗时行。"""
+    from sources.core.paths import STATIC_DIR
+
+    js = (STATIC_DIR / "app-core.js").read_text(encoding="utf-8")
+    assert "'resize_video', 'clip_video', 'merge_videos']" in js
+    assert "else if (VIDEO_PROGRESS_TOOL_NAMES.has(ev.tool))" in js
+    assert "const isVideoTool = VIDEO_PROGRESS_TOOL_NAMES.has(ev.tool);" in js
+    assert "正在放大视频" in js
+    assert "resize_video: '视频改分辨率'" in js

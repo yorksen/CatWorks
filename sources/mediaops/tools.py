@@ -252,8 +252,12 @@ def split_audio(source: str, segment_seconds: int = 0, path: str = "") -> str:
 
 # ===== 音频 / 视频截取 =====
 
-def clip_local_media(src, out_path, start_second, duration):
-    """用流复制截取本地音频片段，返回 (输出 Path, 错误文案)。"""
+def clip_local_media(src, out_path, start_second, duration, on_percent=None):
+    """用流复制截取本地音频片段，返回 (输出 Path, 错误文案)。
+
+    on_percent 仅为与视频截取共用调用签名而保留：音频截取走 -c copy，秒级完成，
+    不上报进度。
+    """
     try:
         out = ffmpeg.clip_media(src, out_path, start_second, duration)
         return out, None
@@ -263,10 +267,11 @@ def clip_local_media(src, out_path, start_second, duration):
         return None, f"错误：音频截取失败：{type(e).__name__}: {e}"
 
 
-def clip_local_video(src, out_path, start_second, duration):
-    """精确截取本地视频片段，返回 (输出 Path, 错误文案)。"""
+def clip_local_video(src, out_path, start_second, duration, on_percent=None):
+    """精确截取本地视频片段（视频轨重编码），返回 (输出 Path, 错误文案)。"""
     try:
-        out = ffmpeg.clip_video(src, out_path, start_second, duration)
+        out = ffmpeg.clip_video(src, out_path, start_second, duration,
+                                on_percent=on_percent)
         return out, None
     except ffmpeg.FFmpegError as e:
         return None, f"错误：{e}"
@@ -274,8 +279,11 @@ def clip_local_video(src, out_path, start_second, duration):
         return None, f"错误：视频截取失败：{type(e).__name__}: {e}"
 
 
-def extract_local_video_audio(src, out_path, start_second, duration):
-    """从本地视频中提取音频片段，返回 (输出 Path, 错误文案)。"""
+def extract_local_video_audio(src, out_path, start_second, duration, on_percent=None):
+    """从本地视频中提取音频片段，返回 (输出 Path, 错误文案)。
+
+    on_percent 仅为与视频截取共用调用签名而保留：提取音频走 -c copy，秒级完成。
+    """
     try:
         out = ffmpeg.extract_audio(src, out_path, start_second, duration)
         return out, None
@@ -296,12 +304,15 @@ def _clip_size_error(max_size_mb):
 def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
                      tool_name, clip_fn, extra_note="", action="截取",
                      output_suffixes=None, default_output_suffix="",
-                     max_duration=0, max_size_mb=0, constraints=False):
+                     max_duration=0, max_size_mb=0, constraints=False,
+                     on_percent=None):
     """音频/视频截取共用流程：解析引用、校验参数、决定落点、截取、记元数据。
 
     output_suffixes 非空时表示「源类型与输出类型不同」（如从视频提取音频）：
     用户 path 的后缀命中该白名单就按此后缀输出，否则用 default_output_suffix；
     留空则沿用源文件后缀（截取音频仍是音频、截取视频仍是视频）。
+
+    on_percent 非空时透传给 clip_fn，用于视频截取按已编码帧数上报百分比。
 
     constraints=True 时启用 max_duration / max_size_mb 约束截取：
     先按时长上限截断，再按大小上限等比缩短时长重截（最多 3 次），
@@ -387,7 +398,7 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
         target = _unique_path(
             temp_root / "clips" / f"{stem}_{operation}{stamp}{suffix}")
 
-    clipped, err = clip_fn(media["path"], target, start_s, dur)
+    clipped, err = clip_fn(media["path"], target, start_s, dur, on_percent=on_percent)
     if err:
         return err
 
@@ -408,7 +419,8 @@ def _clip_media_impl(source, start_second, duration, path, *, suffixes, kind,
             _unlink_quietly(clipped)
             return _clip_size_error(max_mb)
         dur = new_dur
-        clipped, err = clip_fn(media["path"], target, start_s, dur)
+        clipped, err = clip_fn(media["path"], target, start_s, dur,
+                               on_percent=on_percent)
         if err:
             return err
         try:
@@ -572,12 +584,27 @@ def clip_video(source: str, start_second: float, duration: float, path: str = ""
 
     失败返回「错误：」开头的中文说明，不留半成品。
     """
-    return _clip_media_impl(
-        source, start_second, duration, path,
-        suffixes=VIDEO_SUFFIXES, kind="视频", tool_name="clip_video",
-        clip_fn=clip_local_video,
-        extra_note="精度：起始按帧对齐（误差 ≤ 1 帧），音频轨已保留。",
-        max_duration=max_duration, max_size_mb=max_size_mb, constraints=True)
+    # 延迟导入，避免 mediaops 与 video 包在模块加载阶段形成循环依赖
+    from sources.video import progress as video_progress
+
+    job = video_progress.begin(_get_session_id(), "clip_video", "ffmpeg")
+    video_progress.update(job, stage="encoding", percent=0)
+    # 音频轨 copy 失败会降级重截，帧数从 0 重新开始；百分比只取历史最大值，避免回退
+    last = {"pct": 0.0}
+
+    def _on_pct(pct):
+        last["pct"] = max(last["pct"], float(pct))
+        video_progress.update(job, percent=round(min(99.0, last["pct"]), 1))
+
+    try:
+        return _clip_media_impl(
+            source, start_second, duration, path,
+            suffixes=VIDEO_SUFFIXES, kind="视频", tool_name="clip_video",
+            clip_fn=clip_local_video, on_percent=_on_pct,
+            extra_note="精度：起始按帧对齐（误差 ≤ 1 帧），音频轨已保留。",
+            max_duration=max_duration, max_size_mb=max_size_mb, constraints=True)
+    finally:
+        video_progress.finish(job)
 
 
 @tool
@@ -1106,10 +1133,10 @@ def sort_media(sources: list[str]) -> str:
 
 # ===== 合并 =====
 
-def merge_local_videos(paths, out_path):
+def merge_local_videos(paths, out_path, on_percent=None):
     """按给定顺序合并本地视频，返回 (是否重编码, 错误文案)。"""
     try:
-        reencoded = ffmpeg.merge_videos(paths, out_path)
+        reencoded = ffmpeg.merge_videos(paths, out_path, on_percent=on_percent)
         return reencoded, None
     except ffmpeg.FFmpegError as e:
         return False, f"错误：{e}"
@@ -1164,7 +1191,23 @@ def merge_videos(sources: list[str], path: str = "") -> str:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         target = _unique_path(temp_root / "videos" / f"合并-{stamp}.mp4")
 
-    reencoded, err = merge_local_videos(paths, target)
+    # 合并可能重编码整片（长片可达数分钟），登记进度供前端显示百分比与耗时
+    # 延迟导入，避免 mediaops 与 video 包在模块加载阶段形成循环依赖
+    from sources.video import progress as video_progress
+
+    job = video_progress.begin(_get_session_id(), "merge_videos", "ffmpeg")
+    video_progress.update(job, stage="encoding", percent=0)
+    # copy 尝试失败会降级重编码，帧数从 0 重新开始；百分比只取历史最大值，避免回退
+    last = {"pct": 0.0}
+
+    def _on_pct(pct):
+        last["pct"] = max(last["pct"], float(pct))
+        video_progress.update(job, percent=round(min(99.0, last["pct"]), 1))
+
+    try:
+        reencoded, err = merge_local_videos(paths, target, on_percent=_on_pct)
+    finally:
+        video_progress.finish(job)
     if err:
         return err
     try:
