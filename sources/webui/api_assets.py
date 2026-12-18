@@ -506,7 +506,24 @@ class AssetsApiMixin:
         order = sorted(resolved, key=lambda x: naming.natural_key(x[1].name))
         first = order[0][1]
         target = _unique_path(first.parent, naming.merged_name(first))
-        reencoded, err = merge_local_videos([p for _, p in order], target)
+        # 合并可能重编码整片（长片可达数分钟）：登记视频进度注册表，资产面板轮询
+        # /api/video/progress?key=<sid>#assets 显示百分比与耗时。用 #assets 独立命名
+        # 空间，避免覆盖聊天里正在显示的超分/调色/截取进度；结束（含失败）清空。
+        from sources.video import progress
+
+        job = progress.begin(f"{sid}#assets", "merge_videos", "ffmpeg")
+        progress.update(job, stage="encoding", percent=0)
+        last = {"pct": 0.0}
+
+        def _on_pct(pct):
+            last["pct"] = max(last["pct"], float(pct))
+            progress.update(job, percent=round(min(99.0, last["pct"]), 1))
+
+        try:
+            reencoded, err = merge_local_videos([p for _, p in order], target,
+                                               on_percent=_on_pct)
+        finally:
+            progress.finish(job)
         if err:
             self._send_json({"ok": False, "error": err}, 500)
             return True

@@ -101,7 +101,7 @@ def test_extract_whole_to_end_and_overrun_use_actual_duration(
     original = src.read_bytes()
     calls = []
 
-    def fake_extract(source, out_path, start_second, dur):
+    def fake_extract(source, out_path, start_second, dur, on_percent=None):
         calls.append((Path(source), Path(out_path), start_second, dur))
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
         Path(out_path).write_bytes(AUDIO_BYTES)
@@ -150,7 +150,7 @@ def test_extract_invalid_asset_output_is_cleaned_without_file_ops(env, monkeypat
     tools, ctx, assets, _ = env
     _seed(assets / "videos" / "mv.mp4")
 
-    def fake_extract(source, out_path, start_second, duration):
+    def fake_extract(source, out_path, start_second, duration, on_percent=None):
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
         Path(out_path).write_bytes(AUDIO_BYTES)
         return Path(out_path), None

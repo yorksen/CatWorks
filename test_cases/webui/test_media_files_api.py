@@ -8,6 +8,8 @@
 """
 
 from io import BytesIO
+from pathlib import Path
+import json
 
 import pytest
 
@@ -15,6 +17,7 @@ import sources.webui.api_files as api_files_mod
 import sources.webui.api_misc as api_misc_mod
 import sources.webui.api_ask as api_ask_mod
 import sources.webui.api_pages as api_pages_mod
+import sources.webui.api_assets as api_assets_mod
 from sources.video import progress
 from sources.webui import uploads
 
@@ -268,3 +271,62 @@ def test_video_progress_active_snapshot():
     h2 = _MiscHandler("/api/video/progress?sid=s1")
     h2._route_get_misc("/api/video/progress")
     assert h2.responses[-1][0] == {"active": False}
+
+
+def test_video_progress_key_namespace_isolated():
+    """AC-42：key 参数读独立命名空间，资产面板合并进度不覆盖聊天里的任务。"""
+    chat = progress.begin("s1", "grade_video", "ffmpeg")
+    progress.update(chat, stage="encoding", percent=55)
+    asset = progress.begin("s1#assets", "merge_videos", "ffmpeg")
+    progress.update(asset, stage="encoding", percent=12)
+    h = _MiscHandler("/api/video/progress?key=s1%23assets")
+    h._route_get_misc("/api/video/progress")
+    snap = h.responses[-1][0]
+    assert snap["active"] is True and snap["tool"] == "merge_videos"
+    assert snap["stage"] == "encoding" and snap["percent"] == 12
+    # 聊天侧按 sid 读取，仍是原任务
+    h2 = _MiscHandler("/api/video/progress?sid=s1")
+    h2._route_get_misc("/api/video/progress")
+    assert h2.responses[-1][0]["tool"] == "grade_video"
+    progress.finish(chat)
+    progress.finish(asset)
+
+
+# ---- 资产面板合并视频进度 ----
+
+def test_assets_merge_publishes_progress(tmp_path, monkeypatch):
+    """AC-42：合并登记 "<sid>#assets" 进度、百分比夹取到 99、结束即清空。"""
+    root = tmp_path / "assets"
+    root.mkdir()
+    for name in ("01.mp4", "02.mp4"):
+        (root / name).write_bytes(MP4)
+    monkeypatch.setattr(api_assets_mod, "_assets_root", lambda sid: root)
+    seen = []
+
+    def fake_merge(paths, out_path, on_percent=None):
+        assert on_percent is not None
+        on_percent(40.0)
+        seen.append(progress.snapshot("s1#assets"))
+        on_percent(150.0)  # 越界值夹到 99，避免进度条溢出
+        seen.append(progress.snapshot("s1#assets"))
+        Path(out_path).write_bytes(MP4)
+        return False, None
+
+    monkeypatch.setattr(api_assets_mod, "merge_local_videos", fake_merge)
+
+    class Handler(api_assets_mod.AssetsApiMixin):
+        def __init__(self):
+            self.responses = []
+
+        def _send_json(self, obj, status=200):
+            self.responses.append((obj, status))
+
+    body = json.dumps({"sid": "s1", "paths": ["01.mp4", "02.mp4"]}).encode()
+    h = Handler()
+    assert h._route_media_batch("/api/assets/merge_videos", body) is True
+    assert seen[0]["active"] is True and seen[0]["tool"] == "merge_videos"
+    assert seen[0]["stage"] == "encoding" and seen[0]["percent"] == 40.0
+    assert seen[1]["percent"] == 99.0
+    assert progress.snapshot("s1#assets") == {"active": False}
+    assert h.responses[-1][0]["ok"] is True
+    progress._JOBS.clear()

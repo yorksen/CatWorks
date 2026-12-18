@@ -1395,6 +1395,12 @@ function renderImageCards(meta, sid) {
 // 视频任务执行时间常达数分钟到数十分钟，进度由后端进程内注册表提供，
 // 前端每 500ms 轮询 /api/video/progress；tool_result 的 metadata.videos 用于渲染播放卡片。
 const VIDEO_TOOL_NAMES = new Set(['generate_video', 'generate_video_frames', 'generate_video_references', 'edit_video', 'extend_video', 'upscale_video']);
+// 需要进度行的工具：视频生成 / 超分之外，调色、改分辨率、视频截取与合并都是本地
+// ffmpeg 长任务（重编码随片长线性增长），后端按已编码帧数上报 encoding 阶段的百分比，
+// 前端必须轮询才能看到进度。不直接并入 VIDEO_TOOL_NAMES，避免工具气泡被渲染成
+// 视频生成的提示词详情块（这些工具没有提示词）。
+const VIDEO_PROGRESS_TOOL_NAMES = new Set([...VIDEO_TOOL_NAMES, 'grade_video',
+  'resize_video', 'clip_video', 'merge_videos']);
 const VIDEO_PROGRESS_MS = 500;
 
 // 媒体播放地址（音频/视频通用）：落盘结果走资产静态直出，临时结果走会话临时媒体接口（均支持 Range）
@@ -1621,6 +1627,17 @@ function _videoProgressText(p, localSec) {
     return (isUpscale ? '视频超分任务排队中' : '视频任务排队中')
       + '… 已用时 ' + _elapsedText(sec);
   }
+  // 本地 ffmpeg 长任务（调色 / 改分辨率 / 截取 / 合并）：后端按已编码帧数上报 encoding 阶段百分比
+  if (stage === 'encoding') {
+    const pct = _videoProgressPercent(p);
+    const tool = (p && p.tool) || '';
+    const label = tool === 'grade_video' ? '正在调色并编码视频'
+      : (tool === 'resize_video' ? '正在放大视频'
+        : (tool === 'clip_video' ? '正在截取视频片段'
+          : (tool === 'merge_videos' ? '正在合并视频' : '正在编码视频')));
+    return label + (pct == null ? '' : ' ' + Math.round(pct) + '%')
+      + '… 已用时 ' + _elapsedText(sec);
+  }
   return (isUpscale ? '正在准备并提交视频超分任务' : '正在提交视频生成任务')
     + '… 已用时 ' + _elapsedText(sec);
 }
@@ -1711,7 +1728,11 @@ function _finishVideoProgress(rec, ev) {
   if (elapsed == null) { entry.el.remove(); return; }
   const ok = !!(ev.metadata && Array.isArray(ev.metadata.videos) && ev.metadata.videos.length);
   entry.el.className = 'msg-image-elapsed' + (ok ? '' : ' failed');
-  const label = ev.tool === 'upscale_video' ? '视频超分' : '视频生成';
+  // 中文耗时行标题：视频生成之外，超分 / 调色 / 改分辨率 / 截取 / 合并各有自己的名称
+  const labels = { upscale_video: '视频超分', grade_video: '视频调色',
+                   resize_video: '视频改分辨率', clip_video: '视频截取',
+                   merge_videos: '视频合并' };
+  const label = labels[ev.tool] || '视频生成';
   entry.el.textContent = label + (ok ? '完成' : '失败')
     + '，耗时 ' + _elapsedText(elapsed);
 }
@@ -2151,7 +2172,7 @@ function applyStreamEvent(rec, ev) {
         // 切回会话重放/恢复后按真实起始时间继续计时
         if (ev.imgStartAt == null) ev.imgStartAt = Date.now();
         _startImageProgress(rec, ev.tool, ev.imgStartAt);
-      } else if (VIDEO_TOOL_NAMES.has(ev.tool)) {
+      } else if (VIDEO_PROGRESS_TOOL_NAMES.has(ev.tool)) {
         // 视频进度除本地计时外还轮询服务端注册表（阶段 / 下载进度）
         if (ev.videoStartAt == null) ev.videoStartAt = Date.now();
         _startVideoProgress(rec, ev.tool, ev.videoStartAt);
@@ -2162,7 +2183,7 @@ function applyStreamEvent(rec, ev) {
     case 'tool_result': {
       rec.curBlock.classList.remove('cursor');
       const isImageTool = IMAGE_TOOL_NAMES.has(ev.tool);
-      const isVideoTool = VIDEO_TOOL_NAMES.has(ev.tool);
+      const isVideoTool = VIDEO_PROGRESS_TOOL_NAMES.has(ev.tool);
       // 图像/视频工具无论成功还是失败都以 tool_result 结束：撤掉进度圈并留下耗时行
       if (isImageTool) _finishImageProgress(rec, ev);
       if (isVideoTool) _finishVideoProgress(rec, ev);

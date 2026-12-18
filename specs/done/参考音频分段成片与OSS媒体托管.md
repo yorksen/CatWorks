@@ -164,6 +164,11 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - 合并实现：ffmpeg concat demuxer。合并前先用 `probe_stream_signature` 探测每段的视频（编码/分辨率/帧率/像素格式/时间基）与音频（编码/采样率/声道，含是否有音轨）流参数；**仅当所有片段签名完全一致**（含无音轨对称，如全部片段都没有音轨）时才走 `-c copy` 无损拼接。采样率、声道、分辨率、帧率、像素格式、时间基任一不一致，或有无音轨不对称时，`-c copy` 虽可能退出码为 0，却会在拼接处留下解码失败的损坏流（如 AAC 44100Hz 与 32000Hz 混拼，播放器在拼接点卡住），因此必须**主动跳过重编码**，不得依赖 copy 失败才降级；copy 尝试自身失败时同样降级重编码。重编码统一为 H.264 + AAC，并强制音频 44100Hz 立体声，保证拼接处参数连续、成片可正常播放；返回正文注明「已重编码」。
 - 输出位置：默认写会话临时目录 `SessionFiles/<sid>/videos/合并-<YYYYMMDD-HHmmss>.mp4`，storage=temp；`path` 非空（用户直接或间接要求落盘）写资产目录，规则与 `generate_video` 落盘一致（目录自动命名、同名避让、`file_ops` 刷新）。已生成的临时合并结果事后要求落盘时复用 `save_video_to_assets`。
 - 源文件不因合并被删除；合并失败不留半成品。
+- 进度：合并可能重编码整片（长片可达数分钟），执行期间在视频进度注册表登记 `merge_videos` +
+  `stage="encoding"`，总帧数取各源片段估算帧数之和，`-c copy` 与重编码两条路径都上报百分比
+  （copy 失败降级重编码时取历史最大值，不回退）；前端把 `merge_videos` 纳入进度轮询集合，
+  进度行显示「正在合并视频 <百分比>%… 已用时 N 秒（M 分钟）」，结束原地替换为
+  「视频合并完成 / 失败，耗时 …」。
 
 **3.8 `clip_audio(source, start_second, duration, path="")` / `clip_video(...)`（@tool，截取片段）**
 
@@ -197,6 +202,11 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
   - 返回正文附「精度：起始按帧对齐（误差 ≤ 1 帧），音频轨已保留」。
   - 与流复制的取舍：`-c copy` 只能按关键帧切（实测关键帧间隔 4 秒时，请求 2 秒实际产出 4.16 秒），
     视频必须重编码才能满足精确截取。
+  - 进度：截取属于重编码长任务，工具执行期间在视频进度注册表登记 `clip_video` +
+    `stage="encoding"`，按「截取时长 × 源帧率」推算总帧数后上报百分比；前端把 `clip_video`
+    纳入进度轮询集合，进度行显示「正在截取视频片段 <百分比>%… 已用时 N 秒（M 分钟）」，
+    结束原地替换为「视频截取完成 / 失败，耗时 …」。音频轨 copy 失败降级重截时百分比取历史
+    最大值，不回退。
 - 典型使用流程（参考音频）：
   1. LLM 先从用户处拿到音频段落结构（前奏从 0s、主歌/歌词从 N 秒、副歌从 M 秒…）；未告知时**先问**，不得自行猜测。
   2. 对要让模型对齐的那段调 `clip_audio(source="bgm.mp3", start_second=N, duration=D)` 截出纯目标片段。
@@ -278,6 +288,9 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - 行为：点击后调 `POST /api/assets/merge_videos {sid, paths}`，后端按 §3.5 自然排序（文件编号从小到大）合并（合并实现与 `merge_videos` 工具共用同一套 ffmpeg 逻辑，copy 优先、失败重编码）。
 - 输出位置：**资产目录**——第一个源文件所在目录，命名 `<首个源文件stem去编号>_合并.mp4`（如源为 `舞剑_seg_001.mp4…` 则输出 `舞剑_合并.mp4`），同名自动追加 ` (1)`；完成后 `file_ops` 刷新资产树，源文件保留。
 - 部分文件不可读/非 mp4 时整体中止并列出失败项，不产生输出；合并失败不留半成品。
+- 进度：合并可能重编码整片（长片可达数分钟），后端在视频进度注册表的 **`<sid>#assets`** 独立命名空间登记 `merge_videos` + `stage="encoding"`，按已处理帧数上报百分比（copy 与重编码两条路径均上报，降级重编码时取历史最大值不回退）；结束（含失败）立即清空该命名空间。
+  - 独立命名空间的原因：注册表按会话只保留最新一个任务，资产面板合并若直接用 `<sid>` 会把聊天里正在显示的生成/调色/截取进度覆盖掉。
+  - 资产面板每 500ms 轮询 `GET /api/video/progress?key=<sid>#assets`（该接口 `key` 缺省回退为 `sid`，向后兼容），把同一条 toast 就地刷新为「正在合并视频 <百分比>%… 已用时 N 秒（M 分钟）」；合并结束由正常/失败提示覆盖。
 - 快捷键：建议 `Ctrl+Shift+M`，冲突则实现时另选。
 
 ### 5. 删除联动
@@ -385,6 +398,9 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 - [x] AC-37 `sort_media` 任一项不可读/后缀非音频视频 → 「错误：」开头列出失败项，不返回顺序；工具不移动/复制/删除任何文件（mock 断言无写操作）。
 - [x] AC-38 音乐类视频要求原音轨一致时，每段生成后逐段调用 `replace_video_audio` 写回同号 `seg_NNN` 原音频；全部替换成功后只对替换结果 `sort_media` → `merge_videos`，不混入生成版本。替换直接读取本地会话文件、不经过 OSS，未替换成功不得声称声音已与原音频一致。
 - [x] AC-39 `merge_videos` 合并前用 `probe_stream_signature` 比对每段视频（编码/分辨率/帧率/像素格式/时间基）与音频（编码/采样率/声道，含是否有音轨）流签名，仅全部一致才走 `-c copy`；当片段间存在 `-c copy` 会静默放行但破坏播放的差异（典型：音频采样率不同，如一段 44100Hz、一段 32000Hz，或声道数/有无音轨不一致）时，必须跳过重编码，且重编码强制 AAC 44100Hz 立体声；产物在拼接处不得出现解码错误（`ffmpeg -v error` 解码 0 错误），内置播放器可顺畅播过拼接点。回归覆盖：采样率不一致不触发 copy、全片段无音轨仍允许 copy、copy 失败降级重编码、copy 与重编码全失败抛错且不留半成品。
+- [x] AC-40 `merge_videos` 执行期间在视频进度注册表登记 `merge_videos` + `stage="encoding"` 并按已处理帧数上报百分比（copy 与重编码两条路径均上报，降级重编码时百分比不回退），前端进度行显示「正在合并视频 <百分比>%… 已用时 …」，结束后原地替换为「视频合并完成 / 失败，耗时 …」，注册表清空。
+- [x] AC-41 `clip_video` 截取期间登记 `clip_video` + `stage="encoding"`，总帧数按「截取时长 × 源帧率」推算并上报百分比（源帧率探测失败时只保留耗时行），前端进度行显示「正在截取视频片段 <百分比>%… 已用时 …」，结束后原地替换为「视频截取完成 / 失败，耗时 …」，注册表清空。
+- [x] AC-42 资产面板右键「合并视频」执行期间在视频进度注册表的 `<sid>#assets` 独立命名空间登记 `merge_videos` + `stage="encoding"` 并按帧上报百分比（≥99 夹到 99），资产面板每 500ms 轮询 `GET /api/video/progress?key=<sid>#assets` 把同一条 toast 就地刷新为「正在合并视频 <百分比>%… 已用时 N 秒（M 分钟）」，结束后注册表清空、toast 被合并结果覆盖；合并期间聊天里同时存在的生成/调色/截取进度不受影响（按 `sid` 读取仍是原任务）。
 
 ## 三、涉及文件
 
@@ -401,15 +417,15 @@ wan3.0-video 的参考音频（`reference_audio`）只接受公网 `https://` / 
 
 - `sources/core/app_config.py`（`oss_*` 四项 + `audio_split_seconds` 读写与归一，「跟随模型」用哨兵值如 `0`）
 - `sources/video/capabilities.py`（`VideoProfile` 新增 `audio_max_seconds` 字段；wan3.0-video=15，其余=0）
-- `sources/webui/api_config.py`（配置下发/保存、`/api/oss/test`）、`sources/webui/api_assets.py`（`/api/assets/split_audio`、`/api/assets/merge_videos`）
+- `sources/webui/api_config.py`（配置下发/保存、`/api/oss/test`）、`sources/webui/api_assets.py`（`/api/assets/split_audio`、`/api/assets/merge_videos`；合并期间在视频进度注册表 `<sid>#assets` 命名空间登记任务并按帧更新百分比，结束清空）
 - `sources/video/tools.py`（`audio_url` 本地引用分支与即传即删、`generate_video` 新增 `name` 参数）、`sources/agents/react_agent.py`（注册 `MEDIA_TOOLS`、新增 `_MEDIA_TOOL_NAMES`）
 - `sources/core/prompt_enhancers.py`、 `sources/core/prompts.py`（指南与系统提示词）
 - `sources/webui/uploads.py`（`delete_session_ext_file` 级联删切片目录；批量删除复用同一函数）
-- `static/index.html`（OSS 组 + 切分长度下拉 + 菜单项）、`static/settings.js`（读写/测试按钮）、`static/assets-sidebar.js`（切分/合并请求）、`static/app-core.js`（工具中文名）
+- `static/index.html`（OSS 组 + 切分长度下拉 + 菜单项）、`static/settings.js`（读写/测试按钮）、`static/assets-sidebar.js`（切分/合并请求；合并期间 `_startMergeProgressPoll` 轮询 `/api/video/progress?key=<sid>#assets`，toast 就地刷新百分比与已用时）、`static/app-core.js`（工具中文名；`VIDEO_PROGRESS_TOOL_NAMES` 纳入 `clip_video` / `merge_videos`，补充 `encoding` 阶段文案与「视频截取」「视频合并」耗时行）
 - `requirements.txt`（`imageio-ffmpeg`、`oss2`）、打包脚本（收集 imageio-ffmpeg 二进制）
 - `test_cases/video/test_video_local_audio.py`、`test_cases/webui/test_session_files.py`（切片联动删除）、`test_cases/agents/test_retrieval_mode_binding.py`
 - `specs/done/视频生成.md`（追加 `name` 参数与本地音频/合并入口说明）
-- `sources/mediaops/ffmpeg.py`（`merge_videos` 合并前用 `probe_stream_signature` 预检各段视频/音频流参数；采样率/声道/有无音轨/分辨率/帧率/像素格式/时间基任一不一致时主动跳过重编码并强制 AAC 44100Hz 立体声，避免 `-c copy` 静默产出拼接处解码失败、播放卡住的损坏文件）
+- `sources/mediaops/ffmpeg.py`（`merge_videos` 合并前用 `probe_stream_signature` 预检各段视频/音频流参数；采样率/声道/有无音轨/分辨率/帧率/像素格式/时间基任一不一致时主动跳过重编码并强制 AAC 44100Hz 立体声，避免 `-c copy` 静默产出拼接处解码失败、播放卡住的损坏文件；`merge_videos` 与 `clip_video` 新增 `on_percent` 进度回调，改走 `_run_with_progress` 按帧回报百分比，取消/超时清理半成品）
 
 ## 四、设计决策（请评审确认）
 
