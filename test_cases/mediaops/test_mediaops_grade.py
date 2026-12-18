@@ -536,6 +536,43 @@ def test_grade_video_encode_args_keep_quality_preset(tmp_path, monkeypatch):
     assert "-preset veryfast" not in text
 
 
+def test_color_style_query_tools(env):
+    """AC-38：两个无参查询工具分别返回当前风格中文名、ID、定位与修改入口。"""
+    tools, _, _, _ = env
+    image_text = tools.get_image_color_style.invoke({})
+    video_text = tools.get_video_color_style.invoke({})
+    assert "当前图片调色风格：徕卡铬色（leica_chrome）" in image_text
+    assert "强对比、冷暗部 + 暖高光" in image_text
+    assert "图片调色风格" in image_text
+    assert "当前视频调色风格：富士（fujifilm）" in video_text
+    assert "胶片调、青绿暗部、肤色偏粉暖" in video_text
+    assert "视频调色风格" in video_text
+    assert tools.get_image_color_style in tools.MEDIA_TOOLS
+    assert tools.get_video_color_style in tools.MEDIA_TOOLS
+
+
+def test_color_style_query_falls_back_to_natural(env, monkeypatch):
+    """AC-38：非法配置与调色工具一致静默回落 natural。"""
+    from sources.core import app_core
+    tools, _, _, _ = env
+    monkeypatch.setattr(app_core, "get_image_config",
+                        lambda: {"color_style": "not-a-style"})
+    monkeypatch.setattr(app_core, "get_video_config", lambda: {})
+    assert "当前图片调色风格：自然增强（natural）" in tools.get_image_color_style.invoke({})
+    assert "当前视频调色风格：自然增强（natural）" in tools.get_video_color_style.invoke({})
+
+
+def test_guides_teach_style_named_output():
+    """AC-39：两个指南的调色章节含命名条目与对应查询工具。"""
+    from sources.core import prompt_enhancers
+    image_guide = prompt_enhancers.get_image_ops_guide()
+    video_guide = prompt_enhancers.get_video_ops_guide()
+    assert "_调色(<风格中文名>)" in image_guide
+    assert "get_image_color_style" in image_guide
+    assert "_调色(<风格中文名>)" in video_guide
+    assert "get_video_color_style" in video_guide
+
+
 def test_grade_image_real_alpha_and_dimensions(env, monkeypatch):
     tools, ctx, assets, session_files = env
     ff = _ffmpeg()

@@ -125,6 +125,8 @@ const ABOUT_TOOL_GROUPS = [
     tools: [
       { name: 'grade_image', desc: '按设置页选定的相机风格给图片调色，产出新文件，源文件不变。' },
       { name: 'grade_video', desc: '按设置页选定的相机风格给整段视频调色，可选保留原音轨。' },
+      { name: 'get_image_color_style', desc: '查询设置页当前选中的图片调色风格，返回中文名、ID 与定位描述。' },
+      { name: 'get_video_color_style', desc: '查询设置页当前选中的视频调色风格，返回中文名、ID 与定位描述。' },
     ],
   },
   {
