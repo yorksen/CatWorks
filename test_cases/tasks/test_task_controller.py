@@ -11,6 +11,7 @@ WRITE_DOMAINS = {
     "write_file_content": "file",
     "generate_image": "image",
     "search_images": "image",
+    "grade_video": "video",
 }
 
 
@@ -458,6 +459,72 @@ def test_action_task_concrete_target_mismatch_still_rejected():
     ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="写好了"))
     assert ok is False
     assert "a.md" in msg
+
+
+def test_action_task_grade_style_suffix_is_equivalent():
+    """调色风格后缀等价：白板只写 _调色、产物带 _调色(柯达) 时不得误判未覆盖。"""
+    ctl = _ctl([{"title": "视频调色", "instruction": "对成片调色",
+                 "source_spans": ["调色"], "expects": "action",
+                 "targets": ["调色视频/猜不透_MTV_1080P_优化_调色.mp4"]}])
+    ctl.start_pass()
+    ctl.record_tool_evidence(
+        "grade_video",
+        "已完成视频调色（已保存到资产）：调色视频/猜不透_MTV_1080P_优化_调色(柯达).mp4")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="调色完成"))
+    assert ok is True, msg
+
+
+def test_action_task_grade_target_with_style_accepts_plain_output():
+    """反向等价：白板带风格后缀、产物只有 _调色 时同样视为覆盖。"""
+    ctl = _ctl([{"title": "视频调色", "instruction": "对片段调色",
+                 "source_spans": ["调色"], "expects": "action",
+                 "targets": ["调色视频/片段_调色(蔡司).mp4"]}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("grade_video", "已完成视频调色：调色视频/片段_调色.mp4")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="调色完成"))
+    assert ok is True, msg
+
+
+def test_action_task_grade_equivalence_requires_same_stem():
+    """风格后缀等价不放宽词干：b_调色(柯达) 不能覆盖 a_调色。"""
+    ctl = _ctl([{"title": "视频调色", "instruction": "对 a 调色",
+                 "source_spans": ["调色"], "expects": "action",
+                 "targets": ["调色视频/a_调色.mp4"]}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("grade_video", "已完成视频调色：调色视频/b_调色(柯达).mp4")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="调色完成"))
+    assert ok is False
+    assert "a_调色.mp4" in msg
+
+
+def test_action_task_bracket_decoration_is_convention_agnostic():
+    """括号装饰等价与具体命名约定无关：方括号、中文括号、自动避让序号同样适用。"""
+    ctl = _ctl([{"title": "调色", "instruction": "调色", "source_spans": ["调色"],
+                 "expects": "action", "targets": ["调色视频/片段_调色.mp4"]}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("grade_video", "已完成：调色视频/片段_调色【柯达】.mp4")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="完成"))
+    assert ok is True, msg
+
+
+def test_action_task_auto_rename_suffix_is_covered():
+    """同名自动避让产物 a (1).mp4 视为 a.mp4 的合法落点。"""
+    ctl = _ctl([{"title": "写视频", "instruction": "写 a.mp4", "source_spans": ["写"],
+                 "expects": "action", "targets": ["out/a.mp4"]}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("create_file", "已创建：out/a (1).mp4")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="完成"))
+    assert ok is True, msg
+
+
+def test_action_task_stem_suffix_is_not_decoration():
+    """词干后缀不属于括号装饰：片段_调色(柯达).mp4 不能覆盖 片段.mp4。"""
+    ctl = _ctl([{"title": "写视频", "instruction": "写 片段.mp4", "source_spans": ["写"],
+                 "expects": "action", "targets": ["out/片段.mp4"]}])
+    ctl.start_pass()
+    ctl.record_tool_evidence("grade_video", "已完成：out/片段_调色(柯达).mp4")
+    ok, msg = ctl.apply_todos(_todos(ctl, "completed", result="完成"))
+    assert ok is False
 
 
 def test_action_task_generic_target_count_gate_preserved():

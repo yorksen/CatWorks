@@ -48,6 +48,30 @@ def _norm_path(text: str) -> str:
     return str(text or "").replace("\\", "/").strip().lower()
 
 
+# 文件名主名末尾的括号装饰（风格、序号、版本、备注等）不改变产物身份：
+# 白板 targets 在任务分解时通常只写主名，实际产物可能按当前 AGENTS.md 的命名约定
+# 追加装饰（如 `a_调色(柯达).mp4`），同名自动避让也会加 ` (1)`。若按逐字覆盖强校验，
+# 真实成功会被误判为未完成，驱动模型对同一产物反复重做。因此覆盖校验对
+# `()`、`（）`、`[]`、`【】` 装饰一律不敏感，与具体命名约定无关；
+# 词干本身不同（如 `片段.mp4` 对 `片段_调色.mp4`）仍不得判覆盖。
+_PAREN_DECORATION_RE = re.compile(r"\s*[(（\[【][^)）\]】]*[)）\]】]")
+
+
+def _base_covered(base: str, normalized_text: str) -> bool:
+    """文件名覆盖：逐字命中，或仅差主名末尾的括号装饰（双向等价）。"""
+    if base in normalized_text:
+        return True
+    stem, dot, ext = base.rpartition(".")
+    if not dot:
+        stem, ext = base, ""
+    stem = _PAREN_DECORATION_RE.sub("", stem).strip()
+    if not stem:
+        return False
+    pattern = (re.escape(stem) + r"(?:\s*[(（\[【][^)）\]】]*[)）\]】])*"
+               + re.escape(dot + ext))
+    return bool(re.search(pattern, normalized_text))
+
+
 def _target_covered(target: str, texts: list) -> bool:
     """目标是否被证据文本覆盖；相对/绝对路径允许互为后缀。"""
     t = _norm_path(target)
@@ -60,7 +84,7 @@ def _target_covered(target: str, texts: list) -> bool:
             continue
         if t in s:
             return True
-        if base and base in s:
+        if base and _base_covered(base, s):
             return True
     return False
 
