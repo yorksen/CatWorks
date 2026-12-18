@@ -54,6 +54,8 @@ class SessionsApiMixin:
                 except Exception:
                     self._send_json({})
         elif path == "/api/sessions":
+            # 高频入口顺带回收导出/导入暂存，避免未下载的导出包长期占盘
+            session_transfer.reap_stale_transfers()
             self._send_json({"sessions": list_sessions()})
         elif path == "/api/sessions/import_status":
             task_id = _query_one(self.path, "task_id")
@@ -195,6 +197,7 @@ class SessionsApiMixin:
                         # 资产目录随会话删除：兜底清理该会话的全部编辑器内存状态，
                         # 防止残留的「当前打开文件」/未保存内容成为孤儿并干扰工具
                         editor_state.purge_session(sid)
+                        session_transfer.reap_stale_transfers()
                     self._send_json(res)
             else:
                 self._send_json({"ok": False, "error": "不支持的操作"}, 404)

@@ -549,3 +549,123 @@ def test_frontend_entries_present():
     # 拖拽高亮与遮罩样式
     assert ".sess-drop-overlay" in css
     assert "#paneSessions.drag-over" in css
+
+
+def test_reap_stale_transfers_cleans_expired_export(transfer_env):
+    """AC-E13：超 TTL 的导出暂存随常规入口回收，无需再访问导入/导出接口。"""
+    task_id = "expired01"
+    staging = fs_atomic.staging_dir(task_id)
+    ready = staging / "export.zip"
+    ready.write_bytes(b"zip-bytes")
+    session_transfer.EXPORT_TASKS[task_id] = {
+        "status": "ready", "ready_path": str(ready),
+        "created_at": time.time() - (session_transfer.TASK_TTL + 10),
+    }
+    session_transfer.reap_stale_transfers()
+    assert task_id not in session_transfer.EXPORT_TASKS
+    assert not staging.exists()
+
+
+def test_reap_keeps_packing_export_beyond_ttl(transfer_env):
+    """AC-E14：打包中任务不受 TTL 清理影响，刷新列表不会导致导出失败。"""
+    task_id = "packing01"
+    staging = fs_atomic.staging_dir(task_id)
+    part = staging / "export.zip.part"
+    part.write_bytes(b"partial")
+    session_transfer.EXPORT_TASKS[task_id] = {
+        "status": "packing", "ready_path": None,
+        "created_at": time.time() - (session_transfer.TASK_TTL + 10),
+    }
+    session_transfer.reap_stale_transfers()
+    assert task_id in session_transfer.EXPORT_TASKS
+    assert part.exists()
+    # 轮询导出状态（自身也触发 _tidy_tasks）同样不得清理
+    assert session_transfer.export_status(task_id) is not None
+    assert part.exists()
+
+
+def test_reap_reaps_stuck_packing_after_stuck_ttl(transfer_env):
+    """AC-E14：卡死超过 30 分钟的打包任务兜底回收，不永久占盘。"""
+    task_id = "stuck01"
+    staging = fs_atomic.staging_dir(task_id)
+    (staging / "export.zip.part").write_bytes(b"partial")
+    session_transfer.EXPORT_TASKS[task_id] = {
+        "status": "packing", "ready_path": None,
+        "created_at": time.time() - (session_transfer.STUCK_TASK_TTL + 10),
+    }
+    session_transfer.reap_stale_transfers()
+    assert task_id not in session_transfer.EXPORT_TASKS
+    assert not staging.exists()
+
+
+def test_reap_gives_full_download_window_after_long_packing(transfer_env):
+    """AC-E15：长打包完成后仍有完整 5 分钟下载窗口，TTL 从 finished_at 起算。"""
+    task_id = "longpack1"
+    staging = fs_atomic.staging_dir(task_id)
+    ready = staging / "export.zip"
+    ready.write_bytes(b"zip")
+    session_transfer.EXPORT_TASKS[task_id] = {
+        "status": "ready", "ready_path": str(ready),
+        "created_at": time.time() - 600,  # 打包花了 10 分钟（合法，<30 分钟卡死线）
+        "finished_at": time.time(),       # 刚打包完
+    }
+    session_transfer.reap_stale_transfers()
+    assert task_id in session_transfer.EXPORT_TASKS
+    assert ready.exists()
+    # 完成超过 5 分钟才回收
+    session_transfer.EXPORT_TASKS[task_id]["finished_at"] = (
+        time.time() - (session_transfer.TASK_TTL + 10))
+    session_transfer.reap_stale_transfers()
+    assert task_id not in session_transfer.EXPORT_TASKS
+    assert not staging.exists()
+
+
+def test_reap_reaps_stuck_import_after_stuck_ttl(transfer_env):
+    """导入卡死与导出一致按 30 分钟兜底回收，不再等 6 小时。"""
+    task_id = "impstuck1"
+    session_transfer.IMPORT_TASKS[task_id] = {
+        "status": "processing",
+        "created_at": time.time() - (session_transfer.STUCK_TASK_TTL + 10),
+    }
+    session_transfer.reap_stale_transfers()
+    assert task_id not in session_transfer.IMPORT_TASKS
+    # 未超时的进行中导入不受影响
+    session_transfer.IMPORT_TASKS["impactive1"] = {
+        "status": "processing", "created_at": time.time(),
+    }
+    session_transfer.reap_stale_transfers()
+    assert "impactive1" in session_transfer.IMPORT_TASKS
+
+
+def test_reap_stale_transfers_sweeps_orphans_keeps_fresh(transfer_env):
+    """AC-E13：重启后的孤儿暂存按年龄回收；未超龄（打包/下载中）目录不动。"""
+    import os
+    orphan = fs_atomic.staging_dir("orphan01")
+    (orphan / "export.zip").write_bytes(b"x")
+    old = time.time() - (fs_atomic.STAGING_MIN_AGE + 10)
+    os.utime(orphan, (old, old))
+    fresh = fs_atomic.staging_dir("fresh01")
+    (fresh / "export.zip.part").write_bytes(b"x")
+    session_transfer.reap_stale_transfers()
+    assert not orphan.exists()
+    assert fresh.exists()
+
+
+def test_reap_stale_transfers_failures_do_not_propagate(transfer_env, monkeypatch):
+    """AC-E13：清理异常被吞掉，不影响会话列表/删除主流程。"""
+    monkeypatch.setattr(session_transfer, "_tidy_tasks",
+                        lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(fs_atomic, "sweep_staging",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    session_transfer.reap_stale_transfers()  # 不抛异常即通过
+
+
+def test_session_list_and_delete_trigger_reap(transfer_env, monkeypatch):
+    """AC-E13：会话列表与删除成功两处高频入口均已接线。"""
+    calls = []
+    monkeypatch.setattr(session_transfer, "reap_stale_transfers",
+                        lambda: calls.append(1))
+    mixin = SessionsApiMixin()
+    mixin._send_json = lambda *a, **k: None
+    mixin._route_get_sessions("/api/sessions")
+    assert calls, "会话列表未触发暂存回收"

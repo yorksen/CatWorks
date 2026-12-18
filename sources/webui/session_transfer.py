@@ -36,6 +36,9 @@ from . import uploads as uploads_mod
 SCHEMA_VERSION = 1
 # 任务超过 TTL 未被访问即清理（与资产下载保持一致）
 TASK_TTL = 300.0
+# 卡死任务的统一兜底阈值（导出打包与导入还原共用）：本地流式处理正常为
+# 秒级到分钟级，30 分钟已留数十倍冗余；超时视为线程卡死，回收任务与暂存目录。
+STUCK_TASK_TTL = 1800.0
 
 _ARC_SESSION = "session.json"
 _ARC_LOG = "session_log.jsonl"
@@ -155,20 +158,49 @@ def _tidy_tasks():
     now = time.time()
     with _TASKS_LOCK:
         for tid, t in list(EXPORT_TASKS.items()):
-            if now - t.get("created_at", 0) > TASK_TTL:
-                EXPORT_TASKS.pop(tid, None)
-                _cleanup_export_staging(tid, t.get("ready_path"))
+            if t.get("status") == "packing":
+                # 打包中不按 TTL 清理：大会话打包可能超过 5 分钟，按 created_at
+                # 回收会删掉正在写入的暂存目录、任务出注册表，前端轮询拿到 404，
+                # 把本来正常的导出误判为失败。卡死打包线程由 STUCK_TASK_TTL 兜底回收。
+                if now - t.get("created_at", 0) <= STUCK_TASK_TTL:
+                    continue
+            else:
+                # 终态从打包完成时刻起算下载窗口：打包耗时不会侵占 ready 后的
+                # 5 分钟，长打包完成后用户仍有完整时间触发下载。
+                if now - (t.get("finished_at") or t.get("created_at", 0)) <= TASK_TTL:
+                    continue
+            EXPORT_TASKS.pop(tid, None)
+            _cleanup_export_staging(tid, t.get("ready_path"))
         for tid, t in list(IMPORT_TASKS.items()):
             status = t.get("status")
             if status in ("done", "error", "cancelled"):
                 if now - t.get("finished_at", t.get("created_at", 0)) > TASK_TTL:
                     IMPORT_TASKS.pop(tid, None)
-            elif now - t.get("created_at", 0) > 6 * 3600:  # 卡死任务兜底
+            elif now - t.get("created_at", 0) > STUCK_TASK_TTL:  # 卡死任务兜底，与导出一致
                 try:
                     t.get("cancel").set()
                 except Exception:
                     pass
                 IMPORT_TASKS.pop(tid, None)
+
+
+def reap_stale_transfers():
+    """在会话列表/删除等常规请求路径顺带回收到期传输暂存。
+
+    此前 _tidy_tasks 只在导入/导出接口被访问时执行：用户导出后不再触碰这些接口，
+    ready 未下载的导出包会一直躺在 Workspace/.staging（可达数 GB，挤占备份）；
+    进程重启后内存任务丢失，则只能等启动时 sweep_staging 的超龄兜底。
+    把本函数挂到高频入口后：未重启时导出包超 TASK_TTL 即可回收；
+    已重启的孤儿暂存按目录年龄由 sweep_staging 回收。任何清理失败不影响主流程。
+    """
+    try:
+        _tidy_tasks()
+    except Exception:
+        pass
+    try:
+        fs_atomic.sweep_staging()
+    except Exception:
+        pass
 
 
 def _cleanup_export_staging(task_id: str, ready_path=None):
@@ -204,6 +236,7 @@ def start_export(sid: str) -> dict:
         "total_bytes": max(items["total"], 1),
         "packed_bytes": 0,
         "created_at": time.time(),
+        "finished_at": None,
         "ready_path": None,
         "dl_name": export_zip_name(sess.get("name") or "会话"),
         "error": None,
@@ -255,9 +288,11 @@ def _pack_export(task_id: str, items: dict):
         task["ready_path"] = str(final)
         task["packed_bytes"] = task["total_bytes"]
         task["status"] = "ready"
+        task["finished_at"] = time.time()
     except Exception as e:
         task["status"] = "error"
         task["error"] = f"{type(e).__name__}: {e}"
+        task["finished_at"] = time.time()
         _cleanup_export_staging(task_id, str(part))
 
 
