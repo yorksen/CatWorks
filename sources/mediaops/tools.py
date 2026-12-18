@@ -1328,6 +1328,36 @@ def _grade_error(exc, label):
     return f"错误：{label}失败：{type(exc).__name__}: {exc}"
 
 
+def _color_style_answer(kind, style):
+    """查询工具的返回口径：中文名 + ID + 定位 + 修改入口，供命名与回答直接引用。"""
+    return (f"当前{kind}调色风格：{style['label']}（{style['id']}）—— {style['description']}\n"
+            f"修改入口：设置 → 图片视频生成 → 调色 → {kind}调色风格。")
+
+
+@tool
+def get_image_color_style() -> str:
+    """查询设置页当前选中的「图片调色风格」，返回风格中文名、ID 与定位描述。
+
+    grade_image 不接受风格参数，本工具用于在调色前确认当前风格；
+    需要按风格命名调色产物（如 调色图片/主角_调色(哈苏).png）时，
+    先调用本工具拿到风格中文名再拼文件名，不要凭记忆猜测。
+    """
+    style = color.resolve_style(app_core.get_image_config().get("color_style"))
+    return _color_style_answer("图片", style)
+
+
+@tool
+def get_video_color_style() -> str:
+    """查询设置页当前选中的「视频调色风格」，返回风格中文名、ID 与定位描述。
+
+    grade_video 不接受风格参数，本工具用于在调色前确认当前风格；
+    需要按风格命名调色产物（如 调色视频/片段_调色(蔡司).mp4）时，
+    先调用本工具拿到风格中文名再拼文件名，不要凭记忆猜测。
+    """
+    style = color.resolve_style(app_core.get_video_config().get("color_style"))
+    return _color_style_answer("视频", style)
+
+
 @tool
 def grade_image(source: str, path: str = "", quality: int = 95,
                 keep_alpha: bool = True) -> str:
@@ -1544,4 +1574,5 @@ def grade_video(source: str, path: str = "", crf: int = 12,
 MEDIA_TOOLS = [split_audio, clip_audio, clip_video, extract_video_audio,
                remove_video_audio, replace_video_audio,
                extract_video_frames, get_video_info, get_audio_info,
-               sort_media, merge_videos, grade_image, grade_video]
+               sort_media, merge_videos, grade_image, grade_video,
+               get_image_color_style, get_video_color_style]

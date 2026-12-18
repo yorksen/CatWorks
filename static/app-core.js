@@ -1044,6 +1044,8 @@ const TOOL_LABELS = {
   // 调色（图片 / 视频共用相机风格预设）
   grade_image: '图片调色',
   grade_video: '视频调色',
+  get_image_color_style: '查询图片调色风格',
+  get_video_color_style: '查询视频调色风格',
   // MTV / 音乐短片
   parse_lrc: '解析歌词',
   prepare_mtv_segments: '生成 MTV 分段',

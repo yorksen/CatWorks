@@ -609,6 +609,8 @@ def test_all_registered_write_tools_are_accounted():
         "video_gen_guide",
         # mediaops：只读查询与排序（sort_media 明确不移动/复制/删除）
         "get_video_info", "get_audio_info", "sort_media",
+        # mediaops：只读查询当前调色风格，无副作用
+        "get_image_color_style", "get_video_color_style",
         # mtv：只解析歌词，不落盘（prepare_mtv_segments 会切出音频片段与 segments.json）
         "parse_lrc",
     }
