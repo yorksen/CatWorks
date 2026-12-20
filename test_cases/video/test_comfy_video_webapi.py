@@ -132,3 +132,67 @@ def test_comfy_templates_list_filtered_by_media(monkeypatch):
     _, body2 = h2.sent[-1]
     assert last["media"] == "video"
     assert [t["id"] for t in body2["templates"]] == ["vid"]
+
+
+def test_comfy_template_weights_api_and_media_isolation(tmp_path, monkeypatch):
+    from sources.imggen import comfy_templates as ct
+
+    templates = {
+        "image_demo": {
+            "id": "image_demo", "name": "图片模版", "media": "image",
+            "graph": {"1": {"class_type": "VAELoader", "inputs": {"vae_name": "image.safetensors"}}},
+        },
+        "video_demo": {
+            "id": "video_demo", "name": "视频模版", "media": "video",
+            "graph": {"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "video.safetensors"}}},
+        },
+    }
+    monkeypatch.setattr(ct, "get_template", lambda tid: templates.get(tid))
+    monkeypatch.setattr(ct, "USER_DIR", tmp_path)
+
+    image = _Handler()
+    image.path = "/api/image/comfy_template_weights?id=image_demo"
+    assert image._route_get_config("/api/image/comfy_template_weights") is True
+    code, body = image.sent[-1]
+    assert code == 200
+    assert body["template_name"] == "图片模版"
+    assert body["weights"] == [{
+        "filename": "image.safetensors", "install_path": "ComfyUI/models/vae/",
+    }]
+
+    video = _Handler()
+    video.path = "/api/video/comfy_template_weights?id=video_demo"
+    assert video._route_get_config("/api/video/comfy_template_weights") is True
+    code, body = video.sent[-1]
+    assert code == 200
+    assert body["weights"] == [{
+        "filename": "video.safetensors", "install_path": "ComfyUI/models/diffusion_models/",
+    }]
+    assert (tmp_path / ".weights" / "image_demo.json").is_file()
+    assert (tmp_path / ".weights" / "video_demo.json").is_file()
+
+    wrong_media = _Handler()
+    wrong_media.path = "/api/video/comfy_template_weights?id=image_demo"
+    assert wrong_media._route_get_config("/api/video/comfy_template_weights") is True
+    assert wrong_media.sent[-1][0] == 404
+    missing = _Handler()
+    missing.path = "/api/image/comfy_template_weights?id=missing"
+    assert missing._route_get_config("/api/image/comfy_template_weights") is True
+    assert missing.sent[-1][0] == 404
+
+
+def test_comfy_template_weights_api_reports_cache_failure(monkeypatch):
+    from sources.imggen import comfy_templates as ct
+
+    template = {"id": "demo", "name": "演示", "media": "image", "graph": {}}
+    monkeypatch.setattr(ct, "get_template", lambda tid: template)
+    monkeypatch.setattr(
+        ct.comfy_weights, "load_weights",
+        lambda tpl, cache_dir: (None, "磁盘空间不足，无法保存权重信息缓存"),
+    )
+    handler = _Handler()
+    handler.path = "/api/image/comfy_template_weights?id=demo"
+    assert handler._route_get_config("/api/image/comfy_template_weights") is True
+    code, body = handler.sent[-1]
+    assert code == 500
+    assert "磁盘空间不足" in body["message"]

@@ -116,6 +116,16 @@ def test_media_pane_splits_image_and_video_cards():
     assert "form-subgroup-title" not in pane
 
 
+def test_video_comfy_workflow_labels():
+    """视频设置区的工作流栏目标题不再重复「视频」前缀。"""
+    pane = _pane("media")
+    video = pane[pane.index("<h2>视频生成模型</h2>"):pane.index("<h2>调色</h2>")]
+    assert "<summary>工作流模版管理</summary>" in video
+    assert "<summary>工作流模板转换</summary>" in video
+    assert "<summary>视频工作流模板管理</summary>" not in video
+    assert "<summary>视频工作流模板转换</summary>" not in video
+
+
 def test_external_pane_splits_tavily_and_oss_cards():
     """外部服务：Tavily 与 OSS 各占一张卡片，OSS 标题为独立卡片标题。"""
     pane = _pane("external")

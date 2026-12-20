@@ -397,7 +397,7 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 | 图生图模板 | `<select>` + 刷新图标 | 列出 `media=image, task=i2i` 的模板；标题行右侧 `⟳` 图标重新扫描目录；参考图上限在模板管理列表中展示 |
 | Prompt Expander | 开关 | 对应 `image_comfy_enable_pe`，默认关闭 |
 | 超时设置 | 两个下拉 | 文生图/图生图超时；显示并写回当前提供方的两个键，另一提供方保持不变 |
-| 模板管理 | 折叠区 | 仅列出 `media=image` 的模板（内置/用户），不混入视频模板；内置行提供「还原」「下载」「下载ComfyUI(API)模板」，用户行提供「下载」「下载ComfyUI(API)模板」「删除」；底部「导入模板」按钮打开文件选择框 |
+| 模板管理 | 折叠区 | 仅列出 `media=image` 的模板（内置/用户），不混入视频模板；内置行提供「查看」「还原」「下载」「下载ComfyUI(API)模板」，用户行提供「查看」「删除」「下载」「下载ComfyUI(API)模板」；底部「导入模板」按钮打开文件选择框 |
 | 工作流模板转换 | 折叠区（默认折叠） | 位于 ComfyUI 区域内、模板管理下方，用分割线与上方分隔，仅选 `comfyui` 提供方时显示；上传单个 API 工作流并「转换并下载」，含任务类型下拉与灰色说明 |
 
 - 选 `dashscope`：显示原有模型与 Key 行，隐藏 ComfyUI 区；选 `comfyui` 相反。
@@ -431,11 +431,25 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 - 上传成功后「任务类型」下方显示文件信息：第一行为「上传文件」标签，第二行为文件名与
   行尾蓝色下划线的「删除」链接；点击删除后清空已上传内容并禁用「转换并下载」；
   上传失败或删除后整块隐藏。
-- 模板列表按钮顺序：内置模板为「还原」→「下载」→「下载ComfyUI(API)模板」，
-  用户模板为「删除」→「下载」→「下载ComfyUI(API)模板」。
+- 模板列表按钮顺序：内置模板为「查看」→「还原」→「下载」→「下载ComfyUI(API)模板」，
+  用户模板为「查看」→「删除」→「下载」→「下载ComfyUI(API)模板」。
+- 查看权重：两类模板均提供「查看」，点击后通过本地模板 JSON 的 `graph` 解析权重加载节点，
+  不连接 ComfyUI；弹窗逐项显示「权重文件名」与「安装路径」。标准映射包括 UNET 到
+  `ComfyUI/models/diffusion_models/`、CLIP 到 `ComfyUI/models/text_encoders/`、VAE 到
+  `ComfyUI/models/vae/`、LoRA 到 `ComfyUI/models/loras/`，并覆盖常见 Checkpoint、
+  ControlNet、CLIP Vision、Style Model、超分模型等加载节点；带子目录的权重保留相对
+  子目录，文件名与安装目录完全相同的项去重且保持节点中的首次出现顺序。空值、节点连接、
+  占位符与非法相对路径不列为权重。
+- 权重弹窗中的文件名和安装路径均可用光标选择，并通过应用现有右键菜单复制；标题栏提供
+  与聊天气泡相同的复制图标，点击复制完整列表（含模板名称及逐项文件名、安装路径），成功后
+  图标显示与聊天气泡一致的反馈。无权重时显示「该模版未使用可识别的权重文件」并禁用整体复制。
+- 权重缓存：首次查看解析一次并保存到 `Workspace/comfy_templates/.weights/<模板ID>.json`，
+  后续查看直接读取缓存，不重复解析；缓存损坏或格式不符时自动重新解析并原子替换。内置模板
+  自动升级、手动还原、用户模板删除及重新导入同一 ID 后同步删除对应缓存；缓存清理失败仅记录
+  日志，不阻断已经成功的模板操作。缓存写入失败时不返回未持久化的结果，磁盘已满时显示明确提示。
 - 还原：仅内置模板可用；确认弹窗明确提示「你在该模板上的修改将丢失」，确认后用应用
   内置版本覆盖当前文件。
-- 删除：仅允许删除用户模板；内置模板只显示还原与两种下载。
+- 删除：仅允许删除用户模板；内置模板只显示查看、还原与两种下载。
 - 「恢复默认」：提供方回 `dashscope`，地址回默认，模板选择回内置默认值，PE 回关闭。
 
 ### 10. 接口
@@ -447,6 +461,9 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 - `POST /api/config`：接受并保存上述键（部分更新语义不变）；两组超时独立写入。
 - `GET /api/image/comfy_templates?task=`：模板列表（不含 graph）；端点固定按 `media=image` 过滤，仅返回图像模板。
 - `GET /api/image/comfy_template?id=`：单个模板完整内容（含 graph）。
+- `GET /api/image/comfy_template_weights?id=`：返回 `{ok, template_id, template_name, media,
+  weights}`；`weights` 每项为 `{filename, install_path}`。仅限 `media=image` 模板，跨媒体或
+  模板不存在返回 404，缓存写入失败返回 500 与中文错误。
 - `POST /api/image/comfy_templates/import`：body 为模板 JSON 本体，`name` / `task` /
   `media` 取自文件；`media` 非 `image`、`task` 非 `t2i`/`i2i`、缺 `name` 均返回 400
   且不落盘；名称冲突自动追加 `(1)`、`(2)`……
@@ -547,8 +564,8 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
       内容不一致的内置模板自动升级为新版并把旧副本备份到 `backup/`（备份失败不覆盖）。
 - [ ] AC-31 运行时 `list_templates` / `get_template` / `import_template` /
       `delete_template` 只操作 `Workspace/comfy_templates/`，不再双根扫描。
-- [ ] AC-32 UI 用运行时计算的 `builtin/user` 身份区分；内置行按钮顺序为「还原」「下载」
-      「下载ComfyUI(API)模板」，用户行为「下载」「下载ComfyUI(API)模板」「删除」；
+- [ ] AC-32 UI 用运行时计算的 `builtin/user` 身份区分；内置行按钮顺序为「查看」「还原」「下载」
+      「下载ComfyUI(API)模板」，用户行为「查看」「删除」「下载」「下载ComfyUI(API)模板」；
       不再提供「复制为我的模板」入口。
 - [ ] AC-33 应用升级时新增内置模板自动补齐，已有内置模板不自动覆盖，
       用户模板原样保留。
@@ -611,18 +628,30 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
       解耦，后续接入 ComfyUI 视频生成时只需在生成函数中以 `kind="video"` 注册同一表
       并在 `on_cancel` 复用 `interrupt`，即可被删除气泡/停止联动取消，无需改动注册表、
       路由与前端逻辑。
+- [ ] AC-56 图片模板内置行在「还原」前、用户行在「删除」前均有「查看」；接口仅解析本地
+      `graph`，正确映射并去重权重文件名与安装路径，保留合法子目录，忽略空值、连接、占位符和
+      非法路径；弹窗文本可选择并走现有右键复制，整体复制图标及成功反馈与聊天气泡一致，空列表
+      显示明确提示且禁用复制。
+- [ ] AC-57 首次查看将结果原子写入 `Workspace/comfy_templates/.weights/<模板ID>.json`，
+      后续读取不重复解析，损坏缓存自动重建；内置自动升级、手动还原、用户删除和重新导入同 ID
+      后缓存被清理，清理失败不影响模板操作；缓存写入失败与磁盘已满返回明确错误。
+- [ ] AC-58 `GET /api/image/comfy_template_weights?id=` 返回模板名称与
+      `{filename, install_path}` 列表；不存在或跨媒体请求返回 404，不连接 ComfyUI。
 
 ## 三、涉及文件
 
 **新增**
 - `sources/imggen/comfy_client.py`
 - `sources/comfy_templates.py`
+- `sources/imggen/comfy_weights.py`（权重加载节点解析与 `.weights` 持久化缓存）
 - `sources/imggen/progress.py`（图片任务进度注册表）
 - `sources/comfy_templates/minimax_h3_image_t2i.json`（内置，已生成）
 - `sources/comfy_templates/minimax_h3_image_edit.json`（内置，已生成）
 - `specs/done/ComfyUI 生图接入.md`（本篇）
 - `test_cases/imggen/test_comfy_client.py`
-- `test_cases/imggen/test_comfy_templates.py`
+- `test_cases/imggen/test_comfy_templates.py`（含权重缓存生命周期）
+- `test_cases/imggen/test_comfy_weights.py`（权重映射、去重、缓存复用与损坏恢复）
+- `test_cases/webui/test_settings_comfy_weights.py`（查看入口、弹窗选择复制与接口结构）
 - `test_cases/imggen/test_comfy_progress.py`（图像/视频进度隔离与快照）
 
 **修改**

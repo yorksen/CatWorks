@@ -1441,6 +1441,101 @@ function _comfyTaskText(task) {
   return labels[task] || task || '未知任务';
 }
 
+function _comfyWeightsCopyText(data) {
+  const lines = [`模版：${data.template_name || data.template_id}`, ''];
+  (data.weights || []).forEach(function (w, index) {
+    lines.push(`${index + 1}. 权重文件名：${w.filename}`);
+    lines.push(`   安装路径：${w.install_path}`);
+  });
+  return lines.join('\n');
+}
+
+async function _showComfyTemplateWeights(id, prefix) {
+  try {
+    const r = await fetch(`${prefix}/comfy_template_weights?id=${encodeURIComponent(id)}`);
+    const j = await r.json().catch(function () { return {}; });
+    if (!r.ok || !j.ok) {
+      showToast(j.message || '读取权重信息失败', true);
+      return;
+    }
+    _openComfyWeightsModal(j);
+  } catch (e) {
+    showToast('读取权重信息失败：' + e.message, true);
+  }
+}
+
+function _openComfyWeightsModal(data) {
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay comfy-weights-overlay';
+  overlay.innerHTML = `
+    <div class="modal-box comfy-weights-modal" role="dialog" aria-modal="true" aria-labelledby="comfyWeightsTitle">
+      <div class="comfy-weights-head">
+        <div id="comfyWeightsTitle" class="comfy-weights-title"></div>
+        <button type="button" class="comfy-weights-copy msg-act" title="复制全部" aria-label="复制全部权重信息"></button>
+      </div>
+      <div class="comfy-weights-body">
+        <div class="comfy-weights-intro">请将下列文件放入 ComfyUI 对应目录，已有文件可跳过。</div>
+        <table class="comfy-weights-table">
+          <thead><tr><th>权重文件名</th><th>安装路径</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="comfy-weights-empty" hidden>该模版未使用可识别的权重文件</div>
+      </div>
+      <div class="modal-btns"><button type="button" class="btn comfy-weights-close">关闭</button></div>
+    </div>`;
+  overlay.querySelector('.comfy-weights-title').textContent =
+    `权重文件 · ${data.template_name || data.template_id}`;
+
+  const weights = Array.isArray(data.weights) ? data.weights : [];
+  const tbody = overlay.querySelector('tbody');
+  weights.forEach(function (weight) {
+    const row = document.createElement('tr');
+    const filename = document.createElement('td');
+    const installPath = document.createElement('td');
+    filename.textContent = weight.filename;
+    installPath.textContent = weight.install_path;
+    row.appendChild(filename);
+    row.appendChild(installPath);
+    tbody.appendChild(row);
+  });
+  overlay.querySelector('.comfy-weights-table').hidden = weights.length === 0;
+  overlay.querySelector('.comfy-weights-empty').hidden = weights.length !== 0;
+
+  const copyBtn = overlay.querySelector('.comfy-weights-copy');
+  copyBtn.innerHTML = _msgActIcon('copy');
+  copyBtn.disabled = weights.length === 0;
+  copyBtn.addEventListener('click', async function () {
+    const ok = await _copyText(_comfyWeightsCopyText(data), '', true);
+    if (!ok) {
+      showToast('复制失败，请手动复制', true);
+      return;
+    }
+    copyBtn.classList.add('copied');
+    copyBtn.title = '已复制';
+    setTimeout(function () {
+      if (!copyBtn.isConnected) return;
+      copyBtn.classList.remove('copied');
+      copyBtn.title = '复制全部';
+    }, 1200);
+  });
+
+  function close() {
+    document.removeEventListener('keydown', onKeydown);
+    overlay.remove();
+  }
+  function onKeydown(e) {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation();
+    close();
+  }
+  overlay.querySelector('.comfy-weights-close').addEventListener('click', close);
+  overlay.addEventListener('click', function (e) {
+    if (e.target === overlay) close();
+  });
+  document.addEventListener('keydown', onKeydown);
+  document.body.appendChild(overlay);
+}
+
 function _renderComfyTemplateList(list, boxId) {
   const box = document.getElementById(boxId || 'comfyTplList');
   if (!box) return;
@@ -1472,6 +1567,7 @@ function _renderComfyTemplateList(list, boxId) {
       b.dataset.name = t.name;
       actions.appendChild(b);
     };
+    makeBtn('查看', 'weights');
     if (t.source === 'builtin') {
       makeBtn('还原', 'reset');
       makeBtn('下载', 'download');
@@ -1730,7 +1826,7 @@ async function refreshVideoComfyTemplateLists(btn) {
   }
 }
 
-// ===== 视频工作流模板转换 =====
+// ===== 工作流模板转换 =====
 let videoComfyConvertReady = false;
 
 function _setVideoComfyConvertFile(name) {
@@ -1898,6 +1994,10 @@ document.getElementById('comfyTplList').addEventListener('click', async (e) => {
   if (!btn) return;
   const id = btn.dataset.id;
   const action = btn.dataset.action;
+  if (action === 'weights') {
+    await _showComfyTemplateWeights(id, '/api/image');
+    return;
+  }
   if (action === 'delete') {
     if (!(await appConfirm('确定删除模板「' + id + '」吗？'))) return;
     try {
@@ -1975,6 +2075,10 @@ document.getElementById('videoComfyTplList').addEventListener('click', async (e)
   if (!btn) return;
   const id = btn.dataset.id;
   const action = btn.dataset.action;
+  if (action === 'weights') {
+    await _showComfyTemplateWeights(id, '/api/video');
+    return;
+  }
   if (action === 'delete') {
     if (!(await appConfirm('确定删除视频模板「' + id + '」吗？'))) return;
     try {

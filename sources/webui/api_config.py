@@ -54,6 +54,18 @@ class ConfigApiMixin:
                 "templates": comfy_templates.list_templates(media=media, task=task),
             })
             return True
+        if path in ("/api/image/comfy_template_weights", "/api/video/comfy_template_weights"):
+            from sources.imggen import comfy_templates
+            qs = parse_qs(urlsplit(self.path).query)
+            tid = (qs.get("id") or [""])[0]
+            media = "video" if path.startswith("/api/video/") else "image"
+            data, err = comfy_templates.get_template_weights(tid, media=media)
+            if data is None:
+                status = 404 if err == "模板不存在" else 500
+                self._send_json({"ok": False, "message": err}, status)
+            else:
+                self._send_json({"ok": True, **data})
+            return True
         if path in ("/api/image/comfy_template", "/api/video/comfy_template"):
             from sources.imggen import comfy_templates
             qs = parse_qs(urlsplit(self.path).query)
