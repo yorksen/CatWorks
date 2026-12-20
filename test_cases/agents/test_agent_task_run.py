@@ -239,6 +239,37 @@ def test_dependency_failure_blocks_dependent_task(monkeypatch):
     assert "第三项答案" in final
 
 
+def _video_tool_script(out):
+    return [_tool_start("generate_video_references"),
+            _tool_end("generate_video_references", out),
+            _model_event("")]
+
+
+def test_video_failure_then_success_keeps_single_final_answer(monkeypatch):
+    """任务模式：视频先失败、续跑成功时，不得把失败定稿与成功定稿拼接成矛盾正文。"""
+    _install(monkeypatch, [
+        lambda: _video_tool_script("错误：ComfyUI 执行失败：execution_interrupted"),
+        lambda: _video_tool_script("已生成视频（已保存到资产）：模板验证/v.mp4"),
+        _apply_todos_script(),
+    ])
+    events = _collect(_plan(_action("生成视频", "生成 v.mp4", targets=["模板验证/v.mp4"])))
+    finals = [e["text"] for e in events if e["type"] == "finalize_answer"]
+    assert len(finals) == 1
+    assert "视频生成失败" not in finals[0]
+    assert "[完成]" in finals[0]
+
+
+def test_video_failure_final_answer_in_direct_mode_unchanged(monkeypatch):
+    """普通聊天：视频失败仍立即定稿说明原因，行为不变。"""
+    _install(monkeypatch, [
+        lambda: _video_tool_script("错误：ComfyUI 执行失败：execution_interrupted")])
+    events = _collect(None)
+    finals = [e["text"] for e in events if e["type"] == "finalize_answer"]
+    assert len(finals) == 1
+    assert "视频生成失败，本轮问答已终止" in finals[0]
+    assert "execution_interrupted" in finals[0]
+
+
 def test_manual_approval_pauses_with_question_event(monkeypatch):
     _install(monkeypatch, [_ask_script()])
     events = _collect(_plan(_answer("问答", "回答问题")))
