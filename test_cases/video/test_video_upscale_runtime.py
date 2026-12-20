@@ -18,7 +18,7 @@ from sources.media import cancel as media_cancel
 from sources.video import upscale
 
 _TEMPLATE_DIR = (Path(__file__).resolve().parents[2]
-                 / "sources" / "imggen" / "comfy_templates")
+                 / "sources" / "comfy_templates")
 _OUTPUT = {"outputs": {"76": {"videos": [
     {"filename": "o.mp4", "subfolder": "video", "type": "output"}]}}}
 

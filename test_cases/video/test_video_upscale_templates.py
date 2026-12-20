@@ -14,7 +14,7 @@ import pytest
 from sources.imggen import comfy_templates as ct
 
 _TEMPLATE_DIR = (Path(__file__).resolve().parents[2]
-                 / "sources" / "imggen" / "comfy_templates")
+                 / "sources" / "comfy_templates")
 
 
 @pytest.fixture()

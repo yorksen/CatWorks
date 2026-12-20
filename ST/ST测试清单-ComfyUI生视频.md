@@ -1,6 +1,6 @@
 # ST 测试清单 — ComfyUI 生视频
 
-对应规格：`specs/done/ComfyUI生视频接入.md`（AC-1~AC-41）。
+对应规格：`specs/done/ComfyUI生视频接入.md`（AC-1~AC-46）。
 执行环境：Windows / macOS 各一轮；项目虚拟环境启动应用，ComfyUI 建议使用局域网节点
 `http://192.168.110.74:8188`（0.46.2，已具备 `MiniMaxH3ImageToVideo`、
 `MiniMaxH3ReferenceToVideo`、`LoadAudio`、`SaveVideo`、`ResolutionSelector` 等节点与对应模型文件）。
@@ -12,7 +12,7 @@
 | --- | --- | --- | --- |
 | ST-1 | 打开设置 → 视频，提供方下拉 | 含「DashScope」与「局域网 ComfyUI」，默认 DashScope | AC-1 |
 | ST-2 | 切到 ComfyUI，填写独立的视频地址（与生图地址不同），点击「测试连接」 | 显示连接成功；生图 ComfyUI 地址与行为不变 | AC-1、AC-33 |
-| ST-3 | 保存后重启应用 | 视频提供方、地址、三套模板、两个超时均保持 | AC-1 |
+| ST-3 | 保存后重启应用 | 视频提供方、地址、所选模板、两个超时均保持 | AC-1 |
 | ST-4 | 切回 DashScope 再切回 ComfyUI | 两套配置互不丢失 | AC-33 |
 | ST-5 | 修改视频 ComfyUI 地址 | 生图设置页的 ComfyUI 地址不变 | AC-33 |
 | ST-6 | 地址填写非法值（如 `ftp://x`）后保存 | 地址回退默认 `http://127.0.0.1:8188` | AC-1、AC-31 |
@@ -21,7 +21,7 @@
 
 | 编号 | 步骤 | 预期 | 对应 AC |
 | --- | --- | --- | --- |
-| ST-7 | 删除 `Workspace/comfy_templates` 后启动应用 | 三套视频内置模板重新播种，图片模板不受影响 | AC-22 |
+| ST-7 | 删除 `Workspace/comfy_templates` 后启动应用 | 全部视频内置模板（含四张 4 步 Turbo 模板）重新播种，图片模板不受影响 | AC-22、AC-44 |
 | ST-8 | 查看视频模板管理列表 | 显示名称、任务、来源、参考图 / 参考音频能力；内置模板不可删除 | AC-22、AC-37 |
 | ST-9 | 修改某个内置模板后点「还原」 | 内容恢复为应用内置版本 | AC-22、AC-37 |
 | ST-10 | 点「下载」 | 导出完整应用模板 JSON（含 `media` / `task` / `defaults` / `limits` / `reference` / `audio` / `frames` / `graph`），可再次导入 | AC-37、AC-38 |
@@ -96,3 +96,12 @@
 | ST-49 | 切回 DashScope，执行文生视频、首尾帧、参考图、参考音频 | 行为与改动前一致 | AC-32 |
 | ST-50 | 执行视频编辑 / 延长 | 仍走 DashScope，成功 | AC-2、AC-32 |
 | ST-51 | 本地参考音频未配置 OSS | 保持原有报错与配置引导 | AC-32、AC-34 |
+
+## 九、4 步 Turbo 模板与源码目录
+
+| 编号 | 步骤 | 预期 | 对应 AC |
+| --- | --- | --- | --- |
+| ST-52 | 在视频模板管理和任务下拉中检查四张 Turbo 模板 | t2v、fl2v、ref2v、MTV ref2v 各有独立的「4 步 Turbo 加速」内置模板，可与原模板同时选择；默认选择未被改动 | AC-44 |
+| ST-53 | 导出四张 Turbo 模板的 API 图并检查节点 | 均为 4 步；LoRA 同时接 BasicScheduler 与 BasicGuider；原模板仍为 20 步且无 LoRA | AC-44 |
+| ST-54 | 对四张 Turbo 模板检查 480P / 720P / 1080P 声明与参数映射 | 三档均可用；16:9 分别映射 854×480、1280×720、1920×1080；1080P 不要求在 4060 Ti 上实机生成 | AC-45 |
+| ST-55 | 检查源码及两个打包配置 | 内置模板唯一种子目录为 `sources/comfy_templates`，旧 `sources/imggen/comfy_templates` 不存在且无引用 | AC-46 |

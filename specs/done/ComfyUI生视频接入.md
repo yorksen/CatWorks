@@ -139,12 +139,12 @@
 工具参数调整：
 
 - `generate_video_frames` 的 `first_frame` 改为可选，允许只传 `last_frame`；原有只传首帧、首尾都传的调用不受影响。
-- `generate_video_references` 新增 `audio_urls: list[str]`，最多 3 段；保留 `audio_url` 单段参数，两者同时出现时合并，超过提供方上限则报错。
+- `generate_video_references` 新增 `audio_urls: list[str]`；保留 `audio_url` 单段参数，两者同时出现时合并，数量上限以当前模板 `audio.max` 声明为准（内置 MiniMax H3 系列模板为 1 段），超过模板或提供方上限则报错。多段音频只作条件引导，不按顺序拼接进成片音轨：模板 `audio.lock` 为真时，`CreateVideo` 直通的只有第一段音频。
 - `generate_video` 保持现有参数不变。
 
 ### 3.7 ComfyUI 工作流模板
 
-内置模板落入 `sources/imggen/comfy_templates/`，随应用播种到 `Workspace/comfy_templates/`：
+内置模板落入 `sources/comfy_templates/`，随应用播种到 `Workspace/comfy_templates/`：
 
 | 文件 | 模板 ID | media | task | 权重 |
 | --- | --- | --- | --- | --- |
@@ -157,6 +157,21 @@
 - CLIP：`qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`
 - 视频 VAE：`minimax_h3_video_vae_fp16.safetensors`
 - 音频 VAE：`minimax_h3_audio_vae_fp32.safetensors`
+
+四套原有生视频模板（含 `minimax_h3_video_mtv_ref2v`）各新增一个独立的 4 步 Turbo 内置模板，原模板保持逐字节不变：
+
+| 新模板文件 | 对应原模板 | LoRA | LoRA 节点 |
+| --- | --- | --- | --- |
+| `minimax_h3_video_t2v_turbo.json` | `minimax_h3_video_t2v` | `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` | `106` |
+| `minimax_h3_video_fl2v_turbo.json` | `minimax_h3_video_fl2v` | `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` | `106` |
+| `minimax_h3_video_ref2v_turbo.json` | `minimax_h3_video_ref2v` | `minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors` | `201` |
+| `minimax_h3_video_mtv_ref2v_turbo.json` | `minimax_h3_video_mtv_ref2v` | `minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors` | `203` |
+
+- 四张新模板的 `steps` 均为 4，`strength_model=1.0`；LoRA 输出同时接入 `BasicScheduler.model` 与实际去噪使用的 `BasicGuider.model`，不允许只改调度器。
+- t2v / fl2v 使用现有 fl2v Turbo LoRA，虽然文件名标称 8 步，本功能仍按用户选择统一为 4 步采样；ref2v / MTV 使用 ref2v 4 步 LoRA。
+- 除 `id`、`name`、`description`、采样步数、调度器标题、调度器与引导器模型连线、新增 LoRA 节点外，新模板与原模板逐项一致；视频 VAE 继续使用 fp16。
+- 四张新模板均声明并通过现有参数注入逻辑支持 480P、720P、1080P；1080P 验收只要求声明与像素映射正确，不要求在 RTX 4060 Ti 16G 上实机生成。
+- 新模板只作为设置页可选项，不改变 `DEFAULT_BY_TASK`；LoRA 缺失时由 ComfyUI 返回校验错误，不静默回退原模板。
 
 模板占位符约定：
 
@@ -381,7 +396,7 @@
 - **AC-19** 参考音频总时长超过请求视频时长时，工具自动把视频时长延长到不小于音频时长，并保证帧对齐后仍完整覆盖音频；返回正文注明「已自动把视频延长…」。`duration` 支持小数秒（如 6.93），按精确段长传入时不发生整数截断。未指定时长且传了参考音频时按音频时长生成并注明。仅当音频超过模板最长可覆盖时长时才被拒绝，提示缩短音频或拆段生成。
 - **AC-20** 提示词已包含 `<Picture` / `<Audio` 标签时不自动追加；完全不含标签时按参考顺序自动追加全部标签。
 - **AC-21** 模板缺少 `audio_vae` 且用户提供参考音频时，生成可完成，但结果卡片明确提示「参考音频仅参与文本编码」。
-- **AC-22** 三套内置视频模板随应用首次启动播种到 `Workspace/comfy_templates`；与种子一致的同名副本不动，内容不一致的旧版自动升级并把旧副本备份到 `backup/`；可恢复内置；内置模板不可删除。
+- **AC-22** 全部内置视频模板随应用首次启动播种到 `Workspace/comfy_templates`；与种子一致的同名副本不动，内容不一致的旧版自动升级并把旧副本备份到 `backup/`；可恢复内置；内置模板不可删除。
 - **AC-23** 设置页能按 `t2v / fl2v / ref2v` 列出视频模板；切换媒体分类不会混入图片模板。
 - **AC-24** 用户可直接导入包装好的视频模板；媒体、任务、名称、占位符、`limits`、参考 / 音频 / 帧描述非法时被拒绝并给出中文原因。
 - **AC-25** 用户上传视频 API 工作流后，转换器能推断 `t2v / fl2v / ref2v`，注入提示词、种子、帧数、分辨率、首尾帧、参考图、参考音频占位符，生成可编辑草稿。
@@ -403,6 +418,9 @@
 - **AC-41** 新增与修改的测试全部通过，生图相关既有测试不受影响。
 - **AC-42** 三个生成工具均支持 `silent` 参数：`silent=true` 时成片完全无音轨（ComfyUI 侧 t2v / fl2v / ref2v 及用户上传的自定义视频模板统一移除视频合成/保存节点的音轨输入，覆盖 `CreateVideo`、`VHS_VideoCombine`、各类 `*VideoCombine*`、`SaveVideo`、`SaveWEBM`、自定义 `Save*` 视频节点及 `audio_input` 等变体输入；DashScope 接入在落盘后用 ffmpeg 去音轨）；`silent=true` 与参考音频同时传入时返回中文错误且不提交；无音频且未传 `silent` 时成片仍带模型生成的环境音，与改动前一致。
 - **AC-43** 图片与视频模板管理互不混入：`GET /api/image/comfy_templates` 固定按 `media=image` 过滤、仅返回图像模板；`GET /api/video/comfy_templates` 固定按 `media=video` 过滤、仅返回视频模板。
+- **AC-44** 新增 `minimax_h3_video_t2v_turbo`、`minimax_h3_video_fl2v_turbo`、`minimax_h3_video_ref2v_turbo`、`minimax_h3_video_mtv_ref2v_turbo` 四张内置模板并自动播种，分别与四张原模板并存；每张恰有一个指定 Turbo LoRA，`steps=4`，调度器与引导器均接 LoRA 输出；原模板仍为 20 步、无 LoRA，默认模板配置不变。
+- **AC-45** 四张 Turbo 模板继承原模板的 `defaults`、`limits`、`reference`、`audio`、`frames`、`guide_image`（按原模板是否存在）与占位符，均支持 480P / 720P / 1080P；16:9 下分别映射为 854×480 / 0.41MP、1280×720 / 0.92MP、1920×1080 / 2.07MP。1080P 不做 4060 Ti 实机生成验收。
+- **AC-46** 所有图片、视频内置模板的唯一源码播种目录为 `sources/comfy_templates/`；模板管理器、测试及两个 PyInstaller 配置均使用该目录，不再引用 `sources/imggen/comfy_templates/`；运行时用户模板目录仍为 `Workspace/comfy_templates/`。
 
 ## 5. 测试用例映射建议
 
@@ -416,6 +434,7 @@
 | `test_cases/video/test_comfy_video_webapi.py` | AC-40 |
 | `test_cases/video/test_video_local_audio.py` | AC-42 |
 | `test_cases/mtv/test_mtv_tools.py` | AC-42 |
+| `test_cases/video/test_video_turbo_templates.py` | AC-22、AC-44~AC-46 |
 | `test_cases/imggen/test_comfy_templates.py` | AC-22~AC-26、AC-36、AC-39、AC-40 |
 | `test_cases/`（全量） | AC-41 |
 | `ST/ST测试清单-ComfyUI生视频.md` | 全部 AC 的真机抽样验证 |
@@ -425,9 +444,14 @@
 ### 6.1 新增
 
 - `sources/video/comfy_client.py`：ComfyUI 视频传输封装（模板注入、素材上传、裁剪、提交、进度、取消、结果解析），复用 `sources/imggen/comfy_client.py` 的 HTTP / WebSocket 能力。
-- `sources/imggen/comfy_templates/minimax_h3_video_t2v.json`：内置文生视频模板。
-- `sources/imggen/comfy_templates/minimax_h3_video_fl2v.json`：内置首尾帧模板。
-- `sources/imggen/comfy_templates/minimax_h3_video_ref2v.json`：内置参考图模板。
+- `sources/comfy_templates/minimax_h3_video_t2v.json`：内置文生视频模板。
+- `sources/comfy_templates/minimax_h3_video_fl2v.json`：内置首尾帧模板。
+- `sources/comfy_templates/minimax_h3_video_ref2v.json`：内置参考图模板。
+- `sources/comfy_templates/minimax_h3_video_t2v_turbo.json`：内置文生视频 4 步 Turbo 模板。
+- `sources/comfy_templates/minimax_h3_video_fl2v_turbo.json`：内置首尾帧 4 步 Turbo 模板。
+- `sources/comfy_templates/minimax_h3_video_ref2v_turbo.json`：内置参考图 4 步 Turbo 模板。
+- `sources/comfy_templates/minimax_h3_video_mtv_ref2v_turbo.json`：内置 MTV 参考图 4 步 Turbo 模板。
+- `test_cases/video/test_video_turbo_templates.py`：四模板结构、播种、原模板回归、三分辨率映射与新目录测试。
 - `test_cases/video/test_comfy_video_config.py`
 - `test_cases/video/test_video_provider_routing.py`
 - `test_cases/video/test_comfy_video_core.py`
@@ -440,7 +464,7 @@
 
 - `sources/video/tools.py`：工具参数（尾帧可选、多参考音频）、提供方路由、通用校验、编辑 / 延长固定 DashScope、视频指南更新。
 - `sources/video/client.py`：保持 DashScope 专用客户端不变，仅供工具层按提供方调用。
-- `sources/imggen/comfy_templates.py`：视频任务、默认模板、`index_base`、`audio` / `frames` 描述、`limits`（帧数 / 帧率 / 分辨率 / 画幅）、视频转换器、导入与转换校验。
+- `sources/comfy_templates.py`：视频任务、默认模板、`index_base`、`audio` / `frames` 描述、`limits`（帧数 / 帧率 / 分辨率 / 画幅）、视频转换器、导入与转换校验。
 - `sources/core/app_config.py`：新增视频 ComfyUI 配置键、默认值、归一化与选择校验；放开 `video_provider`。
 - `sources/core/app_core.py`：`get_video_config()` 按提供方返回 DashScope 或 ComfyUI 配置。
 - `sources/webui/api_config.py`：视频 ComfyUI 配置读写、视频模板列表 / 详情 / 删除 / 导入 / 恢复 / 测试连接接口，以及视频模板转换的上传 / 导出 / 清空接口；转换缓存按媒体隔离。

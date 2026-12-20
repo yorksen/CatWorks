@@ -174,7 +174,7 @@ datas += [
     ("static", "static"),
     ("app_icon.ico", "app_icon.ico"),
     # ComfyUI 内置模板播种源（只读；运行期只写 Workspace/comfy_templates）
-    ("sources/imggen/comfy_templates", "sources/imggen/comfy_templates"),
+    ("sources/comfy_templates", "sources/comfy_templates"),
 ]
 
 a = Analysis(

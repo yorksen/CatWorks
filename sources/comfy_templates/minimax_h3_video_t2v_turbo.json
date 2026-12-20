@@ -1,0 +1,155 @@
+{
+  "id": "minimax_h3_video_t2v_turbo",
+  "name": "MiniMax H3 文生视频（4 步 Turbo 加速）",
+  "media": "video",
+  "task": "t2v",
+  "description": "4 步 Turbo 加速版：仅提示词生成带音轨视频；继承原模板的 480P、720P、1080P 分辨率及画幅、帧数、种子与参数注入行为。需要 ComfyUI 的 models/loras 下存在 minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors；LoRA 同时连接 BasicScheduler 与 BasicGuider，采样固定 4 步。",
+  "defaults": {
+    "FRAMES": 124,
+    "ASPECT_RATIO": "16:9 (Widescreen)",
+    "MEGAPIXELS": 0.92,
+    "SEED": 0
+  },
+  "limits": {
+    "min_frames": 124,
+    "max_frames": 362,
+    "frame_step": 17,
+    "fps": 24,
+    "resolutions": ["480P", "720P", "1080P"],
+    "ratios": ["16:9", "9:16", "1:1"]
+  },
+  "graph": {
+    "92": {
+      "inputs": {
+        "filename_prefix": "video/MiniMax_H3",
+        "format": "auto",
+        "format.codec": "auto",
+        "codec": "auto",
+        "video": ["105:91", 0]
+      },
+      "class_type": "SaveVideo",
+      "_meta": {"title": "保存视频"}
+    },
+    "115": {
+      "inputs": {
+        "aspect_ratio": "{{ASPECT_RATIO}}",
+        "megapixels": "{{MEGAPIXELS}}",
+        "multiple": 32
+      },
+      "class_type": "ResolutionSelector",
+      "_meta": {"title": "分辨率选择器"}
+    },
+    "119": {
+      "inputs": {"upscale_method": "nearest-exact", "megapixels": 1, "resolution_steps": 32},
+      "class_type": "ImageScaleToTotalPixels",
+      "_meta": {"title": "缩放图像（像素）"}
+    },
+    "120": {
+      "inputs": {"image": ["119", 0]},
+      "class_type": "GetImageSize",
+      "_meta": {"title": "获取图像尺寸"}
+    },
+    "105:11": {
+      "inputs": {"vae_name": "minimax_h3_video_vae_fp16.safetensors"},
+      "class_type": "VAELoader",
+      "_meta": {"title": "加载VAE"}
+    },
+    "105:24": {
+      "inputs": {"vae_name": "minimax_h3_audio_vae_fp32.safetensors"},
+      "class_type": "VAELoader",
+      "_meta": {"title": "加载VAE"}
+    },
+    "105:23": {
+      "inputs": {"samples": ["105:14", 0], "vae": ["105:24", 0]},
+      "class_type": "VAEDecodeAudio",
+      "_meta": {"title": "VAE解码（音频）"}
+    },
+    "105:10": {
+      "inputs": {"samples": ["105:14", 0], "vae": ["105:11", 0]},
+      "class_type": "VAEDecode",
+      "_meta": {"title": "VAE解码"}
+    },
+    "105:17": {
+      "inputs": {"sampler_name": "res_multistep"},
+      "class_type": "KSamplerSelect",
+      "_meta": {"title": "K采样器选择"}
+    },
+    "105:9": {
+      "inputs": {"scheduler": "simple", "steps": 4, "denoise": 1, "model": ["106", 0]},
+      "class_type": "BasicScheduler",
+      "_meta": {"title": "基本调度器（4 步 Turbo）"}
+    },
+    "105:14": {
+      "inputs": {
+        "noise": ["105:15", 0],
+        "guider": ["105:16", 0],
+        "sampler": ["105:17", 0],
+        "sigmas": ["105:9", 0],
+        "latent_image": ["105:104", 1]
+      },
+      "class_type": "SamplerCustomAdvanced",
+      "_meta": {"title": "自定义采样器（高级）"}
+    },
+    "105:16": {
+      "inputs": {"model": ["106", 0], "conditioning": ["105:104", 0]},
+      "class_type": "BasicGuider",
+      "_meta": {"title": "基本引导器"}
+    },
+    "105:6": {
+      "inputs": {
+        "unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "class_type": "UNETLoader",
+      "_meta": {"title": "UNet加载器"}
+    },
+    "105:13": {
+      "inputs": {
+        "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "type": "minimax",
+        "device": "default"
+      },
+      "class_type": "CLIPLoader",
+      "_meta": {"title": "加载CLIP"}
+    },
+    "105:15": {
+      "inputs": {"noise_seed": "{{SEED}}"},
+      "class_type": "RandomNoise",
+      "_meta": {"title": "随机噪波"}
+    },
+    "105:91": {
+      "inputs": {
+        "fps": 24,
+        "bit_depth": 8,
+        "color_space": "sRGB",
+        "chroma_subsampling": "auto",
+        "codec": "none",
+        "images": ["105:10", 0],
+        "audio": ["105:23", 0]
+      },
+      "class_type": "CreateVideo",
+      "_meta": {"title": "创建视频"}
+    },
+    "106": {
+      "inputs": {
+        "model": ["105:6", 0],
+        "lora_name": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+        "strength_model": 1.0
+      },
+      "class_type": "LoraLoaderModelOnly",
+      "_meta": {"title": "fl2v Turbo 蒸馏 LoRA（本模板 4 步采样）"}
+    },
+    "105:104": {
+      "inputs": {
+        "prompt": "{{PROMPT}}",
+        "width": ["115", 0],
+        "height": ["115", 1],
+        "length": "{{FRAMES}}",
+        "clip": ["105:13", 0],
+        "vae": ["105:11", 0]
+      },
+      "class_type": "MiniMaxH3ImageToVideo",
+      "_meta": {"title": "MiniMax H3 图像转视频"}
+    }
+  }
+}

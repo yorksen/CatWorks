@@ -23,7 +23,7 @@ CONFIG = {
 }
 MP4_BYTES = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 _TEMPLATE_DIR = (Path(__file__).resolve().parents[2]
-                 / "sources" / "imggen" / "comfy_templates")
+                 / "sources" / "comfy_templates")
 
 
 # ---------- plan_scale ----------

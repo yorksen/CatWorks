@@ -696,8 +696,11 @@ def generate_video_references(prompt: str, references: list,
                    即为完整文件名（如 "成片/主题_seg_001.mp4"）
       references   必填，参考图列表；数量上限以当前模型/模板为准；传了
                    first_guide_image 且发生退化时，衔接帧也计入该上限。
-      audio_urls   可选参考音频列表（ComfyUI 最多 3 段，每段 1~15 秒、≤15MB、
-                   wav/mp3）；与 audio_url 同时出现时合并，超出上限报错。
+      audio_urls   可选，多段参考音频列表（每段 1~15 秒、≤15MB、wav/mp3）；
+                   与 audio_url 同时出现时合并，数量上限以当前模板声明为准
+                   （内置 MiniMax H3 系列模板为 1 段），超出直接报错。
+                   多段音频只作为条件引导，不会顺序拼进成片音轨——模板 audio.lock
+                   为真时，直通成片的只有第一段音频。
                    使用哪个工作流模板由「设置 → 视频生成模型 → 视频工作流模板」
                    全局决定（MTV 请先在设置页选中 MTV 模板），本工具不接受模板覆盖。
       duration     可选，视频时长（秒），支持小数（如 6.93）；有参考音频时按精确
