@@ -419,7 +419,7 @@
 - **AC-42** 三个生成工具均支持 `silent` 参数：`silent=true` 时成片完全无音轨（ComfyUI 侧 t2v / fl2v / ref2v 及用户上传的自定义视频模板统一移除视频合成/保存节点的音轨输入，覆盖 `CreateVideo`、`VHS_VideoCombine`、各类 `*VideoCombine*`、`SaveVideo`、`SaveWEBM`、自定义 `Save*` 视频节点及 `audio_input` 等变体输入；DashScope 接入在落盘后用 ffmpeg 去音轨）；`silent=true` 与参考音频同时传入时返回中文错误且不提交；无音频且未传 `silent` 时成片仍带模型生成的环境音，与改动前一致。
 - **AC-43** 图片与视频模板管理互不混入：`GET /api/image/comfy_templates` 固定按 `media=image` 过滤、仅返回图像模板；`GET /api/video/comfy_templates` 固定按 `media=video` 过滤、仅返回视频模板。
 - **AC-44** 新增 `minimax_h3_video_t2v_turbo`、`minimax_h3_video_fl2v_turbo`、`minimax_h3_video_ref2v_turbo`、`minimax_h3_video_mtv_ref2v_turbo` 四张内置模板并自动播种，分别与四张原模板并存；每张恰有一个指定 Turbo LoRA，`steps=4`，调度器与引导器均接 LoRA 输出；原模板仍为 20 步、无 LoRA，默认模板配置不变。
-- **AC-45** 四张 Turbo 模板继承原模板的 `defaults`、`limits`、`reference`、`audio`、`frames`、`guide_image`（按原模板是否存在）与占位符，均支持 480P / 720P / 1080P；16:9 下分别映射为 854×480 / 0.41MP、1280×720 / 0.92MP、1920×1080 / 2.07MP。1080P 不做 4060 Ti 实机生成验收。
+- **AC-45** 四张 Turbo 模板继承原模板的 `defaults`、`limits`、`reference`、`audio`、`frames`、`guide_image`（按原模板是否存在）与占位符，均支持 480P / 720P / 1080P；分辨率经 `ResolutionSelector` 的 `megapixels` 注入（480P / 720P / 1080P 分别为 0.41 / 0.92 / 2.07），实际像素由 ComfyUI 按 `multiple=32` 取整决定：16:9 下 480P 实机出片为 **864×480**（不是按 `{{WIDTH}}` / `{{HEIGHT}}` 换算的 854×480），720P / 1080P 为 1280×720 / 1920×1080。1080P 不做 4060 Ti 实机生成验收。
 - **AC-46** 所有图片、视频内置模板的唯一源码播种目录为 `sources/comfy_templates/`；模板管理器、测试及两个 PyInstaller 配置均使用该目录，不再引用 `sources/imggen/comfy_templates/`；运行时用户模板目录仍为 `Workspace/comfy_templates/`。
 
 ## 5. 测试用例映射建议

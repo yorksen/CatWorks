@@ -1,6 +1,7 @@
 """长期记忆固定路径接口、整理回退、清空与并发版本校验。"""
 
 import json
+import os
 
 import pytest
 
@@ -67,22 +68,38 @@ def test_put_falls_back_to_original_and_session_clear_keeps_empty_file(
     assert path.is_file() and path.read_text(encoding="utf-8") == ""
 
 
+def _stamp(path, mtime_ns):
+    """把文件 mtime 显式改成指定值，并回读实际生效值。
+
+    连续两次真实写入可能落在同一时间戳刻度（网络共享盘尤甚），版本号因此不变，
+    靠真实时钟无法稳定构造“过期版本”与“整理期间被改写”两种冲突，故此处显式造值。
+    """
+    os.utime(path, ns=(mtime_ns, mtime_ns))
+    return path.stat().st_mtime_ns
+
+
 def test_put_rejects_stale_mtime_and_changes_during_format(memory_api_env, monkeypatch):
-    memory_store.write_text("global", "old")
-    current = memory_store.snapshot("global", max_bytes=None).mtime_ns
+    path = memory_store.memory_path("global")
+    day_ns = 24 * 3600 * 10**9
+
     memory_store.write_text("global", "newer")
-    obj, status = _put("/api/memory/global", "draft", current)
+    stale_ns = _stamp(path, 1_700_000_000 * 10**9)
+    current_ns = _stamp(path, stale_ns + day_ns)
+    assert stale_ns != current_ns
+
+    obj, status = _put("/api/memory/global", "draft", stale_ns)
     assert status == 409
     assert memory_store.read_file("global", max_bytes=None) == "newer"
 
-    before = memory_store.snapshot("global", max_bytes=None).mtime_ns
+    later_ns = current_ns + day_ns
 
     def concurrent_format(text, scope):
         memory_store.write_text("global", "automatic write")
+        _stamp(path, later_ns)
         return "formatted draft", True
 
     monkeypatch.setattr(memory_formatter, "format_memory", concurrent_format)
-    obj, status = _put("/api/memory/global", "draft", before)
+    obj, status = _put("/api/memory/global", "draft", current_ns)
     assert status == 409
     assert memory_store.read_file("global", max_bytes=None) == "automatic write"
 
