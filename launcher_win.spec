@@ -13,6 +13,7 @@
 """
 
 import os
+import importlib.util
 
 from PyInstaller.utils.hooks import (
     collect_data_files,
@@ -77,9 +78,28 @@ datas = []
 binaries = []
 hiddenimports = []
 
+# ── 构建期护栏：缺包必须让打包失败，而不是打出启动即崩的 app ────────────────
+# PyInstaller 的 collect_* 对不在环境里的包不抛错，只打 WARNING 并返回空，
+# 构建仍显示成功，产物却在启动 import 阶段崩。这里先逐个确认包可导入。
+# 命名空间包（winrt）在 Windows 上本身无 __init__.py，属于正常可导入条目。
+missing_packages = [
+    pkg for pkg in COLLECT_PACKAGES if importlib.util.find_spec(pkg) is None
+]
+if missing_packages:
+    raise SystemExit("\n".join([
+        "[build][FAIL] 以下包在当前 venv-win 中不可导入，产物会启动即崩：",
+        *["  - " + pkg for pkg in missing_packages],
+        "请先安装依赖后重新打包：",
+        "  venv-win\\Scripts\\python.exe -m pip install -r requirements_win.txt",
+    ]))
+
 # 逐项收集并各自容错：collect_submodules 对 `clr` 这类"动态模块"会抛错，
-# 不能让它的失败连带丢掉同包的数据文件/动态库。
+# 不能让它的失败连带丢掉同包的数据文件/动态库。仅当某个包三类收集全部失败时
+# 才判定为真的不可用并中止；部分失败打印醒目的警告，便于核对产物完整性。
+failed_all = []
+partial_failures = []
 for pkg in COLLECT_PACKAGES:
+    failed = []
     for collector, bucket in (
         (collect_data_files, datas),
         (collect_dynamic_libs, binaries),
@@ -87,8 +107,24 @@ for pkg in COLLECT_PACKAGES:
     ):
         try:
             bucket += collector(pkg)
-        except Exception:
-            pass
+        except Exception as exc:
+            failed.append(f"{collector.__name__}: {type(exc).__name__}: {exc}")
+    if len(failed) == 3:
+        failed_all.append((pkg, failed))
+    elif failed:
+        partial_failures.append((pkg, failed))
+
+for pkg, failed in partial_failures:
+    print(f"[build][WARN] {pkg} 部分收集失败，请核对产物是否缺数据/二进制：")
+    for item in failed:
+        print(f"[build][WARN]   - {item}")
+
+if failed_all:
+    raise SystemExit("\n".join([
+        "[build][FAIL] 以下包的所有收集均失败，产物必然不可用：",
+        *[f"  - {pkg}: {failed[0]}" for pkg, failed in failed_all],
+        "请修复依赖安装后重试。",
+    ]))
 
 # pythonnet 的加载入口（`clr` 即 clr.pyd，由 Analysis 作为扩展模块收集），
 # 显式列出以防动态导入被漏掉

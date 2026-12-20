@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec — 猫工坊 macOS .app 打包配置"""
 
+import importlib.util
 import os
 import sys
 from PyInstaller.utils.hooks import collect_all
@@ -53,14 +54,44 @@ datas = []
 binaries = []
 hiddenimports = []
 
+# ── 构建期护栏：缺包必须让打包失败，而不是打出启动即崩的 app ────────────────
+# PyInstaller 的 collect_* 对「装了但不在环境里」的包不抛错，只打 WARNING 并
+# 返回空列表，Analysis 仍会成功 —— 结果是构建显示成功、产物启动时在 import
+# 阶段抛 ModuleNotFoundError（曾因缺 pypinyin 出现过）。
+# 因此这里先逐个确认包可导入；元包/分发名与模块名不一致的条目列入白名单。
+NON_IMPORTABLE = {
+    "pyobjc": "元包，仅用于声明依赖，无同名模块",
+    "pyobjc_core": "分发名，实际模块名为 objc",
+    "Framework": "pyobjc 子模块，随 pyobjc-framework-Cocoa 提供",
+}
+missing_packages = [
+    pkg for pkg in COLLECT_PACKAGES
+    if pkg not in NON_IMPORTABLE and importlib.util.find_spec(pkg) is None
+]
+if missing_packages:
+    raise SystemExit("\n".join([
+        "[build][FAIL] 以下包在当前 venv 中不可导入，产物会启动即崩：",
+        *["  - " + pkg for pkg in missing_packages],
+        "请先在 venv 安装依赖后重新打包：",
+        "  ./venv/bin/python -m pip install -r requirements.txt",
+    ]))
+
+collect_errors = []
 for pkg in COLLECT_PACKAGES:
     try:
         d, b, h = collect_all(pkg)
         datas += d
         binaries += b
         hiddenimports += h
-    except Exception:
-        pass
+    except Exception as exc:  # 收集失败=产物缺该包的数据/二进制，直接中止
+        collect_errors.append((pkg, exc))
+
+if collect_errors:
+    raise SystemExit("\n".join([
+        "[build][FAIL] 以下包的收集过程报错，产物可能缺少其数据文件或二进制：",
+        *[f"  - {pkg}: {type(exc).__name__}: {exc}" for pkg, exc in collect_errors],
+        "请修复依赖安装或调整本 spec 中的收集项后重试。",
+    ]))
 
 # 项目自身的 Python 模块（随主入口一起分析，但显式列出以防遗漏）
 # core 包（已迁移至 sources/core/）

@@ -5,25 +5,24 @@
 #   venv-win\Scripts\python.exe -m pip install -r requirements_win.txt
 #
 # 与 requirements.txt 的关系：
-#   requirements.txt 记录的是「业务一阶依赖」，macOS / Windows 通用；
-#   Windows 比 macOS 多出的为平台专有的图形界面后端、系统通知与打包工具链
-#   （macOS 侧对应的是 pyobjc-*，见 requirements.txt 备注）。
+#   requirements.txt 记录的是「业务一阶依赖 + 跨平台打包工具」，macOS / Windows 通用；
+#   Windows 额外多出的是 .NET 桥接（pythonnet）、原生通知与 PE 资源工具，
+#   平台专属的 pyobjc-* 仅 macOS 安装（见 requirements.txt 中带 sys_platform 标记的行）。
 #   业务依赖通过 -r 引用 requirements.txt（单一真源），避免两处维护漂移。
 
 # --- 业务依赖（与 macOS 共用，单一真源） ---
 -r requirements.txt
 
 # --- Windows 图形界面后端 ---
-# pywebview 在 Windows 上使用 WinForms + Edge WebView2（.NET），
-# 与 macOS 的 pyobjc/WKWebView 后端不同，故额外引入：
-pywebview==6.2.1
+# pywebview 本身由 requirements.txt 提供（同一包，macOS / Windows 共用）；
+# Windows 侧的 WebView2 后端还需要 .NET 运行时桥接与 WinForms，故额外引入：
 pythonnet==3.2.1
 # Windows 10/11 原生 Toast / 通知中心；运行时幂等注册猫工坊 AUMID。
 windows-toasts==1.4.0
 
 # --- Windows 打包工具链 ---
-# PyInstaller 在 Windows 上依赖 pywin32-ctypes 读写 PE 资源（图标等）。
-pyinstaller==6.22.3
+# PyInstaller 本身由 requirements.txt 提供（两平台共用同一版本）；
+# Windows 侧还需 pywin32-ctypes 读写 PE 资源（图标等）。
 pywin32-ctypes==0.2.3
 
 # 备注：
