@@ -264,19 +264,31 @@
 
 ### 3.8 模板管理与用户自定义模板
 
-- 设置页「视频工作流模板管理」与生图模板管理保持一致：
+- 设置页「工作流模版管理」与生图模板管理保持一致：
   - 列出全部视频模板，显示名称、任务、来源（内置 / 用户）、参考图 / 参考音频能力。
-  - 每行提供「还原」（内置）或「删除」（用户）、「下载」、「下载ComfyUI(API)模板」。
+  - 每行先提供「查看」，再提供「还原」（内置）或「删除」（用户）、「下载」、「下载ComfyUI(API)模板」。
   - 提供「导入模板」，支持直接导入包装好的应用模板 JSON。
+- 「查看」只解析本地模板 `graph`，不连接 ComfyUI。弹窗逐项列出权重文件名与安装路径，覆盖
+  UNET、CLIP、VAE、LoRA、Checkpoint、ControlNet、CLIP Vision、Style Model、超分模型等常见
+  加载节点；带子目录的权重保留相对子目录，相同文件名与安装目录去重且保持首次出现顺序，空值、
+  节点连接、占位符与非法相对路径不列为权重。文本可用光标选择并经应用现有右键菜单复制；标题栏
+  提供与聊天气泡相同的复制图标，一键复制含模板名称的完整列表，无权重时显示明确空状态并禁用复制。
+- 权重信息首次查看后缓存到 `Workspace/comfy_templates/.weights/<模板ID>.json`，后续直接读取；
+  缓存损坏时自动重新解析并原子替换。内置模板自动升级、手动还原、用户模板删除及重新导入同一 ID
+  后同步清理对应缓存，清理失败仅记录日志，不阻断模板操作；缓存写入失败时显示错误，磁盘已满时
+  显示明确提示。图片与视频共用解析器和缓存目录，但查看接口必须校验模板 `media`，不得跨媒体读取。
 - 「下载」导出完整应用模板（含 `id` / `name` / `media` / `task` / `defaults` / `limits` / `reference` / `audio` / `frames` / `graph`），可再次导入；文件名 `<模板名>.json`。
 - 「下载ComfyUI(API)模板」只导出 `graph` 纯节点图，不含应用元数据；占位符原样保留，用户可在 ComfyUI 中替换素材 / 数值后再运行；文件名 `<模板名> (ComfyUI API).json`，可被 ComfyUI 导入，也可再次交给转换工具。
-- 设置页「视频工作流模板转换」栏目：
+- 设置页「工作流模板转换」栏目：
   - 任务类型下拉：文生视频（`t2v`）、首尾帧生视频（`fl2v`）、参考图生视频（`ref2v`）。
   - 「上传ComfyUI(API)模板」选择本地 JSON；服务端解析并返回推断任务与节点数，前端同步任务类型。
   - 「转换并下载」生成应用模板草稿并下载，草稿固定 `media: video`，`task` 按推断或下拉选择写入；`limits` 缺失项以「待用户填写」标记，用户补全后通过「导入模板」入库；导出任务类型以下拉选择为准，允许用户纠正上传时的推断结果。
   - 支持清空或重新上传覆盖待转换工作流；转换缓存按 `media` 隔离，视频转换不覆盖图片转换的待处理工作流。
 - 接口：
   - `GET /api/video/comfy_templates`、`GET /api/video/comfy_template?id=...`、`DELETE /api/video/comfy_template?id=...`、`POST /api/video/comfy_templates/import|reset`。
+  - `GET /api/video/comfy_template_weights?id=...` 返回 `{ok, template_id, template_name, media,
+    weights}`，`weights` 每项为 `{filename, install_path}`；仅限 `media=video`，不存在或跨媒体
+    返回 404，缓存写入失败返回 500 与中文错误。
   - `POST /api/video/comfy_convert/upload|export|clear`。
   - 对外提供视频别名，内部复用图片路由处理逻辑，按 `media=video` 隔离数据。
 - 模板管理支持「视频」媒体分类；视频设置区内以独立栏目展示，按 `t2v / fl2v / ref2v` 过滤。
@@ -320,8 +332,8 @@
 界面行为：
 
 - 视频设置区增加提供方选择；选择 `comfyui` 时展示地址、测试连接、三个模板下拉、两个超时；选择 `dashscope` 时展示现有模型与超时配置。
-- 视频设置区增加「视频工作流模板管理」栏目：列表与按钮布局同图片，包含还原 / 删除、下载、下载ComfyUI(API)模板、导入模板。
-- 视频设置区增加「视频工作流模板转换」栏目：任务类型下拉、上传ComfyUI(API)模板、转换并下载、操作说明；说明中提示补全 `limits` 后再导入。
+- 视频设置区增加「工作流模版管理」栏目：列表与按钮布局同图片，包含还原 / 删除、下载、下载ComfyUI(API)模板、导入模板。
+- 视频设置区增加「工作流模板转换」栏目：任务类型下拉、上传ComfyUI(API)模板、转换并下载、操作说明；说明中提示补全 `limits` 后再导入。
 - 转换栏目展示操作步骤：上传 ComfyUI(API) 模板 → 转换并下载 → 补全「待用户填写」字段（视频还需补全 `limits`）→ 通过模板管理导入。
 - 图片模板管理与视频模板管理分栏展示，互不混入；图片模板转换栏目的缓存与视频转换互不影响。
 - 图片 ComfyUI 设置保持独立，修改视频地址不影响生图。
@@ -411,7 +423,7 @@
 - **AC-34** 用户视频模板按自身 `min_frames` / `max_frames` / `frame_step` 校验与对齐；超出模板范围时报错并列出该模板的允许范围；不套用内置 5~15 秒限制。
 - **AC-35** 用户模板声明 `resolutions` / `ratios` 子集后，只接受声明范围内取值；未声明时回退系统预置全集（480P / 720P / 1080P）；模板未暴露分辨率占位符时提示「该模板未暴露分辨率参数」。
 - **AC-36** 用户视频模板缺少 `min_frames` / `max_frames` / `frame_step`，或 `fps` / `resolutions` / `ratios` 非法时，导入被拒绝并提示补全。
-- **AC-37** 视频模板管理列出全部视频模板，内置模板提供「还原」、用户模板提供「删除」，均提供「下载」「下载ComfyUI(API)模板」和「导入模板」。
+- **AC-37** 视频模板管理列出全部视频模板，内置模板提供「查看」「还原」、用户模板提供「查看」「删除」，均提供「下载」「下载ComfyUI(API)模板」和「导入模板」。
 - **AC-38** 「下载」导出完整应用模板（含元数据与 graph）；「下载ComfyUI(API)模板」只导出纯 `graph`，不含 `id` / `name` / `media` / `task` / `limits` 等元数据，占位符原样保留，导出文件可被 ComfyUI 导入或再次进入转换工具。
 - **AC-39** 视频模板转换栏目支持 `t2v / fl2v / ref2v` 任务类型，上传 ComfyUI(API) JSON 后能推断任务并生成 `media=video`、任务正确的可下载草稿；非法 JSON、UI 格式、缺失关键节点时返回中文错误。
 - **AC-40** 视频转换草稿中的 `limits` 缺失项以「待用户填写」标记，补全前导入被拒绝；视频与图片的待转换缓存互相隔离，清空 / 重新上传只影响当前媒体。
@@ -421,6 +433,14 @@
 - **AC-44** 新增 `minimax_h3_video_t2v_turbo`、`minimax_h3_video_fl2v_turbo`、`minimax_h3_video_ref2v_turbo`、`minimax_h3_video_mtv_ref2v_turbo` 四张内置模板并自动播种，分别与四张原模板并存；每张恰有一个指定 Turbo LoRA，`steps=4`，调度器与引导器均接 LoRA 输出；原模板仍为 20 步、无 LoRA，默认模板配置不变。
 - **AC-45** 四张 Turbo 模板继承原模板的 `defaults`、`limits`、`reference`、`audio`、`frames`、`guide_image`（按原模板是否存在）与占位符，均支持 480P / 720P / 1080P；分辨率经 `ResolutionSelector` 的 `megapixels` 注入（480P / 720P / 1080P 分别为 0.41 / 0.92 / 2.07），实际像素由 ComfyUI 按 `multiple=32` 取整决定：16:9 下 480P 实机出片为 **864×480**（不是按 `{{WIDTH}}` / `{{HEIGHT}}` 换算的 854×480），720P / 1080P 为 1280×720 / 1920×1080。1080P 不做 4060 Ti 实机生成验收。
 - **AC-46** 所有图片、视频内置模板的唯一源码播种目录为 `sources/comfy_templates/`；模板管理器、测试及两个 PyInstaller 配置均使用该目录，不再引用 `sources/imggen/comfy_templates/`；运行时用户模板目录仍为 `Workspace/comfy_templates/`。
+- **AC-47** 视频模板内置行在「还原」前、用户行在「删除」前均有「查看」；弹窗逐项显示去重后的
+  权重文件名与安装路径，文本可选择、可右键复制，整体复制图标及成功反馈与聊天气泡一致，空列表
+  显示明确提示且禁用复制。
+- **AC-48** 首次查看原子写入 `.weights/<模板ID>.json`，后续读取不重复解析，损坏缓存自动重建；
+  内置自动升级、手动还原、用户删除和重新导入同 ID 后缓存被清理，缓存清理失败不影响模板操作。
+- **AC-49** `GET /api/video/comfy_template_weights?id=` 仅解析本地 `graph`，返回模板名称及
+  `{filename, install_path}` 列表；不存在或跨媒体请求返回 404，不连接 ComfyUI，缓存写入失败
+  与磁盘已满返回明确错误。
 
 ## 5. 测试用例映射建议
 
@@ -435,7 +455,8 @@
 | `test_cases/video/test_video_local_audio.py` | AC-42 |
 | `test_cases/mtv/test_mtv_tools.py` | AC-42 |
 | `test_cases/video/test_video_turbo_templates.py` | AC-22、AC-44~AC-46 |
-| `test_cases/imggen/test_comfy_templates.py` | AC-22~AC-26、AC-36、AC-39、AC-40 |
+| `test_cases/imggen/test_comfy_templates.py` | AC-22~AC-26、AC-36、AC-39、AC-40、AC-48 |
+| `test_cases/imggen/test_comfy_weights.py`、`test_cases/webui/test_settings_comfy_weights.py` | AC-47~AC-49 |
 | `test_cases/`（全量） | AC-41 |
 | `ST/ST测试清单-ComfyUI生视频.md` | 全部 AC 的真机抽样验证 |
 
@@ -443,6 +464,8 @@
 
 ### 6.1 新增
 
+- `sources/imggen/comfy_weights.py`：图片 / 视频共用的权重解析与 `.weights` 持久化缓存。
+- `test_cases/imggen/test_comfy_weights.py`、`test_cases/webui/test_settings_comfy_weights.py`：解析、缓存、接口与前端查看交互测试。
 - `sources/video/comfy_client.py`：ComfyUI 视频传输封装（模板注入、素材上传、裁剪、提交、进度、取消、结果解析），复用 `sources/imggen/comfy_client.py` 的 HTTP / WebSocket 能力。
 - `sources/comfy_templates/minimax_h3_video_t2v.json`：内置文生视频模板。
 - `sources/comfy_templates/minimax_h3_video_fl2v.json`：内置首尾帧模板。

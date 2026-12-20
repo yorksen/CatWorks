@@ -21,6 +21,7 @@ import re
 from pathlib import Path
 
 from sources.core.paths import BASE, RESOURCE_DIR
+from sources.imggen import comfy_weights
 
 # 内置模板播种源：随应用分发，只读
 SEED_DIR = RESOURCE_DIR / "sources" / "comfy_templates"
@@ -46,6 +47,17 @@ DEFAULT_BY_TASK = {
 }
 # 超分模板支持的目标分辨率档位
 _UPSCALE_TARGETS = ("720P", "1080P")
+
+
+def _weights_cache_dir():
+    return USER_DIR / ".weights"
+
+
+def _invalidate_weights_cache(template_id):
+    try:
+        comfy_weights.invalidate_weights(_weights_cache_dir(), template_id)
+    except OSError as exc:
+        print(f"[comfy_templates] 清理权重缓存失败 {template_id}: {exc}")
 
 
 def valid_id(template_id) -> bool:
@@ -109,6 +121,8 @@ def ensure_builtin_templates() -> bool:
             dst.write_bytes(data)
         except OSError as e:
             print(f"[comfy_templates] 播种 {src.name} 失败：{e}")
+            continue
+        _invalidate_weights_cache(src.stem)
     return True
 
 
@@ -452,6 +466,14 @@ def get_template(template_id) -> dict | None:
     return None
 
 
+def get_template_weights(template_id, media=None):
+    """按 ID 查看模版权重；media 用于隔离图片与视频接口。"""
+    template = get_template(template_id)
+    if template is None or (media is not None and template.get("media") != media):
+        return None, "模板不存在"
+    return comfy_weights.load_weights(template, _weights_cache_dir())
+
+
 def resolve_template(task, preferred_id=None) -> dict | None:
     """按任务解析模板：优先指定 ID，其次内置默认，最后同类第一个。"""
     if preferred_id:
@@ -641,6 +663,7 @@ def import_template(payload) -> tuple:
     save_err = _save_user(tpl)
     if save_err:
         return None, save_err
+    _invalidate_weights_cache(tid)
     tpl["source"] = "user"
     tpl["file"] = f"{tid}.json"
     return _public(tpl), None
@@ -1158,6 +1181,7 @@ def reset_builtin_template(template_id) -> tuple:
         (USER_DIR / f"{template_id}.json").write_bytes(src.read_bytes())
     except OSError as e:
         return None, f"无法写入 Workspace/comfy_templates：{e}"
+    _invalidate_weights_cache(template_id)
     tpl = get_template(template_id)
     if not tpl:
         return None, "应用内置模板内容无效，请重新安装应用"
@@ -1180,5 +1204,6 @@ def delete_template(template_id) -> tuple:
             path.unlink()
         except OSError as e:
             return False, f"模板删除失败：{e}"
+        _invalidate_weights_cache(template_id)
         return True, "已删除"
     return False, "模板不存在"

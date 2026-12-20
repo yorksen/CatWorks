@@ -63,17 +63,24 @@ def test_ensure_upgrades_changed_builtin_with_backup(dirs):
     _write(seed / "a.json", _tpl("a", guide_image={"load_node": "202"}))
     user.mkdir()
     (user / "a.json").write_text('{"custom": true}', encoding="utf-8")
+    cache_dir = user / ".weights"
+    cache_dir.mkdir()
+    cache_file = cache_dir / "a.json"
+    cache_file.write_text('{"stale": true}', encoding="utf-8")
 
     assert ct.ensure_builtin_templates() is True
+    assert not cache_file.exists()
     # 已升级为新版（含 guide_image 能力）
     assert json.loads((user / "a.json").read_text(encoding="utf-8"))["guide_image"]
     # 旧副本完整保留在 backup/，且备份目录不进入模板列表
     assert (user / "backup" / "a.json").read_text(encoding="utf-8") == '{"custom": true}'
     assert {t["id"] for t in ct.list_templates()} == {"a"}
-    # 幂等：再次运行内容一致，不再覆盖也不刷新备份
+    # 幂等：再次运行内容一致，不再覆盖、刷新备份或清空有效缓存
     (user / "backup" / "a.json").write_text('{"keep": 1}', encoding="utf-8")
+    cache_file.write_text('{"keep_cache": true}', encoding="utf-8")
     assert ct.ensure_builtin_templates() is True
     assert (user / "backup" / "a.json").read_text(encoding="utf-8") == '{"keep": 1}'
+    assert cache_file.read_text(encoding="utf-8") == '{"keep_cache": true}'
 
 
 def test_list_only_reads_user_dir_and_marks_source(dirs):
@@ -297,9 +304,13 @@ def test_reset_builtin_overwrites_only_builtin(dirs):
     seed, user = dirs
     _write(seed / "base.json", _tpl("base", name="官方名"))
     _write(user / "base.json", _tpl("base", name="被改过"))
+    cache_file = user / ".weights" / "base.json"
+    cache_file.parent.mkdir()
+    cache_file.write_text('{"stale": true}', encoding="utf-8")
     tpl, err = ct.reset_builtin_template("base")
     assert err is None
     assert tpl["name"] == "官方名"
+    assert not cache_file.exists()
     _write(user / "mine.json", _tpl("mine"))
     _, err = ct.reset_builtin_template("mine")
     assert "只有内置模板" in err
@@ -309,13 +320,48 @@ def test_delete_rules(dirs):
     seed, user = dirs
     _write(seed / "base.json", _tpl("base"))
     _write(user / "mine.json", _tpl("mine"))
+    cache_file = user / ".weights" / "mine.json"
+    cache_file.parent.mkdir()
+    cache_file.write_text('{"stale": true}', encoding="utf-8")
     ok, msg = ct.delete_template("base")
     assert ok is False and "不可删除" in msg
+    assert cache_file.exists()
     ok, _ = ct.delete_template("mine")
     assert ok is True
     assert not (user / "mine.json").exists()
+    assert not cache_file.exists()
     ok, msg = ct.delete_template("missing")
     assert ok is False
+
+
+def test_import_clears_stale_weight_cache(dirs):
+    _, user = dirs
+    cache_file = user / ".weights" / "stale.json"
+    cache_file.parent.mkdir(parents=True)
+    cache_file.write_text('{"stale": true}', encoding="utf-8")
+
+    tpl, err = ct.import_template(_tpl("stale"))
+    assert err is None
+    assert tpl["id"] == "stale"
+    assert not cache_file.exists()
+
+
+def test_weight_cache_cleanup_failure_does_not_block_delete(dirs, monkeypatch, capsys):
+    _, user = dirs
+    _write(user / "mine.json", _tpl("mine"))
+    cache_file = user / ".weights" / "mine.json"
+    cache_file.parent.mkdir()
+    cache_file.write_text('{"stale": true}', encoding="utf-8")
+
+    def fail_cleanup(cache_dir, template_id):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(ct.comfy_weights, "invalidate_weights", fail_cleanup)
+    ok, _ = ct.delete_template("mine")
+    assert ok is True
+    assert not (user / "mine.json").exists()
+    assert cache_file.exists()
+    assert "清理权重缓存失败" in capsys.readouterr().out
 
 
 def test_manual_copy_uses_filename_as_id_and_is_deletable(dirs):
