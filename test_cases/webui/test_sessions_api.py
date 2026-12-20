@@ -19,10 +19,12 @@
 
 import json
 import shutil
+import threading
 import time
 
 import pytest
 
+from sources.webui import assets
 from sources.webui import sessions
 from sources.webui import uploads
 from sources.webui import api_sessions
@@ -97,6 +99,56 @@ def test_rename_syncs_assets_dir(sess_env):
     assert updated["assets_dir"] == "新名"
     assert not (sess_env.ASSETS_DIR / old_dir).exists()
     assert (sess_env.ASSETS_DIR / "新名").is_dir()
+
+
+def test_rename_holds_assets_dir_lock_against_root_rebuild(sess_env, monkeypatch):
+    """改名窗口内并发解析资产根不得按旧目录名重建空目录。
+
+    回归：改名为「移动目录 → 落库 assets_dir」两步，窗口内若有请求按旧目录名
+    解析资产根，会补建出空的旧目录，改名完成后残留同名空目录。
+    """
+    monkeypatch.setattr(assets, "ASSETS_DIR", sess_env.ASSETS_DIR)
+    sess = sess_env.create_session("旅行")
+    sid = sess["id"]
+    old_path = sess_env.ASSETS_DIR / sess["assets_dir"]
+    moved = threading.Event()
+    release = threading.Event()
+    real_move = sess_env._move_assets_dir
+
+    def move_then_pause(old, new):
+        ok = real_move(old, new)
+        moved.set()          # 目录已改名，库内 assets_dir 仍是「旅行」
+        release.wait(5)
+        return ok
+
+    monkeypatch.setattr(sess_env, "_move_assets_dir", move_then_pause)
+    rename_result = {}
+
+    def do_rename():
+        rename_result["ok"] = sess_env.rename_session(sid, "新名")
+
+    renamer = threading.Thread(target=do_rename, daemon=True)
+    renamer.start()
+    assert moved.wait(5)
+
+    resolved = {}
+
+    def resolve_root():
+        resolved["root"] = assets._assets_root(sid)
+
+    worker = threading.Thread(target=resolve_root, daemon=True)
+    worker.start()
+    time.sleep(0.2)
+    assert "root" not in resolved, "改名期间解析资产根应被资产目录锁挡住"
+
+    release.set()
+    renamer.join(5)
+    worker.join(5)
+
+    assert rename_result["ok"] is True
+    assert resolved["root"].name == "新名"
+    assert resolved["root"].is_dir()
+    assert not old_path.exists()
 
 
 def test_rename_to_occupied_name_appends_counter(sess_env):

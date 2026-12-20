@@ -42,6 +42,15 @@ _session_logs_lock = __import__('threading').RLock()
 ASSETS_DIR = BASE / "Workspace" / "Wiki" / "assets"
 # 目录名中不允许出现的字符（跨平台安全）
 _BAD_DIR_CHARS = re.compile(r'[\\/:*?"<>|]')
+# 资产目录布局锁：改名时「移动目录」与「库内改 assets_dir」之间存在时间窗口，
+# 若此时有并发请求按旧目录名解析资产根，会重建出一个空的旧目录，
+# 使改名后残留同名空目录。两侧共用此锁，窗口内不再按旧名建目录。
+_assets_dir_lock = __import__('threading').RLock()
+
+
+def assets_dir_lock():
+    """资产目录布局互斥锁，供按会话解析资产根的调用方与改名流程串行使用。"""
+    return _assets_dir_lock
 
 
 def _sanitize_dir_name(name: str) -> str:
@@ -276,6 +285,11 @@ def reconcile_creating_dirs(data: dict | None = None) -> int:
 
 
 def rename_session(sid: str, name: str) -> bool:
+    with _assets_dir_lock:
+        return _rename_session_locked(sid, name)
+
+
+def _rename_session_locked(sid: str, name: str) -> bool:
     sess = get_session_meta(sid)
     if sess is None:
         return False

@@ -14,18 +14,22 @@ from sources.docproc import doc_deleter
 from sources.docproc import doc_rebuilder
 from sources.mediaops.naming import natural_key
 
-from .sessions import ASSETS_DIR, get_session_assets_dir
+from .sessions import ASSETS_DIR, assets_dir_lock, get_session_assets_dir
 
 # ============================== 文件资产目录 ==============================
 
 def _assets_root(sid: str) -> Path | None:
-    """返回会话的资产目录根路径，不存在则返回 None。"""
-    dir_name = get_session_assets_dir(sid)
-    if not dir_name:
-        return None
-    root = ASSETS_DIR / dir_name
-    root.mkdir(parents=True, exist_ok=True)
-    return root
+    """返回会话的资产目录根路径，不存在则创建；会话无资产目录时返回 None。
+
+    与改名为同一把锁：改名窗口内不得按旧目录名建目录，否则改名后会残留空目录。
+    """
+    with assets_dir_lock():
+        dir_name = get_session_assets_dir(sid)
+        if not dir_name:
+            return None
+        root = ASSETS_DIR / dir_name
+        root.mkdir(parents=True, exist_ok=True)
+        return root
 
 
 def _safe_assets_path(root: Path, rel: str) -> Path | None:
