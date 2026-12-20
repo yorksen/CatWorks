@@ -2033,7 +2033,10 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                                 "请检查网络连通性与图像模型配置后重试，"
                                 "或在设置页更换其他图像生成模型。")
                         _safe_print(f"[react_agent] 图像工具连续失败 {image_fail_count} 次，提前收尾")
-                        yield {"type": "finalize_answer", "text": text}
+                        # 任务模式不在这里定稿：控制器可能续跑其它 pass，最终回答
+                        # 统一由白板生成；抢发失败定稿会与后续成功定稿拼接成矛盾正文
+                        if task_controller is None:
+                            yield {"type": "finalize_answer", "text": text}
                         break
                 if name in _VIDEO_TOOL_NAMES and out_str.startswith("错误"):
                     # 视频生成单次耗时很长且非幂等：失败达到上限即终止本轮，绝不自动重试
@@ -2045,7 +2048,10 @@ async def _stream_once(query: str, mode: str = "auto", history: list = None, fil
                             "请先修正上述问题（模型配置、参数或参考素材）后再试；"
                             "视频生成不会自动重试，避免重复耗时与重复计费。")
                     _safe_print("[react_agent] 视频工具失败，提前收尾")
-                    yield {"type": "finalize_answer", "text": text}
+                    # 与图像熔断同理：任务模式下失败原因已随 tool_result 记录，
+                    # 最终成功/失败由白板汇总，避免与后续定稿拼接
+                    if task_controller is None:
+                        yield {"type": "finalize_answer", "text": text}
                     break
 
         # 任务模式：本 pass 只提供候选回答，不在这里 finalize；最终回答由服务端按白板生成
