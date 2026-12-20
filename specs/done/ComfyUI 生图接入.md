@@ -56,7 +56,7 @@
 
 | 目录 | 归属 | 说明 |
 | --- | --- | --- |
-| `sources/imggen/comfy_templates/` | 内置播种源 | 随应用分发，只读；PyInstaller 作为数据文件收集，仅用于首次播种与恢复 |
+| `sources/comfy_templates/` | 内置播种源 | 随应用分发，只读；PyInstaller 作为数据文件收集，仅用于首次播种与恢复 |
 | `Workspace/comfy_templates/` | 运行时唯一目录 | 内置模板播种到这里；用户导入的模板也在这里；列表/读取/删除都只扫这个目录 |
 
 模板文件统一为**包装结构**的 JSON：
@@ -112,15 +112,15 @@
 
 | 平台 | 构建配置 | 运行时资源根 | 内置播种源位置 |
 | --- | --- | --- | --- |
-| macOS | `launcher.spec` | `sys._MEIPASS`（`猫工坊.app/Contents/Frameworks`） | `<资源根>/sources/imggen/comfy_templates/` |
-| Windows | `launcher_win.spec` | `sys._MEIPASS`（`猫工坊/_internal`） | `<资源根>/sources/imggen/comfy_templates/` |
-| 源码 | — | 项目根 `PROJECT_ROOT` | `sources/imggen/comfy_templates/` |
+| macOS | `launcher.spec` | `sys._MEIPASS`（`猫工坊.app/Contents/Frameworks`） | `<资源根>/sources/comfy_templates/` |
+| Windows | `launcher_win.spec` | `sys._MEIPASS`（`猫工坊/_internal`） | `<资源根>/sources/comfy_templates/` |
+| 源码 | — | 项目根 `PROJECT_ROOT` | `sources/comfy_templates/` |
 
 - 两份 spec 的 `datas` 都要加入
-  `("sources/imggen/comfy_templates", "sources/imggen/comfy_templates")`；
+  `("sources/comfy_templates", "sources/comfy_templates")`；
   `hiddenimports` 加入 `sources.imggen`、`sources.imggen.comfy_templates`、
   `sources.imggen.comfy_client`。
-- 代码统一用 `sources.core.paths.RESOURCE_DIR / "sources/imggen/comfy_templates"`
+- 代码统一用 `sources.core.paths.RESOURCE_DIR / "sources/comfy_templates"`
   定位内置播种源；frozen 模式下不依赖 `__file__` 或 `PROJECT_ROOT`。
 - macOS `.app` 可能被签名或放在只读卷：**绝不写入 `Contents/`**。
 - Windows 是免安装目录，模板随 `dist/猫工坊/` 一起复制即可，不需要注册表或安装器。
@@ -131,7 +131,7 @@
 #### 3.2 启动：内置模板播种与升级
 
 - 应用启动（或首次访问模板）时调用 `ensure_builtin_templates()`：
-  遍历 `RESOURCE_DIR/sources/imggen/comfy_templates/`，把 **Workspace 中不存在的**
+  遍历 `RESOURCE_DIR/sources/comfy_templates/`，把 **Workspace 中不存在的**
   内置模板文件复制到 `Workspace/comfy_templates/`。
 - 启动钩子：`launcher.main()` 在 Workspace 骨架创建后调用一次
   `ensure_builtin_templates()`；失败只记录日志，不阻塞应用启动。
@@ -333,11 +333,11 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 
 ### 8. 模块职责与分派
 
-- `sources/imggen/comfy_templates.py`：扫描、读取、导入、删除、还原、解析模板与元数据。
+- `sources/comfy_templates.py`：扫描、读取、导入、删除、还原、解析模板与元数据。
   ```python
   # 运行期唯一目录 + 内置播种源
   USER_DIR = BASE / "Workspace" / "comfy_templates"
-  SEED_DIR = RESOURCE_DIR / "sources" / "imggen" / "comfy_templates"
+  SEED_DIR = RESOURCE_DIR / "sources" / "comfy_templates"
 
   ensure_builtin_templates() -> None
   reset_builtin_template(template_id) -> tuple[dict | None, str | None]
@@ -538,7 +538,7 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 - [ ] AC-27 模板结构含 `media` / `task`，可按媒体与任务过滤；`media=video` 模板可被列出与
       选择而不改动现有图像逻辑。
 - [ ] AC-28 macOS `猫工坊.app` 与 Windows `dist/猫工坊/` 内均包含
-      `sources/imggen/comfy_templates/minimax_h3_image_t2i.json` 与
+      `sources/comfy_templates/minimax_h3_image_t2i.json` 与
       `minimax_h3_image_edit.json`（路径见 3.1）。
 - [ ] AC-29 源码模式与 frozen 模式下 `list_templates()` 都能找到两份内置模板；
       frozen 模式通过 `RESOURCE_DIR` 定位，不依赖 `__file__` / `PROJECT_ROOT`。
@@ -616,10 +616,10 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
 
 **新增**
 - `sources/imggen/comfy_client.py`
-- `sources/imggen/comfy_templates.py`
+- `sources/comfy_templates.py`
 - `sources/imggen/progress.py`（图片任务进度注册表）
-- `sources/imggen/comfy_templates/minimax_h3_image_t2i.json`（内置，已生成）
-- `sources/imggen/comfy_templates/minimax_h3_image_edit.json`（内置，已生成）
+- `sources/comfy_templates/minimax_h3_image_t2i.json`（内置，已生成）
+- `sources/comfy_templates/minimax_h3_image_edit.json`（内置，已生成）
 - `specs/done/ComfyUI 生图接入.md`（本篇）
 - `test_cases/imggen/test_comfy_client.py`
 - `test_cases/imggen/test_comfy_templates.py`

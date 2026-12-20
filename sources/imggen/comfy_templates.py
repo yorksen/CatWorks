@@ -4,7 +4,7 @@
 职责单一：把内置模板播种到唯一运行目录，并提供列表、读取、导入、复制、
 恢复、删除与按任务解析。
 
-- 运行期只读 `Workspace/comfy_templates/`；应用资源中的 `sources/imggen/comfy_templates/`
+- 运行期只读 `Workspace/comfy_templates/`；应用资源中的 `sources/comfy_templates/`
   只作为首次播种与「恢复内置模板」的来源。
 - 模板为包装结构：{id, name, media, task, description?, defaults?, limits?,
   reference?, graph}，其中 graph 为 ComfyUI「Export (API)」导出的节点图。
@@ -23,7 +23,7 @@ from pathlib import Path
 from sources.core.paths import BASE, RESOURCE_DIR
 
 # 内置模板播种源：随应用分发，只读
-SEED_DIR = RESOURCE_DIR / "sources" / "imggen" / "comfy_templates"
+SEED_DIR = RESOURCE_DIR / "sources" / "comfy_templates"
 # 运行时唯一模板目录：内置模板播种到这里，用户模板也在这里
 USER_DIR = BASE / "Workspace" / "comfy_templates"
 

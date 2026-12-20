@@ -12,7 +12,7 @@ import pytest
 from sources.imggen import comfy_templates as ct
 
 _TEMPLATE_DIR = (Path(__file__).resolve().parents[2]
-                 / "sources" / "imggen" / "comfy_templates")
+                 / "sources" / "comfy_templates")
 _MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 
 
@@ -136,6 +136,20 @@ def test_reference_audio_limit(env):
          "audio_urls": ["a", "b", "c", "d"]})
     assert "最多支持 3 段" in out
     assert not calls
+
+
+def test_audio_urls_description_follows_template_limit():
+    """audio_urls 上限以模板声明为准，内置 H3 模板为 1 段，多段只作条件引导。
+
+    描述不能写死「最多 3 段」：内置模板声明 1 段，写死会诱导模型凑多段后被拒。
+    """
+    from sources.video import tools
+
+    doc = tools.generate_video_references.description
+    assert "最多 3 段" not in doc
+    assert "以当前模板声明为准" in doc
+    assert "内置 MiniMax H3 系列模板为 1 段" in doc
+    assert "不会顺序拼进成片音轨" in doc
 
 
 def test_guide_image_degrades_to_reference_when_unsupported(env):

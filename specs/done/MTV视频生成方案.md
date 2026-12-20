@@ -79,7 +79,7 @@
 新增内置模板：
 
 ```text
-sources/imggen/comfy_templates/minimax_h3_video_mtv_ref2v.json
+sources/comfy_templates/minimax_h3_video_mtv_ref2v.json
 ```
 
 - `id`: `minimax_h3_video_mtv_ref2v`
@@ -158,6 +158,33 @@ MTV 模板还声明首帧衔接能力：
 - 参考图仍使用人物设计图与场景图。
 
 模板由设置页全局配置决定（生成前请在设置页选中 MTV 模板），工具不接受按调用覆盖。
+
+### 3.5 4 步 Turbo 加速模板（可选内置模板）
+
+新增一个独立内置模板，与 §3.1 的 20 步版**并存**，互不替换：
+
+```text
+sources/comfy_templates/minimax_h3_video_mtv_ref2v_turbo.json
+```
+
+- `id` / 文件名：`minimax_h3_video_mtv_ref2v_turbo`
+- `name`：`MiniMax H3 MTV 参考图生视频（4 步 Turbo 加速）`
+- `media`: `video`、`task`: `ref2v`，与 20 步版共用设置页「参考图生视频模板」下拉
+- 除下表外，`defaults` / `limits` / `reference` / `audio` / `guide_image` 与 20 步版完全一致，应用层参数注入、音频锚定、音轨直通、段间首帧衔接逻辑不需要为新模板改动。
+
+| 项 | 20 步版 | 4 步 Turbo 版 |
+| --- | --- | --- |
+| 采样步数 `124.steps` | 20 | 4 |
+| 模型链 | `127 UNETLoader` → `124` / `126` | `127` → `203 LoraLoaderModelOnly` → `124` / `126` |
+| 视频 VAE `119` | `minimax_h3_video_vae_fp16` | 保持 `minimax_h3_video_vae_fp16` 不变 |
+| 外部依赖 | 无 | `ComfyUI/models/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors` |
+
+约束：
+
+- 启用该模板要求 ComfyUI 侧已安装上述 LoRA；缺失时由 ComfyUI 的提交校验直接失败并返回中文原因，不做静默降级，也不自动回退到 20 步版。
+- 调度器 `124` 与实际采样引导器 `126` 必须同时接 LoRA 节点 `203`，避免仅修改调度而未让 LoRA 参与去噪。
+- 480P、720P、1080P 的支持与原模板一致；1080P 只验收声明和参数映射，不要求在 RTX 4060 Ti 16G 上实机生成。
+- 不改变任何按任务解析的默认值：`DEFAULT_BY_TASK["ref2v"]` 仍指向 20 步版，必须在设置页显式选择才会启用加速模板。
 
 ---
 
@@ -470,6 +497,7 @@ first_guide_image: str = ""
 - **AC-10** 失败时返回中文原因，不虚假声明完成。
 - **AC-11** 生成前建立唯一「衣着基准」，每段 `subject_definitions`/`retention_analysis` 逐字复用；任一段衣着（款式/颜色/材质/层次/配饰/鞋履）与基准或上一段不符即作废重生成，原片不得进入 `merge_videos`。
 - **AC-12** 提示词每处图片引用后均以括号标注实际完整路径（含目录、文件名与扩展名），且与 `references` 一致；非首段通过 `first_guide_image` 注入上一段真实尾帧锚定首帧（不放入 `references`），生成后核对机位、构图、人物位置、姿态与朝向，衔接不上必须重生成；提示词含 `[[不衔接]]` 的段不传尾帧、不锚定。
+- **AC-13** 4 步 Turbo 版 MTV 模板作为独立内置模板随启动播种，与 20 步版并存；其 `reference` / `audio` / `guide_image` / `limits` / `defaults` 与 20 步版逐项一致，仅「步数 4」「LoRA 节点同时接在 UNETLoader 与调度器/实际采样引导器之间」及相关说明文字不同，视频 VAE 仍为 fp16；原 20 步模板的图（无 LoRA 节点、20 步、fp16 视频 VAE）不得被本次改动修改，`DEFAULT_BY_TASK["ref2v"]` 仍指向 20 步版。
 
 ---
 
@@ -477,8 +505,9 @@ first_guide_image: str = ""
 
 | 文件 | 改动 |
 | --- | --- |
-| `sources/imggen/comfy_templates/minimax_h3_video_mtv_ref2v.json` | 新增 MTV 内置模板 |
-| `sources/imggen/comfy_templates.py` | 模板元数据归一化（`audio.required` / `lock` / `guide_image`） |
+| `sources/comfy_templates/minimax_h3_video_mtv_ref2v.json` | 新增 MTV 内置模板 |
+| `sources/comfy_templates/minimax_h3_video_mtv_ref2v_turbo.json` | 新增 MTV 4 步 Turbo 加速内置模板（与 20 步版并存） |
+| `sources/comfy_templates.py` | 模板元数据归一化（`audio.required` / `lock` / `guide_image`） |
 | `sources/video/comfy_client.py` | 模板音频必填校验；`guide_image` 能力探测、注入、剪枝与降级 |
 | `sources/video/tools.py` | `generate_video_references` 新增 `first_guide_image` 段间硬衔接与音频必填校验；模板走设置页配置，不接受覆盖 |
 | `sources/agents/react_agent.py` | 注册 `parse_lrc`、`prepare_mtv_segments`（`separate_vocals` 为可选项，本期不实现） |
@@ -488,6 +517,7 @@ first_guide_image: str = ""
 | `sources/core/prompt_enhancers.py` | H3 MTV 六段式提示词指南 |
 | 资产目录 `AGENTS.md` | 改写冲突条款，新增 LRC/模板/音频规则 |
 | `test_cases/mtv/` | 单元与端到端用例 |
+| `test_cases/video/test_video_turbo_templates.py` | 四套 4 步 Turbo 内置模板的结构、能力保留、三分辨率映射与原模板回归用例 |
 
 ---
 

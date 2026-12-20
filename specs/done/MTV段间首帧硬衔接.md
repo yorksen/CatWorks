@@ -68,7 +68,7 @@ ComfyUI 官方教程（[MiniMax H3 原生节点 · Anchoring guides at any frame
 
 ### 阶段二：产品化（阶段一通过后执行，完成后 Spec 移入 `done`）
 
-- **AC-7**：模板 `sources/imggen/comfy_templates/minimax_h3_video_mtv_ref2v.json` 的 `AddGuide` 节点新增 `image` 输入占位（由工具层运行时注入），且现有 `positive` / `latent` / `vae` / `audio_vae` / `audio` / `frame_idx` 连线保持不变。
+- **AC-7**：模板 `sources/comfy_templates/minimax_h3_video_mtv_ref2v.json` 的 `AddGuide` 节点新增 `image` 输入占位（由工具层运行时注入），且现有 `positive` / `latent` / `vae` / `audio_vae` / `audio` / `frame_idx` 连线保持不变。
 - **AC-8**：模板元数据新增能力声明（如 `"guide_image": {"node": "201", "input": "image"}` 或等价结构），供工具层判断该模板是否支持首帧锚定。
 - **AC-9**：工具层 `generate_video`（`comfy_client.py`）支持 `first_guide_image` 参数：仅当模板声明支持 `guide_image` 时生效；首段或未传时不注入（无回归）。
 - **AC-10**：非首段传 `first_guide_image` 时，工具层先上传该图片，再注入 `AddGuide.image`，`frame_idx` 保持 `0`。
@@ -89,7 +89,7 @@ ComfyUI 官方教程（[MiniMax H3 原生节点 · Anchoring guides at any frame
 
 | 文件 | 改动 |
 | --- | --- |
-| `sources/imggen/comfy_templates/minimax_h3_video_mtv_ref2v.json` | AddGuide 节点新增 `image` 输入；模板元数据新增 guide_image 能力声明 |
+| `sources/comfy_templates/minimax_h3_video_mtv_ref2v.json` | AddGuide 节点新增 `image` 输入；模板元数据新增 guide_image 能力声明 |
 | `sources/video/comfy_client.py` | ref2v 注入流程：识别 guide_image 能力并注入 `AddGuide.image`；模板不支持时降级标注 |
 | `sources/video/tools.py` | `generate_video_references` 透传 `first_guide_image` 参数 |
 | `agents_md_files/mtv/AGENTS.md` | 段间衔接条款更新（第六节、第八节 SOP） |
@@ -144,7 +144,7 @@ ComfyUI 官方教程（[MiniMax H3 原生节点 · Anchoring guides at any frame
 ### 4.4 待办（全部完成 ✅）
 
 - [x] 全量测试通过（无回归）：`2648 passed, 10 skipped`（`verify/pytest_full3.log`）
-- [x] reset 运行时模板副本：`sources/imggen/comfy_templates/minimax_h3_video_mtv_ref2v.json` 与 `Workspace/comfy_templates/` 运行时副本 MD5 一致（`5DFB1DDDE15BFB23E068204061CD21BB`），202 节点已生效
+- [x] reset 运行时模板副本：`sources/comfy_templates/minimax_h3_video_mtv_ref2v.json` 与 `Workspace/comfy_templates/` 运行时副本 MD5 一致（`5DFB1DDDE15BFB23E068204061CD21BB`），202 节点已生效
 - [x] webapp 端到端验证：seg1 无尾帧正常出片、seg2 首帧由 `AddGuide.image` 锚定上一段尾帧（队列 `202=True`）、`[[不衔接]]` 段 202 被剪枝不注入（见 4.5）
 - [x] 同步 `ST/` 系统测试清单（ST-43 ~ ST-46 已补实测结果）
 - [x] 本 Spec 已移入 `specs/done/`；`specs/done/MTV视频生成方案.md` 已联动
