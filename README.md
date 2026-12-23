@@ -89,4 +89,4 @@ bash build_win.sh build # 产物：dist/猫工坊/猫工坊.exe（在 Git Bash �
 ## 联系
 
 - 作者：yorksen, yangsu, 不屑猫
-- 商业授权与一般咨询：**【待填写：联系邮箱】**
+- 商业授权与一般咨询：yorksen@sina.com
