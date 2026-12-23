@@ -1,3 +1,15 @@
+/* 猫工坊（MaoGongFang）
+ * Copyright (C) 2026 yorksen, yangsu, 不屑猫
+ *
+ * 本文件依据 GNU Affero 通用公共许可证第 3 版（AGPL-3.0）发布：
+ * 可自由使用、修改与再分发，但衍生作品须同样以 AGPL-3.0 开放对应源码；
+ * 若通过网络向用户提供服务，须向这些用户提供完整对应源码。
+ * 商业闭源使用需另行取得商业许可，详见项目根目录 COMMERCIAL-LICENSE.md。
+ *
+ * 作者：yorksen, yangsu, 不屑猫
+ * 日期：2026-12-23
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
 // ===== 资产 .md / .json / .lrc / .txt 文件就地编辑 =====
 // 面板上下文：main = 普通模式主面板（#docView）；editor = 可视化编辑模式的独立编辑面板（#editorPanel）。
 // 同一时刻只有一个资产文件处于打开/编辑态，故 docEditor/docEditorHl/mdToolbar/docPreviewPane
