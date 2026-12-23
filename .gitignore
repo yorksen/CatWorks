@@ -33,6 +33,8 @@ Thumbs.db
 .vscode/
 .idea/
 *.code-workspace
+# AI 助手本地会话与计划文档，不入库
+.trae/
 
 # === 本地参考资料 ===
 docs/
