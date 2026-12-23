@@ -33,8 +33,13 @@ Thumbs.db
 .vscode/
 .idea/
 *.code-workspace
-# AI 助手本地会话与计划文档，不入库
+
+# === 本地运行产物（AI 助手缓存、测试缓存、日志与验证产物，不入库、不推送） ===
+.pytest_cache/
+.screenshots/
 .trae/
+logs/
+verify_frames/
 
 # === 本地参考资料 ===
 docs/
