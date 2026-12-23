@@ -95,6 +95,26 @@ bash build_win.sh build # 产物：dist/猫工坊/猫工坊.exe（在 Git Bash �
 
 打包脚本会先做语法检查、关闭运行中的实例、清理旧产物，再用 PyInstaller 重新构建。
 
+### macOS 未签名产物的启动方式
+
+`dist/猫工坊.app` 只做了 ad-hoc 签名（`codesign --sign -`），没有 Apple Developer ID 签名，也没有经过公证（notarization）。因此当这个 app 带有隔离属性（`com.apple.quarantine`）时——例如从浏览器、微信、AirDrop 下载或解压得到——双击会被系统拦下，提示「无法打开，因为 Apple 无法验证此 App」。
+
+在终端执行一次下面两条命令即可绕过：
+
+```bash
+xattr -cr "dist/猫工坊.app"      # 递归清除隔离属性
+open "dist/猫工坊.app"           # 正常启动
+```
+
+`xattr -cr` 会递归移除该 app 的全部扩展属性，其中最关键的正是 `com.apple.quarantine`。清除之后再双击、或用 Launchpad 打开都不会再被拦截，且只需执行一次。
+
+两点补充：
+
+- **本机自己构建的产物通常不带隔离属性**，只有经过网络传输、打包成 zip/dmg 再解压的方式拿到时才需要这一步。
+- 如果清除后仍被拦截，可到「系统设置 → 隐私与安全性」页面底部点击「仍要打开」，或在 Finder 中按住 Control 点击 app 选择「打开」。macOS 15 起右键打开不再绕过校验，「隐私与安全性」里的放行是系统提供的正式路径。
+
+要彻底免掉这一步，需要 Apple Developer Program 账号（每年 99 美元），用 Developer ID 证书签名并提交公证，具体流程不在本文档范围内。
+
 ## 目录结构
 
 | 目录 | 用途 |
