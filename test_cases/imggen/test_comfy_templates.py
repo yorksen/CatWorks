@@ -421,3 +421,27 @@ def test_resolve_template_fallback(dirs):
     assert ct.resolve_template("t2i", "missing")["id"] == "minimax_h3_image_t2i"
     assert ct.resolve_template("i2i")["id"] == "minimax_h3_image_edit"
     assert ct.resolve_template("t2v") is None
+
+
+def test_builtin_t2i_template_keeps_effective_resolution():
+    """内置文生图模板必须落在 MiniMax-H3-Image 的有效像素区间内且不做降采样。
+
+    回归：默认 1936x1088（2.1MP）低于官方有效区间（约 4~20MP），生成结果的人脸
+    眼睛会糊成一团；随后 ImageScale 再压到 1280x720 进一步丢细节。
+    """
+    path = ct.SEED_DIR / "minimax_h3_image_t2i.json"
+    tpl = json.loads(path.read_text(encoding="utf-8"))
+    d, limits = tpl["defaults"], tpl["limits"]
+
+    assert d["WIDTH"] * d["HEIGHT"] >= 4_000_000
+    assert limits["min_pixels"] >= 4_000_000
+    # 生成尺寸即输出尺寸，不再降采样
+    assert (d["OUT_WIDTH"], d["OUT_HEIGHT"]) == (d["WIDTH"], d["HEIGHT"])
+    for side in ("WIDTH", "HEIGHT"):
+        assert d[side] % limits["step"] == 0
+    # 尺寸必须走占位符，保证调用方 size 参数可控
+    graph = tpl["graph"]
+    cond = next(n for n in graph.values()
+                if n["class_type"] == "MiniMaxH3ImageConditioning")
+    assert cond["inputs"]["width"] == "{{WIDTH}}"
+    assert cond["inputs"]["height"] == "{{HEIGHT}}"

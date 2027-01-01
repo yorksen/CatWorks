@@ -67,11 +67,11 @@
   "name": "MiniMax-H3-Image 文生图",
   "media": "image",
   "task": "t2i",
-  "description": "官方模板：2.1MP、6 步、CFG=1；PE 默认关闭",
-  "defaults": {"WIDTH": 1936, "HEIGHT": 1088, "OUT_WIDTH": 1280, "OUT_HEIGHT": 720,
+  "description": "官方模板：16:9、4.2MP、6 步、CFG=1；PE 默认关闭",
+  "defaults": {"WIDTH": 2752, "HEIGHT": 1536, "OUT_WIDTH": 2752, "OUT_HEIGHT": 1536,
                "ENABLE_PE": false},
-  "limits": {"min_pixels": 1000000, "max_pixels": 16777216, "min_side": 512,
-             "max_side": 16384, "step": 16},
+  "limits": {"min_pixels": 4000000, "max_pixels": 16777216, "min_side": 512,
+             "max_side": 16384, "step": 32},
   "reference": null,
   "graph": { "23:24": {"class_type": "PrimitiveStringMultiline",
                         "inputs": {"value": "{{PROMPT}}"}} }
@@ -173,9 +173,11 @@
 
 - 原 `23:5.width/height` 链接到 `14 ResolutionSelector`；注入字面量后该链接被替换，
   `14` 保留但不再参与执行。
-- 默认值保持用户调通的效果：生成约 `1936×1088`（16:9、2.1MP、multiple=16），
-  输出 `1280×720`。
-- 采样固定：`6 步 / cfg=1 / euler / simple / denoise=1`；负向由 `23:6` 零化。
+- 默认生成 `2752×1536`（16:9、约 4.2MP、按模型 `step=32` 对齐），输出尺寸与之相同，
+  **不再降采样**：MiniMax-H3-Image 官方有效像素区间约 `4~20MP`，低于 4MP 时人脸与
+  眼睛细节会糊成一团（实测 2.1MP 生成的瞳孔/虹膜/高光全部糊成灰块，4.2MP 恢复正常），
+  原先 1936×1088 → 1280×720 的默认链路既低于有效区间又二次丢细节。
+- 采样固定：`6 步 / cfg=1 / euler / simple / denoise=1`（与官方模板一致）；负向由 `23:6` 零化。
 
 #### 4.2 图生图 `minimax_h3_image_edit`
 
@@ -217,13 +219,13 @@
 
 | 模板 | 生成尺寸 | 输出尺寸 |
 | --- | --- | --- |
-| 文生图 | `1936×1088`（约 2.1MP） | `1280×720` |
+| 文生图 | `2752×1536`（约 4.2MP） | `2752×1536`（同尺寸，不降采样） |
 | 图生图 | `0×0`（跟随输入图） | `0×720`（宽度自适应） |
 
 #### 5.2 `size` 非空
 
 1. 把 `size` 归一为 `W×H`（复用 `image_io.normalize_size`）。
-2. 按模板 `limits.step` 对齐（内置模板为 `16`）。
+2. 按模板 `limits.step` 对齐（内置模板为 `32`，与 conditioning 节点的 `step=32` 一致）。
 3. 校验 `limits`：
    - `min_side` ≤ W/H ≤ `max_side`；
    - `min_pixels` ≤ W×H ≤ `max_pixels`；
@@ -234,8 +236,10 @@
 
 #### 5.3 模板驱动的保护
 
-- 内置 MiniMax 模板：`min_pixels = 1,000,000`、`max_pixels = 16,777,216`、
-  `min_side = 512`、`max_side = 16384`、`step = 16`。
+- 内置 MiniMax 模板：`min_pixels = 4,000,000`（官方有效区间下限）、
+  `max_pixels = 16,777,216`、`min_side = 512`、`max_side = 16384`、`step = 32`。
+- `min_pixels` 取 4MP 而非 1MP：低于 4MP 时该模型的人脸与眼睛细节明显劣化，
+  宁可提前报「建议至少约 4.0 MP」让调用方调大尺寸，也不静默出糊图。
 - 用户模板可自行声明更宽松或更严格的 `limits`；例如换用支持低分辨率的
   Qwen-Image 模板时，把 `min_pixels` 调低即可，无需改代码。
 - 未声明 `limits` 的用户模板不做分辨率保护。
@@ -532,7 +536,8 @@ ComfyUI 通过 WebSocket 推送执行进度；界面**同时保留**两种反馈
       并复用临时/资产落盘、`metadata`、`file_ops`。
 - [ ] AC-10 文生图模板的 `{{PROMPT}}`、`{{WIDTH}}`、`{{HEIGHT}}`、`{{OUT_WIDTH}}`、
       `{{OUT_HEIGHT}}`、`{{BATCH}}`、`{{SEED}}`、`{{ENABLE_PE}}` 被正确替换且类型正确。
-- [ ] AC-11 `size` 为空时使用模板 `defaults`：文生图生成 1936×1088、输出 1280×720；
+- [ ] AC-11 `size` 为空时使用模板 `defaults`：文生图生成 `2752×1536`、输出同尺寸
+      （不降采样，且 W/H 按 `step=32` 对齐、像素数 ≥ 4MP）；
       图生图生成 0×0（跟随输入）、输出 0×720。
 - [ ] AC-12 `size` 非空时按模板 `step` 对齐，并同时覆盖生成与输出尺寸。
 - [ ] AC-13 请求尺寸低于模板 `min_pixels` 时返回低分辨率提示，不提交任务；

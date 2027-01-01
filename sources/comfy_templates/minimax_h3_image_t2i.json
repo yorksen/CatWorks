@@ -3,20 +3,20 @@
   "name": "MiniMax-H3-Image 文生图",
   "media": "image",
   "task": "t2i",
-  "description": "内置官方模板：16:9、2.1MP、6 步、CFG=1；PE 默认关闭。",
+  "description": "内置官方模板：16:9、4.2MP、6 步、CFG=1；PE 默认关闭。MiniMax-H3-Image 有效区间约 4~20MP，低于 4MP 时人脸与眼睛细节明显劣化，故生成与输出同尺寸、不再缩放。",
   "defaults": {
-    "WIDTH": 1936,
-    "HEIGHT": 1088,
-    "OUT_WIDTH": 1280,
-    "OUT_HEIGHT": 720,
+    "WIDTH": 2752,
+    "HEIGHT": 1536,
+    "OUT_WIDTH": 2752,
+    "OUT_HEIGHT": 1536,
     "ENABLE_PE": false
   },
   "limits": {
-    "min_pixels": 1000000,
+    "min_pixels": 4000000,
     "max_pixels": 16777216,
     "min_side": 512,
     "max_side": 16384,
-    "step": 16
+    "step": 32
   },
   "reference": null,
   "graph": {
@@ -36,8 +36,8 @@
     "14": {
       "inputs": {
         "aspect_ratio": "16:9 (Widescreen)",
-        "megapixels": 2.1,
-        "multiple": 16
+        "megapixels": 4.2,
+        "multiple": 32
       },
       "class_type": "ResolutionSelector",
       "_meta": {
